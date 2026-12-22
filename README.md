@@ -29,7 +29,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
 | `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell |
-| `crates/cryterm-terminal` | The terminal: its state, and the view that draws it and turns keys into input |
+| `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 
@@ -75,7 +75,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app without a host |
-| `just echo` | Opens the terminal view without a connection and shows the bytes each key sends |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app, connected to the test host. Closing the app stops the sync server. |

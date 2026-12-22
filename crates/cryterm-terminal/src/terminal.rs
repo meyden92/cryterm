@@ -280,7 +280,7 @@ impl Terminal {
         for cell in self.cells() {
             let line = &mut lines[cell.line];
             line.push(cell.character);
-            line.extend(cell.zero_width);
+            line.extend(&cell.zero_width);
         }
         for line in &mut lines {
             line.truncate(line.trim_end_matches(' ').len());
@@ -349,7 +349,7 @@ impl Terminal {
 
     /// The visible cells, line by line. The second half of a wide character is
     /// not a cell of its own.
-    pub(crate) fn cells(&self) -> impl Iterator<Item = ScreenCell<'_>> {
+    pub(crate) fn cells(&self) -> impl Iterator<Item = ScreenCell> {
         let grid = self.term.grid();
         let first_line = -(grid.display_offset() as i32);
         let selection = self.selection_range();
@@ -386,7 +386,7 @@ impl Terminal {
         style.background = Some(colors::SELECTION);
     }
 
-    fn screen_cell<'a>(&self, line: usize, column: usize, cell: &'a Cell) -> ScreenCell<'a> {
+    fn screen_cell(&self, line: usize, column: usize, cell: &Cell) -> ScreenCell {
         let changed = self.term.colors();
         let mut foreground = colors::resolve(cell.fg, changed);
         if cell.flags.contains(Flags::DIM) {
@@ -404,7 +404,7 @@ impl Terminal {
             columns: columns_of(cell),
             // A tab stays in the cell it was printed to.
             character: if cell.c == '\t' { ' ' } else { cell.c },
-            zero_width: cell.zerowidth().unwrap_or_default(),
+            zero_width: cell.zerowidth().unwrap_or_default().to_vec(),
             style: CellStyle {
                 foreground,
                 background: (!default_background).then_some(background),
@@ -464,14 +464,14 @@ pub(crate) struct Cursor {
     pub(crate) color: Rgb,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ScreenCell<'a> {
+#[derive(Clone, Debug)]
+pub(crate) struct ScreenCell {
     pub(crate) line: usize,
     pub(crate) column: usize,
     pub(crate) columns: usize,
     pub(crate) character: char,
     /// Characters drawn on top of `character`, such as combining accents.
-    pub(crate) zero_width: &'a [char],
+    pub(crate) zero_width: Vec<char>,
     pub(crate) style: CellStyle,
 }
 

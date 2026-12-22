@@ -1,12 +1,18 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-use cryterm_terminal::{Copy, Paste, TerminalView, TerminalViewEvent};
+use cryterm_terminal::{Copy, Monitor, MonitorElement, Paste, TerminalView, TerminalViewEvent};
 use cryterm_ui::tokens;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, ClipboardItem, ElementInputHandler, Entity, Focusable,
-    Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, OperatingSystem,
-    Pixels, PlatformInfo, PlatformTarget, Point, ScrollDelta, Size, TestAppContext, Window,
-    WindowBounds, WindowOptions, point, px, rgb, size,
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
+    Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
+    Size, TestAppContext, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*,
+    px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
 };
 
@@ -35,6 +41,14 @@ impl Fixture {
             })
             .await
             .expect("open a window");
+        Self::focused(window, view, cx)
+    }
+
+    fn focused(
+        window: AnyWindowHandle,
+        view: Entity<TerminalView>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
             let events = events.clone();
@@ -1190,4 +1204,295 @@ async fn pastes_the_clipboard_as_input(cx: &mut TestAppContext) {
         .view
         .update(cx, |view, cx| view.set_input_enabled(false, cx));
     assert_eq!(paste("one", cx), "");
+}
+
+/// A terminal and, right of it, its monitor in two sizes.
+struct MonitoredTerminal {
+    terminal: Entity<TerminalView>,
+    monitor: Entity<Monitor>,
+}
+
+/// How wide the part of the window right of the terminal is.
+const MONITORS_WIDTH: f32 = 400.;
+
+/// The areas of the monitors: left edge from the terminal, width and height.
+const MONITORS: [[f32; 3]; 2] = [[0., 200., 304.], [200., 200., 76.]];
+
+impl Render for MonitoredTerminal {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let monitors = MONITORS.map(|[left, width, height]| {
+            div()
+                .absolute()
+                .left(px(left))
+                .w(px(width))
+                .h(px(height))
+                .child(MonitorElement::new(self.monitor.clone()))
+        });
+        div()
+            .size_full()
+            .flex()
+            .child(div().flex_1().h_full().child(self.terminal.clone()))
+            .child(
+                div()
+                    .relative()
+                    .w(px(MONITORS_WIDTH))
+                    .h_full()
+                    .children(monitors),
+            )
+    }
+}
+
+/// A focused terminal of 50 x 32 cells, 400 x 608 pixels, beside its monitor.
+async fn open_monitored(cx: &mut TestAppContext) -> Fixture {
+    cx.update(gpui_kit::init);
+    let (window, root) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let terminal = cx.new(|cx| TerminalView::new(window, cx));
+                let monitor = cx.new(|cx| Monitor::new(&terminal, cx));
+                cx.new(|_| MonitoredTerminal { terminal, monitor })
+            })
+        })
+        .await
+        .expect("open a window");
+    let view = root.read_with(cx, |root, _| root.terminal.clone());
+    let terminal = Fixture::focused(window, view, cx);
+    resize_monitored(&terminal, 400., cx);
+    terminal.settle(cx);
+    terminal.events.take();
+    terminal
+}
+
+fn resize_monitored(terminal: &Fixture, terminal_width: f32, cx: &mut TestAppContext) {
+    let window = size(px(terminal_width + MONITORS_WIDTH), px(608.));
+    terminal.resize_window(window, cx);
+}
+
+#[gpui_kit::test]
+async fn monitor_shows_the_screen_scaled_down(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    terminal.feed(
+        "\r\n  \x1b[48;2;1;2;3m    \x1b[m\x1b[38;2;4;5;6m██\x1b[m",
+        cx,
+    );
+    terminal.settle(cx);
+    // Half and an eighth of the size of the terminal, rounded to whole pixels.
+    assert_eq!(
+        filled(&terminal, 0x010203, cx),
+        [
+            [16., 19., 48., 38.],
+            [408., 9., 424., 19.],
+            [602., 2., 606., 5.]
+        ]
+    );
+    // Only rectangles can be read back, so these characters stand in for all.
+    let characters = filled(&terminal, 0x040506, cx);
+    for (x, y) in [(48, 19), (63, 37), (424, 9), (431, 18), (606, 2), (607, 4)] {
+        assert!(covers(&characters, x, y), "pixel {x}, {y}");
+    }
+    assert_eq!(
+        filled(&terminal, FOREGROUND, cx),
+        [
+            [64., 19., 72., 38.],
+            [432., 9., 436., 19.],
+            [608., 2., 609., 5.]
+        ],
+        "the cursor"
+    );
+    assert_eq!(
+        filled(&terminal, tokens::SURFACE.to_hex(), cx),
+        [
+            [0., 0., 400., 608.],
+            [400., 0., 600., 304.],
+            [600., 0., 800., 76.]
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn monitor_shows_the_cursor_in_the_shape_the_program_wants(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    for (shape, cursors) in [
+        (
+            "\x1b[4 q",
+            [
+                [8., 17., 16., 19.],
+                [404., 8., 408., 9.],
+                [601., 1., 602., 2.],
+            ],
+        ),
+        (
+            "\x1b[6 q",
+            [
+                [8., 0., 10., 19.],
+                [404., 0., 405., 9.],
+                [601., 0., 602., 2.],
+            ],
+        ),
+    ] {
+        terminal.feed(format!("\x1b[1;2H{shape}"), cx);
+        terminal.settle(cx);
+        assert_eq!(filled(&terminal, FOREGROUND, cx), cursors);
+    }
+}
+
+/// Shows only a monitor and counts how often it is drawn.
+struct CountingMonitor {
+    monitor: Entity<Monitor>,
+    draws: Rc<Cell<usize>>,
+}
+
+impl Render for CountingMonitor {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.draws.set(self.draws.get() + 1);
+        MonitorElement::new(self.monitor.clone())
+    }
+}
+
+#[gpui_kit::test]
+async fn monitor_collects_quick_changes_into_one_picture(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let draws = Rc::new(Cell::new(0));
+    let (window, _) = cx
+        .update(|cx| {
+            let monitor = cx.new(|cx| Monitor::new(&terminal.view, cx));
+            let draws = draws.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| CountingMonitor { monitor, draws })
+            })
+        })
+        .await
+        .expect("open a window");
+    let monitor = Fixture {
+        window,
+        view: terminal.view.clone(),
+        events: Rc::default(),
+    };
+    let shown = |color, cx: &mut TestAppContext| !filled(&monitor, color, cx).is_empty();
+    terminal.settle(cx);
+
+    draws.set(0);
+    for number in 1..=20 {
+        terminal.feed(format!("\x1b[H\x1b[48;2;0;0;{number}m \x1b[m"), cx);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(9));
+    }
+    cx.executor().advance_clock(Duration::from_millis(19));
+    cx.run_until_parked();
+    assert_eq!(draws.get(), 0, "199 ms after the first change");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(draws.get(), 1);
+    assert!(shown(20, cx), "the last state");
+
+    // Later changes get a picture of their own, and without any there is none.
+    terminal.feed("\x1b[H\x1b[48;2;0;0;21m \x1b[m", cx);
+    terminal.settle(cx);
+    assert!(shown(21, cx));
+    draws.set(0);
+    terminal.settle(cx);
+    assert_eq!(draws.get(), 0);
+}
+
+#[gpui_kit::test]
+async fn monitor_follows_the_size_of_the_terminal_without_output(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    terminal.feed("\x1b[?25l\x1b[48;2;1;2;3m  \x1b[m", cx);
+    terminal.settle(cx);
+    assert_eq!(filled(&terminal, 0x010203, cx)[1], [400., 0., 408., 9.]);
+    // Twice as many columns, so half the scale.
+    resize_monitored(&terminal, 800., cx);
+    terminal.settle(cx);
+    assert_eq!(filled(&terminal, 0x010203, cx)[1], [800., 0., 804., 5.]);
+}
+
+#[gpui_kit::test]
+async fn monitor_fits_a_full_screen_of_200_columns_into_its_area(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    resize_monitored(&terminal, 1_600., cx);
+    let size = terminal.view.read_with(cx, |view, _| view.size());
+    assert_eq!((size.columns, size.rows), (200, 32));
+    let background = "\x1b[48;2;1;2;3m";
+    // Every cell is drawn on, the last ones with a cursor and an underline.
+    let line = format!("{}漢字🦀\x1b[4:3m╋█", "text ".repeat(38));
+    let screen = [line.as_str(); 32].join("\r\n");
+    terminal.feed(
+        format!("\x1b[?1049h{background}\x1b[2J\x1b[H{screen}\x1b[4 q"),
+        cx,
+    );
+    terminal.settle(cx);
+
+    // An eighth of the size leaves the rest of either area empty.
+    let covered = filled(&terminal, 0x010203, cx);
+    for (left, width) in [(1_600, 200), (1_800, 200)] {
+        for x in 0..width {
+            for y in 0..76 {
+                assert!(covers(&covered, left + x, y), "pixel {x}, {y}");
+            }
+        }
+        assert!(!covers(&covered, left, 76));
+    }
+    let painted: Vec<_> = terminal.update(cx, |_, window, _| {
+        let quads = window.painted_quads();
+        let underlines = window.painted_underlines();
+        quads
+            .iter()
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .chain(
+                underlines
+                    .iter()
+                    .map(|line| line.bounds.intersect(&line.content_mask.bounds)),
+            )
+            .map(|bounds| {
+                [
+                    bounds.left().as_f32(),
+                    bounds.top().as_f32(),
+                    bounds.right().as_f32(),
+                    bounds.bottom().as_f32(),
+                ]
+            })
+            .collect()
+    });
+    for [left, top, right, bottom] in painted {
+        let inside = |[area_left, width, height]: [f32; 3]| {
+            left >= 1_600. + area_left
+                && top >= 0.
+                && right <= 1_600. + area_left + width
+                && bottom <= height
+        };
+        // Whatever begins right of the terminal belongs to a monitor.
+        assert!(
+            left < 1_600. || MONITORS.into_iter().any(inside),
+            "{left}, {top}, {right}, {bottom} is outside of the monitors"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn monitor_neither_resizes_the_terminal_nor_sends_input(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    let size = terminal.view.read_with(cx, |view, _| view.size());
+    assert_eq!((size.columns, size.rows), (50, 32));
+    // On the terminal the wheel would send cursor keys.
+    terminal.feed("\x1b[?1049h\x1b[?1007hword", cx);
+    terminal.settle(cx);
+    for position in [point(px(402.), px(5.)), point(px(602.), px(2.))] {
+        terminal.update(cx, |_, window, cx| {
+            window.drag(position, position + point(px(20.), px(0.)), cx);
+            window.dispatch_event(
+                ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., 3.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+    }
+    terminal.settle(cx);
+    assert_eq!(*terminal.events.borrow(), []);
+    assert_eq!(terminal.view.read_with(cx, |view, _| view.size()), size);
+    assert_eq!(terminal.copied(cx), "before", "nothing is selected");
+    terminal.assert_keys(&[("a", "a")], cx);
 }

@@ -183,6 +183,8 @@ impl TerminalView {
 
     fn report_size(&mut self, cx: &mut Context<Self>) {
         self.pending_report = None;
+        // Observers have missed the change, which came while drawing.
+        cx.notify();
         let size = self.terminal.size();
         if size != self.reported_size {
             self.reported_size = size;
