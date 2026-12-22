@@ -4,11 +4,16 @@ use anyhow::Context;
 use cryterm_sync_server::{Config, router};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
-use tracing_subscriber::{EnvFilter, filter::LevelFilter};
+use tracing_subscriber::{
+    EnvFilter,
+    filter::{LevelFilter, filter_fn},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    init_logging()?;
+    init_logging();
     let config = Config::from_env()?;
     // Connects with the first query, so a missing Postgres does not keep the
     // Sync Server from starting.
@@ -50,17 +55,22 @@ fn stop_requested() -> std::io::Result<impl Future<Output = ()>> {
 }
 
 /// Logs to stderr at the level set by `RUST_LOG`, `info` by default.
-fn init_logging() -> anyhow::Result<()> {
-    let filter = EnvFilter::builder()
+fn init_logging() {
+    let level = EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy()
-        // sqlx logs parameters of `DATABASE_URL` it does not know with their
-        // value, which can be a misspelled or badly escaped password.
-        .add_directive("sqlx_postgres::options::parse=off".parse()?);
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(stderr().is_terminal())
-        .with_writer(stderr)
+        .from_env_lossy();
+    // While it reads `DATABASE_URL` and the password file, sqlx logs unknown
+    // parameters and malformed lines as they are, which can be a password. A
+    // filter of its own, because `RUST_LOG` could override a directive.
+    let no_credentials =
+        filter_fn(|metadata| !metadata.target().starts_with("sqlx_postgres::options"));
+    tracing_subscriber::registry()
+        .with(level)
+        .with(no_credentials)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(stderr().is_terminal())
+                .with_writer(stderr),
+        )
         .init();
-    Ok(())
 }

@@ -1,12 +1,18 @@
-use std::time::Duration;
+use std::{pin::pin, time::Duration};
 
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Serialize;
-use sqlx::PgPool;
-use tokio::time::timeout;
+use sqlx::{ConnectOptions, Connection, PgPool};
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, timeout, timeout_at},
+};
 
 /// Covers the wait for a connection as well as the query.
 const DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a check waits before it also looks for the reason of the delay.
+const DIAGNOSIS_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Serialize)]
 pub struct Health {
@@ -21,17 +27,49 @@ enum Status {
 }
 
 pub async fn health(State(pool): State<PgPool>) -> (StatusCode, Json<Health>) {
-    let query = sqlx::query("SELECT 1").execute(&pool);
-    let failure = match timeout(DATABASE_TIMEOUT, query).await {
-        Ok(Ok(_)) => return (StatusCode::OK, Json(Health { status: Status::Ok })),
-        Ok(Err(error)) => describe(&error),
-        Err(_) => format!("no answer from Postgres within {DATABASE_TIMEOUT:?}"),
+    let (code, status) = match check(&pool).await {
+        Ok(()) => (StatusCode::OK, Status::Ok),
+        Err(reason) => {
+            tracing::warn!("health check failed: {reason}");
+            (StatusCode::SERVICE_UNAVAILABLE, Status::DatabaseUnavailable)
+        }
     };
-    tracing::warn!("health check failed: {failure}");
-    let health = Health {
-        status: Status::DatabaseUnavailable,
+    (code, Json(Health { status }))
+}
+
+/// Queries Postgres, or gives the reason why that failed.
+async fn check(pool: &PgPool) -> Result<(), String> {
+    let deadline = Instant::now() + DATABASE_TIMEOUT;
+    let mut query = pin!(sqlx::query("SELECT 1").execute(pool));
+
+    let answer = match timeout(DIAGNOSIS_DELAY, &mut query).await {
+        Ok(answer) => answer,
+        Err(_) => {
+            let (answer, connection) = tokio::join!(
+                timeout_at(deadline, query),
+                timeout_at(deadline, try_to_connect(pool)),
+            );
+            match (answer, connection) {
+                (Ok(answer), _) => answer,
+                (Err(_), Ok(Err(error))) => Err(error),
+                (Err(_), _) => {
+                    return Err(format!(
+                        "no answer from Postgres within {DATABASE_TIMEOUT:?}"
+                    ));
+                }
+            }
+        }
     };
-    (StatusCode::SERVICE_UNAVAILABLE, Json(health))
+    answer.map(|_| ()).map_err(|error| describe(&error))
+}
+
+/// Connects once outside the pool, which retries a refused connection until the
+/// time is up and never tells why. One attempt at a time, so that many requests
+/// do not open many connections.
+async fn try_to_connect(pool: &PgPool) -> sqlx::Result<()> {
+    static ATTEMPT: Semaphore = Semaphore::const_new(1);
+    let _permit = ATTEMPT.acquire().await;
+    pool.connect_options().connect().await?.close().await
 }
 
 /// The reason for the log. The messages of Postgres name the user and the

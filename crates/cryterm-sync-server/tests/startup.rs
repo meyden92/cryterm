@@ -5,6 +5,7 @@ mod support;
 
 use std::{
     net::SocketAddr,
+    path::Path,
     process::{Output, Stdio},
 };
 
@@ -27,6 +28,7 @@ fn sync_server() -> Command {
         .env_remove("DATABASE_URL")
         .env_remove("CRYTERM_LISTEN_ADDR")
         .env_remove("RUST_LOG")
+        .env_remove("PGPASSFILE")
         .stdin(Stdio::null())
         .kill_on_drop(true);
     command
@@ -42,10 +44,17 @@ struct Running {
 
 impl Running {
     async fn start(database_url: &str) -> Self {
-        let mut process = sync_server()
-            .env("DATABASE_URL", database_url)
+        Self::start_command(sync_server().env("DATABASE_URL", database_url)).await
+    }
+
+    /// Asks for as much logging as `RUST_LOG` can give.
+    async fn start_command(command: &mut Command) -> Self {
+        let mut process = command
             .env("CRYTERM_LISTEN_ADDR", "127.0.0.1:0")
-            .env("RUST_LOG", "trace")
+            .env(
+                "RUST_LOG",
+                "trace,sqlx_postgres::options::parse=trace,sqlx_postgres::options::pgpass=trace",
+            )
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary runs");
@@ -149,6 +158,50 @@ async fn starts_without_postgres_and_logs_no_credentials() {
     let log = server.into_log().await;
     assert!(log.contains("health check failed"), "{log}");
     assert!(!log.contains("hunter2"), "{log}");
+}
+
+#[tokio::test]
+async fn logs_nothing_from_a_malformed_password_file() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("malformed.pgpass");
+    std::fs::write(&file, "hunter2\n*:*:*:hunter2\n").unwrap();
+    // sqlx ignores a file that others can read.
+    #[cfg(unix)]
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+
+    let port = closed_port().await;
+    let server = Running::start_command(
+        sync_server()
+            .env(
+                "DATABASE_URL",
+                format!("postgres://127.0.0.1:{port}/cryterm"),
+            )
+            .env("PGPASSFILE", &file),
+    )
+    .await;
+
+    let log = server.into_log().await;
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+// Windows takes about 2 s to report a refused connection.
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_whether_postgres_refuses_or_hangs() {
+    let port = closed_port().await;
+    let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+    assert_eq!(get_health(server.address).await, database_unavailable());
+    let log = server.into_log().await;
+    assert!(log.contains("health check failed: "), "{log}");
+    assert!(log.contains("Connection refused"), "{log}");
+
+    // Accepts connections and never answers.
+    let hanging = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = hanging.local_addr().unwrap().port();
+    let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+    assert_eq!(get_health(server.address).await, database_unavailable());
+    let log = server.into_log().await;
+    assert!(log.contains("no answer from Postgres"), "{log}");
+    assert!(!log.contains("Connection refused"), "{log}");
 }
 
 #[tokio::test]
