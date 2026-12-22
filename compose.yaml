@@ -18,3 +18,19 @@ services:
       interval: 1s
       timeout: 3s
       retries: 60
+
+  test-host:
+    build: dev/test-host
+    hostname: test-host
+    ports:
+      - "127.0.0.1:52222:22"
+    volumes:
+      # `just services` creates the key pair. The private key stays outside.
+      - ./.dev/test-host.pub:/run/test-host.pub:ro
+    healthcheck:
+      # Is port 22 (0x16) being listened on? A connection would show up in the
+      # log that the tests read.
+      test: ["CMD", "grep", "-qE", ":0016 .* 0A ", "/proc/net/tcp"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

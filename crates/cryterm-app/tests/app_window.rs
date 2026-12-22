@@ -4,7 +4,7 @@ use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 async fn shows_the_empty_state_when_no_host_is_selected(cx: &mut TestAppContext) {
     cx.update(cryterm_app::init);
     let window = cx
-        .update(cryterm_app::open_main_window)
+        .update(|cx| cryterm_app::open_main_window(None, cx))
         .await
         .expect("open the main window");
 

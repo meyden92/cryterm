@@ -20,3 +20,8 @@ updates:
     directory: /crates/cryterm-sync-server
     schedule:
       interval: weekly
+
+  - package-ecosystem: docker
+    directory: /dev/test-host
+    schedule:
+      interval: weekly

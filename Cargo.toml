@@ -12,6 +12,7 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 gpui-kit = "=1.1.0"
+russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
 serde = { version = "1", features = ["derive"] }
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 thiserror = "2"

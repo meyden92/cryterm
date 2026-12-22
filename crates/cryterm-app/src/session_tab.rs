@@ -1,0 +1,456 @@
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+
+use cryterm_ssh::{
+    EndReason, HostKey, HostKeyPrompt, SessionEvent, SessionEvents, SessionHandle, SessionOptions,
+    WindowSize,
+};
+use cryterm_terminal::{TerminalSize, TerminalView, TerminalViewEvent};
+use gpui_kit::{
+    App, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render, Role,
+    Subscription, Task, TestSupportExt, WeakEntity, Window,
+    component::{
+        ActiveTheme, Sizable, WindowExt,
+        button::{Button, ButtonVariants},
+        dialog::{DialogFooter, DialogId},
+    },
+    div,
+    prelude::*,
+    px,
+};
+use tokio::runtime::{self, Runtime};
+
+use crate::LaunchTarget;
+
+/// Output is shown in pieces this small, between which the time is checked. A
+/// few bytes can ask the terminal to do a lot of work.
+const FEED_SIZE: usize = 256;
+
+/// How long to show output at a stretch before the rest of the user interface
+/// gets its turn, and for how long.
+const FEED_BUDGET: Duration = Duration::from_millis(4);
+const FEED_PAUSE: Duration = Duration::from_millis(4);
+
+/// The only Tokio runtime of the app. It is never shut down, because that would
+/// wait for a name lookup that is still running.
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("the system can start threads")
+});
+
+/// The host keys that the user has accepted since the app started, by address
+/// and port.
+#[derive(Default)]
+struct TrustedHosts(HashMap<(String, u16), HostKey>);
+
+impl Global for TrustedHosts {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    Connecting,
+    /// A dialog asks the user whether to trust the Host.
+    AwaitingHostKey,
+    Connected,
+    Ended(EndReason),
+}
+
+/// A terminal that is connected to a Host.
+pub struct SessionTab {
+    target: LaunchTarget,
+    state: SessionState,
+    /// The title that the program on the Host has set.
+    title: Option<String>,
+    terminal: Entity<TerminalView>,
+    /// Whether the terminal shows a session, maybe a former one.
+    terminal_in_use: bool,
+    session: Rc<SessionHandle>,
+    /// The open question about the host key, with its dialog.
+    question: Option<(HostKeyPrompt, DialogId)>,
+    _session_events: Task<()>,
+    _terminal_events: Subscription,
+}
+
+impl SessionTab {
+    /// Connects to the target at once.
+    pub fn new(target: LaunchTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (terminal, terminal_events) = new_terminal(window, cx);
+        let (session, session_events) = connect(&target, &terminal, window, cx);
+        cx.on_release(|tab, _| tab.session.close()).detach();
+        Self {
+            target,
+            state: SessionState::Connecting,
+            title: None,
+            terminal,
+            terminal_in_use: false,
+            session,
+            question: None,
+            _session_events: session_events,
+            _terminal_events: terminal_events,
+        }
+    }
+
+    pub fn state(&self) -> SessionState {
+        self.state
+    }
+
+    pub fn terminal(&self) -> &Entity<TerminalView> {
+        &self.terminal
+    }
+
+    /// The old output stays until the new session is connected.
+    fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.session, self._session_events) = connect(&self.target, &self.terminal, window, cx);
+        self.state = SessionState::Connecting;
+        cx.notify();
+    }
+
+    fn handle_session_event(
+        &mut self,
+        event: SessionEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SessionEvent::HostKey(prompt) => self.ask(prompt, window, cx),
+            SessionEvent::Connected => {
+                if self.terminal_in_use {
+                    // The former session may have left modes behind.
+                    (self.terminal, self._terminal_events) = new_terminal(window, cx);
+                    self.title = None;
+                }
+                self.terminal_in_use = true;
+                self.state = SessionState::Connected;
+                self.terminal
+                    .update(cx, |terminal, cx| terminal.set_input_enabled(true, cx));
+                self.terminal.focus_handle(cx).focus(window, cx);
+            }
+            SessionEvent::Output(_) => unreachable!("goes to the terminal"),
+            SessionEvent::Ended(reason) => {
+                if let Some((_, dialog)) = self.question.take() {
+                    window.close_dialog_by_id(dialog, cx);
+                }
+                self.state = SessionState::Ended(reason);
+                self.terminal
+                    .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks the user whether to trust the Host. Only `Trust and connect` means
+    /// yes.
+    fn ask(&mut self, prompt: HostKeyPrompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = SessionState::AwaitingHostKey;
+        let host_key = prompt.host_key();
+        let details = [
+            ("Address", self.target.host.clone()),
+            ("Port", self.target.port.to_string()),
+            ("Key type", host_key.key_type().to_owned()),
+            ("Fingerprint", host_key.fingerprint()),
+        ];
+        let tab = cx.weak_entity();
+        let dialog = window.open_alert_dialog(cx, move |alert, _, cx| {
+            let answer = |trust| {
+                let tab = tab.clone();
+                move |window: &mut Window, cx: &mut App| {
+                    // The tab may be gone by now, and its session with it.
+                    tab.update(cx, |tab, cx| tab.answer(trust, window, cx)).ok();
+                }
+            };
+            let (reject, cancel, accept) = (answer(false), answer(false), answer(true));
+            let confirm = answer(false);
+            alert
+                .title("Trust this host?")
+                .description(
+                    "CryTerm does not know this host yet. Compare the fingerprint with the one \
+                     you got from its administrator.",
+                )
+                .w(px(660.))
+                .child(details_list(&details, cx))
+                // Enter without a focused button and Escape. The answer closes the
+                // dialog.
+                .on_ok(move |_, window, cx| {
+                    confirm(window, cx);
+                    false
+                })
+                .on_cancel(move |_, window, cx| {
+                    reject(window, cx);
+                    false
+                })
+                .footer(
+                    DialogFooter::new()
+                        // The first button gets the focus.
+                        .child(
+                            Button::new("reject-host-key")
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| cancel(window, cx)),
+                        )
+                        .child(
+                            Button::new("accept-host-key")
+                                .label("Trust and connect")
+                                .on_click(move |_, window, cx| accept(window, cx)),
+                        ),
+                )
+        });
+        self.question = Some((prompt, dialog));
+    }
+
+    fn answer(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((prompt, dialog)) = self.question.take() else {
+            return;
+        };
+        window.close_dialog_by_id(dialog, cx);
+        self.state = SessionState::Connecting;
+        cx.notify();
+        if trust {
+            let address = (self.target.host.clone(), self.target.port);
+            let host_key = prompt.host_key().clone();
+            cx.default_global::<TrustedHosts>()
+                .0
+                .insert(address, host_key);
+            prompt.accept();
+        } else {
+            prompt.reject();
+        }
+    }
+
+    fn handle_terminal_event(
+        &mut self,
+        _: Entity<TerminalView>,
+        event: &TerminalViewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Goes nowhere once the session is over.
+            TerminalViewEvent::Input(bytes) => self.session.send(bytes.clone()),
+            TerminalViewEvent::Resized(size) => self.session.resize(window_size(*size)),
+            TerminalViewEvent::TitleChanged(title) => {
+                self.title.clone_from(title);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Why the session has ended, in words for the user.
+    fn explain(&self, reason: EndReason) -> String {
+        let LaunchTarget {
+            host, port, user, ..
+        } = &self.target;
+        match reason {
+            EndReason::ClosedByUser => "You closed the session.".to_owned(),
+            EndReason::ClosedByHost {
+                exit_status: None | Some(0),
+            } => "The host closed the session.".to_owned(),
+            EndReason::ClosedByHost {
+                exit_status: Some(status),
+            } => format!("The host closed the session with exit status {status}."),
+            EndReason::Unreachable => {
+                format!("Cannot reach an SSH server at {host}, port {port}.")
+            }
+            EndReason::TimedOut => "The host did not answer in time.".to_owned(),
+            EndReason::HostKeyRejected => {
+                "You did not trust the host, so CryTerm did not log in.".to_owned()
+            }
+            EndReason::HostKeyChanged => "The host has another key than the one you trusted, so \
+                 CryTerm did not log in. Someone may be intercepting the connection."
+                .to_owned(),
+            EndReason::AuthenticationRejected => {
+                format!("The host rejected the login as {user} with this key.")
+            }
+            EndReason::ConnectionLost => "The connection to the host was lost.".to_owned(),
+        }
+    }
+}
+
+impl Render for SessionTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("{}@{}", self.target.user, self.target.host));
+        let state = match self.state {
+            SessionState::Connecting => "Connecting…",
+            SessionState::AwaitingHostKey => "Waiting for your confirmation",
+            SessionState::Connected => "Connected",
+            SessionState::Ended(_) => "Ended",
+        };
+        let connecting = matches!(
+            self.state,
+            SessionState::Connecting | SessionState::AwaitingHostKey
+        );
+        let border = cx.theme().border;
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(border)
+        };
+
+        let bar = row()
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(div().text_color(cx.theme().muted_foreground).child(state))
+            .when(connecting, |bar| {
+                bar.child(
+                    Button::new("cancel-connecting")
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|tab, _, _, _| tab.session.close())),
+                )
+            });
+        let notice = match self.state {
+            SessionState::Ended(reason) => Some(self.explain(reason)),
+            _ => None,
+        }
+        .map(|message| {
+            row()
+                .id("session-notice")
+                .test_support()
+                .role(Role::Alert)
+                .aria_label(message.clone())
+                .child(div().flex_1().min_w_0().child(message))
+                .child(
+                    Button::new("reconnect")
+                        .small()
+                        .primary()
+                        .label("Reconnect")
+                        .on_click(cx.listener(|tab, _, window, cx| tab.reconnect(window, cx))),
+                )
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .children(notice)
+            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+    }
+}
+
+fn details_list(details: &[(&'static str, String)], cx: &App) -> impl IntoElement {
+    // Tells the letters of a fingerprint apart that look alike elsewhere.
+    let font = cx.theme().mono_font_family.clone();
+    let text: Vec<String> = details
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    div()
+        .id("host-key")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.join("\n"))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(details.iter().map(|(name, value)| {
+            div()
+                .flex()
+                .child(div().w(px(100.)).flex_shrink_0().child(*name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(font.clone())
+                        .child(value.clone()),
+                )
+        }))
+}
+
+/// A terminal that takes no input yet.
+fn new_terminal(
+    window: &mut Window,
+    cx: &mut Context<SessionTab>,
+) -> (Entity<TerminalView>, Subscription) {
+    let terminal = cx.new(|cx| {
+        let mut terminal = TerminalView::new(window, cx);
+        terminal.set_input_enabled(false, cx);
+        terminal
+    });
+    let events = cx.subscribe(&terminal, SessionTab::handle_terminal_event);
+    (terminal, events)
+}
+
+/// Opens a session with the target in the size of the terminal.
+fn connect(
+    target: &LaunchTarget,
+    terminal: &Entity<TerminalView>,
+    window: &Window,
+    cx: &mut Context<SessionTab>,
+) -> (Rc<SessionHandle>, Task<()>) {
+    let address = (target.host.clone(), target.port);
+    let options = SessionOptions {
+        host: target.host.clone(),
+        port: target.port,
+        user: target.user.clone(),
+        key: target.key.clone(),
+        expected_host_key: cx.default_global::<TrustedHosts>().0.get(&address).cloned(),
+        size: window_size(terminal.read(cx).size()),
+        timings: target.timings,
+    };
+    let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
+    let session = Rc::new(session);
+
+    // The app quits after the window and with it the tab are gone, and waits
+    // for this only for a fraction of a second.
+    let at_quit = Rc::clone(&session);
+    App::on_app_quit(cx, move |_| {
+        at_quit.close();
+        at_quit.ended()
+    })
+    .detach();
+
+    let events = cx.spawn_in(window, async move |tab, cx| {
+        // Fails when the tab is gone.
+        let _ = follow(events, tab, cx).await;
+    });
+    (session, events)
+}
+
+/// Passes the events of a session on to its tab until one of them is gone.
+async fn follow(
+    mut events: SessionEvents,
+    tab: WeakEntity<SessionTab>,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    let mut busy = Duration::ZERO;
+    while let Some(event) = events.next().await {
+        let SessionEvent::Output(output) = event else {
+            tab.update_in(cx, |tab, window, cx| {
+                tab.handle_session_event(event, window, cx);
+            })?;
+            continue;
+        };
+        for piece in output.chunks(FEED_SIZE) {
+            if busy >= FEED_BUDGET {
+                cx.background_executor().timer(FEED_PAUSE).await;
+                busy = Duration::ZERO;
+            }
+            let started = Instant::now();
+            tab.update(cx, |tab, cx| {
+                tab.terminal
+                    .update(cx, |terminal, cx| terminal.feed(piece, cx));
+            })?;
+            busy += started.elapsed();
+        }
+    }
+    Ok(())
+}
+
+fn window_size(size: TerminalSize) -> WindowSize {
+    WindowSize {
+        columns: size.columns,
+        rows: size.rows,
+        pixel_width: size.pixel_width,
+        pixel_height: size.pixel_height,
+    }
+}

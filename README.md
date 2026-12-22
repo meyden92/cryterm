@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app opens a window with an empty view. It does not connect to a host yet, and nothing is stored or synced. The sync server only reports its health.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a terminal. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -28,8 +28,26 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | Crate | Contents |
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
+| `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell |
 | `crates/cryterm-terminal` | The terminal: its state, and the view that draws it and turns keys into input |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
+
+## Connect to a host
+
+```sh
+cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
+```
+
+| Argument | Meaning |
+| :-- | :-- |
+| `--host` | Host name or IP address |
+| `--port` | Port of the SSH server, `22` by default |
+| `--user` | User name on the host |
+| `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
+
+Without arguments the app opens an empty view. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+
+Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
 
 ## Prerequisites
 
@@ -54,19 +72,19 @@ In addition:
 
 | Command | Effect |
 | :-- | :-- |
-| `just run` | Starts the app |
+| `just run` | Starts the app without a host |
 | `just echo` | Opens the terminal view without a connection and shows the bytes each key sends |
-| `just services` | Starts Postgres in Docker on `127.0.0.1:55432` and waits until it is ready |
-| `just dev` | Starts the services, then the sync server on `127.0.0.1:58080` |
+| `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app, connected to the test host. Closing the app stops the sync server. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
-`docker compose stop` stops the services.
+`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
 
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on macOS, Windows and Linux.
 
-The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default.
+The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
 ## Run the sync server
 

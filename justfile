@@ -1,13 +1,35 @@
 # The development values from compose.yaml
 database_url := "postgres://cryterm:development-only@127.0.0.1:55432/cryterm"
+# The test host from compose.yaml, as start arguments of the app
+test_host := "--host 127.0.0.1 --port 52222 --user dev --identity .dev/test-host"
 
-# Start the app
+# Start the app without a host
 run:
     cargo run --package cryterm-app
 
-# Start the local services and the Sync Server on 127.0.0.1:58080
+# Start the local services, the Sync Server on 127.0.0.1:58080 and the app, connected to the test host
 dev: services
-    DATABASE_URL={{ database_url }} CRYTERM_LISTEN_ADDR=127.0.0.1:58080 cargo run --package cryterm-sync-server
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if (: <"/dev/tcp/127.0.0.1/58080") 2>/dev/null; then
+        echo "error: port 58080, needed for the Sync Server, is already in use by another program" >&2
+        exit 1
+    fi
+    cargo build --package cryterm-sync-server
+    cargo build --package cryterm-app
+
+    DATABASE_URL={{ database_url }} CRYTERM_LISTEN_ADDR=127.0.0.1:58080 \
+        cargo run --quiet --package cryterm-sync-server &
+    sync_server=$!
+    # Closing the app stops the Sync Server as well.
+    trap 'kill "$sync_server" 2>/dev/null; wait "$sync_server"' EXIT
+    until (: <"/dev/tcp/127.0.0.1/58080") 2>/dev/null; do
+        kill -0 "$sync_server" 2>/dev/null || exit 1
+        sleep 0.1
+    done
+
+    cargo run --quiet --package cryterm-app -- {{ test_host }}
 
 # Start the local services and wait until they are ready
 services:
@@ -24,9 +46,23 @@ services:
         fail "Docker is not running or not reachable: $reason"
     fi
 
+    # The key pair for the test host, which reads the public key when it starts
+    if [ ! -f .dev/test-host ]; then
+        mkdir -p .dev
+        chmod 700 .dev
+        rm -f .dev/test-host.pub
+        ssh-keygen -q -t ed25519 -N "" -C cryterm-test-host -f .dev/test-host
+        docker compose rm --stop --force test-host
+    fi
+
+    # A test that was killed may have left the test host paused
+    if [ -n "$(docker compose ps --services --status paused)" ]; then
+        docker compose unpause test-host
+    fi
+
     running=$(docker compose ps --services --status running)
     # Every service in compose.yaml with its port on this machine
-    for service in postgres:55432; do
+    for service in postgres:55432 test-host:52222; do
         name=${service%:*}
         port=${service#*:}
         if grep -qx "$name" <<<"$running"; then
@@ -37,7 +73,7 @@ services:
         fi
     done
 
-    docker compose up --detach --wait
+    docker compose up --detach --wait --build
 
 # Try the terminal view without a connection
 echo:
@@ -60,4 +96,4 @@ test:
 
 # Start the local services and run the tests that need them
 test-e2e: services
-    CRYTERM_TEST_DATABASE_URL={{ database_url }} cargo nextest run --package cryterm-sync-server --run-ignored only
+    CRYTERM_TEST_DATABASE_URL={{ database_url }} cargo nextest run --package cryterm-sync-server --package cryterm-app --run-ignored only

@@ -10,12 +10,17 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+cryterm-ssh = { path = "../cryterm-ssh" }
+cryterm-terminal = { path = "../cryterm-terminal" }
 gpui-kit.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true
