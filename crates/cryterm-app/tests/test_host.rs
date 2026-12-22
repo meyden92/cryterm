@@ -32,7 +32,9 @@ async fn runs_commands_after_the_host_key_is_confirmed(cx: &mut TestAppContext) 
 
     window.click("accept-host-key");
     window.wait_for_state(SessionState::Connected);
-    assert_eq!(window.label("host-key"), None);
+    window.wait_until("the dialog is closed", |window| {
+        window.label("host-key").is_none()
+    });
     window.wait_for_prompt();
     window.run_command("echo $((6 * 7)) $TERM");
     window.wait_until("the output is on the screen", |window| {
