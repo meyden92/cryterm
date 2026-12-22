@@ -18,17 +18,26 @@ use tokio::{
 #[cfg(unix)]
 use {
     std::time::Duration,
-    tokio::{net::TcpListener, time::timeout},
+    tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    },
 };
 
 /// The binary with none of the variables it or sqlx reads.
 fn sync_server() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cryterm-sync-server"));
+    for (name, _) in std::env::vars_os() {
+        // sqlx reads a dozen of them.
+        if name.to_string_lossy().starts_with("PG") {
+            command.env_remove(name);
+        }
+    }
     command
         .env_remove("DATABASE_URL")
         .env_remove("CRYTERM_LISTEN_ADDR")
         .env_remove("RUST_LOG")
-        .env_remove("PGPASSFILE")
         .stdin(Stdio::null())
         .kill_on_drop(true);
     command
@@ -74,6 +83,13 @@ impl Running {
             stderr,
             log,
         }
+    }
+
+    #[cfg(unix)]
+    async fn signal(&self, signal: &str) {
+        let pid = self.process.id().unwrap().to_string();
+        let kill = Command::new("kill").args([signal, &pid]).status().await;
+        assert!(kill.unwrap().success());
     }
 
     /// Everything the binary logged, after killing it.
@@ -204,12 +220,28 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     assert!(!log.contains("Connection refused"), "{log}");
 }
 
+/// The URL of the development Postgres with other credentials.
+fn postgres_url_with(credentials: &str) -> String {
+    let url = postgres_url();
+    let (_, address) = url.rsplit_once('@').expect("a URL with credentials");
+    format!("postgres://{credentials}@{address}")
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn logs_no_character_of_a_password_that_cannot_be_used() {
+    let server = Running::start(&postgres_url_with("cryterm:hunter%07")).await;
+    assert_eq!(get_health(server.address).await, database_unavailable());
+
+    let log = server.into_log().await;
+    assert!(log.contains("characters that cannot be used"), "{log}");
+    assert!(!log.contains(r"\u{7}"), "{log}");
+}
+
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn logs_a_rejected_login_without_the_credentials() {
-    let database_url = postgres_url()
-        .replace("//cryterm:", "//wrong-user:")
-        .replace("development-only", "wrong-password");
+    let database_url = postgres_url_with("wrong-user:wrong-password");
     let server = Running::start(&database_url).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
 
@@ -231,9 +263,7 @@ async fn completes_open_requests_when_told_to_stop() {
         let request = tokio::spawn(get_health(server.address));
         let _connection = database.accept().await.unwrap();
 
-        let pid = server.process.id().unwrap().to_string();
-        let kill = Command::new("kill").args([signal, &pid]).status().await;
-        assert!(kill.unwrap().success());
+        server.signal(signal).await;
 
         assert_eq!(request.await.unwrap(), database_unavailable(), "{signal}");
         let exit = timeout(Duration::from_secs(10), server.process.wait())
@@ -241,4 +271,21 @@ async fn completes_open_requests_when_told_to_stop() {
             .expect("the process ends");
         assert_eq!(exit.unwrap().code(), Some(0), "{signal}");
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stops_although_a_client_never_finishes_its_request() {
+    let port = closed_port().await;
+    let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+    let mut client = TcpStream::connect(server.address).await.unwrap();
+    client.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
+    // Answered after the server has accepted the connection above.
+    get_health(server.address).await;
+
+    server.signal("-TERM").await;
+    let exit = timeout(Duration::from_secs(10), server.process.wait())
+        .await
+        .expect("the process ends");
+    assert_eq!(exit.unwrap().code(), Some(0));
 }

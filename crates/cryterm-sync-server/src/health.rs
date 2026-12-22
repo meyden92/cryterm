@@ -73,13 +73,18 @@ async fn try_to_connect(pool: &PgPool) -> sqlx::Result<()> {
 }
 
 /// The reason for the log. The messages of Postgres name the user and the
-/// database, so only the error code of those is used.
+/// database, so only the error code of those is used. A configuration error can
+/// quote a character of the password.
 fn describe(error: &sqlx::Error) -> String {
     match error {
         sqlx::Error::Database(error) => format!(
             "Postgres answered with error code {}",
             error.code().unwrap_or_default()
         ),
+        sqlx::Error::Configuration(_) => {
+            "DATABASE_URL has a user name or password with characters that cannot be used"
+                .to_owned()
+        }
         other => other.to_string(),
     }
 }

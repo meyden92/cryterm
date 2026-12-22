@@ -1,15 +1,22 @@
-use std::io::{IsTerminal, stderr};
+use std::{
+    io::{IsTerminal, stderr},
+    time::Duration,
+};
 
 use anyhow::Context;
 use cryterm_sync_server::{Config, router};
 use sqlx::PgPool;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot, time::sleep};
 use tracing_subscriber::{
     EnvFilter,
     filter::{LevelFilter, filter_fn},
     layer::SubscriberExt,
     util::SubscriberInitExt,
 };
+
+/// How long open requests may take once the Sync Server has to stop. Its own
+/// answers take 2 s at most, and Docker kills the process after 10 s.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -23,9 +30,22 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to listen on {}", config.listen_addr))?;
     tracing::info!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, router(pool))
-        .with_graceful_shutdown(stop_requested()?)
-        .await?;
+    let stop_requested = stop_requested()?;
+    let (stopping, stopped) = oneshot::channel();
+    let server = axum::serve(listener, router(pool)).with_graceful_shutdown(async {
+        stop_requested.await;
+        // Fails when nobody waits any more.
+        let _ = stopping.send(());
+    });
+    let time_is_up = async {
+        // An error means that the server has ended on its own.
+        let _ = stopped.await;
+        sleep(STOP_TIMEOUT).await;
+    };
+    tokio::select! {
+        result = server.into_future() => result?,
+        () = time_is_up => tracing::warn!("closed connections with an unfinished request"),
+    }
     tracing::info!("stopped");
     Ok(())
 }
