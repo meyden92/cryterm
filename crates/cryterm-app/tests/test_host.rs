@@ -245,7 +245,7 @@ async fn says_goodbye_when_the_window_is_closed(cx: &mut TestAppContext) {
 async fn keeps_the_session_out_of_the_log(cx: &mut TestAppContext) {
     let log = Log::default();
     let writer = log.clone();
-    logging::subscriber("trace,russh=trace", move || writer.clone()).init();
+    logging::subscriber("trace,russh=trace", move || writer.clone(), false).init();
 
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;

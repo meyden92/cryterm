@@ -1,6 +1,7 @@
-//! The log of the app, which must never contain what a Host sends or a key.
-
-use std::io::{IsTerminal, stderr};
+//! The log of the app, which must never contain the output of a Host or a key.
+//!
+//! Single names from the SSH protocol that a Host chooses, like that of an
+//! unknown request, do appear: russh logs them at `info` and `warn`, escaped.
 
 use tracing::{Level, Subscriber};
 use tracing_subscriber::{
@@ -11,8 +12,9 @@ use tracing_subscriber::{
 };
 
 /// Logs to `writer` at the level that `directives`, the content of `RUST_LOG`,
-/// asks for, `info` by default.
-pub fn subscriber<W>(directives: &str, writer: W) -> impl Subscriber + Send + Sync
+/// asks for, `info` by default. `colored` is for a writer that ends in a
+/// terminal.
+pub fn subscriber<W>(directives: &str, writer: W, colored: bool) -> impl Subscriber + Send + Sync
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
@@ -31,7 +33,7 @@ where
         .with(no_details_of_dependencies)
         .with(
             tracing_subscriber::fmt::layer()
-                .with_ansi(stderr().is_terminal())
+                .with_ansi(colored)
                 .with_writer(writer),
         )
 }

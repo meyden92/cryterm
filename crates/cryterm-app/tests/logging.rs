@@ -13,7 +13,7 @@ fn keeps_the_output_of_the_host_out_of_the_log_at_any_level() {
     let log = Log::default();
     let writer = log.clone();
     let directives = "trace,vte=trace,alacritty_terminal=trace,russh=trace";
-    logging::subscriber(directives, move || writer.clone()).init();
+    logging::subscriber(directives, move || writer.clone(), false).init();
 
     let mut terminal = Terminal::new(TerminalSize {
         columns: 80,

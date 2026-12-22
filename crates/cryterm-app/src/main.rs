@@ -1,11 +1,16 @@
-use std::{env, io, process::exit};
+use std::{
+    env,
+    io::{self, IsTerminal},
+    process::exit,
+};
 
 use cryterm_app::{LaunchTarget, USAGE, logging};
 use gpui_kit::{QuitMode, platform::application};
 use tracing_subscriber::util::SubscriberInitExt;
 
 fn main() {
-    logging::subscriber(&env::var("RUST_LOG").unwrap_or_default(), io::stderr).init();
+    let directives = env::var("RUST_LOG").unwrap_or_default();
+    logging::subscriber(&directives, io::stderr, io::stderr().is_terminal()).init();
     let target = LaunchTarget::from_args(env::args_os().skip(1)).unwrap_or_else(|error| {
         eprintln!("error: {error}\n\n{USAGE}");
         exit(2);
