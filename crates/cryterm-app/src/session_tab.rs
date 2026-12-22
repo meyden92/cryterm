@@ -69,6 +69,9 @@ pub struct SessionTab {
     /// The title that the program on the Host has set.
     title: Option<String>,
     terminal: Entity<TerminalView>,
+    /// Whether the terminal processes output. The input it sends meanwhile are
+    /// replies to the program, because the user acts at other times.
+    feeding: bool,
     session: Rc<RefCell<SessionHandle>>,
     /// The open question about the host key, with its dialog.
     question: Option<(HostKeyPrompt, DialogId)>,
@@ -103,6 +106,7 @@ impl SessionTab {
             state: SessionState::Connecting,
             title: None,
             terminal,
+            feeding: false,
             session,
             question: None,
             _session_events: session_events,
@@ -242,7 +246,10 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // Goes nowhere once the session is over.
+            // Both go nowhere once the session is over.
+            TerminalViewEvent::Input(bytes) if self.feeding => {
+                self.session.borrow().reply(bytes.clone());
+            }
             TerminalViewEvent::Input(bytes) => self.session.borrow().send(bytes.clone()),
             TerminalViewEvent::Resized(size) => {
                 self.session.borrow().resize(window_size(*size));
@@ -436,9 +443,12 @@ async fn follow(
             }
             let started = Instant::now();
             tab.update(cx, |tab, cx| {
+                tab.feeding = true;
                 tab.terminal
                     .update(cx, |terminal, cx| terminal.feed(piece, cx));
             })?;
+            // By now the tab has got the events of the terminal.
+            tab.update(cx, |tab, _| tab.feeding = false)?;
             busy += started.elapsed();
         }
     }

@@ -10,6 +10,11 @@ use gpui_kit::TestAppContext;
 use support::{generate_key, log::Log, network::Network, session::Window, test_host::TestHost};
 use tracing_subscriber::util::SubscriberInitExt;
 
+/// How long Ctrl+C may take during a flood. A debug build needs up to 3 s to show
+/// what is still on its way; a slow machine gets several times that. More output
+/// on its way than intended takes longer.
+const INTERRUPT_LIMIT: Duration = Duration::from_secs(20);
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn runs_commands_after_the_host_key_is_confirmed(cx: &mut TestAppContext) {
@@ -166,11 +171,50 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
     assert!(growth < 32 * 1024, "grew by {growth} KiB");
 
     window.press("ctrl-c");
-    window.wait_for_prompt();
+    window.wait_until_within(INTERRUPT_LIMIT, "the shell is back", |window| {
+        window.screen().trim_end().ends_with("dev@test-host:~$")
+    });
     window.run_command("clear; echo $((6 * 7))");
     window.wait_until("the shell answers", |window| {
         window.screen().contains("42\n")
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command(
+        "stty raw -echo; printf '\\033[5n\\033[c'; \
+         answer=$(head -c 9 | od -An -c | tr -d ' '); stty sane; echo $answer",
+    );
+    window.wait_until("the program has its answers", |window| {
+        window.screen().contains("\n033[0n033[?6c\n")
+    });
+}
+
+/// The answers must neither displace nor delay what the user types.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn interrupts_a_flood_of_requests(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let writer = log.clone();
+    logging::subscriber("", move || writer.clone(), false).init();
+
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let before = log.text().len();
+    window.run_command("yes $'\\e[c'");
+    window.watch(Duration::from_secs(3));
+    assert!(!window.screen().contains("dev@test-host:~$"));
+
+    window.press("ctrl-c");
+    // Late answers end up behind the prompt.
+    window.wait_until_within(INTERRUPT_LIMIT, "the shell is back", |window| {
+        window.screen().contains("dev@test-host:~$")
+    });
+    assert_eq!(&log.text()[before..], "");
 }
 
 /// How much memory this process occupies.

@@ -72,11 +72,21 @@ impl<'a> Window<'a> {
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
     /// the time of the test, in which nothing arrives from the network.
     #[track_caller]
-    pub fn wait_until(&mut self, what: &str, mut condition: impl FnMut(&mut Self) -> bool) {
+    pub fn wait_until(&mut self, what: &str, condition: impl FnMut(&mut Self) -> bool) {
+        self.wait_until_within(PATIENCE, what, condition);
+    }
+
+    #[track_caller]
+    pub fn wait_until_within(
+        &mut self,
+        limit: Duration,
+        what: &str,
+        mut condition: impl FnMut(&mut Self) -> bool,
+    ) {
         let started = Instant::now();
         while !condition(self) {
             assert!(
-                started.elapsed() < PATIENCE,
+                started.elapsed() < limit,
                 "waited in vain until {what}; state: {:?}; screen:\n{}",
                 self.state(),
                 self.screen()

@@ -25,6 +25,10 @@ const EVENT_BUFFER: usize = 1;
 /// Inputs that wait for the Host. A paste is a single one.
 const INPUT_BUFFER: usize = 4096;
 
+/// Replies that wait for the Host. A program may ask for every color of the
+/// palette at once.
+const REPLY_BUFFER: usize = 1024;
+
 /// How long to wait at the end until the Host has been told.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -110,6 +114,7 @@ struct Wishes {
 /// Controls a session. Dropping it closes the session.
 pub struct SessionHandle {
     input: mpsc::Sender<Vec<u8>>,
+    replies: mpsc::Sender<Vec<u8>>,
     wishes: watch::Sender<Wishes>,
 }
 
@@ -120,6 +125,13 @@ impl SessionHandle {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.input.try_send(bytes) {
             tracing::warn!("discarded input, because the host does not read it");
         }
+    }
+
+    /// Sends what the terminal answers to a program. Input goes first, and
+    /// replies are discarded when more than a thousand are waiting. That is not
+    /// logged, because the Host could fill the log with it.
+    pub fn reply(&self, bytes: Vec<u8>) {
+        let _ = self.replies.try_send(bytes);
     }
 
     pub fn resize(&self, size: WindowSize) {
@@ -155,18 +167,30 @@ impl SessionEvents {
 /// Opens a session, which runs on `runtime`, and returns at once.
 pub fn open(options: SessionOptions, runtime: &runtime::Handle) -> (SessionHandle, SessionEvents) {
     let (input, input_receiver) = mpsc::channel(INPUT_BUFFER);
+    let (replies, reply_receiver) = mpsc::channel(REPLY_BUFFER);
     let (wishes, wishes_receiver) = watch::channel(Wishes {
         size: options.size,
         closed: false,
     });
     let (events, event_receiver) = mpsc::channel(EVENT_BUFFER);
     runtime.spawn(async move {
-        let reason = run(options, input_receiver, wishes_receiver, &events).await;
+        let reason = run(
+            options,
+            input_receiver,
+            reply_receiver,
+            wishes_receiver,
+            &events,
+        )
+        .await;
         tracing::info!(?reason, "session ended");
         // Fails when the owner is gone.
         let _ = events.send(SessionEvent::Ended(reason)).await;
     });
-    let handle = SessionHandle { input, wishes };
+    let handle = SessionHandle {
+        input,
+        replies,
+        wishes,
+    };
     (handle, SessionEvents(Some(event_receiver)))
 }
 
@@ -174,6 +198,7 @@ async fn run(
     options: SessionOptions,
     // Lives as long as this function, which `SessionHandle::ended` relies on.
     mut input: mpsc::Receiver<Vec<u8>>,
+    mut replies: mpsc::Receiver<Vec<u8>>,
     wishes: watch::Receiver<Wishes>,
     events: &mpsc::Sender<SessionEvent>,
 ) -> EndReason {
@@ -198,7 +223,7 @@ async fn run(
         biased;
         () = &mut closed => End::Closed(EndReason::ClosedByUser),
         end = forward_output(&mut output, events) => end,
-        () = forward_input(&channel, &mut input) => unreachable!("runs until it is dropped"),
+        () = forward_input(&channel, &mut input, &mut replies) => unreachable!("runs until it is dropped"),
         () = forward_size(&channel, shell.size, wishes) => unreachable!("runs until it is dropped"),
     };
     // russh waits for room in the channel. Without a reader it goes on.
@@ -419,10 +444,20 @@ async fn forward_output(output: &mut ChannelReadHalf, events: &mpsc::Sender<Sess
     }
 }
 
-/// Sends input until it is dropped. That the connection is gone shows in the
+/// Sends input, and replies while there is none, until it is dropped. That the connection is gone shows in the
 /// output, of which some may still be waiting.
-async fn forward_input(channel: &ChannelWriteHalf<Msg>, input: &mut mpsc::Receiver<Vec<u8>>) {
-    while let Some(bytes) = input.recv().await {
+async fn forward_input(
+    channel: &ChannelWriteHalf<Msg>,
+    input: &mut mpsc::Receiver<Vec<u8>>,
+    replies: &mut mpsc::Receiver<Vec<u8>>,
+) {
+    loop {
+        let bytes = select! {
+            biased;
+            Some(bytes) = input.recv() => bytes,
+            Some(bytes) = replies.recv() => bytes,
+            else => break,
+        };
         if channel.data_bytes(bytes).await.is_err() {
             break;
         }
