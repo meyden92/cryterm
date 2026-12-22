@@ -1,7 +1,8 @@
 //! Shows every color, size, icon and component to judge them by eye.
 
 use cryterm_ui::{
-    Assets, Card, DetailList, EmptyState, LiveDot, SectionHeading, TruncatedText,
+    Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, SectionHeading,
+    TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -74,27 +75,41 @@ const RADII: [(&str, Pixels); 2] = [
 ];
 
 /// Those that GPUI Kit does not bring along by itself come first.
-const ICONS: [IconName; 9] = [
+const ICONS: [IconName; 11] = [
     IconName::Server,
     IconName::KeyRound,
     IconName::CodeXml,
     IconName::ArrowLeftRight,
     IconName::Lock,
+    IconName::LayoutGrid,
+    IconName::List,
     IconName::Folder,
     IconName::Search,
     IconName::Settings,
     IconName::Plus,
 ];
 
-/// The names on the cards, of which the second one is selected.
-const CARDS: [&str; 3] = [
+/// The names on the cards and in the rows, of which the second one is selected.
+const NAMES: [&str; 3] = [
     "atlas",
     "harbor",
-    "a-host-with-a-name-that-does-not-fit-on-its-card",
+    "a-host-with-a-name-that-does-not-fit-on-its-card-or-in-its-row",
+];
+
+const LIST_COLUMNS: [ListColumn; 2] = [
+    ListColumn {
+        title: "Name",
+        share: 3.,
+    },
+    ListColumn {
+        title: "Address",
+        share: 2.,
+    },
 ];
 
 struct Gallery {
-    card_focus: [FocusHandle; CARDS.len()],
+    card_focus: [FocusHandle; NAMES.len()],
+    row_focus: [FocusHandle; NAMES.len()],
 }
 
 fn section(title: &'static str) -> Div {
@@ -154,7 +169,7 @@ fn host_details(id: &'static str) -> DetailList {
 }
 
 fn card(index: usize, focus: &FocusHandle) -> Card {
-    let name = CARDS[index];
+    let name = NAMES[index];
     Card::new(("card", index), name, focus)
         .selected(index == 1)
         .child(TruncatedText::new("name", name))
@@ -164,6 +179,14 @@ fn card(index: usize, focus: &FocusHandle) -> Card {
                 .text_color(tokens::TEXT_MUTED)
                 .child(TruncatedText::new("address", "alice@192.0.2.10")),
         )
+}
+
+fn list_row(index: usize, focus: &FocusHandle) -> ListRow {
+    let name = NAMES[index];
+    ListRow::new(("row", index), name, focus, &LIST_COLUMNS)
+        .selected(index == 1)
+        .child(TruncatedText::new("name", name))
+        .child(TruncatedText::new("address", "192.0.2.10"))
 }
 
 fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
@@ -232,6 +255,8 @@ impl Render for Gallery {
 
         let cards = self.card_focus.iter().enumerate();
         let cards = cards.map(|(index, focus)| div().w(px(200.)).child(card(index, focus)));
+        let rows = self.row_focus.iter().enumerate();
+        let rows = rows.map(|(index, focus)| list_row(index, focus));
 
         div().size_full().child(
             div()
@@ -342,6 +367,17 @@ impl Render for Gallery {
                         .child("Point at one, or press Tab to give it the keyboard.")
                         .child(row().id("cards").role(Role::ListBox).children(cards)),
                 )
+                .child(
+                    section("ListHeader and ListRow")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(
+                            frame()
+                                .id("list")
+                                .role(Role::ListBox)
+                                .child(ListHeader::new(&LIST_COLUMNS))
+                                .children(rows),
+                        ),
+                )
                 .overflow_y_scrollbar(),
         )
     }
@@ -355,7 +391,8 @@ fn main() {
             cryterm_ui::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|cx| Gallery {
-                    card_focus: CARDS.map(|_| cx.focus_handle().tab_stop(true)),
+                    card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                    row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                 })
             })
             .detach();

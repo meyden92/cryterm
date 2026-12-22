@@ -4,7 +4,15 @@ use gpui_kit::{AssetSource, Result, SharedString, assets};
 
 assets::icon_assets!(
     ExtraIcons,
-    [ArrowLeftRight, CodeXml, KeyRound, Lock, Server]
+    [
+        ArrowLeftRight,
+        CodeXml,
+        KeyRound,
+        LayoutGrid,
+        List,
+        Lock,
+        Server
+    ]
 );
 
 /// The icons of the app. Without them as its asset source, an app draws none.

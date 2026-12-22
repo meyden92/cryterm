@@ -1,24 +1,61 @@
 use std::collections::HashMap;
 
-use cryterm_ui::{Card, EmptyState, LiveDot, SectionHeading, TruncatedText, tokens};
+use cryterm_ui::{
+    Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, SectionHeading, TruncatedText,
+    tokens,
+};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
     KeyboardButton, Pixels, Render, Role, Window,
     assets::IconName,
-    component::{Disableable, ElementExt, button::Button, scroll::ScrollableElement},
+    component::{
+        Disableable, ElementExt, Selectable,
+        button::{Button, ButtonGroup},
+        scroll::ScrollableElement,
+    },
     div,
     prelude::*,
     px,
 };
 
-use crate::{AreaContext, Host, HostId};
+use crate::{AreaContext, Host, HostId, last_used::last_used};
 
 /// The cards share the width evenly, but none gets narrower than this.
 const CARD_MIN_WIDTH: Pixels = px(180.);
 
+const LIST_COLUMNS: [ListColumn; 5] = [
+    ListColumn {
+        title: "Name",
+        share: 5.,
+    },
+    ListColumn {
+        title: "Address",
+        share: 5.,
+    },
+    ListColumn {
+        title: "User",
+        share: 3.,
+    },
+    ListColumn {
+        title: "Key",
+        share: 3.,
+    },
+    ListColumn {
+        title: "Last used",
+        share: 4.,
+    },
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostsView {
+    Cards,
+    List,
+}
+
 /// The Area that shows all Hosts.
 pub struct HostsArea {
     context: AreaContext,
+    view: HostsView,
     selected: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
     /// How many cards fit beside each other.
@@ -36,6 +73,7 @@ impl HostsArea {
     pub fn new(context: AreaContext) -> Self {
         Self {
             context,
+            view: HostsView::Cards,
             selected: None,
             focus: HashMap::new(),
             // Correct for the size in which the window opens.
@@ -83,10 +121,14 @@ impl HostsArea {
         if event.keystroke.modifiers.modified() {
             return;
         }
+        let columns = match self.view {
+            HostsView::Cards => self.columns,
+            HostsView::List => 1,
+        };
         let sections = self.sections(cx);
         let rows: Vec<&[Host]> = sections
             .iter()
-            .flat_map(|section| section.hosts.chunks(self.columns))
+            .flat_map(|section| section.hosts.chunks(columns))
             .collect();
         let is_focused = |host: &Host| self.focus[&host.id].is_focused(window);
         let position = rows.iter().enumerate().find_map(|(row, hosts)| {
@@ -99,6 +141,7 @@ impl HostsArea {
         let last_row = rows.len() - 1;
         let last_column = rows[row].len() - 1;
         let (row, column) = match event.keystroke.key.as_str() {
+            "left" | "right" if self.view == HostsView::List => return,
             "left" if column > 0 => (row, column - 1),
             // The end of the row above.
             "left" if row > 0 => (row - 1, usize::MAX),
@@ -115,45 +158,77 @@ impl HostsArea {
         cx.stop_propagation();
     }
 
-    fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
-        let focus = self.focus.entry(host.id);
+    /// The keyboard stays with the Host when the view changes.
+    fn focus_handle(&mut self, id: HostId, is_tab_stop: bool, cx: &mut App) -> FocusHandle {
+        let focus = self.focus.entry(id);
         let focus = focus.or_insert_with(|| cx.focus_handle());
-        let focus = focus.clone().tab_stop(is_tab_stop);
-        let address = format!("{}@{}", host.target.user, host.target.host);
-        let name = host.name.clone();
+        focus.clone().tab_stop(is_tab_stop)
+    }
+
+    /// Selects the Host, or connects to it for a double click or Enter.
+    fn choose(
+        &mut self,
+        host: &Host,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(host.id, cx);
+        let connects = match click {
+            ClickEvent::Keyboard(click) => click.button == KeyboardButton::Enter,
+            _ => click.click_count() == 2,
+        };
+        if connects {
+            self.context.connect(host, window, cx);
+        }
+    }
+
+    fn is_live(&self, id: HostId, cx: &App) -> bool {
         let sessions = self.context.sessions.read(cx);
-        let is_live = sessions.live_session(host.id, cx).is_some();
-        let id = host.id;
-        Card::new(id, name.clone(), &focus)
-            .selected(self.selected == Some(id))
-            .on_click(cx.listener(move |area, click: &ClickEvent, window, cx| {
-                area.select(id, cx);
-                let connects = match click {
-                    ClickEvent::Keyboard(click) => click.button == KeyboardButton::Enter,
-                    _ => click.click_count() == 2,
-                };
-                if connects {
-                    area.context.connect(&host, window, cx);
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(tokens::SPACE_S)
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(is_live, |name| name.child(LiveDot::new("live")))
-                    .child(TruncatedText::new("name", name)),
-            )
+        sessions.live_session(id, cx).is_some()
+    }
+
+    fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
+        let focus = self.focus_handle(host.id, is_tab_stop, cx);
+        let address = format!("{}@{}", host.target.user, host.target.host);
+        Card::new(host.id, host.name.clone(), &focus)
+            .selected(self.selected == Some(host.id))
+            .child(name(&host, self.is_live(host.id, cx)))
             .child(
                 div()
                     .text_size(tokens::FONT_SIZE_S)
                     .text_color(tokens::TEXT_MUTED)
                     .child(TruncatedText::new("address", address)),
             )
+            .on_click(cx.listener(move |area, click, window, cx| {
+                area.choose(&host, click, window, cx);
+            }))
     }
 
-    fn cards(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> ListRow {
+        let focus = self.focus_handle(host.id, is_tab_stop, cx);
+        let is_live = self.is_live(host.id, cx);
+        let last_used = match is_live {
+            true => "Live".to_owned(),
+            false => last_used(host.last_used),
+        };
+        ListRow::new(host.id, host.name.clone(), &focus, &LIST_COLUMNS)
+            .selected(self.selected == Some(host.id))
+            .child(name(&host, is_live))
+            .child(TruncatedText::new("address", host.target.host.clone()))
+            .child(TruncatedText::new("user", host.target.user.clone()))
+            .child(TruncatedText::new("key", host.key_name.clone()))
+            .child(
+                div()
+                    .when(is_live, |cell| cell.text_color(tokens::LIVE))
+                    .child(TruncatedText::new("last-used", last_used)),
+            )
+            .on_click(cx.listener(move |area, click, window, cx| {
+                area.choose(&host, click, window, cx);
+            }))
+    }
+
+    fn hosts(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sections = self.sections(cx);
         // Tab stops once, and the arrow keys lead to the others.
         let first = sections.first().map(|section| section.hosts[0].id);
@@ -163,26 +238,27 @@ impl HostsArea {
             .enumerate()
             .map(|(index, section)| {
                 let title = section.group.unwrap_or_else(|| "No group".to_owned());
-                let cards: Vec<_> = section
-                    .hosts
-                    .into_iter()
-                    .map(|host| {
+                let hosts = section.hosts.into_iter();
+                let hosts = match self.view {
+                    HostsView::Cards => div()
+                        .grid()
+                        .grid_cols(self.columns as u16)
+                        .gap(tokens::SPACE_M)
+                        .children(hosts.map(|host| {
+                            let is_tab_stop = tab_stop == Some(host.id);
+                            self.card(host, is_tab_stop, cx)
+                        })),
+                    HostsView::List => div().flex().flex_col().children(hosts.map(|host| {
                         let is_tab_stop = tab_stop == Some(host.id);
-                        self.card(host, is_tab_stop, cx)
-                    })
-                    .collect();
+                        self.row(host, is_tab_stop, cx)
+                    })),
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
                     .child(SectionHeading::new(("group", index), title).nested())
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(self.columns as u16)
-                            .gap(tokens::SPACE_M)
-                            .children(cards),
-                    )
+                    .child(hosts)
             })
             .collect();
         let area = cx.weak_entity();
@@ -195,6 +271,11 @@ impl HostsArea {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
+            .when(self.view == HostsView::List, |hosts| {
+                hosts
+                    .gap(tokens::SPACE_M)
+                    .child(ListHeader::new(&LIST_COLUMNS))
+            })
             .children(sections)
             .on_prepaint(move |bounds, window, cx| {
                 let fitting = fitting_columns(bounds.size.width);
@@ -210,6 +291,38 @@ impl HostsArea {
             })
             .into_any_element()
     }
+
+    fn view_switch(&self, cx: &mut Context<Self>) -> ButtonGroup {
+        let button = |id, name, icon, view| {
+            Button::new(id)
+                .icon(icon)
+                .tooltip(name)
+                .selected(self.view == view)
+                .on_click(cx.listener(move |area, _, _, cx| {
+                    area.view = view;
+                    cx.notify();
+                }))
+        };
+        ButtonGroup::new("hosts-view")
+            .child(button(
+                "show-cards",
+                "Cards",
+                IconName::LayoutGrid,
+                HostsView::Cards,
+            ))
+            .child(button("show-list", "List", IconName::List, HostsView::List))
+    }
+}
+
+/// The name of a Host, with a mark while a Session is connected.
+fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .items_center()
+        .gap(tokens::SPACE_S)
+        .font_weight(FontWeight::MEDIUM)
+        .when(is_live, |name| name.child(LiveDot::new("live")))
+        .child(TruncatedText::new("name", host.name.clone()))
 }
 
 fn fitting_columns(width: Pixels) -> usize {
@@ -235,7 +348,7 @@ impl Render for HostsArea {
                 .flex_col()
                 .gap(tokens::SPACE_L)
                 .child(SectionHeading::new("all-hosts", "All hosts"))
-                .child(self.cards(cx))
+                .child(self.hosts(cx))
                 .overflow_y_scrollbar()
                 .into_any_element()
         };
@@ -243,10 +356,12 @@ impl Render for HostsArea {
             .flex()
             .flex_shrink_0()
             .justify_end()
+            .gap(tokens::SPACE_M)
             .px(tokens::SPACE_XL)
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
+            .child(self.view_switch(cx))
             .child(
                 Button::new("new-host")
                     .icon(IconName::Plus)

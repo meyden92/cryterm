@@ -2,7 +2,10 @@
 
 mod support;
 
-use std::{net::TcpListener, time::SystemTime};
+use std::{
+    net::TcpListener,
+    time::{Duration, SystemTime},
+};
 
 use cryterm_app::{AppWindow, Host, LaunchTarget};
 use cryterm_ssh::{PrivateKey, SessionTimings, load_private_key};
@@ -422,6 +425,232 @@ async fn cuts_off_long_names_and_shows_them_in_a_tooltip(cx: &mut TestAppContext
         window.update(|window, cx| window.within(around).hover(id, cx));
         window.wait_until("the tooltip shows the full text", |window| {
             window.label("full-text").as_deref() == Some(text)
+        });
+    }
+}
+
+/// Which of the two buttons for the view is pressed, or both or none.
+fn chosen_views(window: &mut Window) -> Vec<String> {
+    let mut buttons = elements(window, Role::Button);
+    buttons.retain(|button| button.checked() == Some(true));
+    let names = buttons.iter().map(|button| button.label().unwrap());
+    names.map(str::to_owned).collect()
+}
+
+#[gpui_kit::test]
+async fn switches_between_cards_and_a_list(cx: &mut TestAppContext) {
+    let key = key("switch");
+    let hosts = [
+        ("mosel", Some("Studio")),
+        ("stray", None),
+        ("birch", Some("Homelab")),
+        ("atlas", Some("Homelab")),
+    ]
+    .map(|(name, group)| host(name, group, &key));
+    let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
+    tab_to_cards(&mut window);
+    window.press("right");
+    assert_eq!(focused_card(&mut window).unwrap(), "atlas");
+    assert_eq!(chosen_views(&mut window), ["Cards"]);
+    let card_height = card(&mut window, "atlas").bounds().size.height;
+
+    for (button, view) in [("show-list", "List"), ("show-cards", "Cards")] {
+        // Pressing the button of the current view again changes nothing.
+        for _ in 0..2 {
+            window.click(button);
+            assert_eq!(chosen_views(&mut window), [view]);
+            assert_eq!(
+                labels(&mut window, Role::Heading),
+                ["atlas", "All hosts", "Homelab", "Studio", "No group"]
+            );
+            assert_eq!(
+                labels(&mut window, Role::ListBoxOption),
+                ["birch", "atlas", "mosel", "stray"]
+            );
+            assert_eq!(selected_cards(&mut window), ["atlas"]);
+            assert_eq!(focused_card(&mut window).unwrap(), "atlas");
+            assert_eq!(window.label("side-panel-host"), Some("atlas".to_owned()));
+            let height = card(&mut window, "atlas").bounds().size.height;
+            let expected = if view == "List" { px(36.) } else { card_height };
+            assert_eq!(height, expected);
+        }
+    }
+}
+
+/// What the cells in the row of the Host say.
+fn row(window: &mut Window, host: &Host) -> Vec<String> {
+    let id = ElementId::from(host.id);
+    let mut cells = elements(window, Role::Label);
+    cells.retain(|cell| cell.path().contains(&id));
+    let texts = cells.iter().map(|cell| cell.label().unwrap().to_owned());
+    texts.collect()
+}
+
+#[gpui_kit::test]
+async fn lists_the_details_of_every_host(cx: &mut TestAppContext) {
+    let key = key("columns");
+    let mut harbor = host("harbor", Some("Homelab"), &key);
+    harbor.target.host = "192.0.2.11".to_owned();
+    harbor.target.user = "root".to_owned();
+    harbor.key_name = "work laptop".to_owned();
+    let hosts = vec![host("atlas", None, &key), harbor];
+    let mut window = Window::open_with(hosts.clone(), None, cx).await;
+    window.click("show-list");
+    assert_eq!(
+        labels(&mut window, Role::ColumnHeader),
+        ["Name", "Address", "User", "Key", "Last used"]
+    );
+    assert_eq!(
+        row(&mut window, &hosts[0]),
+        ["atlas", "192.0.2.10", "alice", "test", "Never"]
+    );
+    assert_eq!(
+        row(&mut window, &hosts[1]),
+        ["harbor", "192.0.2.11", "root", "work laptop", "Never"]
+    );
+}
+
+#[gpui_kit::test]
+async fn tells_when_a_host_was_last_used(cx: &mut TestAppContext) {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    let key = key("relative");
+    // Far enough from the next change that the test may take its time.
+    let past = [
+        (20, "Just now"),
+        (MINUTE, "1 min ago"),
+        (59 * MINUTE, "59 min ago"),
+        (HOUR, "1 h ago"),
+        (3 * HOUR + 59 * MINUTE, "3 h ago"),
+        (23 * HOUR, "23 h ago"),
+        (DAY, "1 d ago"),
+        (6 * DAY + 23 * HOUR, "6 d ago"),
+        (7 * DAY, "1 w ago"),
+        (20 * DAY, "2 w ago"),
+        (400 * DAY, "57 w ago"),
+    ];
+    let now = SystemTime::now();
+    let past = past.map(|(seconds, text)| (Some(now - Duration::from_secs(seconds)), text));
+    // The clock has been set back since then.
+    let future = (Some(now + Duration::from_secs(DAY)), "Just now");
+    let expected = past.into_iter().chain([future, (None, "Never")]);
+    let expected = expected.map(|(last_used, text)| {
+        let mut host = host(text, None, &key);
+        host.last_used = last_used;
+        (host, text)
+    });
+    let expected: Vec<_> = expected.collect();
+    let hosts = expected.iter().map(|(host, _)| host.clone()).collect();
+    let mut window = Window::open_with(hosts, None, cx).await;
+    window.click("show-list");
+    for (host, text) in expected {
+        assert_eq!(row(&mut window, &host)[4], text);
+    }
+}
+
+#[gpui_kit::test]
+async fn chooses_a_host_in_the_list_by_keyboard(cx: &mut TestAppContext) {
+    let key = key("list-keyboard");
+    let (_listener, silent) = silent_host("loose", &key);
+    let mut hosts = vec![silent];
+    hosts.extend(["one", "two", "three"].map(|name| host(name, Some("Homelab"), &key)));
+    let mut window = Window::open_with(hosts, None, cx).await;
+    window.click("show-list");
+    tab_to_cards(&mut window);
+    window.press("space");
+    for (key, name) in [
+        ("up", "one"),
+        ("down", "two"),
+        ("right", "two"),
+        ("left", "two"),
+        ("down", "three"),
+        ("down", "loose"),
+        ("down", "loose"),
+        ("left", "loose"),
+        ("up", "three"),
+        ("down", "loose"),
+    ] {
+        window.press(key);
+        assert_eq!(selected_cards(&mut window), [name], "after {key}");
+        assert_eq!(focused_card(&mut window).unwrap(), name);
+    }
+
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "loose");
+    assert_eq!(window.terminal_focused(), Some(true));
+    window.click_tab(0);
+    // The list is still there.
+    assert_eq!(chosen_views(&mut window), ["List"]);
+    assert_eq!(selected_cards(&mut window), ["loose"]);
+}
+
+#[gpui_kit::test]
+async fn connects_with_a_double_click_in_the_list(cx: &mut TestAppContext) {
+    let key = key("list-connect");
+    let (_listener, atlas) = silent_host("atlas", &key);
+    let hosts = vec![atlas.clone(), host("harbor", None, &key)];
+    let mut window = Window::open_with(hosts, None, cx).await;
+    window.click("show-list");
+    click_card(&mut window, "harbor");
+    assert_eq!(selected_cards(&mut window), ["harbor"]);
+    assert_eq!(window.label("side-panel-host"), Some("harbor".to_owned()));
+    assert_eq!(window.shown_tab(), "Vault");
+
+    double_click_card(&mut window, "atlas");
+    assert_eq!(window.shown_tab(), "atlas");
+    window.click_tab(0);
+    // The Session is not connected yet.
+    assert_eq!(row(&mut window, &atlas)[4], "Just now");
+}
+
+#[gpui_kit::test]
+async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
+    let key = key("narrow");
+    let long = |text: &str| text.repeat(40);
+    let mut endless = host(&long("name-"), None, &key);
+    endless.target.host = long("address.");
+    endless.target.user = long("user ");
+    endless.key_name = long("key ");
+    let short = host("atlas", None, &key);
+    let hosts = vec![endless.clone(), short.clone()];
+    let mut window = Window::open_with(hosts, None, cx).await;
+    window.click("show-list");
+    click_card(&mut window, "atlas");
+    window.resize(880., 540.);
+
+    let columns = elements(&mut window, Role::ColumnHeader);
+    let columns: Vec<_> = columns.iter().map(ElementSnapshot::bounds).collect();
+    for host in [&endless, &short] {
+        let row = card(&mut window, &host.name).bounds();
+        assert_eq!(row.size.height, px(36.));
+        let mut cells = elements(&mut window, Role::Label);
+        cells.retain(|cell| cell.path().contains(&host.id.into()));
+        assert_eq!(cells.len(), columns.len());
+        for (cell, column) in cells.iter().zip(&columns) {
+            assert_eq!(cell.bounds().left(), column.left());
+            assert!(cell.bounds().right() <= column.right());
+        }
+        assert!(row.left() <= columns[0].left() && columns[4].right() <= row.right());
+        let panel = window.update(|window, _| window.find("side-panel").bounds());
+        assert!(row.right() <= panel.left());
+    }
+    // The name and the address keep the most space.
+    let width = |column: usize| columns[column].size.width;
+    for other in 2..5 {
+        assert!(width(0) > width(other) && width(1) > width(other));
+    }
+
+    for (cell, text) in [
+        ("name", &endless.name),
+        ("address", &endless.target.host),
+        ("user", &endless.target.user),
+        ("key", &endless.key_name),
+    ] {
+        let row = ElementId::from(endless.id);
+        window.update(|window, cx| window.within(row).hover(cell, cx));
+        window.wait_until("the tooltip shows the full text", |window| {
+            window.label("full-text").as_ref() == Some(text)
         });
     }
 }
