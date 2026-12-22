@@ -323,3 +323,22 @@ async fn keeps_the_vault_in_reach_of_thirty_tabs(cx: &mut TestAppContext) {
     window.click_tab(1);
     assert_eq!(window.shown_tab(), "crowded");
 }
+
+#[gpui_kit::test]
+async fn shortens_a_long_title_but_tells_it_in_full(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let [short, mut long] = hosts(["short", "long"], port);
+    long.name = "atlas-".repeat(50);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.resize(880., 540.);
+    for host in [&long, &short] {
+        window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
+    }
+    assert!(window.tab_fits(1) && window.tab_fits(2));
+    assert_eq!(window.titles(), ["Vault", &long.name, "short"]);
+    assert_eq!(window.tooltip_of_tab(1), Some(long.name));
+
+    // The button is still there.
+    window.close_tab(1);
+    assert_eq!(window.titles(), ["Vault", "short"]);
+}

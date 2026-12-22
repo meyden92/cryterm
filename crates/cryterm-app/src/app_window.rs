@@ -1,13 +1,14 @@
 use cryterm_ui::{EmptyState, LiveDot, tokens};
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Hsla, IntoElement, Render,
-    Role, ScrollHandle, TestSupportExt, Window,
+    Role, ScrollHandle, SharedString, TestSupportExt, Window,
     assets::IconName,
     component::{
         Icon, Sizable, TitleBar,
         button::{Button, ButtonVariants},
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
+        tooltip::Tooltip,
     },
     deferred, div,
     prelude::*,
@@ -97,6 +98,7 @@ impl AppWindow {
                         .accessibility_label(format!("Close {}", session.title()))
                         .on_click(self.close_on_click(id)),
                 )
+                .tooltip(title_tooltip(session.title()))
                 .on_click(self.show_on_click(Some(id)))
                 .on_aux_click({
                     let close = self.close_on_click(id);
@@ -116,6 +118,7 @@ impl AppWindow {
         let tabs = TabBar::new("window-tabs")
             .folder()
             .track_scroll(&self.tabs_scroll)
+            .max_width(tokens::TAB_MAX_WIDTH)
             .when_some(shown_position, TabBar::selected_index)
             .children(tabs.map(|tab| tab.text_size(tokens::FONT_SIZE_M)))
             .on_reorder(move |from, to, window, cx| {
@@ -219,6 +222,23 @@ impl Render for AppWindow {
                 false => title_bar.into_any_element(),
             })
             .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+/// Tells the whole title of a tab, which may be too long for it.
+fn title_tooltip(title: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let title = title.clone();
+        let content = move |_: &mut Window, _: &mut App| {
+            div()
+                .id("tab-title")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .max_w(tokens::TOOLTIP_MAX_WIDTH)
+                .child(title.clone())
+        };
+        Tooltip::element(content).build(window, cx)
     }
 }
 

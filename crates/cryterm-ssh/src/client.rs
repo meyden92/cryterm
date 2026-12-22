@@ -3,9 +3,12 @@ use russh::{
     client::{self, ChannelOpenHandle, Config, Msg, Session},
     keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    select,
+    sync::{mpsc, watch},
+};
 
-use crate::{HostKey, HostKeyPrompt, SessionEvent, SessionTimings};
+use crate::{HostKey, HostKeyPrompt, SessionEvent, SessionTimings, transport::SharedConnection};
 
 /// How much the Host may send before the app has to catch up. All of it is
 /// still to be shown after Ctrl+C, so more speed over a slow connection would
@@ -59,6 +62,8 @@ pub(crate) struct Client {
     pub(crate) events: mpsc::Sender<SessionEvent>,
     /// Whether an answer is being waited for.
     pub(crate) asking: watch::Sender<bool>,
+    /// russh reads nothing while it waits for the answer.
+    pub(crate) connection: SharedConnection,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +72,8 @@ pub(crate) enum ClientError {
     HostKeyRejected,
     #[error("the host key has changed")]
     HostKeyChanged,
+    #[error("the host hung up before its key was accepted")]
+    HungUp,
     #[error(transparent)]
     Ssh(#[from] russh::Error),
 }
@@ -94,7 +101,10 @@ impl client::Handler for Client {
         self.asking.send_replace(true);
         // Without a receiver the prompt is dropped, which means no.
         let _ = self.events.send(SessionEvent::HostKey(prompt)).await;
-        let accepted = answer.await.unwrap_or(false);
+        let accepted = select! {
+            answer = answer => answer.unwrap_or(false),
+            () = self.connection.hung_up() => return Err(ClientError::HungUp),
+        };
         self.asking.send_replace(false);
         if !accepted {
             return Err(ClientError::HostKeyRejected);

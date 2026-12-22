@@ -1,10 +1,4 @@
-use std::{
-    future::pending,
-    io::{self, ErrorKind},
-    pin::pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{future::pending, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
@@ -12,7 +6,6 @@ use russh::{
     keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg},
 };
 use tokio::{
-    io::Interest,
     net::TcpStream,
     runtime, select,
     sync::{mpsc, watch},
@@ -273,11 +266,6 @@ async fn connect(
 ) -> Result<Shell, EndReason> {
     let timings = options.timings;
     let (asking, asked) = watch::channel(false);
-    let client = Client {
-        trusted: options.expected_host_key,
-        events: events.clone(),
-        asking: asking.clone(),
-    };
     let connecting = async {
         let stream = TcpStream::connect((options.host.as_str(), options.port))
             .await
@@ -289,32 +277,31 @@ async fn connect(
         if let Err(error) = stream.set_nodelay(true) {
             tracing::warn!(%error, "cannot turn off the delay of small packets");
         }
-        let (stream, watched) = duplicate(stream).map_err(|error| {
-            tracing::warn!(%error, "cannot watch the connection");
-            EndReason::ConnectionLost
-        })?;
         let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
         let (transport, lease) = Transport::new(stream, write_timeout);
-        let mut connection = select! {
-            result = client::connect_stream(Arc::new(config(timings)), transport, client) => result,
-            () = hung_up_while_asking(watched, asking.subscribe()) => {
-                return Err(EndReason::ConnectionLost);
-            }
-        }
-        .map_err(|error| match error {
-            ClientError::HostKeyRejected => EndReason::HostKeyRejected,
-            ClientError::HostKeyChanged => EndReason::HostKeyChanged,
-            ClientError::Ssh(error) => {
-                tracing::warn!(%error, "cannot agree on a connection with the host");
-                match error {
-                    // No SSH server, or one that hung up first.
-                    russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
-                        EndReason::Unreachable
+        let client = Client {
+            trusted: options.expected_host_key,
+            events: events.clone(),
+            asking: asking.clone(),
+            connection: transport.connection(),
+        };
+        let mut connection = client::connect_stream(Arc::new(config(timings)), transport, client)
+            .await
+            .map_err(|error| match error {
+                ClientError::HostKeyRejected => EndReason::HostKeyRejected,
+                ClientError::HostKeyChanged => EndReason::HostKeyChanged,
+                ClientError::HungUp => EndReason::ConnectionLost,
+                ClientError::Ssh(error) => {
+                    tracing::warn!(%error, "cannot agree on a connection with the host");
+                    match error {
+                        // No SSH server, or one that hung up first.
+                        russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
+                            EndReason::Unreachable
+                        }
+                        _ => EndReason::NegotiationFailed,
                     }
-                    _ => EndReason::NegotiationFailed,
                 }
-            }
-        })?;
+            })?;
         if !authenticate(&mut connection, options.user, options.key)
             .await
             .map_err(lost)?
@@ -370,31 +357,6 @@ async fn without_pauses<T>(
                 }
             }
         }
-    }
-}
-
-/// Two handles to the same connection.
-fn duplicate(stream: TcpStream) -> io::Result<(TcpStream, TcpStream)> {
-    let stream = stream.into_std()?;
-    let second = stream.try_clone()?;
-    Ok((TcpStream::from_std(stream)?, TcpStream::from_std(second)?))
-}
-
-/// Resolves when the Host hangs up while the owner decides about its key. russh
-/// would only notice after the answer, because it reads nothing meanwhile.
-///
-/// `stream` has to be a handle of its own: the readiness that is cleared here
-/// would be missing on the one that russh reads from.
-async fn hung_up_while_asking(stream: TcpStream, mut asked: watch::Receiver<bool>) {
-    if asked.wait_for(|asking| *asking).await.is_err() {
-        return pending().await;
-    }
-    while let Ok(ready) = stream.ready(Interest::READABLE).await
-        && !ready.is_read_closed()
-    {
-        let _ = stream.try_io(Interest::READABLE, || {
-            io::Result::<()>::Err(ErrorKind::WouldBlock.into())
-        });
     }
 }
 

@@ -171,6 +171,21 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// What appears when the pointer rests on the tab, all of it in the window.
+    pub fn tooltip_of_tab(&mut self, position: usize) -> Option<String> {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, cx| window.within(bar).hover(tab, cx));
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.draw();
+        self.update(|window, _| {
+            let title = window.try_find("tab-title")?;
+            assert!(title.bounds().right() <= window.viewport_size().width);
+            Some(title.label()?.to_owned())
+        })
+    }
+
     /// Whether the whole tab is in the window and not hidden by the Vault.
     pub fn tab_fits(&mut self, position: usize) -> bool {
         let vault = self.tab_bounds(0);
