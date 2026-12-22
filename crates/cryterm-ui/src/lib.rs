@@ -7,12 +7,14 @@ mod assets;
 mod detail_list;
 mod empty_state;
 mod fonts;
+mod live_dot;
 mod theme;
 pub mod tokens;
 
 pub use assets::Assets;
 pub use detail_list::DetailList;
 pub use empty_state::EmptyState;
+pub use live_dot::LiveDot;
 
 use gpui_kit::App;
 

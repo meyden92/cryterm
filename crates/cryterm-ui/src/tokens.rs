@@ -77,3 +77,5 @@ pub const FONT_SIZE_M: Pixels = px(13.);
 pub const FONT_SIZE_L: Pixels = px(15.);
 pub const FONT_SIZE_XL: Pixels = px(20.);
 pub const FONT_SIZE_TERMINAL: Pixels = px(14.);
+
+pub const NAVIGATION_WIDTH: Pixels = px(184.);

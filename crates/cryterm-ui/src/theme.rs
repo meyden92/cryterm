@@ -42,6 +42,9 @@ fn config() -> ThemeConfig {
     colors.secondary = color(tokens::RAISED);
     colors.secondary_hover = color(tokens::HOVER);
     colors.accent = color(tokens::HOVER);
+    colors.sidebar = color(tokens::SURFACE);
+    colors.tab_active = color(tokens::RAISED);
+    colors.tab_foreground = color(tokens::TEXT_MUTED);
     colors.popover = color(tokens::SURFACE);
     colors.danger = color(tokens::DANGER);
     colors.ring = color(tokens::TEXT);

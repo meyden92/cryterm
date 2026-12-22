@@ -4,7 +4,7 @@ mod support;
 
 use std::{fs, process::Command, time::Duration};
 
-use cryterm_app::{SessionState, logging};
+use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
 use gpui_kit::TestAppContext;
 use support::{generate_key, log::Log, network::Network, session::Window, test_host::TestHost};
@@ -327,4 +327,74 @@ async fn keeps_the_session_out_of_the_log(cx: &mut TestAppContext) {
     for secret in ["secret", key, "DEBUG russh", "TRACE russh"] {
         assert!(!log.contains(secret), "{secret:?} is in the log:\n{log}");
     }
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn marks_only_a_connected_session_as_live(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open(host.target(), cx).await;
+    let live = Some("Live".to_owned());
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert_ne!(window.tabs()[1].1, live);
+
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    assert_eq!(window.tabs()[1].1, live);
+
+    window.wait_for_prompt();
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    assert_eq!(window.tabs()[1].1, Some("Ended".to_owned()));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn goes_on_while_the_vault_is_shown(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.wait_for_size_on_host();
+    let before = window.size();
+    window.run_command("sleep 1; echo $((6 * 7))");
+
+    window.click_tab(0);
+    window.resize(900., 600.);
+    window.wait_until("the output is there", |window| {
+        window.screen().contains("\n42\n")
+    });
+
+    window.click_tab(1);
+    assert!(window.screen().contains("\n42\n"));
+    assert_ne!(window.size(), before);
+    window.wait_for_size_on_host();
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    // It has the same address, so nobody asks for its key again.
+    let second = Host::from(host.target());
+    window.tab = window.sessions(|sessions, window, cx| {
+        sessions.connect(&second, window, cx);
+        let tab = sessions.active().cloned();
+        sessions.show(None, window, cx);
+        tab
+    });
+    // Nothing arrives from the network before the click.
+    window.click_area("Keys");
+    window.wait_for_state(SessionState::Connected);
+    assert_eq!(window.shown_tab(), "Vault");
+    assert!(window.navigation_focused());
+
+    window.click_tab(2);
+    assert_eq!(window.terminal_focused(), Some(true));
+    window.wait_for_prompt();
+    window.run_command("echo $((6 * 7))");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\n42\n")
+    });
 }

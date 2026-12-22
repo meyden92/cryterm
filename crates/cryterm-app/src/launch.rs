@@ -7,7 +7,8 @@ pub const USAGE: &str =
 
 const DEFAULT_PORT: u16 = 22;
 
-/// The Host to connect to. The start arguments are its only source for now.
+/// How to reach a Host and log in to it. The start arguments name one that is
+/// not in the Vault.
 #[derive(Clone)]
 pub struct LaunchTarget {
     pub host: String,

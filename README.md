@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a terminal. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, is still empty: its areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -46,7 +46,7 @@ cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
 | `--user` | User name on the host |
 | `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
 
-Without arguments the app opens an empty view. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+Without arguments the app opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
 

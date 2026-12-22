@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use tokio::runtime::{self, Runtime};
 
-use crate::LaunchTarget;
+use crate::{Host, LaunchTarget};
 
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
@@ -63,10 +63,23 @@ pub enum SessionState {
     Ended(EndReason),
 }
 
+impl SessionState {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "Connecting…",
+            Self::AwaitingHostKey => "Waiting for your confirmation",
+            Self::Connected => "Connected",
+            Self::Ended(_) => "Ended",
+        }
+    }
+}
+
 /// A terminal that is connected to a Host.
 pub struct SessionTab {
-    target: LaunchTarget,
+    host: Host,
     state: SessionState,
+    /// Whether the window shows this tab. Another one may have the keyboard.
+    shown: bool,
     /// The title that the program on the Host has set.
     title: Option<String>,
     terminal: Entity<TerminalView>,
@@ -81,15 +94,15 @@ pub struct SessionTab {
 }
 
 impl SessionTab {
-    /// Connects to the target at once.
-    pub fn new(target: LaunchTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Connects to the Host at once.
+    pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(window, cx);
             terminal.set_input_enabled(false, cx);
             terminal
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
-        let (session, session_events) = connect(&target, &terminal, window, cx);
+        let (session, session_events) = connect(&host.target, &terminal, window, cx);
         let session = Rc::new(RefCell::new(session));
         cx.on_release(|tab, _| tab.session.borrow().close())
             .detach();
@@ -103,8 +116,9 @@ impl SessionTab {
         })
         .detach();
         Self {
-            target,
+            host,
             state: SessionState::Connecting,
+            shown: false,
             title: None,
             terminal,
             feeding: false,
@@ -115,6 +129,10 @@ impl SessionTab {
         }
     }
 
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
     pub fn state(&self) -> SessionState {
         self.state
     }
@@ -123,9 +141,18 @@ impl SessionTab {
         &self.terminal
     }
 
+    /// Tells the tab whether the window shows it. When it does, the terminal gets
+    /// the keyboard.
+    pub(crate) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if shown {
+            self.terminal.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     /// The output of the new session goes on below the old one.
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, session_events) = connect(&self.target, &self.terminal, window, cx);
+        let (session, session_events) = connect(&self.host.target, &self.terminal, window, cx);
         self.session.replace(session);
         self._session_events = session_events;
         self.state = SessionState::Connecting;
@@ -148,7 +175,9 @@ impl SessionTab {
                     terminal.restart(cx);
                     terminal.set_input_enabled(true, cx);
                 });
-                self.terminal.focus_handle(cx).focus(window, cx);
+                if self.shown {
+                    self.terminal.focus_handle(cx).focus(window, cx);
+                }
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             SessionEvent::Ended(reason) => {
@@ -168,8 +197,8 @@ impl SessionTab {
     fn ask(&mut self, prompt: HostKeyPrompt, window: &mut Window, cx: &mut Context<Self>) {
         self.state = SessionState::AwaitingHostKey;
         let host_key = prompt.host_key();
-        let address = self.target.host.clone();
-        let port = self.target.port.to_string();
+        let address = self.host.target.host.clone();
+        let port = self.host.target.port.to_string();
         let key_type = host_key.key_type().to_owned();
         let fingerprint = host_key.fingerprint();
         let tab = cx.weak_entity();
@@ -234,7 +263,7 @@ impl SessionTab {
         self.state = SessionState::Connecting;
         cx.notify();
         if trust {
-            let address = (self.target.host.clone(), self.target.port);
+            let address = (self.host.target.host.clone(), self.host.target.port);
             let host_key = prompt.host_key().clone();
             cx.default_global::<TrustedHosts>()
                 .0
@@ -271,7 +300,7 @@ impl SessionTab {
     fn explain(&self, reason: EndReason) -> String {
         let LaunchTarget {
             host, port, user, ..
-        } = &self.target;
+        } = &self.host.target;
         match reason {
             EndReason::ClosedByUser => "You closed the session.".to_owned(),
             EndReason::ClosedByHost {
@@ -311,13 +340,7 @@ impl Render for SessionTab {
         let title = self
             .title
             .clone()
-            .unwrap_or_else(|| format!("{}@{}", self.target.user, self.target.host));
-        let state = match self.state {
-            SessionState::Connecting => "Connecting…",
-            SessionState::AwaitingHostKey => "Waiting for your confirmation",
-            SessionState::Connected => "Connected",
-            SessionState::Ended(_) => "Ended",
-        };
+            .unwrap_or_else(|| format!("{}@{}", self.host.target.user, self.host.target.host));
         let connecting = matches!(
             self.state,
             SessionState::Connecting | SessionState::AwaitingHostKey
@@ -336,7 +359,11 @@ impl Render for SessionTab {
 
         let bar = row()
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(div().text_color(cx.theme().muted_foreground).child(state))
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.state.label()),
+            )
             .when(connecting, |bar| {
                 bar.child(
                     Button::new("cancel-connecting")

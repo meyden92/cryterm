@@ -22,7 +22,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_app::init(cx);
-            let window = cryterm_app::open_main_window(target, cx);
+            let window = cryterm_app::open_main_window(Vec::new(), target, cx);
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => tracing::info!("main window opened"),
                 Err(error) => {

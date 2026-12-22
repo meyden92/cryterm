@@ -5,12 +5,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::{AppWindow, LaunchTarget, SessionState, SessionTab};
+use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, ClipboardItem, Entity, TestAppContext, WindowHandle, base::Root, px, size,
-    test::TestWindowExt,
+    AppContext, ClipboardItem, Context, Entity, Role, TestAppContext, WindowHandle,
+    base::Root,
+    px, size,
+    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
 };
 
 use super::test_host::TestHost;
@@ -20,31 +22,37 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-/// The main window with a session.
+/// The main window with a session, unless it was opened without one.
 pub struct Window<'a> {
     cx: &'a mut TestAppContext,
     pub handle: WindowHandle<Root>,
-    pub tab: Entity<SessionTab>,
+    /// The tab that the driver looks at, whether it is shown or not.
+    pub tab: Option<Entity<SessionTab>>,
 }
 
 impl<'a> Window<'a> {
     pub async fn open(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
+        Self::open_with(Vec::new(), Some(target), cx).await
+    }
+
+    pub async fn open_with(
+        hosts: Vec<Host>,
+        target: Option<LaunchTarget>,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
         cx.update(cryterm_app::init);
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(Some(target), cx))
+            .update(|cx| cryterm_app::open_main_window(hosts, target, cx))
             .await
             .expect("open the main window");
-        let tab = handle
-            .update(cx, |root, _, cx| {
-                let app_window = root.view().clone().downcast::<AppWindow>();
-                let app_window = app_window.expect("the content is an AppWindow");
-                app_window.read(cx).session_tab().cloned()
-            })
-            .expect("the main window is open")
-            .expect("a session tab");
-        let mut window = Self { cx, handle, tab };
+        let mut window = Self {
+            cx,
+            handle,
+            tab: None,
+        };
+        window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
         window.draw();
         window
     }
@@ -61,6 +69,75 @@ impl<'a> Window<'a> {
         window.wait_for_state(SessionState::Connected);
         window.wait_for_prompt();
         window
+    }
+
+    /// Does something with the sessions of the window.
+    pub fn sessions<R>(
+        &mut self,
+        action: impl FnOnce(&mut Sessions, &mut gpui_kit::Window, &mut Context<Sessions>) -> R,
+    ) -> R {
+        self.handle
+            .update(self.cx, |root, window, cx| {
+                let app_window = root.view().clone().downcast::<AppWindow>();
+                let app_window = app_window.expect("the content is an AppWindow");
+                let sessions = app_window.read(cx).sessions().clone();
+                sessions.update(cx, |sessions, cx| action(sessions, window, cx))
+            })
+            .expect("the main window is open")
+    }
+
+    /// The name of every tab in order, with the state of its session.
+    pub fn tabs(&mut self) -> Vec<(String, Option<String>)> {
+        let marks = self.elements(Role::Image);
+        let label = |element: &ElementSnapshot| element.label().unwrap().to_owned();
+        let tabs = self.elements(Role::Tab).into_iter().map(|tab| {
+            let mark = marks
+                .iter()
+                .find(|mark| mark.path().starts_with(tab.path()));
+            (label(&tab), mark.map(label))
+        });
+        tabs.collect()
+    }
+
+    pub fn shown_tab(&mut self) -> String {
+        self.selected(Role::Tab)
+    }
+
+    pub fn shown_area(&mut self) -> String {
+        self.selected(Role::TreeItem)
+    }
+
+    /// The label of the only selected element with this role.
+    #[track_caller]
+    fn selected(&mut self, role: Role) -> String {
+        let mut elements = self.elements(role);
+        elements.retain(|element| element.selected() == Some(true));
+        assert_eq!(elements.len(), 1, "selected: {elements:?}");
+        elements[0].label().unwrap().to_owned()
+    }
+
+    fn elements(&mut self, role: Role) -> Vec<ElementSnapshot> {
+        self.draw();
+        self.update(|window, _| window.find_all_by_role(role))
+    }
+
+    /// Clicks the tab at this position. The Vault is the first one.
+    pub fn click_tab(&mut self, position: usize) {
+        self.draw();
+        self.update(|window, cx| window.within("window-tabs").click(position, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn click_area(&mut self, name: &str) {
+        self.draw();
+        self.update(|window, cx| {
+            let item = window.find_by_label(name);
+            let [.., row, _] = item.path() else {
+                panic!("{name} is not in a row");
+            };
+            window.click(row.clone(), cx);
+        });
+        self.cx.run_until_parked();
     }
 
     /// Lets everything go on for some time.
@@ -110,17 +187,22 @@ impl<'a> Window<'a> {
         self.wait_for_state(SessionState::Ended(reason));
     }
 
+    #[track_caller]
+    fn tab(&self) -> Entity<SessionTab> {
+        self.tab.clone().expect("a session tab")
+    }
+
     pub fn state(&mut self) -> SessionState {
-        self.tab.read_with(self.cx, |tab, _| tab.state())
+        self.tab().read_with(self.cx, |tab, _| tab.state())
     }
 
     pub fn screen(&mut self) -> String {
-        self.tab
+        self.tab()
             .read_with(self.cx, |tab, cx| tab.terminal().read(cx).screen_text())
     }
 
     pub fn size(&mut self) -> TerminalSize {
-        self.tab
+        self.tab()
             .read_with(self.cx, |tab, cx| tab.terminal().read(cx).size())
     }
 
@@ -193,6 +275,17 @@ impl<'a> Window<'a> {
             let element = window.try_find(id)?;
             Some(element.label()?.to_owned())
         })
+    }
+
+    /// Whether the terminal has the keyboard, or `None` when none is shown.
+    pub fn terminal_focused(&mut self) -> Option<bool> {
+        self.draw();
+        self.update(|window, _| window.try_find("terminal")?.focused())
+    }
+
+    pub fn navigation_focused(&mut self) -> bool {
+        let menus = self.elements(Role::Tree);
+        menus.iter().any(|menu| menu.focused() == Some(true))
     }
 
     /// Closes the window, and with it everything in it.

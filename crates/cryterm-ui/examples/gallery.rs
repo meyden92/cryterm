@@ -1,7 +1,7 @@
 //! Shows every color, size, icon and component to judge them by eye.
 
 use cryterm_ui::{
-    Assets, DetailList, EmptyState,
+    Assets, DetailList, EmptyState, LiveDot,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -73,11 +73,12 @@ const RADII: [(&str, Pixels); 2] = [
 ];
 
 /// Those that GPUI Kit does not bring along by itself come first.
-const ICONS: [IconName; 8] = [
+const ICONS: [IconName; 9] = [
     IconName::Server,
     IconName::KeyRound,
     IconName::CodeXml,
     IconName::ArrowLeftRight,
+    IconName::Lock,
     IconName::Folder,
     IconName::Search,
     IconName::Settings,
@@ -289,6 +290,9 @@ impl Render for Gallery {
                                 ),
                             ),
                     ),
+                )
+                .child(
+                    section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),
                 )
                 .child(section("DetailList").child(
                     row().child(frame().child(host_details("details"))).child(

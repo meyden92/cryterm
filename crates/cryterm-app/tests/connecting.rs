@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::{LaunchTarget, SessionState};
+use cryterm_app::{Host, LaunchTarget, SessionState};
 use cryterm_ssh::{EndReason, SessionTimings, load_private_key};
 use gpui_kit::TestAppContext;
 use support::{generate_key, session::Window};
@@ -109,4 +109,60 @@ fn assert_disconnected(connection: &mut TcpStream) {
     let mut received = Vec::new();
     let result = connection.read_to_end(&mut received);
     assert!(result.is_ok(), "still connected: {result:?}");
+}
+
+#[gpui_kit::test]
+async fn shows_the_session_of_the_start_arguments_in_a_tab(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let mut window = Window::open(target("start", port), cx).await;
+    let connecting = Some("Connecting…".to_owned());
+    let tabs = [
+        ("Vault".to_owned(), None),
+        ("127.0.0.1".to_owned(), connecting),
+    ];
+    assert_eq!(window.tabs(), tabs);
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.click_tab(0);
+    assert_eq!(window.shown_tab(), "Vault");
+    assert_eq!(window.tabs(), tabs);
+    assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
+    assert_eq!(window.terminal_focused(), None);
+
+    window.click_tab(1);
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+async fn opens_one_tab_for_every_host(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let host = |name: &str| Host {
+        name: name.to_owned(),
+        ..target(name, port).into()
+    };
+    // Both have the same address.
+    let hosts = [host("atlas"), host("harbor")];
+    let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
+    for (host, shown) in [(0, "atlas"), (1, "harbor"), (0, "atlas")] {
+        window.sessions(|sessions, window, cx| sessions.connect(&hosts[host], window, cx));
+        assert_eq!(window.shown_tab(), shown);
+    }
+    let names = window.tabs().into_iter().map(|(name, _)| name);
+    assert_eq!(names.collect::<Vec<_>>(), ["Vault", "atlas", "harbor"]);
+}
+
+/// The terminal is not drawn meanwhile, so it cannot follow the window.
+#[gpui_kit::test]
+async fn fits_the_terminal_when_its_tab_is_shown_again(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let mut window = Window::open(target("resized", port), cx).await;
+    let before = window.size();
+    window.click_tab(0);
+    window.resize(900., 600.);
+    assert_eq!(window.size(), before);
+    window.click_tab(1);
+    let after = window.size();
+    assert!(after.columns < before.columns && after.rows < before.rows);
 }
