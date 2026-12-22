@@ -1,0 +1,2 @@
+# Personal skill rules stay on this machine
+.claude/skill-context/**/*.local.md
