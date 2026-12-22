@@ -57,13 +57,14 @@ On every system:
 - [just](https://just.systems)
 - [cargo-nextest](https://nexte.st)
 - [cargo-deny](https://embarkstudios.github.io/cargo-deny/)
+- `ssh-keygen` from OpenSSH, which creates the keys for the tests. macOS and Windows ship it; on Debian and Ubuntu it is in `openssh-client`.
 
-`just dev` and `just test-e2e` also need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose. They run on macOS and Linux.
+`just services`, `just dev` and `just test-e2e` also need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose. They run on macOS and Linux.
 
 In addition:
 
 - **macOS** (arm64): the Xcode Command Line Tools (`xcode-select --install`). The full Xcode is not needed.
-- **Windows** (x64): the Visual Studio Build Tools with the "Desktop development with C++" workload.
+- **Windows** (x64): the Visual Studio Build Tools with the "Desktop development with C++" workload, and [Git for Windows](https://gitforwindows.org), which brings the `sh` that `just` runs its commands with.
 - **Linux** (x64, Wayland or X11): on Debian and Ubuntu, `just linux-packages` installs the packages needed to build.
 
   Running the app also needs a Vulkan or OpenGL driver and, on Wayland, `libwayland-client0`, which Wayland desktops already ship.
