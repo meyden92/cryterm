@@ -6,6 +6,7 @@ mod colors;
 mod element;
 mod glyphs;
 mod keys;
+mod limits;
 mod terminal;
 mod view;
 

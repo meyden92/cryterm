@@ -13,6 +13,7 @@ anyhow = "1"
 gpui-kit = "=1.1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-width = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

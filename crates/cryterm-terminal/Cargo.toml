@@ -8,6 +8,7 @@ license.workspace = true
 alacritty_terminal.workspace = true
 gpui-kit.workspace = true
 tracing.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

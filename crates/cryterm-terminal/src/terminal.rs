@@ -12,10 +12,12 @@ use alacritty_terminal::{
     vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb, Timeout},
 };
 
-use crate::colors;
+use crate::{
+    colors,
+    limits::{LimitedTerm, OscLimit},
+};
 
 const SCROLLBACK_LINES: usize = 10_000;
-const MAX_TITLE_CHARS: usize = 256;
 
 /// How many cells the terminal has and how many pixels they cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,7 @@ pub enum TerminalEvent {
 /// The state of a terminal: its screen, its history and its modes.
 pub struct Terminal {
     term: Term<EventQueue>,
+    osc_limit: OscLimit,
     parser: Processor<NoSynchronizedUpdates>,
     events: EventQueue,
     size: TerminalSize,
@@ -81,6 +84,7 @@ impl Terminal {
         let events = EventQueue::default();
         Self {
             term: Term::new(config, &size, events.clone()),
+            osc_limit: OscLimit::default(),
             parser: Processor::new(),
             events,
             size,
@@ -90,7 +94,13 @@ impl Terminal {
     /// Processes output of the program. A character or control sequence may be
     /// split across calls.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalEvent> {
-        self.parser.advance(&mut self.term, bytes);
+        let admitted: Vec<u8> = bytes
+            .iter()
+            .copied()
+            .filter(|&byte| self.osc_limit.admits(byte))
+            .collect();
+        self.parser
+            .advance(&mut LimitedTerm(&mut self.term), &admitted);
         let events = self.events.0.take();
         events
             .into_iter()
@@ -111,16 +121,9 @@ impl Terminal {
                 cell_width: self.size.pixel_width / self.size.columns,
                 cell_height: self.size.pixel_height / self.size.rows,
             })),
-            Event::Title(title) => {
-                let title: String = title
-                    .chars()
-                    .filter(|character| !character.is_control())
-                    .take(MAX_TITLE_CHARS)
-                    .collect();
-                Some(TerminalEvent::TitleChanged(
-                    (!title.is_empty()).then_some(title),
-                ))
-            }
+            Event::Title(title) => Some(TerminalEvent::TitleChanged(
+                (!title.is_empty()).then_some(title),
+            )),
             Event::ResetTitle => Some(TerminalEvent::TitleChanged(None)),
             Event::Bell => Some(TerminalEvent::Bell),
             // The program must never reach the clipboard of the user.
@@ -327,6 +330,8 @@ impl Timeout for NoSynchronizedUpdates {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::vte::ansi::Handler;
+
     use super::*;
 
     /// The styles of the first cells after `output`.
@@ -344,6 +349,27 @@ mod tests {
 
     fn rgb(r: u8, g: u8, b: u8) -> Rgb {
         Rgb { r, g, b }
+    }
+
+    #[test]
+    fn stores_only_the_part_of_a_title_it_reports() {
+        let mut terminal = Terminal::new(TerminalSize {
+            columns: 10,
+            rows: 1,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        // The program can push the stored title thousands of times.
+        let title = format!("\x1b]2;{}\x07", "ü".repeat(1_000));
+        terminal.feed(title.as_bytes());
+        terminal.term.push_title();
+        // `Term` itself reports what it had stored.
+        terminal.term.pop_title();
+        let events = terminal.events.0.take();
+        assert!(
+            matches!(events.as_slice(), [Event::Title(title)] if *title == "ü".repeat(256)),
+            "{events:?}"
+        );
     }
 
     #[test]

@@ -209,3 +209,73 @@ fn keeps_ten_thousand_lines_that_scrolled_away() {
     assert_eq!(lines.len(), 10_001);
     assert_eq!(lines.first(), Some(&"1"));
 }
+
+#[test]
+fn ignores_what_a_control_sequence_holds_beyond_4_kib() {
+    // Titles lose their control characters, so only the end can be left over.
+    let filler = "\u{80}".repeat(3_000);
+    // The parser lets these bytes stand between ESC and what follows it.
+    for start in [
+        "\x1b]",
+        "\x1b\x1b]",
+        "\x1b\0\x7f]",
+        "\x1b\u{ff}]",
+        "\x1bPq\x1b]",
+    ] {
+        for end in ["\x07", "\x1b\\", "\x18", "\x1a"] {
+            let mut terminal = terminal(20, 1);
+            let sequence = format!("{start}2;{filler}title{end}");
+            let mut events = Vec::new();
+            for chunk in sequence.as_bytes().chunks(7) {
+                events.extend(terminal.feed(chunk));
+            }
+            assert_eq!(
+                events,
+                [TerminalEvent::TitleChanged(None)],
+                "{start:?} to {end:?}"
+            );
+            // What follows is ordinary output again, however long it is.
+            terminal.feed(format!("{}\r]2;done", "x".repeat(5_000)).as_bytes());
+            assert!(terminal.screen_text().starts_with("]2;done"));
+        }
+    }
+}
+
+#[test]
+fn keeps_the_start_of_a_title_wherever_it_is_cut() {
+    for offset in 0..4 {
+        let mut terminal = terminal(80, 24);
+        let title = format!("{}{}", "x".repeat(offset), "🦀".repeat(2_000));
+        let start: String = title.chars().take(256).collect();
+        assert_eq!(
+            terminal.feed(format!("\x1b]2;{title}\x07").as_bytes()),
+            [TerminalEvent::TitleChanged(Some(start))]
+        );
+    }
+}
+
+#[test]
+fn keeps_at_most_16_combining_characters_per_cell() {
+    let accent = "\u{301}";
+    for (setup, base) in [
+        ("\x1b[1;4H", "e"),
+        ("\x1b[1;4H", "漢"),
+        // At the end of the line, where the next character wraps.
+        ("\x1b[1;10H", "e"),
+        ("\x1b[1;9H", "漢"),
+    ] {
+        let mut terminal = terminal(10, 1);
+        terminal.feed(format!("{setup}{base}").as_bytes());
+        for _ in 0..5 {
+            // Directly, repeated, and after the cursor has left and returned.
+            let output = format!("{}\x1b[50b\x1b7\x1b[1;1Hx\x1b8", accent.repeat(10));
+            terminal.feed(output.as_bytes());
+        }
+        let text = terminal.screen_text();
+        assert_eq!(text.matches(accent).count(), 16, "{setup:?} {base}");
+    }
+    let mut terminal = terminal(10, 1);
+    let flag = "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+    terminal.feed(flag.as_bytes());
+    assert_eq!(terminal.screen_text(), flag);
+}
