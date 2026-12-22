@@ -14,9 +14,9 @@ use gpui_kit::{
     px, size,
 };
 
-/// Registers the GPUI Kit components. Call it once, before opening a window.
+/// Prepares the user interface. Call it once, before opening a window.
 pub fn init(cx: &mut App) {
-    gpui_kit::init(cx);
+    cryterm_ui::init(cx);
 }
 
 /// Opens the main window with [`AppWindow`] as its content, which connects to

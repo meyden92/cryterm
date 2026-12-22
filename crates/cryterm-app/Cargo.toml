@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 cryterm-ssh = { path = "../cryterm-ssh" }
 cryterm-terminal = { path = "../cryterm-terminal" }
+cryterm-ui = { path = "../cryterm-ui" }
 gpui-kit.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

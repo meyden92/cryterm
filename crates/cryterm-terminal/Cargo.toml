@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 alacritty_terminal.workspace = true
+cryterm-ui = { path = "../cryterm-ui" }
 gpui-kit.workspace = true
 tracing.workspace = true
 unicode-width.workspace = true

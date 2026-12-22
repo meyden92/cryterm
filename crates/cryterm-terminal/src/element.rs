@@ -1,4 +1,5 @@
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+use cryterm_ui::tokens;
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
@@ -13,7 +14,7 @@ use crate::{
     terminal::{CellStyle, ScreenCell, Terminal},
 };
 
-const FONT_SIZE: Pixels = px(14.);
+const FONT_SIZE: Pixels = tokens::FONT_SIZE_TERMINAL;
 
 /// How thick cursors that do not fill their cell are.
 const CURSOR_THICKNESS: Pixels = px(2.);

@@ -79,6 +79,10 @@ services:
 echo:
     cargo run --package cryterm-terminal --example echo
 
+# Show the colors, fonts, icons and components of the user interface
+gallery:
+    cargo run --package cryterm-ui --example gallery
+
 # Install the packages the app needs to build on Debian and Ubuntu
 linux-packages:
     sudo apt-get update

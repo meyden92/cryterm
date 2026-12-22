@@ -18,6 +18,7 @@ fn main() {
 
     // macOS keeps an app running without windows by default.
     application()
+        .with_assets(cryterm_ui::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_app::init(cx);

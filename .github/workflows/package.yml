@@ -47,6 +47,8 @@ jobs:
         run: |
           mkdir dist "$ARTIFACT"
           cp target/release/cryterm LICENSE "$ARTIFACT"
+          cp crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt "$ARTIFACT/LICENSE-Hanken-Grotesk"
+          cp crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt "$ARTIFACT/LICENSE-JetBrains-Mono"
           tar -czf "dist/$ARTIFACT.tar.gz" "$ARTIFACT"
       # The artifact itself is downloaded as a zip.
       - name: Pack for Windows
@@ -54,6 +56,8 @@ jobs:
         run: |
           mkdir dist
           cp target/release/cryterm.exe LICENSE dist
+          cp crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt dist/LICENSE-Hanken-Grotesk
+          cp crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt dist/LICENSE-JetBrains-Mono
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}

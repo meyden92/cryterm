@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use cryterm_terminal::{Copy, Paste, TerminalView, TerminalViewEvent};
+use cryterm_ui::tokens;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, ElementInputHandler, Entity, Focusable,
     Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, OperatingSystem,
@@ -603,7 +604,7 @@ async fn survives_a_tiny_window(cx: &mut TestAppContext) {
 /// The cell of the headless font at size 14.
 const CELL: (f32, f32) = (8., 19.);
 
-const FOREGROUND: u32 = 0xd4d7dd;
+const FOREGROUND: u32 = tokens::TEXT.to_hex();
 
 /// A painted rectangle: left, top, right and bottom edge.
 type Edges = [f32; 4];
@@ -645,7 +646,10 @@ async fn paints_backgrounds_over_whole_cells(cx: &mut TestAppContext) {
     terminal.feed("\x1b[?25l\r\na\x1b[48;2;1;2;3mb漢\x1b[m", cx);
     assert_eq!(filled(&terminal, 0x010203, cx), [[8., 19., 32., 38.]]);
     // The whole terminal has the background of the color scheme.
-    assert_eq!(filled(&terminal, 0x16181d, cx), [[0., 0., 800., 600.]]);
+    assert_eq!(
+        filled(&terminal, tokens::SURFACE.to_hex(), cx),
+        [[0., 0., 800., 600.]]
+    );
 }
 
 #[gpui_kit::test]
@@ -1043,7 +1047,7 @@ async fn keeps_the_selected_text_while_lines_move(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn highlights_the_selection(cx: &mut TestAppContext) {
-    const SELECTION: u32 = 0x3b4a66;
+    const SELECTION: u32 = tokens::TERMINAL_SELECTION.to_hex();
     let terminal = Fixture::open(cx).await;
     terminal.feed("ab漢\x1b[41mc\x1b[m\r\nd\x1b[?25l", cx);
     assert_eq!(filled(&terminal, SELECTION, cx), [[0.; 4]; 0]);

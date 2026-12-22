@@ -36,7 +36,7 @@ fn main() {
     gpui_kit::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
-            gpui_kit::init(cx);
+            cryterm_ui::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 let view = cx.new(|cx| TerminalView::new(window, cx));
                 cx.subscribe(&view, |view, event: &TerminalViewEvent, cx| {

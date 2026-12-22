@@ -11,6 +11,7 @@ use cryterm_ssh::{
     WindowSize,
 };
 use cryterm_terminal::{TerminalSize, TerminalView, TerminalViewEvent};
+use cryterm_ui::{DetailList, tokens};
 use gpui_kit::{
     App, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render, Role,
     Subscription, Task, TestSupportExt, WeakEntity, Window,
@@ -167,14 +168,12 @@ impl SessionTab {
     fn ask(&mut self, prompt: HostKeyPrompt, window: &mut Window, cx: &mut Context<Self>) {
         self.state = SessionState::AwaitingHostKey;
         let host_key = prompt.host_key();
-        let details = [
-            ("Address", self.target.host.clone()),
-            ("Port", self.target.port.to_string()),
-            ("Key type", host_key.key_type().to_owned()),
-            ("Fingerprint", host_key.fingerprint()),
-        ];
+        let address = self.target.host.clone();
+        let port = self.target.port.to_string();
+        let key_type = host_key.key_type().to_owned();
+        let fingerprint = host_key.fingerprint();
         let tab = cx.weak_entity();
-        let dialog = window.open_alert_dialog(cx, move |alert, _, cx| {
+        let dialog = window.open_alert_dialog(cx, move |alert, _, _| {
             let answer = |trust| {
                 let tab = tab.clone();
                 move |window: &mut Window, cx: &mut App| {
@@ -191,7 +190,14 @@ impl SessionTab {
                      you got from its administrator.",
                 )
                 .w(px(660.))
-                .child(details_list(&details, cx))
+                .child(
+                    DetailList::new("host-key")
+                        .row("Address", address.clone())
+                        .row("Port", port.clone())
+                        .row("Key type", key_type.clone())
+                        .row("Fingerprint", fingerprint.clone())
+                        .terminal_font(),
+                )
                 // Enter without a focused button and Escape. The answer closes the
                 // dialog.
                 .on_ok(move |_, window, cx| {
@@ -321,9 +327,9 @@ impl Render for SessionTab {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
+                .gap(tokens::SPACE_S)
+                .px(tokens::SPACE_S)
+                .py(tokens::SPACE_XS)
                 .border_b_1()
                 .border_color(border)
         };
@@ -366,35 +372,6 @@ impl Render for SessionTab {
             .children(notice)
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
     }
-}
-
-fn details_list(details: &[(&'static str, String)], cx: &App) -> impl IntoElement {
-    // Tells the letters of a fingerprint apart that look alike elsewhere.
-    let font = cx.theme().mono_font_family.clone();
-    let text: Vec<String> = details
-        .iter()
-        .map(|(name, value)| format!("{name}: {value}"))
-        .collect();
-    div()
-        .id("host-key")
-        .test_support()
-        .role(Role::Group)
-        .aria_label(text.join("\n"))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(details.iter().map(|(name, value)| {
-            div()
-                .flex()
-                .child(div().w(px(100.)).flex_shrink_0().child(*name))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(font.clone())
-                        .child(value.clone()),
-                )
-        }))
 }
 
 /// Opens a session with the target in the size the terminal has reported last.
