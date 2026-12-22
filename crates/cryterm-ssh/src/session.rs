@@ -137,12 +137,18 @@ impl SessionHandle {
     }
 }
 
-pub struct SessionEvents(mpsc::Receiver<SessionEvent>);
+/// `None` after the last event.
+pub struct SessionEvents(Option<mpsc::Receiver<SessionEvent>>);
 
 impl SessionEvents {
     /// The next event, or `None` after the last one.
     pub async fn next(&mut self) -> Option<SessionEvent> {
-        self.0.recv().await
+        let event = self.0.as_mut()?.recv().await;
+        if let Some(SessionEvent::Ended(_)) = event {
+            // russh may still be about to ask for the host key.
+            self.0 = None;
+        }
+        event
     }
 }
 
@@ -161,7 +167,7 @@ pub fn open(options: SessionOptions, runtime: &runtime::Handle) -> (SessionHandl
         let _ = events.send(SessionEvent::Ended(reason)).await;
     });
     let handle = SessionHandle { input, wishes };
-    (handle, SessionEvents(event_receiver))
+    (handle, SessionEvents(Some(event_receiver)))
 }
 
 async fn run(
@@ -449,4 +455,30 @@ async fn forward_size(
         }
     }
     pending().await
+}
+
+#[cfg(test)]
+mod tests {
+    use russh::keys::{PublicKey, ssh_key::public::Ed25519PublicKey};
+
+    use super::*;
+
+    /// russh has a sender of its own, which can still ask for the host key when
+    /// the session is cancelled in that moment. From outside that takes luck.
+    #[tokio::test]
+    async fn nothing_comes_after_the_end() {
+        let (sender, receiver) = mpsc::channel(2);
+        let mut events = SessionEvents(Some(receiver));
+        let reason = EndReason::ClosedByUser;
+        sender.send(SessionEvent::Ended(reason)).await.unwrap();
+        let key = PublicKey::from(Ed25519PublicKey([0; 32]));
+        let (prompt, answer) = HostKeyPrompt::new(HostKey::new(key));
+        sender.send(SessionEvent::HostKey(prompt)).await.unwrap();
+
+        assert!(matches!(events.next().await, Some(SessionEvent::Ended(_))));
+        // Without an owner the question answers itself with no.
+        let answer = timeout(Duration::from_secs(1), answer).await;
+        assert!(matches!(answer, Ok(Err(_))));
+        assert!(events.next().await.is_none());
+    }
 }
