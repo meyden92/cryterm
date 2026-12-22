@@ -20,6 +20,3 @@ async fn shows_the_empty_state_when_no_host_is_selected(cx: &mut TestAppContext)
     })
     .expect("the main window is open");
 }
-
-#[test]
-fn proves_that_a_failing_test_turns_the_ci_red()   { panic!("temporary, reverted right after"); }
