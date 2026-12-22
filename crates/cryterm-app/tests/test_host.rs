@@ -224,6 +224,23 @@ async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
 /// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
+async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("stty raw -echo; echo ready; head -c 4 | od -An -c; stty sane");
+    window.wait_until("the program reads", |window| {
+        window.screen().contains("\nready")
+    });
+    window.press("tab");
+    window.press("shift-tab");
+    window.wait_until("the program has got both keys", |window| {
+        window.screen().contains("\\t 033   [   Z")
+    });
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
 async fn interrupts_a_flood_of_requests(cx: &mut TestAppContext) {
     let log = Log::default();
     let writer = log.clone();

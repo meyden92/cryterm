@@ -4,7 +4,7 @@ mod support;
 
 use std::{net::TcpListener, time::SystemTime};
 
-use cryterm_app::{AppWindow, Host, LaunchTarget};
+use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState};
 use cryterm_ssh::{PrivateKey, SessionTimings, load_private_key};
 use gpui_kit::{
     ElementId, Role, TestAppContext,
@@ -98,6 +98,18 @@ fn tab_to_cards(window: &mut Window) {
         }
     }
     panic!("Tab does not lead to the cards");
+}
+
+/// Presses the key until the button has the keyboard.
+fn move_to_button(window: &mut Window, key: &str, button: &'static str) {
+    for _ in 0..20 {
+        window.press(key);
+        window.draw();
+        if window.update(|window, _| window.find(button).focused()) == Some(true) {
+            return;
+        }
+    }
+    panic!("{key} does not lead to {button}");
 }
 
 #[gpui_kit::test]
@@ -359,6 +371,36 @@ async fn hides_the_side_panel_on_request(cx: &mut TestAppContext) {
     window.click_tab(1);
     assert!(shown(&mut window));
     assert_eq!(window.size(), beside_the_panel);
+}
+
+#[gpui_kit::test]
+async fn leaves_a_terminal_without_input_by_keyboard(cx: &mut TestAppContext) {
+    let (listener, atlas) = silent_host("atlas", &key("leave-terminal"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    tab_to_cards(&mut window);
+    window.press("enter");
+    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    for (key, button) in [
+        ("tab", "toggle-side-panel"),
+        ("shift-tab", "cancel-connecting"),
+    ] {
+        window.click("terminal");
+        assert_eq!(window.terminal_focused(), Some(true));
+        move_to_button(&mut window, key, button);
+    }
+
+    window.click("terminal");
+    drop(listener.accept().unwrap());
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    for (key, button) in [("shift-tab", "reconnect"), ("tab", "connect")] {
+        window.click("terminal");
+        assert_eq!(window.terminal_focused(), Some(true));
+        move_to_button(&mut window, key, button);
+    }
+    window.press("enter");
+    assert_eq!(window.state(), SessionState::Connecting);
 }
 
 #[gpui_kit::test]
