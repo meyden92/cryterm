@@ -2,6 +2,10 @@
 run:
     cargo run --package cryterm-app
 
+# Try the terminal view without a connection
+echo:
+    cargo run --package cryterm-terminal --example echo
+
 # Install the packages the app needs to build on Debian and Ubuntu
 linux-packages:
     sudo apt-get update

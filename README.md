@@ -28,6 +28,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | Crate | Contents |
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
+| `crates/cryterm-terminal` | The terminal: its state, and the view that draws it and turns keys into input |
 
 ## Prerequisites
 
@@ -51,6 +52,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app |
+| `just echo` | Opens the terminal view without a connection and shows the bytes each key sends |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs all tests |
 

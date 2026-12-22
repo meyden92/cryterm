@@ -1,0 +1,182 @@
+//! Translates keys into the bytes a program expects.
+//!
+//! The table of escape sequences is adapted from Zed:
+//! <https://github.com/zed-industries/zed/blob/f8d55a03a6e2e625a8e26b69aee45035e07a6e0f/crates/terminal/src/mappings/keys.rs>
+//! Copyright Zed Industries, Inc., licensed under GPL-3.0-or-later.
+
+use gpui_kit::{App, Global, KeyBinding, KeyDownEvent, Modifiers, NoAction, OperatingSystem};
+
+/// The key context of the terminal view.
+pub(crate) const KEY_CONTEXT: &str = "Terminal";
+
+struct KeysReserved;
+
+impl Global for KeysReserved {}
+
+/// Keeps keys for the terminal that GPUI Kit's window root binds: Tab moves the
+/// focus there, and Ctrl+C copies on Windows and Linux.
+pub(crate) fn reserve_keys(cx: &mut App) {
+    if cx.has_global::<KeysReserved>() {
+        return;
+    }
+    cx.set_global(KeysReserved);
+    cx.bind_keys(
+        ["tab", "shift-tab", "ctrl-c"].map(|key| KeyBinding::new(key, NoAction, Some(KEY_CONTEXT))),
+    );
+}
+
+/// The bytes to send for a key, or `None` to leave it alone. The platform then
+/// delivers the text it types, if any, to the input handler.
+pub(crate) fn key_bytes(
+    event: &KeyDownEvent,
+    application_cursor_keys: bool,
+    os: OperatingSystem,
+) -> Option<Vec<u8>> {
+    let modifiers = event.keystroke.modifiers;
+    let key = event.keystroke.key.as_str();
+    if modifiers.platform {
+        return None;
+    }
+    let text = event
+        .keystroke
+        .key_char
+        .as_deref()
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control));
+    if let Some(text) = text
+        && types_text(event, os)
+    {
+        // Left alone, a held key opens the accent popup of macOS.
+        let repeats = os == OperatingSystem::Mac && event.is_held;
+        return repeats.then(|| text.as_bytes().to_vec());
+    }
+    if let Some(sequence) = escape_sequence(key, modifiers, application_cursor_keys) {
+        return Some(sequence.into_bytes());
+    }
+
+    let sequence = if modifiers.control {
+        char::from(control_character(key)?).to_string()
+    } else if !modifiers.alt {
+        return None;
+    } else if let Some(text) = text {
+        text.to_owned()
+    } else {
+        let key = single_character(key)?;
+        if modifiers.shift {
+            key.to_uppercase().collect()
+        } else {
+            key.to_string()
+        }
+    };
+    Some(with_alt(modifiers, &sequence).into_bytes())
+}
+
+/// Whether the character of a key counts as text rather than as a combination
+/// with Ctrl or Alt.
+fn types_text(event: &KeyDownEvent, os: OperatingSystem) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    match os {
+        // Option selects a character like Shift does.
+        OperatingSystem::Mac => !modifiers.control,
+        // Windows reports AltGr as Ctrl and Alt, and flags that it matters.
+        OperatingSystem::Windows if event.prefer_character_input => true,
+        // Linux does not report AltGr as a modifier at all.
+        _ => !modifiers.control && !modifiers.alt,
+    }
+}
+
+fn escape_sequence(
+    key: &str,
+    modifiers: Modifiers,
+    application_cursor_keys: bool,
+) -> Option<String> {
+    let simple = match key {
+        "enter" => "\r",
+        "tab" if modifiers.shift => return Some("\x1b[Z".into()),
+        "tab" => "\t",
+        "escape" => "\x1b",
+        "backspace" if modifiers.control => "\x08",
+        "backspace" => "\x7f",
+        "space" if modifiers.control => "\0",
+        "space" if modifiers.alt => " ",
+        _ => return function_key(key, modifiers, application_cursor_keys),
+    };
+    Some(with_alt(modifiers, simple))
+}
+
+fn with_alt(modifiers: Modifiers, sequence: &str) -> String {
+    let prefix = if modifiers.alt { "\x1b" } else { "" };
+    format!("{prefix}{sequence}")
+}
+
+fn function_key(key: &str, modifiers: Modifiers, application_cursor_keys: bool) -> Option<String> {
+    /// How the sequence of a key ends.
+    enum Form {
+        Cursor(char),
+        Function(char),
+        Number(u8),
+    }
+    let form = match key {
+        "up" => Form::Cursor('A'),
+        "down" => Form::Cursor('B'),
+        "right" => Form::Cursor('C'),
+        "left" => Form::Cursor('D'),
+        "end" => Form::Cursor('F'),
+        "home" => Form::Cursor('H'),
+        "f1" => Form::Function('P'),
+        "f2" => Form::Function('Q'),
+        "f3" => Form::Function('R'),
+        "f4" => Form::Function('S'),
+        "insert" => Form::Number(2),
+        "delete" => Form::Number(3),
+        "pageup" => Form::Number(5),
+        "pagedown" => Form::Number(6),
+        "f5" => Form::Number(15),
+        "f6" => Form::Number(17),
+        "f7" => Form::Number(18),
+        "f8" => Form::Number(19),
+        "f9" => Form::Number(20),
+        "f10" => Form::Number(21),
+        "f11" => Form::Number(23),
+        "f12" => Form::Number(24),
+        "f13" => Form::Number(25),
+        "f14" => Form::Number(26),
+        "f15" => Form::Number(28),
+        "f16" => Form::Number(29),
+        "f17" => Form::Number(31),
+        "f18" => Form::Number(32),
+        "f19" => Form::Number(33),
+        "f20" => Form::Number(34),
+        _ => return None,
+    };
+    // https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-PC-Style-Function-Keys
+    let modifier_code = 1
+        + u8::from(modifiers.shift)
+        + 2 * u8::from(modifiers.alt)
+        + 4 * u8::from(modifiers.control);
+    Some(match (form, modifier_code) {
+        (Form::Cursor(letter), 1) if !application_cursor_keys => format!("\x1b[{letter}"),
+        (Form::Cursor(letter) | Form::Function(letter), 1) => format!("\x1bO{letter}"),
+        (Form::Cursor(letter) | Form::Function(letter), code) => format!("\x1b[1;{code}{letter}"),
+        (Form::Number(number), 1) => format!("\x1b[{number}~"),
+        (Form::Number(number), code) => format!("\x1b[{number};{code}~"),
+    })
+}
+
+fn control_character(key: &str) -> Option<u8> {
+    Some(match single_character(key)? {
+        letter @ ('a'..='z' | 'A'..='Z') => letter as u8 & 0x1f,
+        '@' | '2' => 0x00,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '/' | '7' => 0x1f,
+        '?' | '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+fn single_character(key: &str) -> Option<char> {
+    let mut characters = key.chars();
+    characters.next().filter(|_| characters.next().is_none())
+}
