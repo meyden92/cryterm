@@ -538,17 +538,19 @@ async fn trusts_one_key_of_a_host_even_if_two_were_asked_about(cx: &mut TestAppC
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn types_into_the_shown_terminal_while_another_session_connects(cx: &mut TestAppContext) {
-    let host = TestHost::shared();
+    let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
     let second = Host::from(host.target());
+    // The other session cannot get any further before something is typed.
+    let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
     window.click_tab(1);
-    // Nothing arrives from the network while this types.
     window.look_at(2);
     assert_eq!(window.state(), SessionState::Connecting);
 
     let mut typed = String::from("echo ");
     window.input(&typed);
+    drop(paused);
     let mut letters = ('a'..='z').cycle();
     // Goes on for a while after the other session is connected.
     let mut left = 20;
