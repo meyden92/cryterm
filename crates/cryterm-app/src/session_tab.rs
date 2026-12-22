@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     rc::Rc,
     sync::LazyLock,
@@ -68,7 +69,7 @@ pub struct SessionTab {
     /// The title that the program on the Host has set.
     title: Option<String>,
     terminal: Entity<TerminalView>,
-    session: Rc<SessionHandle>,
+    session: Rc<RefCell<SessionHandle>>,
     /// The open question about the host key, with its dialog.
     question: Option<(HostKeyPrompt, DialogId)>,
     _session_events: Task<()>,
@@ -85,7 +86,18 @@ impl SessionTab {
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         let (session, session_events) = connect(&target, &terminal, window, cx);
-        cx.on_release(|tab, _| tab.session.close()).detach();
+        let session = Rc::new(RefCell::new(session));
+        cx.on_release(|tab, _| tab.session.borrow().close())
+            .detach();
+        // The app quits after the window and with it the tab are gone, and waits
+        // for this only for a fraction of a second.
+        let at_quit = Rc::clone(&session);
+        App::on_app_quit(cx, move |_| {
+            let session = at_quit.borrow();
+            session.close();
+            session.ended()
+        })
+        .detach();
         Self {
             target,
             state: SessionState::Connecting,
@@ -108,7 +120,9 @@ impl SessionTab {
 
     /// The output of the new session goes on below the old one.
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.session, self._session_events) = connect(&self.target, &self.terminal, window, cx);
+        let (session, session_events) = connect(&self.target, &self.terminal, window, cx);
+        self.session.replace(session);
+        self._session_events = session_events;
         self.state = SessionState::Connecting;
         cx.notify();
     }
@@ -229,8 +243,10 @@ impl SessionTab {
     ) {
         match event {
             // Goes nowhere once the session is over.
-            TerminalViewEvent::Input(bytes) => self.session.send(bytes.clone()),
-            TerminalViewEvent::Resized(size) => self.session.resize(window_size(*size)),
+            TerminalViewEvent::Input(bytes) => self.session.borrow().send(bytes.clone()),
+            TerminalViewEvent::Resized(size) => {
+                self.session.borrow().resize(window_size(*size));
+            }
             TerminalViewEvent::TitleChanged(title) => {
                 self.title.clone_from(title);
                 cx.notify();
@@ -305,7 +321,7 @@ impl Render for SessionTab {
                     Button::new("cancel-connecting")
                         .small()
                         .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, _| tab.session.close())),
+                        .on_click(cx.listener(|tab, _, _, _| tab.session.borrow().close())),
                 )
             });
         let notice = match self.state {
@@ -372,7 +388,7 @@ fn connect(
     terminal: &Entity<TerminalView>,
     window: &Window,
     cx: &mut Context<SessionTab>,
-) -> (Rc<SessionHandle>, Task<()>) {
+) -> (SessionHandle, Task<()>) {
     let address = (target.host.clone(), target.port);
     let options = SessionOptions {
         host: target.host.clone(),
@@ -384,17 +400,6 @@ fn connect(
         timings: target.timings,
     };
     let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
-    let session = Rc::new(session);
-
-    // The app quits after the window and with it the tab are gone, and waits
-    // for this only for a fraction of a second.
-    let at_quit = Rc::clone(&session);
-    App::on_app_quit(cx, move |_| {
-        at_quit.close();
-        at_quit.ended()
-    })
-    .detach();
-
     let events = cx.spawn_in(window, async move |tab, cx| {
         // Fails when the tab is gone.
         let _ = follow(events, tab, cx).await;
