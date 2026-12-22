@@ -21,21 +21,26 @@ actions!(
 /// The key context of the terminal view.
 pub(crate) const KEY_CONTEXT: &str = "Terminal";
 
+/// The key context of the terminal view while the user can type.
+pub(crate) const INPUT_KEY_CONTEXT: &str = "Terminal TerminalInput";
+
 struct KeysBound;
 
 impl Global for KeysBound {}
 
 /// Binds [`Copy`] and [`Paste`], and keeps keys for the terminal that GPUI Kit's
 /// window root binds: Tab moves the focus there, and Ctrl+C copies on Windows
-/// and Linux.
+/// and Linux. Without input, Tab is the way out of the terminal by keyboard.
 pub(crate) fn bind_keys(cx: &mut App) {
     if cx.has_global::<KeysBound>() {
         return;
     }
     cx.set_global(KeysBound);
-    cx.bind_keys(
-        ["tab", "shift-tab", "ctrl-c"].map(|key| KeyBinding::new(key, NoAction, Some(KEY_CONTEXT))),
-    );
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction, Some("TerminalInput")),
+        KeyBinding::new("shift-tab", NoAction, Some("TerminalInput")),
+        KeyBinding::new("ctrl-c", NoAction, Some(KEY_CONTEXT)),
+    ]);
     let (copy, paste) = match cx.platform_info().os {
         OperatingSystem::Mac => ("cmd-c", "cmd-v"),
         _ => ("ctrl-shift-c", "ctrl-shift-v"),

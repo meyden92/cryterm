@@ -8,6 +8,7 @@ mod command_palette;
 pub mod example_hosts;
 mod host;
 mod hosts_area;
+mod last_used;
 mod launch;
 pub mod logging;
 mod running_time;

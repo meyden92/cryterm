@@ -230,6 +230,23 @@ async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
 /// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
+async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("stty raw -echo; echo ready; head -c 4 | od -An -c; stty sane");
+    window.wait_until("the program reads", |window| {
+        window.screen().contains("\nready")
+    });
+    window.press("tab");
+    window.press("shift-tab");
+    window.wait_until("the program has got both keys", |window| {
+        window.screen().contains("\\t 033   [   Z")
+    });
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
 async fn interrupts_a_flood_of_requests(cx: &mut TestAppContext) {
     let log = Log::default();
     let writer = log.clone();
@@ -722,6 +739,38 @@ async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
     window.click_tab(0);
     assert_eq!(live(&mut window), None);
     assert_eq!(window.label("connect"), Some("Connect".to_owned()));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_in_the_list_which_host_is_live(cx: &mut TestAppContext) {
+    let test_host = TestHost::shared();
+    let atlas = Host::from(test_host.target());
+    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
+    window.click("show-list");
+    let last_used = |window: &mut Window| {
+        window.draw();
+        window.update(|window, _| {
+            let row = window.within(atlas.id);
+            let text = row.find("last-used").label().unwrap().to_owned();
+            (text, row.try_find("live").is_some())
+        })
+    };
+    assert_eq!(last_used(&mut window), ("Never".to_owned(), false));
+    window.update(|window, cx| window.double_click(atlas.id, cx));
+    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click_tab(0);
+    assert_eq!(last_used(&mut window), ("Just now".to_owned(), false));
+    window.click_tab(1);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    window.click_tab(0);
+    assert_eq!(last_used(&mut window), ("Live".to_owned(), true));
+
+    window.click("disconnect");
+    window.wait_for_end(EndReason::ClosedByUser);
+    assert_eq!(last_used(&mut window), ("Just now".to_owned(), false));
 }
 
 #[gpui_kit::test]
