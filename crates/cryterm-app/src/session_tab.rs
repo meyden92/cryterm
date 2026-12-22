@@ -1,6 +1,6 @@
 use std::{
-    cell::RefCell,
     collections::HashMap,
+    mem,
     rc::Rc,
     sync::LazyLock,
     time::{Duration, Instant},
@@ -14,17 +14,20 @@ use cryterm_terminal::{TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, tokens};
 use gpui_kit::{
     App, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render, Role,
-    Subscription, Task, TestSupportExt, WeakEntity, Window,
+    SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
         ActiveTheme, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogFooter, DialogId},
+        dialog::{DialogEntrance, DialogFooter, DialogId},
     },
     div,
     prelude::*,
     px,
 };
-use tokio::runtime::{self, Runtime};
+use tokio::{
+    runtime::{self, Runtime},
+    sync::Mutex,
+};
 
 use crate::{Host, LaunchTarget};
 
@@ -32,10 +35,37 @@ use crate::{Host, LaunchTarget};
 /// few bytes can ask the terminal to do a lot of work.
 const FEED_SIZE: usize = 256;
 
-/// How long to show output at a stretch before the rest of the user interface
-/// gets its turn, and for how long.
+/// How long all sessions together show output at a stretch before the rest of the
+/// user interface gets its turn, and for how long.
 const FEED_BUDGET: Duration = Duration::from_millis(4);
 const FEED_PAUSE: Duration = Duration::from_millis(4);
+
+/// How long the sessions have shown output since the last pause. Whoever feeds a
+/// terminal holds the lock, also during the pause, and they take turns.
+#[derive(Clone, Default)]
+struct FeedTime(Rc<Mutex<Duration>>);
+
+impl Global for FeedTime {}
+
+/// Every session that is not over yet. The app quits after its window and with it
+/// the tabs are gone, but still has to say goodbye to the Hosts.
+#[derive(Default)]
+struct OpenSessions(Vec<Rc<SessionHandle>>);
+
+impl Global for OpenSessions {}
+
+/// Ends all sessions and waits until the Hosts have been told.
+pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
+    let sessions = mem::take(&mut cx.default_global::<OpenSessions>().0);
+    for session in &sessions {
+        session.close();
+    }
+    async move {
+        for session in sessions {
+            session.ended().await;
+        }
+    }
+}
 
 /// The only Tokio runtime of the app. It is never shut down, because that would
 /// wait for a name lookup that is still running.
@@ -48,7 +78,7 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 });
 
 /// The host keys that the user has accepted since the app started, by address
-/// and port.
+/// and port. Only a click on `Trust and connect` adds one.
 #[derive(Default)]
 struct TrustedHosts(HashMap<(String, u16), HostKey>);
 
@@ -74,28 +104,41 @@ impl SessionState {
     }
 }
 
+/// The open question whether to trust the Host.
+struct Question {
+    prompt: HostKeyPrompt,
+    /// Open as long as the window shows the tab.
+    dialog: Option<DialogId>,
+}
+
 /// A terminal that is connected to a Host.
 pub struct SessionTab {
     host: Host,
+    /// Stays the same, whatever the program on the Host calls itself.
+    title: SharedString,
     state: SessionState,
     /// Whether the window shows this tab. Another one may have the keyboard.
     shown: bool,
     /// The title that the program on the Host has set.
-    title: Option<String>,
+    program_title: Option<String>,
     terminal: Entity<TerminalView>,
     /// Whether the terminal processes output. The input it sends meanwhile are
     /// replies to the program, because the user acts at other times.
     feeding: bool,
-    session: Rc<RefCell<SessionHandle>>,
-    /// The open question about the host key, with its dialog.
-    question: Option<(HostKeyPrompt, DialogId)>,
+    session: Rc<SessionHandle>,
+    question: Option<Question>,
     _session_events: Task<()>,
-    _terminal_events: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl SessionTab {
     /// Connects to the Host at once.
-    pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        host: Host,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(window, cx);
             terminal.set_input_enabled(false, cx);
@@ -103,29 +146,23 @@ impl SessionTab {
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         let (session, session_events) = connect(&host.target, &terminal, window, cx);
-        let session = Rc::new(RefCell::new(session));
-        cx.on_release(|tab, _| tab.session.borrow().close())
-            .detach();
-        // The app quits after the window and with it the tab are gone, and waits
-        // for this only for a fraction of a second.
-        let at_quit = Rc::clone(&session);
-        App::on_app_quit(cx, move |_| {
-            let session = at_quit.borrow();
-            session.close();
-            session.ended()
-        })
-        .detach();
+        cx.on_release(|tab, _| tab.end()).detach();
         Self {
             host,
+            title,
             state: SessionState::Connecting,
             shown: false,
-            title: None,
+            program_title: None,
             terminal,
             feeding: false,
             session,
             question: None,
             _session_events: session_events,
-            _terminal_events: terminal_events,
+            _subscriptions: [
+                terminal_events,
+                // Another tab may have settled the question of this one.
+                cx.observe_global_in::<TrustedHosts>(window, Self::review_question),
+            ],
         }
     }
 
@@ -133,8 +170,23 @@ impl SessionTab {
         &self.host
     }
 
+    /// The name of the tab, by which the Sessions of a Host can be told apart.
+    pub fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
     pub fn state(&self) -> SessionState {
         self.state
+    }
+
+    /// Whether a dialog above the window asks about the host key.
+    pub(crate) fn is_asking(&self) -> bool {
+        let question = self.question.as_ref();
+        question.is_some_and(|question| question.dialog.is_some())
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        matches!(self.state, SessionState::Ended(_))
     }
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
@@ -142,18 +194,29 @@ impl SessionTab {
     }
 
     /// Tells the tab whether the window shows it. When it does, the terminal gets
-    /// the keyboard.
+    /// the keyboard, unless there is a question to ask.
     pub(crate) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        if let Some(question) = &mut self.question
+            && let Some(dialog) = question.dialog.take()
+        {
+            window.close_dialog_by_id(dialog, cx);
+        }
         if shown {
             self.terminal.focus_handle(cx).focus(window, cx);
+            self.review_question(window, cx);
         }
     }
 
+    /// Closes the session, whatever it is doing.
+    pub(crate) fn end(&self) {
+        self.session.close();
+    }
+
     /// The output of the new session goes on below the old one.
-    fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (session, session_events) = connect(&self.host.target, &self.terminal, window, cx);
-        self.session.replace(session);
+        self.session = session;
         self._session_events = session_events;
         self.state = SessionState::Connecting;
         cx.notify();
@@ -166,10 +229,17 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionEvent::HostKey(prompt) => self.ask(prompt, window, cx),
+            SessionEvent::HostKey(prompt) => {
+                self.state = SessionState::AwaitingHostKey;
+                self.question = Some(Question {
+                    prompt,
+                    dialog: None,
+                });
+                self.review_question(window, cx);
+            }
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
-                self.title = None;
+                self.program_title = None;
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.
                     terminal.restart(cx);
@@ -180,10 +250,10 @@ impl SessionTab {
                 }
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
+            // The tab has given the reason for the end itself.
+            SessionEvent::Ended(_) if self.has_ended() => {}
             SessionEvent::Ended(reason) => {
-                if let Some((_, dialog)) = self.question.take() {
-                    window.close_dialog_by_id(dialog, cx);
-                }
+                self.take_prompt(window, cx);
                 self.state = SessionState::Ended(reason);
                 self.terminal
                     .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
@@ -192,85 +262,57 @@ impl SessionTab {
         cx.notify();
     }
 
-    /// Asks the user whether to trust the Host. Only `Trust and connect` means
-    /// yes.
-    fn ask(&mut self, prompt: HostKeyPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        self.state = SessionState::AwaitingHostKey;
-        let host_key = prompt.host_key();
-        let address = self.host.target.host.clone();
-        let port = self.host.target.port.to_string();
-        let key_type = host_key.key_type().to_owned();
-        let fingerprint = host_key.fingerprint();
-        let tab = cx.weak_entity();
-        let dialog = window.open_alert_dialog(cx, move |alert, _, _| {
-            let answer = |trust| {
-                let tab = tab.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    // The tab may be gone by now, and its session with it.
-                    tab.update(cx, |tab, cx| tab.answer(trust, window, cx)).ok();
-                }
-            };
-            let (reject, cancel, accept) = (answer(false), answer(false), answer(true));
-            let confirm = answer(false);
-            alert
-                .title("Trust this host?")
-                .description(
-                    "CryTerm does not know this host yet. Compare the fingerprint with the one \
-                     you got from its administrator.",
-                )
-                .w(px(660.))
-                .child(
-                    DetailList::new("host-key")
-                        .row("Address", address.clone())
-                        .row("Port", port.clone())
-                        .row("Key type", key_type.clone())
-                        .row("Fingerprint", fingerprint.clone())
-                        .terminal_font(),
-                )
-                // Enter without a focused button and Escape. The answer closes the
-                // dialog.
-                .on_ok(move |_, window, cx| {
-                    confirm(window, cx);
-                    false
-                })
-                .on_cancel(move |_, window, cx| {
-                    reject(window, cx);
-                    false
-                })
-                .footer(
-                    DialogFooter::new()
-                        // The first button gets the focus.
-                        .child(
-                            Button::new("reject-host-key")
-                                .label("Cancel")
-                                .on_click(move |_, window, cx| cancel(window, cx)),
-                        )
-                        .child(
-                            Button::new("accept-host-key")
-                                .label("Trust and connect")
-                                .on_click(move |_, window, cx| accept(window, cx)),
-                        ),
-                )
-        });
-        self.question = Some((prompt, dialog));
-    }
-
-    fn answer(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((prompt, dialog)) = self.question.take() else {
+    /// Settles the open question if the user has trusted a key of this address
+    /// since the session began. Otherwise asks, but not while another tab is
+    /// shown.
+    fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
             return;
         };
-        window.close_dialog_by_id(dialog, cx);
-        self.state = SessionState::Connecting;
-        cx.notify();
-        if trust {
-            let address = (self.host.target.host.clone(), self.host.target.port);
-            let host_key = prompt.host_key().clone();
-            cx.default_global::<TrustedHosts>()
-                .0
-                .insert(address, host_key);
+        let Some(trusted) = trusted_host_key(&self.host.target, cx) else {
+            if self.shown && question.dialog.is_none() {
+                let dialog = ask(&self.host.target, question.prompt.host_key(), window, cx);
+                question.dialog = Some(dialog);
+            }
+            return;
+        };
+        let Some(prompt) = self.take_prompt(window, cx) else {
+            return;
+        };
+        if trusted == *prompt.host_key() {
+            self.state = SessionState::Connecting;
             prompt.accept();
+            cx.notify();
         } else {
             prompt.reject();
+            self.handle_session_event(SessionEvent::Ended(EndReason::HostKeyChanged), window, cx);
+        }
+    }
+
+    /// Ends the open question, whose prompt is still to be answered.
+    fn take_prompt(&mut self, window: &mut Window, cx: &mut App) -> Option<HostKeyPrompt> {
+        let Question { prompt, dialog } = self.question.take()?;
+        if let Some(dialog) = dialog {
+            window.close_dialog_by_id(dialog, cx);
+        }
+        Some(prompt)
+    }
+
+    /// The user trusts the key that the dialog has shown.
+    fn trust(&mut self, host_key: HostKey, cx: &mut Context<Self>) {
+        if self.question.is_some() {
+            // Every tab that asks about this address observes this.
+            cx.default_global::<TrustedHosts>()
+                .0
+                .insert(address(&self.host.target), host_key);
+        }
+    }
+
+    fn reject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.take_prompt(window, cx) {
+            self.state = SessionState::Connecting;
+            prompt.reject();
+            cx.notify();
         }
     }
 
@@ -283,14 +325,14 @@ impl SessionTab {
         match event {
             // Both go nowhere once the session is over.
             TerminalViewEvent::Input(bytes) if self.feeding => {
-                self.session.borrow().reply(bytes.clone());
+                self.session.reply(bytes.clone());
             }
-            TerminalViewEvent::Input(bytes) => self.session.borrow().send(bytes.clone()),
+            TerminalViewEvent::Input(bytes) => self.session.send(bytes.clone()),
             TerminalViewEvent::Resized(size) => {
-                self.session.borrow().resize(window_size(*size));
+                self.session.resize(window_size(*size));
             }
             TerminalViewEvent::TitleChanged(title) => {
-                self.title.clone_from(title);
+                self.program_title.clone_from(title);
                 cx.notify();
             }
         }
@@ -338,7 +380,7 @@ impl SessionTab {
 impl Render for SessionTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self
-            .title
+            .program_title
             .clone()
             .unwrap_or_else(|| format!("{}@{}", self.host.target.user, self.host.target.host));
         let connecting = matches!(
@@ -369,7 +411,7 @@ impl Render for SessionTab {
                     Button::new("cancel-connecting")
                         .small()
                         .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, _| tab.session.borrow().close())),
+                        .on_click(cx.listener(|tab, _, _, _| tab.end())),
                 )
             });
         let notice = match self.state {
@@ -401,27 +443,114 @@ impl Render for SessionTab {
     }
 }
 
+fn address(target: &LaunchTarget) -> (String, u16) {
+    (target.host.clone(), target.port)
+}
+
+/// The key that the user has accepted for this address.
+fn trusted_host_key(target: &LaunchTarget, cx: &App) -> Option<HostKey> {
+    let trusted = cx.try_global::<TrustedHosts>()?;
+    trusted.0.get(&address(target)).cloned()
+}
+
+/// Opens the dialog that asks whether to trust the Host of a tab. Only `Trust and
+/// connect` means yes.
+fn ask(
+    target: &LaunchTarget,
+    host_key: &HostKey,
+    window: &mut Window,
+    cx: &mut Context<SessionTab>,
+) -> DialogId {
+    let address = target.host.clone();
+    let port = target.port.to_string();
+    let host_key = host_key.clone();
+    let tab = cx.weak_entity();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let reject = || {
+            let tab = tab.clone();
+            move |window: &mut Window, cx: &mut App| {
+                // The tab may be gone by now, and its session with it.
+                tab.update(cx, |tab, cx| tab.reject(window, cx)).ok();
+            }
+        };
+        let (confirm, escape, cancel) = (reject(), reject(), reject());
+        let accept = {
+            let tab = tab.clone();
+            let host_key = host_key.clone();
+            move |cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.trust(host_key.clone(), cx))
+                    .ok();
+            }
+        };
+        alert
+            .title("Trust this host?")
+            .description(
+                "CryTerm does not know this host yet. Compare the fingerprint with the one \
+                 you got from its administrator.",
+            )
+            .width(px(660.))
+            // An animated exit would go on above the next tab.
+            .entrance(DialogEntrance::None)
+            .child(
+                DetailList::new("host-key")
+                    .row("Address", address.clone())
+                    .row("Port", port.clone())
+                    .row("Key type", host_key.key_type().to_owned())
+                    .row("Fingerprint", host_key.fingerprint())
+                    .terminal_font(),
+            )
+            // Enter without a focused button and Escape. The answer closes the
+            // dialog.
+            .on_ok(move |_, window, cx| {
+                confirm(window, cx);
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                escape(window, cx);
+                false
+            })
+            .footer(
+                DialogFooter::new()
+                    // The first button gets the focus.
+                    .child(
+                        Button::new("reject-host-key")
+                            .label("Cancel")
+                            .on_click(move |_, window, cx| cancel(window, cx)),
+                    )
+                    .child(
+                        Button::new("accept-host-key")
+                            .label("Trust and connect")
+                            .on_click(move |_, _, cx| accept(cx)),
+                    ),
+            )
+    })
+}
+
 /// Opens a session with the target in the size the terminal has reported last.
 fn connect(
     target: &LaunchTarget,
     terminal: &Entity<TerminalView>,
     window: &Window,
     cx: &mut Context<SessionTab>,
-) -> (SessionHandle, Task<()>) {
-    let address = (target.host.clone(), target.port);
+) -> (Rc<SessionHandle>, Task<()>) {
     let options = SessionOptions {
         host: target.host.clone(),
         port: target.port,
         user: target.user.clone(),
         key: target.key.clone(),
-        expected_host_key: cx.default_global::<TrustedHosts>().0.get(&address).cloned(),
+        expected_host_key: trusted_host_key(target, cx),
         size: window_size(terminal.read(cx).reported_size()),
         timings: target.timings,
     };
     let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
+    let session = Rc::new(session);
+    let open_sessions = &mut cx.default_global::<OpenSessions>().0;
+    open_sessions.retain(|session| !session.is_ended());
+    open_sessions.push(Rc::clone(&session));
+    let feed_time = cx.default_global::<FeedTime>().clone();
     let events = cx.spawn_in(window, async move |tab, cx| {
         // Fails when the tab is gone.
-        let _ = follow(events, tab, cx).await;
+        let _ = follow(events, feed_time, tab, cx).await;
     });
     (session, events)
 }
@@ -429,10 +558,10 @@ fn connect(
 /// Passes the events of a session on to its tab until one of them is gone.
 async fn follow(
     mut events: SessionEvents,
+    feed_time: FeedTime,
     tab: WeakEntity<SessionTab>,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
-    let mut busy = Duration::ZERO;
     while let Some(event) = events.next().await {
         let SessionEvent::Output(output) = event else {
             tab.update_in(cx, |tab, window, cx| {
@@ -441,9 +570,10 @@ async fn follow(
             continue;
         };
         for piece in output.chunks(FEED_SIZE) {
-            if busy >= FEED_BUDGET {
+            let mut busy = feed_time.0.lock().await;
+            if *busy >= FEED_BUDGET {
                 cx.background_executor().timer(FEED_PAUSE).await;
-                busy = Duration::ZERO;
+                *busy = Duration::ZERO;
             }
             let started = Instant::now();
             tab.update(cx, |tab, cx| {
@@ -453,7 +583,7 @@ async fn follow(
             })?;
             // By now the tab has got the events of the terminal.
             tab.update(cx, |tab, _| tab.feeding = false)?;
-            busy += started.elapsed();
+            *busy += started.elapsed();
         }
     }
     Ok(())

@@ -14,6 +14,14 @@ use cryterm_ssh::{EndReason, SessionTimings, load_private_key};
 use gpui_kit::TestAppContext;
 use support::{generate_key, session::Window};
 
+/// Hosts with these names, which all have the same address.
+fn hosts<const N: usize>(names: [&str; N], port: u16) -> [Host; N] {
+    names.map(|name| Host {
+        name: name.to_owned(),
+        ..target(name, port).into()
+    })
+}
+
 fn target(name: &str, port: u16) -> LaunchTarget {
     LaunchTarget {
         host: "127.0.0.1".to_owned(),
@@ -165,4 +173,153 @@ async fn fits_the_terminal_when_its_tab_is_shown_again(cx: &mut TestAppContext) 
     window.click_tab(1);
     let after = window.size();
     assert!(after.columns < before.columns && after.rows < before.rows);
+}
+
+#[gpui_kit::test]
+async fn numbers_the_sessions_of_a_host(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let [atlas, harbor] = hosts(["numbered-atlas", "numbered-harbor"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    for host in [&atlas, &atlas, &harbor, &atlas] {
+        window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
+    }
+    let titles = [
+        "Vault",
+        "numbered-atlas",
+        "numbered-atlas 2",
+        "numbered-harbor",
+        "numbered-atlas 3",
+    ];
+    assert_eq!(window.titles(), titles);
+    assert_eq!(window.shown_tab(), "numbered-atlas 3");
+
+    // The others keep their numbers, and the next one fills the gap.
+    window.close_tab(2);
+    window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
+    let titles = [
+        "Vault",
+        "numbered-atlas",
+        "numbered-harbor",
+        "numbered-atlas 3",
+        "numbered-atlas 2",
+    ];
+    assert_eq!(window.titles(), titles);
+}
+
+#[gpui_kit::test]
+async fn closes_a_tab_and_shows_its_neighbour(cx: &mut TestAppContext) {
+    let (listener, port) = silent_host();
+    let hosts = hosts(["close-a", "close-b", "close-c", "close-d"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut connections = Vec::new();
+    for host in &hosts {
+        window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
+        connections.push(accept(&listener));
+    }
+
+    // One that is not shown.
+    window.close_tab(1);
+    assert_disconnected(&mut connections[0]);
+    assert_eq!(window.shown_tab(), "close-d");
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.click_tab(2);
+    window.close_tab(2);
+    assert_disconnected(&mut connections[2]);
+    assert_eq!(window.titles(), ["Vault", "close-b", "close-d"]);
+    assert_eq!(window.shown_tab(), "close-d");
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.middle_click_tab(2);
+    assert_disconnected(&mut connections[3]);
+    assert_eq!(window.shown_tab(), "close-b");
+
+    window.close_tab(1);
+    assert_disconnected(&mut connections[1]);
+    assert_eq!(window.shown_tab(), "Vault");
+    window.middle_click_tab(0);
+    assert_eq!(window.titles(), ["Vault"]);
+}
+
+#[gpui_kit::test]
+async fn sorts_tabs_but_never_the_vault(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let hosts = hosts(["sort-a", "sort-b", "sort-c"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    for host in &hosts {
+        window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
+    }
+
+    window.drag_tab(1, 3);
+    assert_eq!(window.titles(), ["Vault", "sort-b", "sort-c", "sort-a"]);
+    assert_eq!(window.shown_tab(), "sort-c");
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.drag_tab(0, 2);
+    assert_eq!(window.titles(), ["Vault", "sort-b", "sort-c", "sort-a"]);
+    for (from, to, titles) in [
+        (0, 2, ["Vault", "sort-b", "sort-c", "sort-a"]),
+        (3, 0, ["Vault", "sort-a", "sort-b", "sort-c"]),
+        (1, 2, ["Vault", "sort-b", "sort-a", "sort-c"]),
+    ] {
+        window.sessions(|sessions, _, cx| sessions.reorder(from, to, cx));
+        assert_eq!(window.titles(), titles);
+    }
+}
+
+#[gpui_kit::test]
+async fn connects_in_the_tab_that_the_user_has_looked_at_last(cx: &mut TestAppContext) {
+    let (listener, port) = silent_host();
+    let [host] = hosts(["again"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut connections = Vec::new();
+    for _ in 0..3 {
+        window.sessions(|sessions, window, cx| sessions.open_another(&host, window, cx));
+        connections.push(accept(&listener));
+    }
+    let connect = |window: &mut Window| {
+        window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
+        window.shown_tab()
+    };
+    window.click_tab(2);
+    window.click_tab(0);
+    assert_eq!(connect(&mut window), "again 2");
+
+    // One that has ended does not count as long as another goes on.
+    window.look_at(2);
+    drop(connections.remove(1));
+    window.wait_for_end(EndReason::Unreachable);
+    window.click_tab(0);
+    assert_eq!(connect(&mut window), "again 3");
+
+    for position in [1, 3] {
+        drop(connections.remove(0));
+        window.look_at(position);
+        window.wait_for_end(EndReason::Unreachable);
+    }
+    window.click_tab(0);
+    assert_eq!(connect(&mut window), "again 3");
+    assert_eq!(window.titles(), ["Vault", "again", "again 2", "again 3"]);
+    assert_eq!(window.state(), SessionState::Connecting);
+    let _connection = accept(&listener);
+}
+
+#[gpui_kit::test]
+async fn keeps_the_vault_in_reach_of_thirty_tabs(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let [host] = hosts(["crowded"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.resize(880., 540.);
+    for _ in 0..30 {
+        window.sessions(|sessions, window, cx| sessions.open_another(&host, window, cx));
+    }
+    assert_eq!(window.titles().len(), 31);
+    assert!(window.tab_fits(0) && window.tab_fits(30) && !window.tab_fits(1));
+
+    window.click_tab(0);
+    assert_eq!(window.shown_tab(), "Vault");
+    window.scroll_tabs(30, 10_000.);
+    assert!(window.tab_fits(0) && window.tab_fits(1) && !window.tab_fits(30));
+    window.click_tab(1);
+    assert_eq!(window.shown_tab(), "crowded");
 }

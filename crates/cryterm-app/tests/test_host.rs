@@ -2,11 +2,15 @@
 
 mod support;
 
-use std::{fs, process::Command, time::Duration};
+use std::{
+    fs,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, px, test::TestWindowExt};
 use support::{generate_key, log::Log, network::Network, session::Window, test_host::TestHost};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -397,4 +401,271 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     window.wait_until("the shell answers", |window| {
         window.screen().contains("\n42\n")
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_about_the_host_key_only_while_its_tab_is_shown(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let mut window = Window::open(host.target(), cx).await;
+    // Nothing arrives from the network before the click.
+    window.click_tab(0);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let waiting = Some("Needs an answer".to_owned());
+    assert_eq!(window.tabs()[1].1, waiting);
+    assert!(!window.asks_for_host_key());
+
+    window.click_tab(1);
+    assert!(window.asks_for_host_key());
+    let dialog = window.update(|window, _| window.find("surface").bounds());
+    assert_eq!(dialog.size.width, px(660.));
+
+    // Goes away at once and comes back, however often the user looks elsewhere.
+    for _ in 0..3 {
+        window.click_tab(0);
+        assert!(!window.asks_for_host_key());
+        window.press("enter");
+        window.press("escape");
+        assert_eq!(window.state(), SessionState::AwaitingHostKey);
+        assert_eq!(window.tabs()[1].1, waiting);
+        window.click_tab(1);
+        assert!(window.asks_for_host_key());
+    }
+    window.watch(Duration::from_millis(500));
+    assert_eq!(window.state(), SessionState::AwaitingHostKey);
+    assert!(!host.log()[before..].contains("Accepted publickey"));
+
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    assert!(!window.asks_for_host_key());
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn forgets_the_question_when_its_session_is_over(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let mut window = Window::open(host.target(), cx).await;
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert!(window.asks_for_host_key());
+    window.close_tab(1);
+    assert!(!window.asks_for_host_key());
+    assert_eq!(window.titles(), ["Vault"]);
+    host.wait_for_log(before, "Connection closed by", 1);
+
+    let second = Host::from(host.target());
+    window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
+    window.look_at(1);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert!(window.asks_for_host_key());
+    host.hang_up();
+    window.wait_for_end(EndReason::ConnectionLost);
+    assert!(!window.asks_for_host_key());
+    assert!(!host.log()[before..].contains("Accepted publickey"));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_once_for_two_tabs_of_a_host(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let target = Host::from(host.target());
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    for position in [1, 2] {
+        window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
+        window.look_at(position);
+        window.wait_for_state(SessionState::AwaitingHostKey);
+    }
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    window.look_at(1);
+    window.wait_for_state(SessionState::Connected);
+    window.click_tab(1);
+    assert!(!window.asks_for_host_key());
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn trusts_one_key_of_a_host_even_if_two_were_asked_about(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let target = Host::from(host.target());
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
+    window.look_at(1);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+
+    let _replaced = host.replace_host_key();
+    window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
+    window.look_at(2);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+
+    window.look_at(1);
+    window.wait_for_end(EndReason::HostKeyChanged);
+    window.click_tab(1);
+    assert!(!window.asks_for_host_key());
+    window.watch(Duration::from_millis(500));
+    assert_eq!(
+        window.state(),
+        SessionState::Ended(EndReason::HostKeyChanged)
+    );
+    let log = host.log().split_off(before);
+    assert_eq!(log.matches("Accepted publickey").count(), 1, "{log}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn types_into_the_shown_terminal_while_another_session_connects(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let second = Host::from(host.target());
+    window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
+    window.click_tab(1);
+    // Nothing arrives from the network while this types.
+    window.look_at(2);
+    assert_eq!(window.state(), SessionState::Connecting);
+
+    let mut typed = String::from("echo ");
+    window.input(&typed);
+    let mut letters = ('a'..='z').cycle();
+    // Goes on for a while after the other session is connected.
+    let mut left = 20;
+    window.wait_until("enough is typed", |window| {
+        let letter = letters.next().unwrap().to_string();
+        window.input(&letter);
+        typed.push_str(&letter);
+        if window.state() == SessionState::Connected {
+            left -= 1;
+        }
+        left == 0
+    });
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    assert_eq!(window.terminal_focused(), Some(true));
+    window.wait_for_prompt();
+
+    window.look_at(1);
+    window.press("enter");
+    let output = typed.strip_prefix("echo ").unwrap().to_owned();
+    window.wait_until("the command has run", |window| {
+        // Once as the command and once as its output, wrapped or not.
+        let screen = window.screen().replace('\n', "");
+        screen.matches(&output).count() == 2
+    });
+}
+
+/// Every session prints as fast as it can.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn stays_usable_while_two_sessions_flood_it(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("yes");
+    let target = Host::from(host.target());
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at(2);
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("yes");
+    for position in [1, 2, 0, 1] {
+        window.look_at(position.max(1));
+        window.wait_until("the flood is on the screen", |window| {
+            window.screen().contains("\ny\ny\n")
+        });
+        let started = Instant::now();
+        window.click_tab(position);
+        assert_eq!(window.terminal_focused(), (position > 0).then_some(true));
+        window.watch(Duration::from_millis(100));
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+
+    window.close_tab(1);
+    window.close_tab(1);
+    assert_eq!(window.titles(), ["Vault"]);
+    host.wait_for_log(before, "Received disconnect from", 2);
+}
+
+/// All sessions together get as much time as one, so that a turn of the event
+/// loop takes no longer with more of them.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) {
+    const SESSIONS: usize = 6;
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("yes");
+    let target = Host::from(host.target());
+    for position in 2..=SESSIONS {
+        window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
+        window.look_at(position);
+        window.wait_for_state(SessionState::Connected);
+        window.wait_for_prompt();
+        window.run_command("yes");
+    }
+    window.click_tab(0);
+    window.watch(Duration::from_secs(1));
+
+    let mut turns = window.time_turns(100);
+    turns.sort();
+    // Each session may take 4 ms, and a turn has some more to do.
+    let median = turns[turns.len() / 2];
+    assert!(
+        median < Duration::from_millis(12),
+        "a turn takes {median:?}"
+    );
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn resizes_a_full_screen_program_when_its_tab_is_shown_again(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("vim -u NONE");
+    window.wait_until("vim is there", |window| {
+        window.screen().contains("VIM - Vi IMproved")
+    });
+    let before = window.size();
+    window.click_tab(0);
+    window.resize(900., 600.);
+    window.watch(Duration::from_millis(200));
+    assert_eq!(window.size(), before);
+
+    window.click_tab(1);
+    let after = window.size();
+    assert!(after.columns < before.columns && after.rows < before.rows);
+    window.watch(Duration::from_millis(500));
+    window.run_command(":echo &lines 'x' &columns");
+    let size = format!("{} x {}", after.rows, after.columns);
+    window.wait_until("vim knows the size", |window| {
+        window.screen().ends_with(&size)
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let mut window = Window::connected(&host, cx).await;
+    let target = Host::from(host.target());
+    for position in [2, 3] {
+        window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
+        window.look_at(position);
+        window.wait_for_state(SessionState::Connected);
+    }
+    // One is over by then.
+    window.wait_for_prompt();
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    let ended = host
+        .wait_for_log(before, "Received disconnect from", 1)
+        .len();
+    window.quit();
+    host.wait_for_log(before + ended, "Received disconnect from", 2);
 }

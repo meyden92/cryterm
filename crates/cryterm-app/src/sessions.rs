@@ -1,4 +1,4 @@
-use gpui_kit::{App, AppContext, Context, Entity, EntityId, Window};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
 use crate::{Host, SessionState, SessionTab};
 
@@ -8,25 +8,51 @@ pub struct Sessions {
     tabs: Vec<Entity<SessionTab>>,
     /// The tab that is shown, or `None` for the Vault.
     active: Option<EntityId>,
+    /// Every tab, in the order in which they were last shown.
+    history: Vec<EntityId>,
 }
 
 impl Sessions {
-    /// Shows the tab of the Host. Without one, starts a Session in a new tab.
+    /// Shows the tab of the Host. If its Session has ended, it connects again.
+    /// Among several, the one last shown counts, preferably with a Session that
+    /// goes on. Without any, starts a Session in a new tab.
     pub fn connect(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self
-            .tabs
-            .iter()
-            .find(|tab| tab.read(cx).host().id == host.id);
-        let id = match open {
-            Some(tab) => tab.entity_id(),
-            None => {
-                let tab = cx.new(|cx| SessionTab::new(host.clone(), window, cx));
-                let id = tab.entity_id();
-                self.tabs.push(tab);
-                id
-            }
+        let recent = self.history.iter().rev().filter_map(|id| self.tab(*id));
+        let mut tabs = recent.filter(|tab| tab.read(cx).host().id == host.id);
+        let last = tabs.clone().next();
+        let open = tabs.find(|tab| !tab.read(cx).has_ended()).or(last).cloned();
+        let Some(tab) = open else {
+            return self.open_another(host, window, cx);
         };
+        self.show(Some(tab.entity_id()), window, cx);
+        tab.update(cx, |tab, cx| {
+            if tab.has_ended() {
+                tab.reconnect(window, cx);
+            }
+        });
+    }
+
+    /// Starts a Session in a new tab, even if the Host has one already.
+    pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.free_title(host, cx);
+        let tab = cx.new(|cx| SessionTab::new(host.clone(), title, window, cx));
+        let id = tab.entity_id();
+        self.tabs.push(tab);
         self.show(Some(id), window, cx);
+    }
+
+    /// The name of the Host, with the smallest number that none of its tabs has.
+    fn free_title(&self, host: &Host, cx: &App) -> SharedString {
+        let tabs = self.tabs.iter().map(|tab| tab.read(cx));
+        let taken = tabs.filter(|tab| tab.host().id == host.id);
+        let taken: Vec<_> = taken.map(SessionTab::title).collect();
+        let mut title = SharedString::from(&host.name);
+        let mut number = 1;
+        while taken.contains(&title) {
+            number += 1;
+            title = format!("{} {number}", host.name).into();
+        }
+        title
     }
 
     /// Shows a tab, or the Vault for `None`. A tab that is gone changes nothing.
@@ -38,9 +64,43 @@ impl Sessions {
             former.update(cx, |former, cx| former.set_shown(false, window, cx));
         }
         self.active = tab;
+        if let Some(id) = tab {
+            self.history.retain(|other| *other != id);
+            self.history.push(id);
+        }
         if let Some(shown) = self.active() {
             shown.update(cx, |shown, cx| shown.set_shown(true, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Ends a Session without asking and removes its tab. If that was shown, its
+    /// right neighbour is next, or else the left one, or else the Vault.
+    pub fn close(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|other| other.entity_id() == tab) else {
+            return;
+        };
+        let next = if self.active == Some(tab) {
+            let right = self.tabs.get(index + 1);
+            let neighbour = right.or_else(|| self.tabs.get(index.checked_sub(1)?));
+            neighbour.map(Entity::entity_id)
+        } else {
+            self.active
+        };
+        self.show(next, window, cx);
+        self.history.retain(|other| *other != tab);
+        self.tabs.remove(index).read(cx).end();
+    }
+
+    /// Moves a tab. Both positions count the Vault as the first tab, which
+    /// neither moves nor makes room.
+    pub fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == 0 || from > self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from - 1);
+        self.tabs
+            .insert(to.saturating_sub(1).min(self.tabs.len()), tab);
         cx.notify();
     }
 

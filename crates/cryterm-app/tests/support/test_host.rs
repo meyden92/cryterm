@@ -91,6 +91,11 @@ impl TestHost {
         replaced
     }
 
+    /// Hangs up on everyone who is connected.
+    pub fn hang_up(&self) {
+        in_container("pkill 'sshd-(session|auth)'");
+    }
+
     /// Stops everything on the test host until the result is dropped. Its
     /// connections stay open, but nothing answers.
     pub fn pause(&self) -> Paused<'_> {

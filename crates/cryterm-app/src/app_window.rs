@@ -1,18 +1,23 @@
 use cryterm_ui::{EmptyState, LiveDot, tokens};
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Context, Entity, Hsla, IntoElement, Render, Role,
-    TestSupportExt, Window,
+    AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Hsla, IntoElement, Render,
+    Role, ScrollHandle, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Icon, TitleBar,
+        Icon, Sizable, TitleBar,
+        button::{Button, ButtonVariants},
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
     },
-    div,
+    deferred, div,
     prelude::*,
 };
 
-use crate::{AREAS, AreaContext, Host, Hosts, LaunchTarget, SessionState, SessionTab, Sessions};
+use crate::{AREAS, AreaContext, Host, Hosts, LaunchTarget, SessionState, Sessions};
+
+/// Draws an element above the first dialog, but below one that is opened on top
+/// of it. The priorities of GPUI Kit rise by a thousand from dialog to dialog.
+const ABOVE_FIRST_DIALOG: usize = 1500;
 
 /// The content of CryTerm's main window.
 pub struct AppWindow {
@@ -21,6 +26,9 @@ pub struct AppWindow {
     area: usize,
     /// The view of every Area in [`AREAS`], if it has one.
     area_views: Vec<Option<AnyView>>,
+    tabs_scroll: ScrollHandle,
+    /// The tab that was last scrolled into view, because it was shown.
+    revealed: Option<EntityId>,
 }
 
 impl AppWindow {
@@ -48,6 +56,8 @@ impl AppWindow {
         Self {
             area: 0,
             area_views: area_views.collect(),
+            tabs_scroll: ScrollHandle::new(),
+            revealed: None,
             sessions,
         }
     }
@@ -56,43 +66,95 @@ impl AppWindow {
         &self.sessions
     }
 
-    fn title_bar(&self, cx: &App) -> TitleBar {
+    fn title_bar(&mut self, cx: &App) -> TitleBar {
         let sessions = self.sessions.read(cx);
         let shown = sessions.active();
         let position = |tab| sessions.tabs().iter().position(|other| other == tab);
+        let shown_position = shown.and_then(position);
+        let shown = shown.map(Entity::entity_id);
+        if shown != self.revealed {
+            self.revealed = shown;
+            if let Some(position) = shown_position {
+                self.tabs_scroll.scroll_to_item(position);
+            }
+        }
+
         let vault = Tab::new()
             .label("Vault")
             .prefix(Icon::new(IconName::Lock).size(tokens::FONT_SIZE_L))
             .on_click(self.show_on_click(None));
         let tabs = sessions.tabs().iter().map(|tab| {
             let session = tab.read(cx);
+            let id = tab.entity_id();
             Tab::new()
-                .label(session.host().name.clone())
+                .label(session.title())
                 .prefix(state_mark(session.state()))
-                .on_click(self.show_on_click(Some(tab)))
+                .suffix(
+                    Button::new("close")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Close)
+                        .accessibility_label(format!("Close {}", session.title()))
+                        .on_click(self.close_on_click(id)),
+                )
+                .on_click(self.show_on_click(Some(id)))
+                .on_aux_click({
+                    let close = self.close_on_click(id);
+                    move |event, window, cx| {
+                        if event.is_middle_click() {
+                            close(event, window, cx);
+                        }
+                    }
+                })
         });
-        let tabs = std::iter::once(vault).chain(tabs).map(|tab| {
-            tab.text_size(tokens::FONT_SIZE_M)
-                // Windows takes a click on anything else for the title bar.
-                .occlude()
-        });
+        let sessions = self.sessions.clone();
+        // In a bar of its own the Vault stays when the others scroll.
+        let vault = TabBar::new("vault-tab")
+            .folder()
+            .when(shown.is_none(), |bar| bar.selected_index(0))
+            .child(vault.text_size(tokens::FONT_SIZE_M));
+        let tabs = TabBar::new("window-tabs")
+            .folder()
+            .track_scroll(&self.tabs_scroll)
+            .when_some(shown_position, TabBar::selected_index)
+            .children(tabs.map(|tab| tab.text_size(tokens::FONT_SIZE_M)))
+            .on_reorder(move |from, to, window, cx| {
+                sessions.update(cx, |sessions, cx| {
+                    sessions.reorder(from + 1, to + 1, cx);
+                    // The press on the tab has taken the keyboard.
+                    let shown = sessions.active().map(Entity::entity_id);
+                    sessions.show(shown, window, cx);
+                });
+            });
         TitleBar::new().child(
-            TabBar::new("window-tabs")
-                .folder()
+            div()
+                // Without a width of its own, many tabs would push the window
+                // buttons out.
+                .w_0()
                 .flex_1()
-                .min_w_0()
-                .selected_index(shown.and_then(position).map_or(0, |index| index + 1))
-                .children(tabs),
+                .flex()
+                // Windows takes a click on anything else for the title bar. On
+                // the tabs themselves, this would keep the wheel from the bar.
+                .child(div().flex_none().occlude().child(vault))
+                .child(div().min_w_0().occlude().child(tabs)),
         )
     }
 
     fn show_on_click(
         &self,
-        tab: Option<&Entity<SessionTab>>,
+        tab: Option<EntityId>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
         let sessions = self.sessions.clone();
-        let tab = tab.map(Entity::entity_id);
         move |_, window, cx| sessions.update(cx, |sessions, cx| sessions.show(tab, window, cx))
+    }
+
+    fn close_on_click(&self, tab: EntityId) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+        let sessions = self.sessions.clone();
+        move |_, window, cx| {
+            // The click is not for the tab, which would show it.
+            cx.stop_propagation();
+            sessions.update(cx, |sessions, cx| sessions.close(tab, window, cx));
+        }
     }
 
     fn vault(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -139,6 +201,8 @@ impl AppWindow {
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.sessions.read(cx).active().cloned();
+        let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
+        let title_bar = self.title_bar(cx);
         let content = match active {
             Some(tab) => tab.into_any_element(),
             None => self.vault(window, cx),
@@ -147,24 +211,35 @@ impl Render for AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.title_bar(cx))
+            // The question concerns one tab only, so the others stay in reach.
+            .child(match asking {
+                true => deferred(title_bar)
+                    .with_priority(ABOVE_FIRST_DIALOG)
+                    .into_any_element(),
+                false => title_bar.into_any_element(),
+            })
             .child(div().flex_1().min_h_0().child(content))
     }
 }
 
 /// Shows the state of a Session beside its name.
 fn state_mark(state: SessionState) -> AnyElement {
-    if state == SessionState::Connected {
-        return LiveDot::new("state").into_any_element();
-    }
-    div()
+    let mark = div()
         .id("state")
         .test_support()
         .role(Role::Image)
-        .aria_label(state.label())
         .size(tokens::SPACE_S)
-        .rounded_full()
-        .border_1()
-        .border_color(Hsla::from(tokens::TEXT_MUTED))
-        .into_any_element()
+        .rounded_full();
+    match state {
+        SessionState::Connected => LiveDot::new("state").into_any_element(),
+        SessionState::AwaitingHostKey => mark
+            .aria_label("Needs an answer")
+            .bg(Hsla::from(tokens::TEXT))
+            .into_any_element(),
+        SessionState::Connecting | SessionState::Ended(_) => mark
+            .aria_label(state.label())
+            .border_1()
+            .border_color(Hsla::from(tokens::TEXT_MUTED))
+            .into_any_element(),
+    }
 }

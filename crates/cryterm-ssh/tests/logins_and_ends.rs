@@ -93,7 +93,7 @@ impl server::Handler for Host {
 
 /// A session with a [`Host`].
 struct Connection {
-    _handle: SessionHandle,
+    handle: SessionHandle,
     events: SessionEvents,
     logins: mpsc::UnboundedReceiver<Algorithm>,
     host: AbortHandle,
@@ -122,7 +122,7 @@ impl Connection {
         });
         let (handle, events) = open(options(port, key), &Handle::current());
         Self {
-            _handle: handle,
+            handle,
             events,
             logins,
             host: host.abort_handle(),
@@ -247,4 +247,22 @@ async fn tells_when_the_host_hangs_up_before_its_key_is_accepted() {
         matches!(event, SessionEvent::Ended(EndReason::ConnectionLost)),
         "{event:?}"
     );
+}
+
+#[tokio::test]
+async fn ends_when_the_host_hangs_up_while_the_owner_decides() {
+    let key = generate_key("undecided", &["-t", "ed25519", "-N", ""]);
+    let mut connection = Connection::open("undecided", &key, None, Config::default()).await;
+    let event = connection.next().await;
+    let SessionEvent::HostKey(_prompt) = event else {
+        panic!("expected the host key, got {event:?}");
+    };
+    assert!(!connection.handle.is_ended());
+    connection.host.abort();
+    let event = connection.next().await;
+    assert!(
+        matches!(event, SessionEvent::Ended(EndReason::ConnectionLost)),
+        "{event:?}"
+    );
+    assert!(connection.handle.is_ended());
 }

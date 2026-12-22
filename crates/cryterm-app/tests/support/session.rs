@@ -9,10 +9,11 @@ use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessi
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, ClipboardItem, Context, Entity, Role, TestAppContext, WindowHandle,
+    AppContext, Bounds, ClipboardItem, Context, Entity, MouseButton, Pixels, Role, ScrollDelta,
+    TestAppContext, WindowHandle,
     base::Root,
-    px, size,
-    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
+    point, px, size,
+    test::{ClickOptions, ElementSnapshot, TestQueryExt, TestWindowExt},
 };
 
 use super::test_host::TestHost;
@@ -121,11 +122,73 @@ impl<'a> Window<'a> {
         self.update(|window, _| window.find_all_by_role(role))
     }
 
+    pub fn titles(&mut self) -> Vec<String> {
+        self.tabs().into_iter().map(|(title, _)| title).collect()
+    }
+
     /// Clicks the tab at this position. The Vault is the first one.
     pub fn click_tab(&mut self, position: usize) {
+        self.click_tab_with(position, MouseButton::Left);
+    }
+
+    pub fn middle_click_tab(&mut self, position: usize) {
+        self.click_tab_with(position, MouseButton::Middle);
+    }
+
+    fn click_tab_with(&mut self, position: usize, button: MouseButton) {
+        let (bar, tab) = tab_ids(position);
         self.draw();
-        self.update(|window, cx| window.within("window-tabs").click(position, cx));
+        self.update(|window, cx| {
+            let options = ClickOptions::new().with_button(button);
+            window.within(bar).click_with_options(tab, options, cx);
+        });
         self.cx.run_until_parked();
+    }
+
+    /// Clicks the button that closes the tab.
+    pub fn close_tab(&mut self, position: usize) {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, cx| window.within(bar).within(tab).click("close", cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Drops one tab on the far half of another.
+    pub fn drag_tab(&mut self, from: usize, to: usize) {
+        let from = self.tab_bounds(from).center();
+        let to = self.tab_bounds(to);
+        let to = point(to.right() - px(4.), to.center().y);
+        self.update(|window, cx| window.drag(from, to, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Scrolls sideways over the tab at this position.
+    pub fn scroll_tabs(&mut self, position: usize, distance: f32) {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        let delta = ScrollDelta::Pixels(point(px(distance), px(0.)));
+        self.update(|window, cx| window.within(bar).scroll(tab, delta, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Whether the whole tab is in the window and not hidden by the Vault.
+    pub fn tab_fits(&mut self, position: usize) -> bool {
+        let vault = self.tab_bounds(0);
+        let tab = self.tab_bounds(position);
+        let width = self.update(|window, _| window.viewport_size().width);
+        let start = if position == 0 { px(0.) } else { vault.right() };
+        tab.left() >= start && tab.right() <= width
+    }
+
+    fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, _| window.within(bar).find(tab).bounds())
+    }
+
+    /// Makes the driver look at the tab at this position, without showing it.
+    pub fn look_at(&mut self, position: usize) {
+        self.tab = self.sessions(|sessions, _, _| sessions.tabs().get(position - 1).cloned());
     }
 
     pub fn click_area(&mut self, name: &str) {
@@ -244,10 +307,14 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    pub fn input(&mut self, text: &str) {
+        self.draw();
+        self.update(|window, cx| window.input(text, cx));
+    }
+
     /// Types a command and presses Enter.
     pub fn run_command(&mut self, command: &str) {
-        self.draw();
-        self.update(|window, cx| window.input(command, cx));
+        self.input(command);
         self.press("enter");
     }
 
@@ -266,6 +333,11 @@ impl<'a> Window<'a> {
         } else {
             "ctrl-shift-v"
         });
+    }
+
+    /// Whether the window shows the question about a host key.
+    pub fn asks_for_host_key(&mut self) -> bool {
+        self.label("host-key").is_some()
     }
 
     /// The label of an element for assistive technologies, if it is there.
@@ -288,6 +360,25 @@ impl<'a> Window<'a> {
         menus.iter().any(|menu| menu.focused() == Some(true))
     }
 
+    /// How long GPUI is busy each time that something has arrived.
+    pub fn time_turns(&mut self, count: usize) -> Vec<Duration> {
+        let turns = (0..count).map(|_| {
+            thread::sleep(POLL_INTERVAL);
+            let started = Instant::now();
+            self.cx.executor().advance_clock(POLL_INTERVAL);
+            self.cx.run_until_parked();
+            started.elapsed()
+        });
+        turns.collect()
+    }
+
+    /// Quits the app. The tabs are kept until then, so that no session ends
+    /// because its tab is gone.
+    pub fn quit(mut self) {
+        let _tabs = self.sessions(|sessions, _, _| sessions.tabs().to_vec());
+        self.cx.quit();
+    }
+
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
         let Self { cx, handle, tab } = self;
@@ -304,5 +395,14 @@ impl<'a> Window<'a> {
         self.cx
             .update_window(self.handle.into(), |_, window, cx| update(window, cx))
             .expect("the main window is open")
+    }
+}
+
+/// The bar with the tab at this position, and the tab in it. The Vault has a bar
+/// of its own.
+fn tab_ids(position: usize) -> (&'static str, usize) {
+    match position.checked_sub(1) {
+        None => ("vault-tab", 0),
+        Some(index) => ("window-tabs", index),
     }
 }

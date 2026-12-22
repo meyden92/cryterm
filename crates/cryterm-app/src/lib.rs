@@ -20,9 +20,12 @@ use gpui_kit::{
     WindowOptions, base::Root, component::TitleBar, px, size,
 };
 
-/// Prepares the user interface. Call it once, before opening a window.
+/// Prepares the user interface, and ends all sessions when the app quits. Call it
+/// once, before opening a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
+    // GPUI waits for this only for a fraction of a second.
+    cx.on_app_quit(session_tab::end_all).detach();
 }
 
 /// Opens the main window with [`AppWindow`] as its content. It offers the Hosts
