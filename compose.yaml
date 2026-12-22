@@ -1,0 +1,36 @@
+# Local services for development and tests, reachable from this machine only.
+name: cryterm
+
+services:
+  postgres:
+    image: postgres:18
+    ports:
+      - "127.0.0.1:55432:5432"
+    # Development values, never used anywhere else.
+    environment:
+      POSTGRES_USER: cryterm
+      POSTGRES_PASSWORD: development-only
+      POSTGRES_DB: cryterm
+    healthcheck:
+      # Over TCP, because the server that runs during the first setup only
+      # listens on the Unix socket.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=cryterm", "--dbname=cryterm"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  test-host:
+    build: dev/test-host
+    hostname: test-host
+    ports:
+      - "127.0.0.1:52222:22"
+    volumes:
+      # `just services` creates the key pair. The private key stays outside.
+      - ./.dev/test-host.pub:/run/test-host.pub:ro
+    healthcheck:
+      # Is port 22 (0x16) being listened on? A connection would show up in the
+      # log that the tests read.
+      test: ["CMD", "grep", "-qE", ":0016 .* 0A ", "/proc/net/tcp"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

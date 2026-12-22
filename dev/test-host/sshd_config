@@ -1,0 +1,13 @@
+HostKey /etc/ssh/ssh_host_ed25519_key
+AllowUsers dev
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PrintMotd no
+PrintLastLog no
+SetEnv LANG=C.UTF-8
+# The tests look for logins in the log.
+LogLevel VERBOSE
+# The tests get refused on purpose, which must not lock out the next one.
+PerSourcePenalties no

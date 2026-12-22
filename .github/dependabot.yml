@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Major updates and the excluded crates get a pull request each.
+      minor-updates:
+        patterns: ["*"]
+        exclude-patterns: ["gpui-kit", "russh"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /crates/cryterm-sync-server
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /dev/test-host
+    schedule:
+      interval: weekly

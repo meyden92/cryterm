@@ -1,2 +1,6 @@
 # Personal skill rules stay on this machine
 .claude/skill-context/**/*.local.md
+
+# Build output and local development files
+target/
+.dev/

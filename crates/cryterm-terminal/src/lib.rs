@@ -1,0 +1,15 @@
+//! A terminal that turns bytes into a screen and keys into bytes.
+//!
+//! The crate knows neither SSH nor processes: its owner carries the bytes.
+
+mod colors;
+mod element;
+mod glyphs;
+mod keys;
+mod limits;
+mod terminal;
+mod view;
+
+pub use keys::{Copy, Paste};
+pub use terminal::{Terminal, TerminalEvent, TerminalSize};
+pub use view::{TerminalView, TerminalViewEvent};

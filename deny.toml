@@ -1,0 +1,45 @@
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# By default both only cover direct dependencies.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# Only for unmaintained crates, never for a vulnerability an update fixes.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained without a fixed release; gpui-kit 1.1.0 pulls it in through gpui-component" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained without a fixed release; gpui-kit 1.1.0 pulls it in through gpui" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant was merged into zbus 6; gpui-kit 1.1.0 still uses zbus 5 on Linux" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names was merged into zbus 6; gpui-kit 1.1.0 still uses zbus 5 on Linux" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive was merged into zbus 6; gpui-kit 1.1.0 still uses zbus 5 on Linux" },
+]
+
+[licenses]
+include-dev = true
+# Compatible with GPL-3.0-only and needed by a crate in the tree.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "GPL-3.0-only",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
