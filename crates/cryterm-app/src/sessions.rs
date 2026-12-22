@@ -89,7 +89,7 @@ impl Sessions {
         };
         self.show(next, window, cx);
         self.history.retain(|other| *other != tab);
-        self.tabs.remove(index).read(cx).end();
+        self.tabs.remove(index).read(cx).disconnect();
     }
 
     /// Moves a tab. Both positions count the Vault as the first tab, which
@@ -123,6 +123,11 @@ impl Sessions {
     pub(crate) fn has_session(&self, host: HostId, cx: &App) -> bool {
         let mut tabs = self.tabs.iter().map(|tab| tab.read(cx));
         tabs.any(|tab| tab.host().id == host && !tab.has_ended())
+    }
+
+    /// The first tab with a connected Session to the Host.
+    pub fn live_session(&self, host: HostId, cx: &App) -> Option<&Entity<SessionTab>> {
+        self.live(cx).find(|tab| tab.read(cx).host().id == host)
     }
 
     fn tab(&self, id: EntityId) -> Option<&Entity<SessionTab>> {

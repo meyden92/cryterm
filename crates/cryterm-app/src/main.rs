@@ -4,7 +4,7 @@ use std::{
     process::exit,
 };
 
-use cryterm_app::{LaunchTarget, USAGE, logging};
+use cryterm_app::{Host, LaunchTarget, USAGE, logging};
 use gpui_kit::{QuitMode, platform::application};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -15,6 +15,7 @@ fn main() {
         eprintln!("error: {error}\n\n{USAGE}");
         exit(2);
     });
+    let hosts = example_hosts();
 
     // macOS keeps an app running without windows by default.
     application()
@@ -22,7 +23,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_app::init(cx);
-            let window = cryterm_app::open_main_window(Vec::new(), target, cx);
+            let window = cryterm_app::open_main_window(hosts, target, cx);
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => tracing::info!("main window opened"),
                 Err(error) => {
@@ -32,4 +33,21 @@ fn main() {
             })
             .detach();
         });
+}
+
+/// The example Hosts, if the environment names a key file for them.
+#[cfg(debug_assertions)]
+fn example_hosts() -> Vec<Host> {
+    let Some(key_file) = env::var_os("CRYTERM_EXAMPLE_HOSTS") else {
+        return Vec::new();
+    };
+    cryterm_app::example_hosts::load(key_file.as_ref()).unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        exit(2);
+    })
+}
+
+#[cfg(not(debug_assertions))]
+fn example_hosts() -> Vec<Host> {
+    Vec::new()
 }

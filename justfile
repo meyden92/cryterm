@@ -1,13 +1,11 @@
 # The development values from compose.yaml
 database_url := "postgres://cryterm:development-only@127.0.0.1:55432/cryterm"
-# The test host from compose.yaml, as start arguments of the app
-test_host := "--host 127.0.0.1 --port 52222 --user dev --identity .dev/test-host"
 
-# Start the app without a host
+# Start the app without hosts
 run:
     cargo run --package cryterm-app
 
-# Start the local services, the Sync Server on 127.0.0.1:58080 and the app, connected to the test host
+# Start the local services, the Sync Server on 127.0.0.1:58080 and the app with example hosts
 dev: services
     #!/usr/bin/env bash
     set -euo pipefail
@@ -29,7 +27,7 @@ dev: services
         sleep 0.1
     done
 
-    cargo run --quiet --package cryterm-app -- {{ test_host }}
+    CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app
 
 # Start the local services and wait until they are ready
 services:

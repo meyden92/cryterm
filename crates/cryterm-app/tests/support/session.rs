@@ -225,6 +225,12 @@ impl<'a> Window<'a> {
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
     }
 
+    /// Lets time pass for GPUI, but not for the network.
+    pub fn advance_clock(&mut self, duration: Duration) {
+        self.cx.executor().advance_clock(duration);
+        self.cx.run_until_parked();
+    }
+
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
     /// the time of the test, in which nothing arrives from the network.
     #[track_caller]
@@ -360,9 +366,10 @@ impl<'a> Window<'a> {
 
     /// The entries that the Command Palette shows, or `None` when it is closed.
     pub fn palette(&mut self) -> Option<Vec<String>> {
-        let options = self.elements(Role::ListBoxOption);
-        self.update(|window, _| window.try_find("command-palette"))?;
-        let entries = options.iter().filter_map(|entry| entry.label());
+        let mut entries = self.elements(Role::ListBoxOption);
+        let palette = self.update(|window, _| window.try_find("command-palette"))?;
+        entries.retain(|entry| entry.path().starts_with(palette.path()));
+        let entries = entries.iter().filter_map(|entry| entry.label());
         Some(entries.map(str::to_owned).collect())
     }
 

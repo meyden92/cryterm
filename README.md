@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, is still empty: its areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -74,11 +74,11 @@ In addition:
 
 | Command | Effect |
 | :-- | :-- |
-| `just run` | Starts the app without a host |
+| `just run` | Starts the app without hosts |
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app, connected to the test host. Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
@@ -88,6 +88,12 @@ In addition:
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
+
+### Example hosts
+
+As long as the vault is empty, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+
+Release builds do not contain the hosts and ignore the variable.
 
 ## Run the sync server
 

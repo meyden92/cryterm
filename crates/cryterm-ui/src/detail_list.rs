@@ -3,7 +3,7 @@ use gpui_kit::{
     component::ActiveTheme, div, prelude::*, px,
 };
 
-use crate::tokens;
+use crate::{TruncatedText, tokens};
 
 /// Rows of a name and its value.
 #[derive(IntoElement)]
@@ -11,6 +11,7 @@ pub struct DetailList {
     id: ElementId,
     rows: Vec<(SharedString, SharedString)>,
     terminal_font: bool,
+    truncated: bool,
 }
 
 impl DetailList {
@@ -19,6 +20,7 @@ impl DetailList {
             id: id.into(),
             rows: Vec::new(),
             terminal_font: false,
+            truncated: false,
         }
     }
 
@@ -31,6 +33,13 @@ impl DetailList {
     /// apart that look alike elsewhere.
     pub fn terminal_font(mut self) -> Self {
         self.terminal_font = true;
+        self
+    }
+
+    /// Cuts off values that do not fit instead of breaking them into lines. Not
+    /// for what the user has to read in full.
+    pub fn truncated(mut self) -> Self {
+        self.truncated = true;
         self
     }
 }
@@ -53,17 +62,27 @@ impl RenderOnce for DetailList {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XS)
-            .children(self.rows.into_iter().map(|(name, value)| {
-                div()
-                    .flex()
-                    .child(div().w(px(100.)).flex_shrink_0().child(name))
-                    .child(
+            .children(
+                self.rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, value))| {
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .when_some(font.clone(), |value, font| value.font_family(font))
-                            .child(value),
-                    )
-            }))
+                            .flex()
+                            .child(div().w(px(100.)).flex_shrink_0().child(name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_some(font.clone(), |value, font| value.font_family(font))
+                                    .child(if self.truncated {
+                                        TruncatedText::new(("value", index), value)
+                                            .into_any_element()
+                                    } else {
+                                        value.into_any_element()
+                                    }),
+                            )
+                    }),
+            )
     }
 }

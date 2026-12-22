@@ -13,8 +13,8 @@ use cryterm_ssh::{
 use cryterm_terminal::{TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, tokens};
 use gpui_kit::{
-    App, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render, Role,
-    SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
+    App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
+    Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
         ActiveTheme, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -127,6 +127,9 @@ pub struct SessionTab {
     feeding: bool,
     session: Rc<SessionHandle>,
     question: Option<Question>,
+    /// Since when the session is connected, with the task that announces every
+    /// minute of it.
+    running: Option<(Instant, Task<()>)>,
     _session_events: Task<()>,
     _subscriptions: [Subscription; 2],
 }
@@ -146,7 +149,7 @@ impl SessionTab {
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         let (session, session_events) = connect(&host.target, &terminal, window, cx);
-        cx.on_release(|tab, _| tab.end()).detach();
+        cx.on_release(|tab, _| tab.disconnect()).detach();
         Self {
             host,
             title,
@@ -157,6 +160,7 @@ impl SessionTab {
             feeding: false,
             session,
             question: None,
+            running: None,
             _session_events: session_events,
             _subscriptions: [
                 terminal_events,
@@ -189,6 +193,17 @@ impl SessionTab {
         matches!(self.state, SessionState::Ended(_))
     }
 
+    /// When the session was connected, unless it is over. The tab notifies its
+    /// observers whenever another minute has passed since then.
+    pub fn connected_since(&self) -> Option<Instant> {
+        self.running.as_ref().map(|(since, _)| *since)
+    }
+
+    /// Ends the session, whatever it is doing. The tab stays.
+    pub fn disconnect(&self) {
+        self.session.close();
+    }
+
     pub fn terminal(&self) -> &Entity<TerminalView> {
         &self.terminal
     }
@@ -206,11 +221,6 @@ impl SessionTab {
             self.terminal.focus_handle(cx).focus(window, cx);
             self.review_question(window, cx);
         }
-    }
-
-    /// Closes the session, whatever it is doing.
-    pub(crate) fn end(&self) {
-        self.session.close();
     }
 
     /// The output of the new session goes on below the old one.
@@ -242,6 +252,8 @@ impl SessionTab {
             }
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
+                let since = cx.background_executor().now();
+                self.running = Some((since, cx.spawn(announce_minutes(since))));
                 self.program_title = None;
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.
@@ -255,6 +267,7 @@ impl SessionTab {
             SessionEvent::Ended(reason) => {
                 self.take_prompt(window, cx);
                 self.state = SessionState::Ended(reason);
+                self.running = None;
                 self.terminal
                     .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
             }
@@ -412,7 +425,7 @@ impl Render for SessionTab {
                     Button::new("cancel-connecting")
                         .small()
                         .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, _| tab.end())),
+                        .on_click(cx.listener(|tab, _, _, _| tab.disconnect())),
                 )
             });
         let notice = match self.state {
@@ -554,6 +567,23 @@ fn connect(
         let _ = follow(events, feed_time, tab, cx).await;
     });
     (session, events)
+}
+
+/// Notifies the observers of the tab at every full minute after `since`, until
+/// the tab is gone.
+fn announce_minutes(
+    since: Instant,
+) -> impl AsyncFnOnce(WeakEntity<SessionTab>, &mut AsyncApp) + 'static {
+    async move |tab, cx| {
+        loop {
+            let executor = cx.background_executor();
+            let elapsed = executor.now().duration_since(since).as_secs();
+            executor.timer(Duration::from_secs(60 - elapsed % 60)).await;
+            if tab.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 /// Passes the events of a session on to its tab until one of them is gone.

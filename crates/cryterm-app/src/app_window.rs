@@ -4,7 +4,7 @@ use gpui_kit::{
     Role, ScrollHandle, SharedString, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Icon, Sizable, TitleBar, WindowExt,
+        Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogId,
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
@@ -18,6 +18,8 @@ use gpui_kit::{
 use crate::{
     AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
     command_palette,
+    hosts_area::HostsArea,
+    side_panel::{SidePanel, Subject},
 };
 
 /// Draws an element above the first dialog, but below one that is opened on top
@@ -37,6 +39,8 @@ pub struct AppWindow {
     palette: Option<DialogId>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
+    /// Whether the side panel is shown wherever there is one.
+    side_panel_open: bool,
 }
 
 impl AppWindow {
@@ -67,9 +71,14 @@ impl AppWindow {
             tabs_scroll: ScrollHandle::new(),
             palette: None,
             revealed: None,
+            side_panel_open: true,
             hosts,
             sessions,
         }
+    }
+
+    pub fn hosts(&self) -> &Entity<Hosts> {
+        &self.hosts
     }
 
     pub fn sessions(&self) -> &Entity<Sessions> {
@@ -123,10 +132,8 @@ impl AppWindow {
                     .update(cx, |sessions, cx| sessions.show(None, window, cx));
             }
             Command::Connect(id) => {
-                let hosts = self.hosts.read(cx).list();
-                if let Some(host) = hosts.iter().find(|host| host.id == id).cloned() {
-                    self.sessions
-                        .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
+                if let Some(host) = self.hosts.read(cx).get(id).cloned() {
+                    self.context().connect(&host, window, cx);
                 }
             }
             Command::ShowSession(tab) => self
@@ -170,7 +177,12 @@ impl AppWindow {
         sessions.has_session(host.id, cx).then(|| host.clone())
     }
 
-    fn title_bar(&mut self, cx: &App) -> TitleBar {
+    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+        self.side_panel_open = !self.side_panel_open;
+        cx.notify();
+    }
+
+    fn title_bar(&mut self, has_side_panel: bool, cx: &Context<Self>) -> TitleBar {
         let sessions = self.sessions.read(cx);
         let shown = sessions.active();
         let position = |tab| sessions.tabs().iter().position(|other| other == tab);
@@ -212,6 +224,17 @@ impl AppWindow {
                     }
                 })
         });
+        let toggle = Button::new("toggle-side-panel")
+            .ghost()
+            .small()
+            .icon(IconName::PanelRight)
+            .tooltip(if self.side_panel_open {
+                "Hide side panel"
+            } else {
+                "Show side panel"
+            })
+            .disabled(!has_side_panel)
+            .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
         let sessions = self.sessions.clone();
         // In a bar of its own the Vault stays when the others scroll.
         let vault = TabBar::new("vault-tab")
@@ -241,26 +264,34 @@ impl AppWindow {
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
-        TitleBar::new().child(
-            div()
-                // Without a width of its own, many tabs would push the window
-                // buttons out.
-                .w_0()
-                .flex_1()
-                .flex()
-                // Windows takes a click on anything else for the title bar. On
-                // the tabs themselves, this would keep the wheel from the bar.
-                .child(div().flex_none().occlude().child(vault))
-                .child(div().min_w_0().occlude().child(tabs))
-                .child(
-                    div()
-                        .flex_none()
-                        .self_center()
-                        .px(tokens::SPACE_XS)
-                        .occlude()
-                        .child(new_session),
-                ),
-        )
+        TitleBar::new()
+            .child(
+                div()
+                    // Without a width of its own, many tabs would push the window
+                    // buttons out.
+                    .w_0()
+                    .flex_1()
+                    .flex()
+                    // Windows takes a click on anything else for the title bar. On
+                    // the tabs themselves, this would keep the wheel from the bar.
+                    .child(div().flex_none().occlude().child(vault))
+                    .child(div().min_w_0().occlude().child(tabs))
+                    .child(
+                        div()
+                            .flex_none()
+                            .self_center()
+                            .px(tokens::SPACE_XS)
+                            .occlude()
+                            .child(new_session),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(tokens::SPACE_S)
+                    .occlude()
+                    .child(toggle),
+            )
     }
 
     fn show_on_click(
@@ -296,6 +327,26 @@ impl AppWindow {
             .into_any_element()
     }
 
+    /// The panel for what is shown now, unless it is an Area without Hosts.
+    fn side_panel(&self, cx: &App) -> Option<SidePanel> {
+        let subject = match self.sessions.read(cx).active() {
+            Some(tab) => Subject::Session(tab.clone()),
+            None => {
+                let area = self.area_views[self.area].clone()?;
+                let area = area.downcast::<HostsArea>().ok()?;
+                Subject::Host(area.read(cx).selected())
+            }
+        };
+        Some(SidePanel::new(self.context(), subject))
+    }
+
+    fn context(&self) -> AreaContext {
+        AreaContext {
+            hosts: self.hosts.clone(),
+            sessions: self.sessions.clone(),
+        }
+    }
+
     fn navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let menu = |at_bottom| {
             let areas = AREAS.iter().enumerate();
@@ -325,11 +376,12 @@ impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.sessions.read(cx).active().cloned();
         let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
-        let title_bar = self.title_bar(cx);
         let content = match active {
             Some(tab) => tab.into_any_element(),
             None => self.vault(window, cx),
         };
+        let side_panel = self.side_panel(cx);
+        let title_bar = self.title_bar(side_panel.is_some(), cx);
         div()
             .size_full()
             .flex()
@@ -342,7 +394,14 @@ impl Render for AppWindow {
                     .into_any_element(),
                 false => title_bar.into_any_element(),
             })
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(div().flex_1().min_w_0().child(content))
+                    .children(side_panel.filter(|_| self.side_panel_open)),
+            )
     }
 }
 
