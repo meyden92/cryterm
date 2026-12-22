@@ -1,0 +1,191 @@
+//! Runs the real binary. The tests that need the Postgres from `compose.yaml`
+//! are ignored; `just test-e2e` runs them.
+
+mod support;
+
+use std::{
+    net::SocketAddr,
+    process::{Output, Stdio},
+};
+
+use cryterm_sync_server::Config;
+use support::{closed_port, database_unavailable, get_health, postgres_url};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    process::{Child, ChildStderr, Command},
+};
+#[cfg(unix)]
+use {
+    std::time::Duration,
+    tokio::{net::TcpListener, time::timeout},
+};
+
+/// The binary with none of the variables it or sqlx reads.
+fn sync_server() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cryterm-sync-server"));
+    command
+        .env_remove("DATABASE_URL")
+        .env_remove("CRYTERM_LISTEN_ADDR")
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+/// The running binary on a free port, with everything it logged so far.
+struct Running {
+    process: Child,
+    address: SocketAddr,
+    stderr: BufReader<ChildStderr>,
+    log: String,
+}
+
+impl Running {
+    async fn start(database_url: &str) -> Self {
+        let mut process = sync_server()
+            .env("DATABASE_URL", database_url)
+            .env("CRYTERM_LISTEN_ADDR", "127.0.0.1:0")
+            .env("RUST_LOG", "trace")
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the binary runs");
+        let mut stderr = BufReader::new(process.stderr.take().unwrap());
+        let mut log = String::new();
+        let address = loop {
+            let start = log.len();
+            let read = stderr.read_line(&mut log).await.unwrap();
+            assert_ne!(read, 0, "ended before it was listening: {log}");
+            if let Some((_, address)) = log[start..].split_once("listening on ") {
+                break address.trim().parse().expect("an address");
+            }
+        };
+        Self {
+            process,
+            address,
+            stderr,
+            log,
+        }
+    }
+
+    /// Everything the binary logged, after killing it.
+    async fn into_log(mut self) -> String {
+        self.process.kill().await.unwrap();
+        self.stderr.read_to_string(&mut self.log).await.unwrap();
+        self.log
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[tokio::test]
+async fn refuses_to_start_without_a_database_url() {
+    let output = sync_server().output().await.expect("the binary runs");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("DATABASE_URL"), "{output:?}");
+}
+
+#[tokio::test]
+async fn names_an_invalid_variable_without_its_value() {
+    let valid = "postgres://cryterm@127.0.0.1/cryterm";
+    for (variable, database_url, listen_addr) in [
+        ("DATABASE_URL", "", "127.0.0.1:0"),
+        ("DATABASE_URL", "hunter2:5432/cryterm", "127.0.0.1:0"),
+        (
+            "DATABASE_URL",
+            "mysql://cryterm:hunter2@127.0.0.1/",
+            "127.0.0.1:0",
+        ),
+        (
+            "DATABASE_URL",
+            "postgres://cryterm:hunter2@[/",
+            "127.0.0.1:0",
+        ),
+        (
+            "DATABASE_URL",
+            "postgres://127.0.0.1/cryterm?sslmode=hunter2",
+            "127.0.0.1:0",
+        ),
+        ("CRYTERM_LISTEN_ADDR", valid, "hunter2"),
+    ] {
+        let output = sync_server()
+            .env("DATABASE_URL", database_url)
+            .env("CRYTERM_LISTEN_ADDR", listen_addr)
+            .output()
+            .await
+            .expect("the binary runs");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{database_url} {listen_addr}"
+        );
+        assert!(stderr(&output).contains(variable), "{output:?}");
+        assert!(!stderr(&output).contains("hunter2"), "{output:?}");
+    }
+}
+
+#[test]
+fn debug_output_hides_the_database_url() {
+    let config = Config {
+        database_url: "postgres://cryterm:hunter2@127.0.0.1/cryterm".to_owned(),
+        listen_addr: "127.0.0.1:8080".parse().unwrap(),
+    };
+    let debug = format!("{config:?}");
+    assert!(debug.contains("127.0.0.1:8080"), "{debug}");
+    assert!(!debug.contains("postgres://"), "{debug}");
+}
+
+#[tokio::test]
+async fn starts_without_postgres_and_logs_no_credentials() {
+    let port = closed_port().await;
+    // The misspelled parameter would be logged by sqlx.
+    let server = Running::start(&format!(
+        "postgres://cryterm:hunter2@127.0.0.1:{port}/cryterm?pasword=hunter2"
+    ))
+    .await;
+    assert_eq!(get_health(server.address).await, database_unavailable());
+
+    let log = server.into_log().await;
+    assert!(log.contains("health check failed"), "{log}");
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn logs_a_rejected_login_without_the_credentials() {
+    let database_url = postgres_url()
+        .replace("//cryterm:", "//wrong-user:")
+        .replace("development-only", "wrong-password");
+    let server = Running::start(&database_url).await;
+    assert_eq!(get_health(server.address).await, database_unavailable());
+
+    let log = server.into_log().await;
+    // The code Postgres gives for a wrong user name or password.
+    assert!(log.contains("28P01"), "{log}");
+    assert!(!log.contains("wrong-user"), "{log}");
+    assert!(!log.contains("wrong-password"), "{log}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn completes_open_requests_when_told_to_stop() {
+    for signal in ["-TERM", "-INT"] {
+        // Accepts the connection and never answers, so the request stays open.
+        let database = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = database.local_addr().unwrap().port();
+        let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+        let request = tokio::spawn(get_health(server.address));
+        let _connection = database.accept().await.unwrap();
+
+        let pid = server.process.id().unwrap().to_string();
+        let kill = Command::new("kill").args([signal, &pid]).status().await;
+        assert!(kill.unwrap().success());
+
+        assert_eq!(request.await.unwrap(), database_unavailable(), "{signal}");
+        let exit = timeout(Duration::from_secs(10), server.process.wait())
+            .await
+            .expect("the process ends");
+        assert_eq!(exit.unwrap().code(), Some(0), "{signal}");
+    }
+}

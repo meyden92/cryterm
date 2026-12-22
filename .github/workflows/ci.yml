@@ -59,6 +59,37 @@ jobs:
       - name: Build and test
         run: just test
 
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: just@1.60.0,cargo-nextest@0.9.154
+          fallback: none
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just test-e2e
+      - name: Build the image of the Sync Server
+        run: docker build --file crates/cryterm-sync-server/Dockerfile --tag cryterm-sync-server .
+      # Uses the Postgres that `just test-e2e` started.
+      - name: Run the image
+        run: |
+          docker run --detach --name sync-server --network host \
+            --env DATABASE_URL="$(just --evaluate database_url)" cryterm-sync-server
+          curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-all-errors \
+            http://127.0.0.1:8080/health
+          user=$(docker exec sync-server stat --format %u /proc/1)
+          echo "The process runs as user $user"
+          test "$user" -ne 0
+      - name: Show the log of the Sync Server
+        if: failure()
+        run: docker logs sync-server
+
   package:
     strategy:
       fail-fast: false

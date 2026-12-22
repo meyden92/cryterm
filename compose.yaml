@@ -1,0 +1,20 @@
+# Local services for development and tests, reachable from this machine only.
+name: cryterm
+
+services:
+  postgres:
+    image: postgres:18
+    ports:
+      - "127.0.0.1:55432:5432"
+    # Development values, never used anywhere else.
+    environment:
+      POSTGRES_USER: cryterm
+      POSTGRES_PASSWORD: development-only
+      POSTGRES_DB: cryterm
+    healthcheck:
+      # Over TCP, because the server that runs during the first setup only
+      # listens on the Unix socket.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=cryterm", "--dbname=cryterm"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

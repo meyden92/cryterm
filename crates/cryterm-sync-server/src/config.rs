@@ -1,0 +1,85 @@
+use std::{
+    env::{self, VarError},
+    fmt,
+    net::SocketAddr,
+};
+
+use sqlx::postgres::PgConnectOptions;
+
+const DATABASE_URL: &str = "DATABASE_URL";
+const DATABASE_URL_FORMAT: &str = "postgres://user:password@host:port/database";
+const LISTEN_ADDR: &str = "CRYTERM_LISTEN_ADDR";
+const LISTEN_ADDR_FORMAT: &str = "an IP address with a port";
+const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8080";
+
+/// What the Sync Server needs to run.
+pub struct Config {
+    pub database_url: String,
+    pub listen_addr: SocketAddr,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("database_url", &"<hidden>")
+            .field("listen_addr", &self.listen_addr)
+            .finish()
+    }
+}
+
+/// A variable that keeps the Sync Server from starting. It names the variable
+/// and never its value, which can hold credentials.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{variable} is not set, expected {expected}")]
+    Missing {
+        variable: &'static str,
+        expected: &'static str,
+    },
+    #[error("{variable} is invalid, expected {expected}")]
+    Invalid {
+        variable: &'static str,
+        expected: &'static str,
+    },
+}
+
+impl Config {
+    /// Reads `DATABASE_URL`, which is required, and `CRYTERM_LISTEN_ADDR`.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let database_url = read(DATABASE_URL, DATABASE_URL_FORMAT)?;
+        if !is_postgres_url(&database_url) {
+            return Err(ConfigError::Invalid {
+                variable: DATABASE_URL,
+                expected: DATABASE_URL_FORMAT,
+            });
+        }
+
+        let listen_addr = match read(LISTEN_ADDR, LISTEN_ADDR_FORMAT) {
+            Err(ConfigError::Missing { .. }) => DEFAULT_LISTEN_ADDR.to_owned(),
+            other => other?,
+        };
+        let listen_addr = listen_addr.parse().map_err(|_| ConfigError::Invalid {
+            variable: LISTEN_ADDR,
+            expected: LISTEN_ADDR_FORMAT,
+        })?;
+
+        Ok(Self {
+            database_url,
+            listen_addr,
+        })
+    }
+}
+
+fn read(variable: &'static str, expected: &'static str) -> Result<String, ConfigError> {
+    env::var(variable).map_err(|error| match error {
+        VarError::NotPresent => ConfigError::Missing { variable, expected },
+        VarError::NotUnicode(_) => ConfigError::Invalid { variable, expected },
+    })
+}
+
+/// sqlx takes a URL with any scheme, so `localhost:5432/cryterm` would pass as
+/// the scheme `localhost` and connect to the default database.
+fn is_postgres_url(url: &str) -> bool {
+    (url.starts_with("postgres://") || url.starts_with("postgresql://"))
+        && url.parse::<PgConnectOptions>().is_ok()
+}
