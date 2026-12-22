@@ -2,6 +2,8 @@
 
 mod app_window;
 mod areas;
+mod command;
+mod command_palette;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
 mod host;
@@ -16,6 +18,7 @@ mod side_panel;
 
 pub use app_window::AppWindow;
 pub use areas::{AREAS, Area, AreaContext};
+pub use command::{COMMANDS, Command, CommandEntry, Run, Shortcut};
 pub use host::{Host, HostId, Hosts};
 pub use launch::{LaunchError, LaunchTarget, USAGE};
 pub use session_tab::{SessionState, SessionTab};
@@ -26,10 +29,11 @@ use gpui_kit::{
     WindowOptions, base::Root, component::TitleBar, px, size,
 };
 
-/// Prepares the user interface, and ends all sessions when the app quits. Call it
-/// once, before opening a window.
+/// Prepares the user interface and the commands, and ends all sessions when the
+/// app quits. Call it once, before opening a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
+    command::init(cx);
     // GPUI waits for this only for a fraction of a second.
     cx.on_app_quit(session_tab::end_all).detach();
 }

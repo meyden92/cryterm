@@ -9,11 +9,12 @@ use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessi
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, Bounds, ClipboardItem, Context, Entity, MouseButton, Pixels, Role, ScrollDelta,
-    TestAppContext, WindowHandle,
+    AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, InputEvent,
+    KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo, PlatformTarget,
+    Role, ScrollDelta, TestAppContext, WindowHandle,
     base::Root,
     point, px, size,
-    test::{ClickOptions, ElementSnapshot, TestQueryExt, TestWindowExt},
+    test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
 
 use super::test_host::TestHost;
@@ -328,6 +329,67 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Pretends to be on another system. The shortcuts stay as they were bound.
+    pub fn run_on(&mut self, os: OperatingSystem) {
+        run_on(os, self.cx);
+    }
+
+    /// Presses a key like Windows, which types the character of AltGr itself
+    /// if the app leaves the key alone.
+    pub fn press_altgr_on_windows(&mut self, key: &'static str, character: &str) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: true,
+        };
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        self.update(|window, cx| {
+            let result = window.dispatch_event(event.to_platform_input(), cx);
+            assert!(result.propagate, "{key} is a shortcut");
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(character, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Presses the shortcut of the Command Palette.
+    pub fn toggle_palette(&mut self) {
+        let os = self.update(|_, cx| cx.platform_info().os);
+        self.press(match os {
+            OperatingSystem::Mac => "cmd-k",
+            _ => "ctrl-shift-k",
+        });
+    }
+
+    /// The entries that the Command Palette shows, or `None` when it is closed.
+    pub fn palette(&mut self) -> Option<Vec<String>> {
+        let mut entries = self.elements(Role::ListBoxOption);
+        let palette = self.update(|window, _| window.try_find("command-palette"))?;
+        entries.retain(|entry| entry.path().starts_with(palette.path()));
+        let entries = entries.iter().filter_map(|entry| entry.label());
+        Some(entries.map(str::to_owned).collect())
+    }
+
+    /// Whether the open Command Palette has an entry with this title.
+    pub fn offers(&mut self, title: &str) -> bool {
+        // Entries further down are only there once they are searched for.
+        self.input(title);
+        let entries = self.palette().expect("the palette is open");
+        for _ in title.chars() {
+            self.press("backspace");
+        }
+        entries.iter().any(|entry| entry == title)
+    }
+
+    /// Searches in the open Command Palette and runs the first result.
+    pub fn choose(&mut self, text: &str) {
+        self.input(text);
+        self.press("enter");
+    }
+
     pub fn input(&mut self, text: &str) {
         self.draw();
         self.update(|window, cx| window.input(text, cx));
@@ -359,6 +421,11 @@ impl<'a> Window<'a> {
     /// Whether the window shows the question about a host key.
     pub fn asks_for_host_key(&mut self) -> bool {
         self.label("host-key").is_some()
+    }
+
+    pub fn is_there(&mut self, id: &'static str) -> bool {
+        self.draw();
+        self.update(|window, _| window.try_find(id).is_some())
     }
 
     /// The label of an element for assistive technologies, if it is there.
@@ -426,4 +493,11 @@ fn tab_ids(position: usize) -> (&'static str, usize) {
         None => ("vault-tab", 0),
         Some(index) => ("window-tabs", index),
     }
+}
+
+pub fn run_on(os: OperatingSystem, cx: &mut TestAppContext) {
+    cx.set_platform_info(PlatformInfo {
+        os,
+        target: PlatformTarget::Native,
+    });
 }

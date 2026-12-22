@@ -4,8 +4,10 @@ use gpui_kit::{
     Role, ScrollHandle, SharedString, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable, TitleBar,
+        Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogId,
+        kbd::Kbd,
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
         tooltip::Tooltip,
@@ -15,7 +17,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, Host, Hosts, LaunchTarget, SessionState, Sessions,
+    AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
+    command_palette,
     hosts_area::HostsArea,
     side_panel::{SidePanel, Subject},
 };
@@ -33,6 +36,8 @@ pub struct AppWindow {
     /// The view of every Area in [`AREAS`], if it has one.
     area_views: Vec<Option<AnyView>>,
     tabs_scroll: ScrollHandle,
+    /// The Command Palette while it is open.
+    palette: Option<DialogId>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
@@ -65,6 +70,7 @@ impl AppWindow {
             area: 0,
             area_views: area_views.collect(),
             tabs_scroll: ScrollHandle::new(),
+            palette: None,
             revealed: None,
             side_panel_open: true,
             hosts,
@@ -78,6 +84,101 @@ impl AppWindow {
 
     pub fn sessions(&self) -> &Entity<Sessions> {
         &self.sessions
+    }
+
+    pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing gives the keyboard back, which a command may pass on.
+        let palette_was_open = self.close_palette(window, cx);
+        match command {
+            Command::OpenCommandPalette if palette_was_open => {}
+            Command::OpenCommandPalette => {
+                let offer = command_palette::Offer {
+                    groups: vec![
+                        command_palette::sessions(self.sessions.read(cx), cx),
+                        command_palette::hosts(self.hosts.read(cx)),
+                        command_palette::areas(),
+                        command_palette::commands(self, cx),
+                    ],
+                    placeholder: command_palette::PLACEHOLDER,
+                    nothing_found: "Nothing found",
+                };
+                self.open_palette(offer, window, cx);
+            }
+            Command::NewSession => {
+                let hosts = self.hosts.read(cx);
+                let offer = command_palette::Offer {
+                    groups: vec![command_palette::hosts(hosts)],
+                    placeholder: "Find a host",
+                    nothing_found: match hosts.list() {
+                        [] => "No hosts yet. Your hosts will come with the vault.",
+                        _ => "No host found",
+                    },
+                };
+                self.open_palette(offer, window, cx);
+            }
+            Command::OpenAnotherSession => {
+                if let Some(host) = self.host_with_session(cx) {
+                    self.hosts
+                        .update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
+                    self.sessions
+                        .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
+                }
+            }
+            Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
+                if let Some(tab) = sessions.active().map(Entity::entity_id) {
+                    sessions.close(tab, window, cx);
+                }
+            }),
+            Command::ToggleSidePanel => {
+                if self.side_panel(cx).is_some() {
+                    self.toggle_side_panel(cx);
+                }
+            }
+            Command::ShowArea(index) => {
+                self.area = index;
+                self.sessions
+                    .update(cx, |sessions, cx| sessions.show(None, window, cx));
+            }
+            Command::Connect(id) => {
+                if let Some(host) = self.hosts.read(cx).get(id).cloned() {
+                    self.context().connect(&host, window, cx);
+                }
+            }
+            Command::ShowSession(tab) => self
+                .sessions
+                .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
+        }
+        cx.notify();
+    }
+
+    fn open_palette(
+        &mut self,
+        offer: command_palette::Offer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app_window = cx.weak_entity();
+        self.palette = Some(command_palette::open(offer, app_window, window, cx));
+    }
+
+    /// Returns whether it was open.
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(palette) = self.palette.take() else {
+            return false;
+        };
+        window.close_dialog_by_id(palette, cx);
+        // A question about a host key has waited until now.
+        if let Some(tab) = self.sessions.read(cx).active().cloned() {
+            tab.update(cx, |tab, cx| tab.review_question(window, cx));
+        }
+        true
+    }
+
+    /// The Host that the window is about, if it has a Session.
+    pub(crate) fn host_with_session(&self, cx: &App) -> Option<Host> {
+        let host = self.side_panel(cx)?.host(cx)?;
+        let sessions = self.sessions.read(cx);
+        sessions.has_session(host.id, cx).then_some(host)
     }
 
     pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
@@ -127,14 +228,17 @@ impl AppWindow {
                     }
                 })
         });
+        let action = match self.side_panel_open {
+            true => "Hide side panel",
+            false => "Show side panel",
+        };
         let toggle = Button::new("toggle-side-panel")
             .ghost()
             .small()
             .icon(IconName::PanelRight)
-            .tooltip(if self.side_panel_open {
-                "Hide side panel"
-            } else {
-                "Show side panel"
+            .tooltip(match Command::ToggleSidePanel.keys(cx) {
+                Some(keys) => format!("{action} ({})", Kbd::format(&keys)),
+                None => action.to_owned(),
             })
             .disabled(!has_side_panel)
             .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
@@ -158,6 +262,15 @@ impl AppWindow {
                     sessions.show(shown, window, cx);
                 });
             });
+        let new_session = Button::new("new-session")
+            .small()
+            .ghost()
+            .icon(IconName::Plus)
+            .accessibility_label("New session")
+            .tooltip("New session")
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
+            });
         TitleBar::new()
             .child(
                 div()
@@ -169,7 +282,15 @@ impl AppWindow {
                     // Windows takes a click on anything else for the title bar. On
                     // the tabs themselves, this would keep the wheel from the bar.
                     .child(div().flex_none().occlude().child(vault))
-                    .child(div().min_w_0().occlude().child(tabs)),
+                    .child(div().min_w_0().occlude().child(tabs))
+                    .child(
+                        div()
+                            .flex_none()
+                            .self_center()
+                            .px(tokens::SPACE_XS)
+                            .occlude()
+                            .child(new_session),
+                    ),
             )
             .child(
                 div()
@@ -214,7 +335,7 @@ impl AppWindow {
     }
 
     /// The panel for what is shown now, unless it is an Area without Hosts.
-    fn side_panel(&self, cx: &App) -> Option<SidePanel> {
+    pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
         let subject = match self.sessions.read(cx).active() {
             Some(tab) => Subject::Session(tab.clone()),
             None => {
@@ -223,11 +344,14 @@ impl AppWindow {
                 Subject::Host(area.read(cx).selected())
             }
         };
-        let context = AreaContext {
+        Some(SidePanel::new(self.context(), subject))
+    }
+
+    fn context(&self) -> AreaContext {
+        AreaContext {
             hosts: self.hosts.clone(),
             sessions: self.sessions.clone(),
-        };
-        Some(SidePanel::new(context, subject))
+        }
     }
 
     fn navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -269,8 +393,9 @@ impl Render for AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            // The question concerns one tab only, so the others stay in reach.
-            .child(match asking {
+            // The question concerns one tab only, so the others stay in reach. A
+            // click there would go through the palette, though.
+            .child(match asking && self.palette.is_none() {
                 true => deferred(title_bar)
                     .with_priority(ABOVE_FIRST_DIALOG)
                     .into_any_element(),

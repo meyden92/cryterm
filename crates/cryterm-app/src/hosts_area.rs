@@ -18,7 +18,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AreaContext, Host, HostId, last_used::last_used};
+use crate::{AreaContext, Host, HostId, command_palette, last_used::last_used};
 
 /// The cards share the width evenly, but none gets narrower than this.
 const CARD_MIN_WIDTH: Pixels = px(180.);
@@ -355,21 +355,28 @@ impl Render for HostsArea {
         let head = div()
             .flex()
             .flex_shrink_0()
-            .justify_end()
+            .justify_between()
             .gap(tokens::SPACE_M)
             .px(tokens::SPACE_XL)
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
-            .child(self.view_switch(cx))
+            .child(command_palette::field(cx))
             .child(
-                Button::new("new-host")
-                    .icon(IconName::Plus)
-                    .label("New host")
-                    .tooltip("Comes with the vault")
-                    // GPUI Kit makes it too dark to read when it is disabled.
-                    .text_color(tokens::TEXT_MUTED)
-                    .disabled(true),
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap(tokens::SPACE_M)
+                    .child(self.view_switch(cx))
+                    .child(
+                        Button::new("new-host")
+                            .icon(IconName::Plus)
+                            .label("New host")
+                            .tooltip("Comes with the vault")
+                            // GPUI Kit makes it too dark to read when it is disabled.
+                            .text_color(tokens::TEXT_MUTED)
+                            .disabled(true),
+                    ),
             );
         div()
             .size_full()

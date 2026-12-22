@@ -119,6 +119,12 @@ impl Sessions {
             .filter(|tab| tab.read(cx).state() == SessionState::Connected)
     }
 
+    /// Whether any Session with the Host goes on.
+    pub(crate) fn has_session(&self, host: HostId, cx: &App) -> bool {
+        let mut tabs = self.tabs.iter().map(|tab| tab.read(cx));
+        tabs.any(|tab| tab.host().id == host && !tab.has_ended())
+    }
+
     /// The first tab with a connected Session to the Host.
     pub fn live_session(&self, host: HostId, cx: &App) -> Option<&Entity<SessionTab>> {
         self.live(cx).find(|tab| tab.read(cx).host().id == host)
