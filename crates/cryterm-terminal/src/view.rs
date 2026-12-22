@@ -1,19 +1,25 @@
 use std::{ops::Range, time::Duration};
 
+use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
-    App, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Pixels, Point, Render, Role, Size, Subscription, Task, TestSupportExt,
-    UTF16Selection, Window, div, point, prelude::*,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
+    Role, ScrollEvent, Size, Subscription, Task, TestSupportExt, TouchPhase, UTF16Selection,
+    Window, div, point, prelude::*, px,
 };
 
 use crate::{
     Terminal, TerminalEvent, TerminalSize,
     element::TerminalElement,
-    keys::{KEY_CONTEXT, key_bytes, reserve_keys},
+    keys::{Copy, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll, wheel_bytes},
+    terminal::ScreenPosition,
 };
 
 /// How long size changes are collected before the last one is reported.
 const RESIZE_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How often the view scrolls while the pointer selects beyond its edge.
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// What the view asks of its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,16 +42,29 @@ pub struct TerminalView {
     input_enabled: bool,
     /// Text of a dead key or input method that is not finished yet.
     marked_text: Option<String>,
+    /// The top left corner of the first cell in the window.
+    origin: Point<Pixels>,
     cell_size: Size<Pixels>,
+    selecting: Option<Selecting>,
+    /// How far the wheel has turned since the last whole line.
+    scroll_remainder: Pixels,
     reported_size: TerminalSize,
     pending_report: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
 
+/// The left mouse button is held to select text.
+struct Selecting {
+    /// Where the pointer is, once it has moved.
+    pointer: Option<Point<Pixels>>,
+    /// Scrolls on while the pointer rests beyond the edge.
+    _edge_scrolling: Task<()>,
+}
+
 impl TerminalView {
     /// The terminal has 80 columns and 24 rows until it is first drawn.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        reserve_keys(cx);
+        bind_keys(cx);
         let size = TerminalSize {
             columns: 80,
             rows: 24,
@@ -66,7 +85,10 @@ impl TerminalView {
             focus_handle,
             input_enabled: true,
             marked_text: None,
+            origin: Point::default(),
             cell_size: Size::default(),
+            selecting: None,
+            scroll_remainder: Pixels::ZERO,
             reported_size: size,
             pending_report: None,
             _subscriptions: subscriptions,
@@ -117,15 +139,16 @@ impl TerminalView {
     /// Fits the terminal into `area`.
     pub(crate) fn fit(
         &mut self,
-        area: Size<Pixels>,
+        area: Bounds<Pixels>,
         cell_size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.origin = area.origin;
         self.cell_size = cell_size;
         // The tolerance keeps a cell that fits exactly despite rounding.
         let cells = |length: Pixels, cell: Pixels| (length / cell + 0.01) as u16;
-        let columns = cells(area.width, cell_size.width).max(2);
-        let rows = cells(area.height, cell_size.height).max(1);
+        let columns = cells(area.size.width, cell_size.width).max(2);
+        let rows = cells(area.size.height, cell_size.height).max(1);
         let size = TerminalSize {
             columns,
             rows,
@@ -155,20 +178,170 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pages) = pages_to_scroll(&event.keystroke)
+            && !self.terminal.on_alternate_screen()
+        {
+            cx.stop_propagation();
+            self.scroll(pages * i32::from(self.terminal.size().rows), cx);
+            return;
+        }
         if !self.input_enabled {
             return;
         }
         let os = cx.platform_info().os;
         if let Some(bytes) = key_bytes(event, self.terminal.application_cursor_keys(), os) {
             cx.stop_propagation();
+            self.send_input(bytes, cx);
+        }
+    }
+
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let line_height = self.cell_size.height;
+        let turned = event.delta.pixel_delta(line_height).y;
+        let turned_back = turned * self.scroll_remainder.signum() < Pixels::ZERO;
+        if event.touch_phase == TouchPhase::Started || turned_back {
+            self.scroll_remainder = Pixels::ZERO;
+        }
+        self.scroll_remainder += turned;
+        let lines = (self.scroll_remainder / line_height) as i32;
+        self.scroll_remainder -= line_height * lines as f32;
+        if lines == 0 {
+            return;
+        }
+        if self.terminal.wheel_sends_cursor_keys() {
+            let bytes = wheel_bytes(lines, self.terminal.application_cursor_keys());
+            self.send_input(bytes, cx);
+        } else {
+            self.scroll(lines, cx);
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let kind = match event.click_count {
+            0 | 1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        let position = self.screen_position(event.position);
+        self.terminal.start_selection(kind, position);
+        self.selecting = Some(Selecting {
+            pointer: None,
+            _edge_scrolling: cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(EDGE_SCROLL_INTERVAL).await;
+                    let scrolled = view.update(cx, |view, cx| view.scroll_at_edge(cx));
+                    if scrolled.is_err() {
+                        break;
+                    }
+                }
+            }),
+        });
+        cx.notify();
+    }
+
+    /// Follows the pointer wherever it goes, also outside of the view.
+    pub(crate) fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.mouse_released();
+        }
+        if let Some(selecting) = &mut self.selecting {
+            selecting.pointer = Some(event.position);
+            self.select_to_pointer(cx);
+        }
+    }
+
+    pub(crate) fn mouse_released(&mut self) {
+        self.selecting = None;
+    }
+
+    fn scroll_at_edge(&mut self, cx: &mut Context<Self>) {
+        let Some(pointer) = self.dragged_to() else {
+            return;
+        };
+        let lines = self.lines_beyond_edge(pointer);
+        if lines != 0 {
+            self.scroll(lines, cx);
+        }
+    }
+
+    fn dragged_to(&self) -> Option<Point<Pixels>> {
+        self.selecting.as_ref()?.pointer
+    }
+
+    fn select_to_pointer(&mut self, cx: &mut Context<Self>) {
+        if let Some(pointer) = self.dragged_to() {
+            let position = self.screen_position(pointer);
+            self.terminal.extend_selection(position);
+            cx.notify();
+        }
+    }
+
+    /// The cell at a point of the window, or the closest one.
+    fn screen_position(&self, pointer: Point<Pixels>) -> ScreenPosition {
+        let TerminalSize { columns, rows, .. } = self.terminal.size();
+        let offset = pointer - self.origin;
+        let x = (offset.x / self.cell_size.width).clamp(0., columns.into());
+        let y = (offset.y / self.cell_size.height).max(0.);
+        let column = (x as usize).min(usize::from(columns) - 1);
+        ScreenPosition {
+            line: (y as usize).min(usize::from(rows) - 1),
+            column,
+            side: if x - column as f32 >= 0.5 {
+                Side::Right
+            } else {
+                Side::Left
+            },
+        }
+    }
+
+    /// How many lines to scroll at once for a pointer that far beyond the edge,
+    /// back into the history when positive.
+    fn lines_beyond_edge(&self, pointer: Point<Pixels>) -> i32 {
+        let line_height = self.cell_size.height;
+        // The pointer cannot leave a window that ends with the screen, so the
+        // outermost pixels count as beyond the edge.
+        let top = self.origin.y + px(1.);
+        let bottom = self.origin.y + line_height * f32::from(self.terminal.size().rows) - px(1.);
+        if pointer.y < top {
+            1 + ((top - pointer.y) / line_height) as i32
+        } else if pointer.y >= bottom {
+            -1 - ((pointer.y - bottom) / line_height) as i32
+        } else {
+            0
+        }
+    }
+
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.terminal.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.send_input(self.terminal.paste_bytes(&text), cx);
+        }
+    }
+
+    fn scroll(&mut self, lines: i32, cx: &mut Context<Self>) {
+        self.terminal.scroll(lines);
+        self.select_to_pointer(cx);
+        cx.notify();
+    }
+
+    /// Sends what the user has entered.
+    fn send_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if self.input_enabled && !bytes.is_empty() {
+            self.prepare_for_input(cx);
             cx.emit(TerminalViewEvent::Input(bytes));
         }
     }
 
-    fn send_text(&self, text: &str, cx: &mut Context<Self>) {
-        if self.input_enabled && !text.is_empty() {
-            cx.emit(TerminalViewEvent::Input(text.as_bytes().to_vec()));
-        }
+    /// Brings the place where input appears into view and ends the selection.
+    fn prepare_for_input(&mut self, cx: &mut Context<Self>) {
+        self.terminal.clear_selection();
+        self.terminal.scroll_to_end();
+        cx.notify();
     }
 }
 
@@ -192,6 +365,10 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(TerminalElement::new(cx.entity()))
     }
 }
@@ -238,7 +415,7 @@ impl EntityInputHandler for TerminalView {
     /// Ends the composition and accepts its text.
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.marked_text.take() {
-            self.send_text(&text, cx);
+            self.send_input(text.into_bytes(), cx);
             cx.notify();
         }
     }
@@ -251,7 +428,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.marked_text = None;
-        self.send_text(text, cx);
+        self.send_input(text.as_bytes().to_vec(), cx);
         cx.notify();
     }
 
@@ -265,6 +442,9 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.marked_text =
             (self.input_enabled && !new_text.is_empty()).then(|| new_text.to_owned());
+        if self.marked_text.is_some() {
+            self.prepare_for_input(cx);
+        }
         cx.notify();
     }
 

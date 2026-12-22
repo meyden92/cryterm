@@ -2,9 +2,9 @@ use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, PathBuilder, Pixels, Point, ShapedLine, Size, StrikethroughStyle,
-    Style, TextAlign, TextRun, UnderlineStyle, Window, component::ActiveTheme, fill, font, outline,
-    point, px, relative, rgb, size,
+    InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Point, ShapedLine, Size, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window,
+    component::ActiveTheme, fill, font, outline, point, px, relative, rgb, size,
 };
 
 use crate::{
@@ -26,6 +26,23 @@ pub(crate) struct TerminalElement {
 impl TerminalElement {
     pub(crate) fn new(view: Entity<TerminalView>) -> Self {
         Self { view }
+    }
+
+    /// Reports the mouse to the view even when it leaves it, which the handlers
+    /// of a `div` do not.
+    fn follow_pointer(&self, window: &mut Window) {
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                view.update(cx, |view, cx| view.mouse_moved(event, cx));
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() && event.button == MouseButton::Left {
+                view.update(cx, |view, _| view.mouse_released());
+            }
+        });
     }
 }
 
@@ -388,8 +405,7 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let cell = cell_size(&terminal_font(cx), window);
-        self.view
-            .update(cx, |view, cx| view.fit(bounds.size, cell, cx));
+        self.view.update(cx, |view, cx| view.fit(bounds, cell, cx));
     }
 
     fn paint(
@@ -405,6 +421,7 @@ impl Element for TerminalElement {
         let focus_handle = self.view.focus_handle(cx);
         let input_handler = ElementInputHandler::new(bounds, self.view.clone());
         window.handle_input(&focus_handle, input_handler, cx);
+        self.follow_pointer(window);
 
         let focused = focus_handle.is_focused(window) && window.is_window_active();
         let scale = window.scale_factor();

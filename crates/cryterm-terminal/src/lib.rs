@@ -10,5 +10,6 @@ mod limits;
 mod terminal;
 mod view;
 
+pub use keys::{Copy, Paste};
 pub use terminal::{Terminal, TerminalEvent, TerminalSize};
 pub use view::{TerminalView, TerminalViewEvent};

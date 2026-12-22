@@ -1,11 +1,12 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use cryterm_terminal::{TerminalView, TerminalViewEvent};
+use cryterm_terminal::{Copy, Paste, TerminalView, TerminalViewEvent};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, ElementInputHandler, Entity, Focusable, Hsla, InputEvent,
-    KeyDownEvent, Keystroke, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Size,
-    TestAppContext, Window, WindowBounds, WindowOptions, point, px, rgb, size,
-    test::{TestInput, TestWindowExt},
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, ElementInputHandler, Entity, Focusable,
+    Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, OperatingSystem,
+    Pixels, PlatformInfo, PlatformTarget, Point, ScrollDelta, Size, TestAppContext, Window,
+    WindowBounds, WindowOptions, point, px, rgb, size,
+    test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
 };
 
 /// A focused terminal in a window without a screen.
@@ -110,10 +111,51 @@ impl Fixture {
         }
     }
 
+    /// Turns the mouse wheel, back into the history when `lines` are positive.
+    fn turn_wheel(&self, lines: f32, cx: &mut TestAppContext) {
+        self.scroll(ScrollDelta::Lines(point(0., lines)), cx);
+    }
+
+    fn scroll(&self, delta: ScrollDelta, cx: &mut TestAppContext) {
+        self.update(cx, |_, window, cx| window.scroll("terminal", delta, cx));
+    }
+
+    /// The first visible line, to see where the view is.
+    fn first_line(&self, cx: &mut TestAppContext) -> String {
+        let text = self.view.read_with(cx, |view, _| view.screen_text());
+        text.lines().next().unwrap_or_default().to_owned()
+    }
+
+    fn drag(&self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut TestAppContext) {
+        self.update(cx, |_, window, cx| window.drag(from, to, cx));
+    }
+
+    fn click(&self, position: Point<Pixels>, count: usize, cx: &mut TestAppContext) {
+        let options = ClickOptions::new().with_offset(position).with_count(count);
+        self.update(cx, |_, window, cx| {
+            window.click_with_options("terminal", options, cx)
+        });
+    }
+
+    /// What is in the clipboard after copying. It held "before".
+    fn copied(&self, cx: &mut TestAppContext) -> String {
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        self.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(Copy), cx)
+        });
+        cx.run_until_parked();
+        clipboard(cx)
+    }
+
     fn resize_window(&self, size: Size<Pixels>, cx: &mut TestAppContext) {
         cx.simulate_window_resize(self.window, size);
         self.update(cx, |_, window, cx| window.render_frame(cx));
     }
+}
+
+fn clipboard(cx: &TestAppContext) -> String {
+    let item = cx.read_from_clipboard();
+    item.and_then(|item| item.text()).unwrap_or_default()
 }
 
 fn run_on(os: OperatingSystem, cx: &mut TestAppContext) {
@@ -742,4 +784,381 @@ async fn shows_unfinished_text_at_the_cursor(cx: &mut TestAppContext) {
     assert_eq!(underlines(cx), [24.]);
     compose(&terminal, cx, |input, cx| input.commit_text("ê", cx));
     assert_eq!(underlines(cx), [0.; 0]);
+}
+
+/// The lines 1 to 100. The last 31 fit into the window, so 70 is at its top.
+fn hundred_lines() -> String {
+    let lines: Vec<String> = (1..=100).map(|number| number.to_string()).collect();
+    lines.join("\r\n")
+}
+
+#[gpui_kit::test]
+async fn scrolls_with_wheel_trackpad_and_keyboard(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    assert_eq!(terminal.first_line(cx), "70");
+    terminal.turn_wheel(3., cx);
+    assert_eq!(terminal.first_line(cx), "67");
+    terminal.turn_wheel(-1., cx);
+    assert_eq!(terminal.first_line(cx), "68");
+
+    // A trackpad moves by less than a line of 19 pixels at a time.
+    let pixels = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+    terminal.scroll(pixels(10.), cx);
+    assert_eq!(terminal.first_line(cx), "68");
+    terminal.scroll(pixels(10.), cx);
+    assert_eq!(terminal.first_line(cx), "67");
+    // Turning back starts from anew.
+    terminal.scroll(pixels(15.), cx);
+    terminal.scroll(pixels(-19.), cx);
+    assert_eq!(terminal.first_line(cx), "68");
+
+    terminal.press("shift-pageup", cx);
+    assert_eq!(terminal.first_line(cx), "37");
+    terminal.press("shift-pagedown", cx);
+    assert_eq!(terminal.first_line(cx), "68");
+    for _ in 0..5 {
+        terminal.press("shift-pageup", cx);
+    }
+    assert_eq!(terminal.first_line(cx), "1");
+    assert_eq!(terminal.sent(), "", "scrolling is not input");
+}
+
+#[gpui_kit::test]
+async fn only_input_of_the_user_returns_to_the_end(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    let scroll_back = |cx: &mut TestAppContext| {
+        terminal.turn_wheel(20., cx);
+        assert_eq!(terminal.first_line(cx), "50");
+    };
+
+    scroll_back(cx);
+    // Output, a reply to it, and keys that send nothing leave the view alone.
+    terminal.feed("\x1b[6n", cx);
+    assert_eq!(terminal.sent(), "\x1b[31;4R");
+    terminal.press("cmd-k", cx);
+    assert_eq!(terminal.first_line(cx), "50");
+    for key in ["a", "up", "ctrl-c"] {
+        terminal.press(key, cx);
+        assert_eq!(terminal.first_line(cx), "70", "{key}");
+        scroll_back(cx);
+    }
+    // Unfinished text is shown at the cursor.
+    compose(&terminal, cx, |input, cx| {
+        input.compose_text(None, "^", None, cx)
+    });
+    assert_eq!(terminal.first_line(cx), "70");
+    compose(&terminal, cx, |input, cx| input.commit_text("ê", cx));
+
+    scroll_back(cx);
+    terminal
+        .view
+        .update(cx, |view, cx| view.set_input_enabled(false, cx));
+    terminal.press("a", cx);
+    assert_eq!(terminal.first_line(cx), "50");
+    terminal.press("shift-pagedown", cx);
+    assert_eq!(terminal.first_line(cx), "70", "the history stays readable");
+}
+
+#[gpui_kit::test]
+async fn wheel_sends_arrow_keys_on_the_alternate_screen(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let mut turn = |setup: &str| {
+        terminal.feed(setup, cx);
+        terminal.turn_wheel(2., cx);
+        terminal.turn_wheel(-1., cx);
+        terminal.sent()
+    };
+    assert_eq!(turn("\x1b[?1049h"), "", "the program did not ask for it");
+    assert_eq!(
+        turn("\x1b[?1049l\x1b[?1007h"),
+        "",
+        "the main screen has a history"
+    );
+    assert_eq!(turn("\x1b[?1049h"), "\x1b[A\x1b[A\x1b[B");
+    assert_eq!(turn("\x1b[?1h"), "\x1bOA\x1bOA\x1bOB");
+    assert_eq!(turn("\x1b[?1007l"), "");
+    // Only a program that asks for it gets them, also after a reset.
+    assert_eq!(turn("\x1bc\x1b[?1049h"), "");
+    terminal.press("shift-pageup", cx);
+    assert_eq!(terminal.sent(), "\x1b[5;2~");
+}
+
+/// The left and the right part of a cell, on either side of its middle.
+fn left_of(column: usize, line: usize) -> Point<Pixels> {
+    let (width, height) = CELL;
+    point(
+        px((column as f32 + 0.25) * width),
+        px((line as f32 + 0.5) * height),
+    )
+}
+
+fn right_of(column: usize, line: usize) -> Point<Pixels> {
+    left_of(column, line) + point(px(CELL.0 / 2.), px(0.))
+}
+
+#[gpui_kit::test]
+async fn copies_the_characters_dragged_over(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed("one two  \r\n漢字 three\r\n\r\nfour", cx);
+    for (from, to, text) in [
+        (left_of(4, 0), right_of(6, 0), "two"),
+        (right_of(6, 0), left_of(4, 0), "two"),
+        // Only characters whose middle the pointer has passed.
+        (right_of(0, 0), left_of(2, 0), "n"),
+        (left_of(4, 0), right_of(1, 1), "two\n漢"),
+        (right_of(3, 3), left_of(5, 1), "three\n\nfour"),
+        // Beyond the window.
+        (left_of(5, 1), point(px(2_000.), px(28.)), "three"),
+    ] {
+        terminal.drag(from, to, cx);
+        assert_eq!(terminal.copied(cx), text, "{from:?} to {to:?}");
+    }
+    assert_eq!(terminal.sent(), "", "selecting is not input");
+}
+
+#[gpui_kit::test]
+async fn selects_words_and_lines_with_two_and_three_clicks(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed("cat /etc/hosts-1 (old)\r\n\r\ndone\r\n", cx);
+    terminal.click(left_of(7, 0), 2, cx);
+    assert_eq!(terminal.copied(cx), "/etc/hosts-1");
+    terminal.click(left_of(7, 0), 3, cx);
+    assert_eq!(terminal.copied(cx), "cat /etc/hosts-1 (old)");
+
+    // Dragging on goes word by word and line by line.
+    for (count, text) in [
+        (2, "/etc/hosts-1 (old"),
+        (3, "cat /etc/hosts-1 (old)\n\ndone"),
+    ] {
+        let end = if count == 2 {
+            left_of(19, 0)
+        } else {
+            left_of(1, 2)
+        };
+        terminal.update(cx, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: left_of(7, 0),
+                    click_count: count,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.pointer_move(end, Some(MouseButton::Left), cx);
+            window.pointer_up(end, MouseButton::Left, cx);
+        });
+        assert_eq!(terminal.copied(cx), text);
+    }
+}
+
+#[gpui_kit::test]
+async fn copies_wrapped_lines_as_one(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let long = "0123456789".repeat(25);
+    terminal.feed(format!("{long}\r\nend"), cx);
+    terminal.drag(left_of(0, 0), right_of(2, 3), cx);
+    assert_eq!(terminal.copied(cx), format!("{long}\nend"));
+    for count in [2, 3] {
+        terminal.click(left_of(50, 1), count, cx);
+        assert_eq!(terminal.copied(cx), long);
+    }
+
+    // A wide character leaves the last column empty when it wraps.
+    let start = "x".repeat(99);
+    terminal.feed(format!("\x1b[2J\x1b[3J\x1b[H{start}漢y"), cx);
+    terminal.drag(left_of(0, 0), right_of(2, 1), cx);
+    assert_eq!(terminal.copied(cx), format!("{start}漢y"));
+    terminal.drag(left_of(0, 0), right_of(99, 0), cx);
+    assert_eq!(terminal.copied(cx), start);
+}
+
+#[gpui_kit::test]
+async fn copying_without_a_selection_keeps_the_clipboard(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let select = |cx: &mut TestAppContext| {
+        terminal.feed("\x1b[H\x1b[2Jsome text", cx);
+        terminal.click(left_of(1, 0), 2, cx);
+        assert_eq!(terminal.copied(cx), "some");
+    };
+    assert_eq!(terminal.copied(cx), "before");
+    terminal.click(left_of(50, 5), 2, cx);
+    assert_eq!(terminal.copied(cx), "before", "an empty place");
+
+    select(cx);
+    terminal.click(left_of(1, 0), 1, cx);
+    assert_eq!(terminal.copied(cx), "before", "a click");
+    select(cx);
+    terminal.press("a", cx);
+    assert_eq!(terminal.copied(cx), "before", "input");
+    for height in [400., 600.] {
+        select(cx);
+        terminal.resize_window(size(px(800.), px(height)), cx);
+        assert_eq!(terminal.copied(cx), "before", "a new size");
+    }
+}
+
+#[gpui_kit::test]
+async fn keeps_the_selected_text_while_lines_move(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    terminal.drag(left_of(0, 0), right_of(1, 1), cx);
+    assert_eq!(terminal.copied(cx), "70\n71");
+    terminal.feed("\r\nmore".repeat(200), cx);
+    terminal.turn_wheel(50., cx);
+    assert_eq!(terminal.copied(cx), "70\n71");
+}
+
+#[gpui_kit::test]
+async fn highlights_the_selection(cx: &mut TestAppContext) {
+    const SELECTION: u32 = 0x3b4a66;
+    let terminal = Fixture::open(cx).await;
+    terminal.feed("ab漢\x1b[41mc\x1b[m\r\nd\x1b[?25l", cx);
+    assert_eq!(filled(&terminal, SELECTION, cx), [[0.; 4]; 0]);
+    // Either half of a wide character selects all of it.
+    terminal.drag(left_of(1, 0), right_of(2, 0), cx);
+    assert_eq!(filled(&terminal, SELECTION, cx), [[8., 0., 32., 19.]]);
+    terminal.drag(left_of(3, 0), right_of(3, 0), cx);
+    assert_eq!(filled(&terminal, SELECTION, cx), [[16., 0., 32., 19.]]);
+    terminal.drag(left_of(1, 0), right_of(0, 1), cx);
+    let selection = filled(&terminal, SELECTION, cx);
+    for column in 0..100 {
+        let x = column * 8 + 4;
+        assert_eq!(covers(&selection, x, 9), column >= 1, "column {column}");
+        assert_eq!(covers(&selection, x, 28), column == 0, "column {column}");
+    }
+}
+
+#[gpui_kit::test]
+async fn scrolls_while_dragging_beyond_the_edge(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    let hold_at = |position, cx: &mut TestAppContext| {
+        terminal.update(cx, |_, window, cx| {
+            window.pointer_move(position, Some(MouseButton::Left), cx)
+        });
+        terminal.settle(cx);
+    };
+    // A click on the outermost pixels is not a drag.
+    terminal.turn_wheel(5., cx);
+    terminal.update(cx, |_, window, cx| {
+        window.pointer_down(point(px(2.), px(0.)), MouseButton::Left, cx)
+    });
+    terminal.settle(cx);
+    assert_eq!(terminal.first_line(cx), "65");
+    terminal.turn_wheel(-5., cx);
+
+    terminal.update(cx, |_, window, cx| {
+        window.pointer_down(right_of(1, 2), MouseButton::Left, cx)
+    });
+    hold_at(left_of(0, 5), cx);
+    assert_eq!(terminal.first_line(cx), "70", "inside of the window");
+    // The pointer rests, and the view goes on until the first line.
+    hold_at(point(px(2.), px(-190.)), cx);
+    for _ in 0..10 {
+        terminal.settle(cx);
+    }
+    assert_eq!(terminal.first_line(cx), "1");
+    let up_to_72: Vec<String> = (1..=72).map(|number| number.to_string()).collect();
+    assert_eq!(terminal.copied(cx), up_to_72.join("\n"));
+
+    // The last pixel counts as beyond the edge, as a window may fill the screen.
+    hold_at(point(px(2.), px(588.)), cx);
+    assert_ne!(terminal.first_line(cx), "1");
+    hold_at(point(px(2.), px(800.)), cx);
+    for _ in 0..10 {
+        terminal.settle(cx);
+    }
+    assert_eq!(terminal.first_line(cx), "70");
+
+    // Nothing moves on after the button is released.
+    hold_at(point(px(2.), px(-1.)), cx);
+    terminal.update(cx, |_, window, cx| {
+        window.pointer_up(point(px(2.), px(-1.)), MouseButton::Left, cx)
+    });
+    terminal
+        .view
+        .update(cx, |view, cx| view.feed(b"\x1b[6n", cx));
+    let line = terminal.first_line(cx);
+    terminal.settle(cx);
+    assert_eq!(terminal.first_line(cx), line);
+    let text = terminal.copied(cx);
+    terminal.update(cx, |_, window, cx| {
+        window.pointer_move(left_of(0, 5), None, cx)
+    });
+    assert_eq!(terminal.copied(cx), text);
+}
+
+async fn uses_the_shortcuts_of(os: OperatingSystem, cx: &mut TestAppContext) {
+    run_on(os, cx);
+    let terminal = Fixture::open(cx).await;
+    let (copy, paste) = match os {
+        OperatingSystem::Mac => ("cmd-c", "cmd-v"),
+        _ => ("ctrl-shift-c", "ctrl-shift-v"),
+    };
+    terminal.feed("some text\x1b[?2004h", cx);
+    terminal.click(left_of(1, 0), 2, cx);
+    terminal.press(copy, cx);
+    assert_eq!(clipboard(cx), "some");
+    terminal.press(paste, cx);
+    assert_eq!(terminal.sent(), "\x1b[200~some\x1b[201~");
+
+    cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    // Without a selection the shortcut does nothing at all.
+    terminal.press(copy, cx);
+    assert_eq!(
+        (clipboard(cx), terminal.sent()),
+        ("before".into(), "".into())
+    );
+    terminal.click(left_of(1, 0), 2, cx);
+    terminal.press("ctrl-c", cx);
+    assert_eq!(terminal.sent(), "\x03", "interrupts despite a selection");
+    assert_eq!(clipboard(cx), "before", "never copies");
+    terminal.press("ctrl-v", cx);
+    assert_eq!(terminal.sent(), "\x16");
+}
+
+#[gpui_kit::test]
+async fn uses_the_shortcuts_of_macos(cx: &mut TestAppContext) {
+    uses_the_shortcuts_of(OperatingSystem::Mac, cx).await;
+}
+
+#[gpui_kit::test]
+async fn uses_the_shortcuts_of_windows(cx: &mut TestAppContext) {
+    uses_the_shortcuts_of(OperatingSystem::Windows, cx).await;
+}
+
+#[gpui_kit::test]
+async fn uses_the_shortcuts_of_linux(cx: &mut TestAppContext) {
+    uses_the_shortcuts_of(OperatingSystem::Linux, cx).await;
+}
+
+#[gpui_kit::test]
+async fn pastes_the_clipboard_as_input(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let paste = |text: &str, cx: &mut TestAppContext| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        terminal.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(Paste), cx)
+        });
+        cx.run_until_parked();
+        terminal.sent()
+    };
+    terminal.feed(hundred_lines(), cx);
+    terminal.turn_wheel(5., cx);
+    assert_eq!(paste("one\ntwo\x1b[201~", cx), "one\rtwo[201~");
+    assert_eq!(terminal.first_line(cx), "70", "returns to the end");
+    terminal.feed("\x1b[?2004h", cx);
+    assert_eq!(
+        paste("one\ntwo\x1b[201~", cx),
+        "\x1b[200~one\rtwo[201~\x1b[201~"
+    );
+    terminal
+        .view
+        .update(cx, |view, cx| view.set_input_enabled(false, cx));
+    assert_eq!(paste("one", cx), "");
 }

@@ -1,4 +1,5 @@
-//! Bounds what the output of a program can make the terminal store.
+//! Bounds what the output of a program can make the terminal store, and keeps
+//! the view inside of it.
 //!
 //! `vte` and `alacritty_terminal` keep control sequences, titles, links and
 //! combining characters of any length. A hostile program could fill the memory
@@ -7,11 +8,14 @@
 use alacritty_terminal::{
     Term,
     event::EventListener,
+    grid::Scroll,
+    index::Line,
     term::cell::Flags,
     vte::ansi::{
         Attr, CharsetIndex, ClearMode, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
-        KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, PrivateMode, Rgb,
-        ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode, cursor_icon::CursorIcon,
+        KeyboardModesApplyBehavior, LineClearMode, Mode, ModifyOtherKeys, NamedPrivateMode,
+        PrivateMode, Rgb, ScpCharPath, ScpUpdateMode, StandardCharset, TabulationClearMode,
+        cursor_icon::CursorIcon,
     },
 };
 use unicode_width::UnicodeWidthChar;
@@ -71,7 +75,8 @@ impl OscLimit {
     }
 }
 
-/// Passes everything on to `Term`, but limits what it stores.
+/// Passes everything on to `Term`, but limits what it stores and keeps the view
+/// in place.
 pub(crate) struct LimitedTerm<'a, T>(pub(crate) &'a mut Term<T>);
 
 impl<T> LimitedTerm<'_, T> {
@@ -90,6 +95,29 @@ impl<T> LimitedTerm<'_, T> {
             .zerowidth()
             .is_some_and(|characters| characters.len() >= MAX_ZERO_WIDTH_CHARS)
     }
+
+    /// Runs an operation that may move lines up, and keeps the lines in view
+    /// that the user has scrolled back to.
+    ///
+    /// `Term` moves the view along with every such operation, but only lines
+    /// that leave the top of the screen enter the history. Any other operation
+    /// would shift the view, even beyond the start of the history.
+    fn move_lines_up(&mut self, operation: impl FnOnce(&mut Term<T>)) {
+        let first_row = |term: &Term<T>| std::ptr::from_ref(&term.grid()[Line(0)]);
+        let (offset, row) = (self.0.grid().display_offset(), first_row(self.0));
+        operation(self.0);
+        let moved = self.0.grid().display_offset() as i32 - offset as i32;
+        // The history is a ring: the first line is stored elsewhere once it grew.
+        if moved != 0 && first_row(self.0) == row {
+            self.0.grid_mut().scroll_display(Scroll::Delta(-moved));
+        }
+    }
+}
+
+/// `Term` starts with this mode, but only a program that asks for it shall get
+/// cursor keys from the mouse wheel.
+pub(crate) fn disable_alternate_scroll<T: EventListener>(term: &mut Term<T>) {
+    term.unset_private_mode(NamedPrivateMode::AlternateScroll.into());
 }
 
 macro_rules! pass_on {
@@ -108,7 +136,28 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
         if character.width() == Some(0) && self.cell_is_full() {
             return;
         }
-        self.0.input(character);
+        self.move_lines_up(|term| term.input(character));
+    }
+
+    fn reset_state(&mut self) {
+        self.0.reset_state();
+        disable_alternate_scroll(self.0);
+    }
+
+    fn linefeed(&mut self) {
+        self.move_lines_up(|term| term.linefeed());
+    }
+
+    fn newline(&mut self) {
+        self.move_lines_up(|term| term.newline());
+    }
+
+    fn scroll_up(&mut self, lines: usize) {
+        self.move_lines_up(|term| term.scroll_up(lines));
+    }
+
+    fn delete_lines(&mut self, count: usize) {
+        self.move_lines_up(|term| term.delete_lines(count));
     }
 
     /// `Term` can store a title thousands of times.
@@ -143,15 +192,11 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
         put_tab(count: u16);
         backspace();
         carriage_return();
-        linefeed();
         bell();
         substitute();
-        newline();
         set_horizontal_tabstop();
-        scroll_up(lines: usize);
         scroll_down(lines: usize);
         insert_blank_lines(count: usize);
-        delete_lines(count: usize);
         erase_chars(count: usize);
         delete_chars(count: usize);
         move_backward_tabs(count: u16);
@@ -162,7 +207,6 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
         clear_screen(mode: ClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
-        reset_state();
         reverse_index();
         terminal_attribute(attribute: Attr);
         set_mode(mode: Mode);

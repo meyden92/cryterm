@@ -7,6 +7,8 @@ use alacritty_terminal::{
 
 const FOREGROUND: Rgb = hex(0xd4d7dd);
 const BACKGROUND: Rgb = hex(0x16181d);
+/// The background of selected text.
+pub(crate) const SELECTION: Rgb = hex(0x3b4a66);
 
 const ANSI: [Rgb; 16] = [
     hex(0x2b2f38), // black

@@ -4,25 +4,46 @@
 //! <https://github.com/zed-industries/zed/blob/f8d55a03a6e2e625a8e26b69aee45035e07a6e0f/crates/terminal/src/mappings/keys.rs>
 //! Copyright Zed Industries, Inc., licensed under GPL-3.0-or-later.
 
-use gpui_kit::{App, Global, KeyBinding, KeyDownEvent, Modifiers, NoAction, OperatingSystem};
+use gpui_kit::{
+    App, Global, KeyBinding, KeyDownEvent, Keystroke, Modifiers, NoAction, OperatingSystem, actions,
+};
+
+actions!(
+    terminal,
+    [
+        /// Copies the selected text.
+        Copy,
+        /// Sends the text of the clipboard as input.
+        Paste,
+    ]
+);
 
 /// The key context of the terminal view.
 pub(crate) const KEY_CONTEXT: &str = "Terminal";
 
-struct KeysReserved;
+struct KeysBound;
 
-impl Global for KeysReserved {}
+impl Global for KeysBound {}
 
-/// Keeps keys for the terminal that GPUI Kit's window root binds: Tab moves the
-/// focus there, and Ctrl+C copies on Windows and Linux.
-pub(crate) fn reserve_keys(cx: &mut App) {
-    if cx.has_global::<KeysReserved>() {
+/// Binds [`Copy`] and [`Paste`], and keeps keys for the terminal that GPUI Kit's
+/// window root binds: Tab moves the focus there, and Ctrl+C copies on Windows
+/// and Linux.
+pub(crate) fn bind_keys(cx: &mut App) {
+    if cx.has_global::<KeysBound>() {
         return;
     }
-    cx.set_global(KeysReserved);
+    cx.set_global(KeysBound);
     cx.bind_keys(
         ["tab", "shift-tab", "ctrl-c"].map(|key| KeyBinding::new(key, NoAction, Some(KEY_CONTEXT))),
     );
+    let (copy, paste) = match cx.platform_info().os {
+        OperatingSystem::Mac => ("cmd-c", "cmd-v"),
+        _ => ("ctrl-shift-c", "ctrl-shift-v"),
+    };
+    cx.bind_keys([
+        KeyBinding::new(copy, Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new(paste, Paste, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// The bytes to send for a key, or `None` to leave it alone. The platform then
@@ -68,6 +89,27 @@ pub(crate) fn key_bytes(
         }
     };
     Some(with_alt(modifiers, &sequence).into_bytes())
+}
+
+/// How many pages a key scrolls, back into the history when positive.
+pub(crate) fn pages_to_scroll(keystroke: &Keystroke) -> Option<i32> {
+    if keystroke.modifiers != Modifiers::shift() {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "pageup" => Some(1),
+        "pagedown" => Some(-1),
+        _ => None,
+    }
+}
+
+/// The cursor keys that stand for scrolling by `lines`.
+pub(crate) fn wheel_bytes(lines: i32, application_cursor_keys: bool) -> Vec<u8> {
+    let key = if lines > 0 { "up" } else { "down" };
+    function_key(key, Modifiers::default(), application_cursor_keys)
+        .unwrap_or_default()
+        .repeat(lines.unsigned_abs() as usize)
+        .into_bytes()
 }
 
 /// Whether the character of a key counts as text rather than as a combination

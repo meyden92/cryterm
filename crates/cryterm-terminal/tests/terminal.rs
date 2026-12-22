@@ -279,3 +279,105 @@ fn keeps_at_most_16_combining_characters_per_cell() {
     terminal.feed(flag.as_bytes());
     assert_eq!(terminal.screen_text(), flag);
 }
+
+/// Numbered lines, each on a line of its own.
+fn numbered(numbers: std::ops::RangeInclusive<usize>) -> String {
+    numbers.map(|number| format!("\r\n{number}")).collect()
+}
+
+#[test]
+fn scrolls_through_ten_thousand_earlier_lines() {
+    let mut terminal = terminal(10, 2);
+    terminal.feed(numbered(1..=10_005).as_bytes());
+    assert_eq!(terminal.screen_text(), "10004\n10005");
+    terminal.scroll(1);
+    assert_eq!(terminal.screen_text(), "10003\n10004");
+    terminal.scroll(9_998);
+    assert_eq!(terminal.screen_text(), "5\n6");
+    terminal.scroll(i32::MAX);
+    assert_eq!(terminal.screen_text(), "4\n5");
+    terminal.scroll(-2);
+    assert_eq!(terminal.screen_text(), "6\n7");
+    terminal.scroll(i32::MIN);
+    assert_eq!(terminal.screen_text(), "10004\n10005");
+
+    terminal.scroll(500);
+    terminal.scroll_to_end();
+    assert_eq!(terminal.screen_text(), "10004\n10005");
+}
+
+#[test]
+fn keeps_the_view_in_place_when_output_arrives() {
+    // Before and after the history is full.
+    for earlier in [100, 20_000] {
+        let mut terminal = terminal(10, 5);
+        terminal.feed(numbered(1..=earlier).as_bytes());
+        terminal.scroll(20);
+        let view = terminal.screen_text();
+        assert!(view.starts_with(&format!("{}\n", earlier - 24)), "{view}");
+        for output in [
+            numbered(1..=50),
+            // Lines that wrap.
+            "x".repeat(200),
+            // Scrolling below a fixed first line adds nothing to the history.
+            format!("\x1b[2;5r\x1b[5;1H{}", numbered(1..=500)),
+            format!("\x1b[5;1H{}", "x".repeat(200)),
+            "\x1b[3S\x1b[3;1H\x1b[2M\x1b[2L\x1b[2T".into(),
+            "\x1b[r\x1b[3;1H\x1b[2M".into(),
+            // The history grows again.
+            format!("\x1b[5;1H{}\x1b[3S\x1b[2J", numbered(1..=50)),
+        ] {
+            terminal.feed(output.as_bytes());
+            assert_eq!(terminal.screen_text(), view, "{earlier}, {output:?}");
+        }
+        terminal.scroll_to_end();
+        assert_ne!(terminal.screen_text(), view);
+    }
+}
+
+#[test]
+fn has_no_history_on_the_alternate_screen() {
+    let mut terminal = terminal(10, 2);
+    terminal.feed(numbered(1..=50).as_bytes());
+    terminal.feed(b"\x1b[?1049h\x1b[Hone\r\ntwo\r\nthree");
+    terminal.scroll(5);
+    assert_eq!(terminal.screen_text(), "two\nthree");
+}
+
+/// What the terminal sends for a pasted `text`, without and with bracketed paste.
+fn pasted(text: &str) -> [String; 2] {
+    ["", "\x1b[?2004h"].map(|mode| {
+        let mut terminal = terminal(10, 2);
+        terminal.feed(mode.as_bytes());
+        String::from_utf8(terminal.paste_bytes(text)).expect("the bytes are UTF-8")
+    })
+}
+
+#[test]
+fn pastes_line_breaks_as_the_enter_key_sends_them() {
+    assert_eq!(
+        pasted("a\r\nb\nc\rd\n\n\te ü🦀"),
+        [
+            "a\rb\rc\rd\r\r\te ü🦀",
+            "\x1b[200~a\rb\rc\rd\r\r\te ü🦀\x1b[201~",
+        ]
+    );
+}
+
+#[test]
+fn pasted_text_cannot_leave_the_bracketed_paste() {
+    // The end marker with both spellings of its start, also nested.
+    let hostile = "a\x1b[201~b\u{9b}201~c\x1b\x1b[201~[201~\x1b";
+    let [_, bracketed] = pasted(hostile);
+    assert_eq!(bracketed, "\x1b[200~a[201~b201~c[201~[201~\x1b[201~");
+}
+
+#[test]
+fn removes_control_characters_from_pasted_text() {
+    let controls: String = ('\0'..='\u{9f}')
+        .filter(|character| !(' '..='~').contains(character))
+        .collect();
+    // Of all of them only the tab and the line breaks are left.
+    assert_eq!(pasted(&format!("a{controls}b"))[0], "a\t\r\rb");
+    assert_eq!(pasted("\x1b\x07"), ["", ""]);
+}

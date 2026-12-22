@@ -3,18 +3,20 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
-    grid::Dimensions,
-    index::{Column, Line},
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionRange, SelectionType},
     term::{
         Config, Osc52, TermMode,
         cell::{Cell, Flags},
+        viewport_to_point,
     },
     vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb, Timeout},
 };
 
 use crate::{
     colors,
-    limits::{LimitedTerm, OscLimit},
+    limits::{LimitedTerm, OscLimit, disable_alternate_scroll},
 };
 
 const SCROLLBACK_LINES: usize = 10_000;
@@ -82,8 +84,10 @@ impl Terminal {
             ..Config::default()
         };
         let events = EventQueue::default();
+        let mut term = Term::new(config, &size, events.clone());
+        disable_alternate_scroll(&mut term);
         Self {
-            term: Term::new(config, &size, events.clone()),
+            term,
             osc_limit: OscLimit::default(),
             parser: Processor::new(),
             events,
@@ -140,6 +144,106 @@ impl Terminal {
     pub fn resize(&mut self, size: TerminalSize) {
         self.size = size.at_least_minimum();
         self.term.resize(self.size);
+        self.clear_selection();
+    }
+
+    /// Moves the view by `lines`, back into the history when they are positive.
+    pub fn scroll(&mut self, lines: i32) {
+        // `Grid` adds the lines to its offset without a check.
+        let limit = SCROLLBACK_LINES as i32;
+        let lines = lines.clamp(-limit, limit);
+        self.term.grid_mut().scroll_display(Scroll::Delta(lines));
+    }
+
+    /// Returns to the newest line.
+    pub fn scroll_to_end(&mut self) {
+        self.term.grid_mut().scroll_display(Scroll::Bottom);
+    }
+
+    /// The selected text. A line that wraps stays one line.
+    pub fn selected_text(&self) -> Option<String> {
+        let SelectionRange { start, end, .. } = self.selection_range()?;
+        let last_column = self.term.last_column();
+        let mut text = String::new();
+        for line in (start.line.0..=end.line.0).map(Line) {
+            let first = if line == start.line {
+                start.column
+            } else {
+                Column(0)
+            };
+            let last = if line == end.line {
+                end.column
+            } else {
+                last_column
+            };
+            text += &self.line_text(line, first, last);
+            let wraps = self.term.grid()[line][last_column]
+                .flags
+                .contains(Flags::WRAPLINE);
+            if line != end.line && !wraps {
+                text.push('\n');
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The text between two columns, without the empty cells at the end.
+    fn line_text(&self, line: Line, mut first: Column, mut last: Column) -> String {
+        let row = &self.term.grid()[line];
+        // `Term` looks for the other half of a wide character outside of the
+        // line, and may panic, in two cases: when deleted characters have left
+        // its second half in the first column, and when it did not fit into the
+        // last column and wrapped.
+        if first == 0 && row[first].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            first += 1;
+        }
+        if last == self.term.last_column()
+            && row[last].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            last -= 1;
+        }
+        self.term
+            .bounds_to_string(Point::new(line, first), Point::new(line, last))
+    }
+
+    /// Starts a new selection of characters, words or lines.
+    pub(crate) fn start_selection(&mut self, kind: SelectionType, position: ScreenPosition) {
+        let point = self.grid_point(position);
+        self.term.selection = Some(Selection::new(kind, point, position.side));
+    }
+
+    /// Moves the end of the selection.
+    pub(crate) fn extend_selection(&mut self, position: ScreenPosition) {
+        let point = self.grid_point(position);
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, position.side);
+        }
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    fn grid_point(&self, position: ScreenPosition) -> Point {
+        let point = Point::new(position.line, Column(position.column));
+        viewport_to_point(self.term.grid().display_offset(), point)
+    }
+
+    /// The bytes to send for pasted text: without control characters other than
+    /// tabs and line breaks, and framed if the program wants to tell it apart
+    /// from typed text.
+    pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let text: String = text
+            .replace("\r\n", "\r")
+            .chars()
+            .map(|character| if character == '\n' { '\r' } else { character })
+            .filter(|&character| matches!(character, '\t' | '\r') || !character.is_control())
+            .collect();
+        if !text.is_empty() && self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        } else {
+            text.into_bytes()
+        }
     }
 
     /// The visible lines, separated by `\n`, without spaces at their ends.
@@ -165,6 +269,16 @@ impl Terminal {
         self.term.mode().contains(TermMode::APP_CURSOR)
     }
 
+    pub(crate) fn on_alternate_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Whether the program wants the mouse wheel as cursor keys.
+    pub(crate) fn wheel_sends_cursor_keys(&self) -> bool {
+        let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        self.term.mode().contains(mode)
+    }
+
     pub(crate) fn background(&self) -> Rgb {
         self.color(NamedColor::Background)
     }
@@ -179,25 +293,28 @@ impl Terminal {
 
     /// Where the next character goes, unless that is scrolled out of view.
     pub(crate) fn cursor_position(&self) -> Option<CursorPosition> {
-        let content = self.term.renderable_content();
-        let point = content.cursor.point;
-        let line = usize::try_from(point.line.0 + content.display_offset as i32).ok()?;
-        (line < self.term.screen_lines()).then(|| CursorPosition {
-            line,
-            column: point.column.0,
-            columns: columns_of(&self.term.grid()[point]),
+        let grid = self.term.grid();
+        let Point { line, mut column } = grid.cursor.point;
+        if grid[line][column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            // Deleted characters can leave the second half in the first column.
+            column = Column(column.saturating_sub(1));
+        }
+        let screen_line = line.0 as usize + grid.display_offset();
+        (screen_line < self.term.screen_lines()).then(|| CursorPosition {
+            line: screen_line,
+            column: column.0,
+            columns: columns_of(&grid[line][column]),
         })
     }
 
     /// The cursor to draw. A program can hide it.
     pub(crate) fn cursor(&self) -> Option<Cursor> {
-        let shape = self.term.renderable_content().cursor.shape;
-        if shape == CursorShape::Hidden {
+        if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
         Some(Cursor {
             position: self.cursor_position()?,
-            shape,
+            shape: self.term.cursor_style().shape,
             color: self.color(NamedColor::Cursor),
         })
     }
@@ -207,13 +324,38 @@ impl Terminal {
     pub(crate) fn cells(&self) -> impl Iterator<Item = ScreenCell<'_>> {
         let grid = self.term.grid();
         let first_line = -(grid.display_offset() as i32);
+        let selection = self.selection_range();
         (0..self.term.screen_lines()).flat_map(move |line| {
-            let row = &grid[Line(first_line + line as i32)];
+            let grid_line = Line(first_line + line as i32);
+            let row = &grid[grid_line];
             (0..self.term.columns())
                 .map(move |column| (column, &row[Column(column)]))
                 .filter(|(_, cell)| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
-                .map(move |(column, cell)| self.screen_cell(line, column, cell))
+                .map(move |(column, cell)| {
+                    let mut screen_cell = self.screen_cell(line, column, cell);
+                    let selected = selection.is_some_and(|range| {
+                        // Either half selects a wide character.
+                        (column..column + screen_cell.columns)
+                            .any(|column| range.contains(Point::new(grid_line, Column(column))))
+                    });
+                    if selected {
+                        self.highlight(&mut screen_cell.style);
+                    }
+                    screen_cell
+                })
         })
+    }
+
+    fn selection_range(&self) -> Option<SelectionRange> {
+        self.term.selection.as_ref()?.to_range(&self.term)
+    }
+
+    fn highlight(&self, style: &mut CellStyle) {
+        // Text made for another background may not be readable on this one.
+        if style.background.is_some() {
+            style.foreground = self.foreground();
+        }
+        style.background = Some(colors::SELECTION);
     }
 
     fn screen_cell<'a>(&self, line: usize, column: usize, cell: &'a Cell) -> ScreenCell<'a> {
@@ -258,6 +400,14 @@ fn columns_of(cell: &Cell) -> usize {
     } else {
         1
     }
+}
+
+/// One half of a visible cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScreenPosition {
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) side: Side,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,5 +604,69 @@ mod tests {
         assert_eq!(cursor(&terminal), Some((2, 4, 1, CursorShape::Beam)));
         terminal.feed(b"\x1b[?25l");
         assert_eq!(cursor(&terminal), None);
+    }
+
+    #[test]
+    fn survives_scrolling_and_selecting_whatever_a_program_prints() {
+        // A fixed linear congruential generator, so that a failure is repeatable.
+        let mut state = 7u32;
+        let mut random = move |limit: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % limit
+        };
+        let output = [
+            "漢字漢字漢",
+            "word (word",
+            "\t]\r\n",
+            "\r\n\r\n\r\n",
+            "\x1b[2;4r",
+            "\x1b[r",
+            "\x1b[3S",
+            "\x1b[2T",
+            "\x1b[2M",
+            "\x1b[2L",
+            "\x1b[2J",
+            "\x1b[3J",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[3;3H",
+            "\x1b[9;9H",
+            "\x1b[3P",
+            "\x1bM",
+            "\x1bc",
+        ];
+        let mut terminal = Terminal::new(TerminalSize {
+            columns: 9,
+            rows: 6,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        let mut copied = 0;
+        for _ in 0..50_000 {
+            let position = ScreenPosition {
+                line: random(terminal.size.rows.into()),
+                column: random(terminal.size.columns.into()),
+                side: [Side::Left, Side::Right][random(2)],
+            };
+            match random(12) {
+                0 => terminal.start_selection(SelectionType::Simple, position),
+                1 => terminal.start_selection(SelectionType::Semantic, position),
+                2 => terminal.start_selection(SelectionType::Lines, position),
+                3 | 4 => terminal.extend_selection(position),
+                5 => terminal.scroll(random(20) as i32 - 8),
+                6 if random(20) == 0 => terminal.resize(TerminalSize {
+                    columns: random(12) as u16,
+                    rows: random(8) as u16,
+                    ..terminal.size
+                }),
+                _ => {
+                    terminal.feed(output[random(output.len())].as_bytes());
+                }
+            }
+            terminal.screen_text();
+            terminal.cursor();
+            copied += usize::from(terminal.selected_text().is_some());
+        }
+        assert!(copied > 1_000, "only {copied} selections had text");
     }
 }
