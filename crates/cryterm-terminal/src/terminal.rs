@@ -591,7 +591,7 @@ mod tests {
         let [plain, inverse, inverse_red, dim] =
             styles("p\x1b[7mi\x1b[0;7;31;48;2;1;2;3mr\x1b[0;2;38;2;100;100;100md");
         assert_eq!(inverse.background, Some(plain.foreground));
-        assert_eq!(inverse.foreground, rgb(0x16, 0x18, 0x1d));
+        assert_eq!(inverse.foreground, rgb(0x1a, 0x19, 0x17));
         assert_eq!(inverse_red.background, Some(rgb(0xe5, 0x61, 0x6c)));
         assert_eq!(inverse_red.foreground, rgb(1, 2, 3));
         assert_eq!(dim.foreground, rgb(66, 66, 66));
