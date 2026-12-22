@@ -423,6 +423,11 @@ impl<'a> Window<'a> {
         self.label("host-key").is_some()
     }
 
+    pub fn is_there(&mut self, id: &'static str) -> bool {
+        self.draw();
+        self.update(|window, _| window.try_find(id).is_some())
+    }
+
     /// The label of an element for assistive technologies, if it is there.
     pub fn label(&mut self, id: &'static str) -> Option<String> {
         self.draw();

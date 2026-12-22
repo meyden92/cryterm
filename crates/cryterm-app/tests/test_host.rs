@@ -882,7 +882,15 @@ async fn leaves_the_keyboard_to_the_palette(cx: &mut TestAppContext) {
     window.wait_for_end(EndReason::ClosedByHost {
         exit_status: Some(0),
     });
-    window.click("reconnect");
+    // By keyboard, so that the button has it, which is gone after that.
+    window.draw();
+    window.update(|window, cx| {
+        while window.find("reconnect").focused() != Some(true) {
+            window.focus_next(cx);
+            window.render_frame(cx);
+        }
+    });
+    window.press("enter");
     window.toggle_palette();
     window.wait_for_state(SessionState::Connected);
     window.press("escape");

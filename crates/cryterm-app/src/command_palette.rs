@@ -1,4 +1,4 @@
-use cryterm_ui::tokens;
+use cryterm_ui::{TruncatedText, tokens};
 use gpui_kit::{
     App, AppContext, FontWeight, IntoElement, Keystroke, Pixels, Role, SharedString,
     TestSupportExt, WeakEntity, Window,
@@ -6,6 +6,7 @@ use gpui_kit::{
     base::actions::Cancel,
     component::{
         Disableable, Icon, Sizable, WindowExt,
+        button::Button,
         command::{Command as CommandList, CommandGroup, CommandItem, CommandState},
         dialog::{DialogEntrance, DialogId},
         kbd::Kbd,
@@ -18,8 +19,12 @@ use gpui_kit::{
 use crate::{AREAS, AppWindow, COMMANDS, Command, Host, Hosts, Run, Sessions};
 
 const WIDTH: Pixels = px(600.);
+const FIELD_MAX_WIDTH: Pixels = px(320.);
 /// With the padding that GPUI Kit adds, a row is 36 px high.
 const ROW_CONTENT_HEIGHT: Pixels = px(24.75);
+
+/// Tells what the whole Command Palette is for.
+pub(crate) const PLACEHOLDER: &str = "Find a host or run a command";
 
 /// What the end of a row shows.
 #[derive(Clone)]
@@ -101,6 +106,32 @@ pub(crate) fn open(
     })
 }
 
+/// Looks like a search field, but opens the Command Palette, which has one.
+pub(crate) fn field(cx: &App) -> Button {
+    let keys = Command::OpenCommandPalette.keys(cx);
+    Button::new("find-host")
+        .outline()
+        .accessibility_label(PLACEHOLDER)
+        .flex_1()
+        .min_w_0()
+        .max_w(FIELD_MAX_WIDTH)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(tokens::SPACE_S)
+                .text_size(tokens::FONT_SIZE_M)
+                .text_color(tokens::TEXT_MUTED)
+                .child(Icon::new(IconName::Search).size(tokens::FONT_SIZE_L))
+                .child(div().flex_1().min_w_0().truncate().child(PLACEHOLDER))
+                .children(keys.map(|keys| Kbd::new(keys).text_size(tokens::FONT_SIZE_S))),
+        )
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(Run(Command::OpenCommandPalette)), cx);
+        })
+}
+
 pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
     let entries = sessions.tabs().iter().map(|tab| Entry {
         command: Command::ShowSession(tab.entity_id()),
@@ -141,18 +172,15 @@ pub(crate) fn areas() -> CommandGroup {
 }
 
 pub(crate) fn commands(app_window: &AppWindow, cx: &App) -> CommandGroup {
-    let possible = COMMANDS
+    let offered = COMMANDS
         .iter()
-        .filter(|entry| (entry.is_possible)(app_window, cx));
-    let entries = possible.map(|entry| Entry {
+        .filter(|entry| (entry.is_offered)(app_window, cx));
+    let entries = offered.map(|entry| Entry {
         command: entry.command,
         title: entry.title.into(),
         keywords: Vec::new(),
         icon: entry.icon,
-        hint: entry.shortcut.as_ref().map(|shortcut| {
-            let keys = Keystroke::parse(shortcut.keys(cx));
-            Hint::Shortcut(keys.expect("the shortcut has been bound"))
-        }),
+        hint: entry.command.keys(cx).map(Hint::Shortcut),
     });
     group("Commands", entries)
 }
@@ -218,7 +246,12 @@ impl Entry {
                     .gap(tokens::SPACE_S)
                     .text_size(tokens::FONT_SIZE_M)
                     .child(Icon::new(icon).size(tokens::FONT_SIZE_L))
-                    .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(TruncatedText::new("title", title.clone())),
+                    )
                     .children(hint.clone().map(Hint::render))
             })
     }
@@ -228,11 +261,10 @@ impl Hint {
     fn render(self) -> impl IntoElement {
         let hint = div()
             .max_w(WIDTH / 2.)
-            .truncate()
             .text_size(tokens::FONT_SIZE_S)
             .text_color(tokens::TEXT_MUTED);
         match self {
-            Self::Text(text) => hint.child(text),
+            Self::Text(text) => hint.child(TruncatedText::new("hint", text)),
             Self::Shortcut(keys) => hint.child(Kbd::new(keys).text_size(tokens::FONT_SIZE_S)),
         }
     }

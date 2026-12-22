@@ -50,6 +50,18 @@ Without arguments the app opens the empty vault. If something is missing or the 
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
 
+## Keyboard shortcuts
+
+They work everywhere in the app, also in the terminal.
+
+| Command | macOS | Windows, Linux |
+| :-- | :-- | :-- |
+| Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
+| Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
+| Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
+
+The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal.
+
 ## Prerequisites
 
 On every system:

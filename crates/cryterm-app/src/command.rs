@@ -1,5 +1,6 @@
 use gpui_kit::{
-    Action, App, AppContext, EntityId, KeyBinding, OperatingSystem, assets::IconName, base::Root,
+    Action, App, AppContext, EntityId, KeyBinding, Keystroke, OperatingSystem, assets::IconName,
+    base::Root,
 };
 
 use crate::{AppWindow, HostId};
@@ -14,10 +15,20 @@ pub enum Command {
     OpenAnotherSession,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
+    ToggleSidePanel,
     /// Shows the Area with this index in [`AREAS`](crate::AREAS).
     ShowArea(usize),
     Connect(HostId),
     ShowSession(EntityId),
+}
+
+impl Command {
+    /// The keys that are bound to it on this system.
+    pub(crate) fn keys(self, cx: &App) -> Option<Keystroke> {
+        let entry = COMMANDS.iter().find(|entry| entry.command == self)?;
+        let keys = Keystroke::parse(entry.shortcut.as_ref()?.keys(cx));
+        Some(keys.expect("the shortcut has been bound"))
+    }
 }
 
 /// Runs a command in the main window, whatever has the keyboard.
@@ -32,9 +43,9 @@ pub struct CommandEntry {
     /// It has to be in [`cryterm_ui::Assets`].
     pub icon: IconName,
     pub shortcut: Option<Shortcut>,
-    /// Whether it would do anything now. Otherwise the Command Palette leaves it
-    /// out.
-    pub is_possible: fn(&AppWindow, &App) -> bool,
+    /// Whether the Command Palette offers it, because it would do something when
+    /// chosen there now.
+    pub is_offered: fn(&AppWindow, &App) -> bool,
 }
 
 /// The keys for a command. Ctrl without Shift belongs to the terminal.
@@ -63,21 +74,21 @@ pub const COMMANDS: &[CommandEntry] = &[
             mac: "cmd-k",
             other: "ctrl-shift-k",
         }),
-        is_possible: |window, _| !window.palette_is_open(),
+        is_offered: |_, _| false,
     },
     CommandEntry {
         command: Command::NewSession,
         title: "New session",
         icon: IconName::Plus,
         shortcut: None,
-        is_possible: |_, _| true,
+        is_offered: |_, _| true,
     },
     CommandEntry {
         command: Command::OpenAnotherSession,
         title: "Open another session",
         icon: IconName::Copy,
         shortcut: None,
-        is_possible: |window, cx| window.host_with_session(cx).is_some(),
+        is_offered: |window, cx| window.host_with_session(cx).is_some(),
     },
     CommandEntry {
         command: Command::CloseTab,
@@ -87,7 +98,17 @@ pub const COMMANDS: &[CommandEntry] = &[
             mac: "cmd-w",
             other: "ctrl-shift-w",
         }),
-        is_possible: |window, cx| window.sessions().read(cx).active().is_some(),
+        is_offered: |window, cx| window.sessions().read(cx).active().is_some(),
+    },
+    CommandEntry {
+        command: Command::ToggleSidePanel,
+        title: "Toggle side panel",
+        icon: IconName::PanelRight,
+        shortcut: Some(Shortcut {
+            mac: "cmd-b",
+            other: "ctrl-shift-b",
+        }),
+        is_offered: |window, cx| window.side_panel(cx).is_some(),
     },
 ];
 

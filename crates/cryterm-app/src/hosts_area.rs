@@ -11,7 +11,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AreaContext, Host, HostId};
+use crate::{AreaContext, Host, HostId, command_palette};
 
 /// The cards share the width evenly, but none gets narrower than this.
 const CARD_MIN_WIDTH: Pixels = px(180.);
@@ -242,11 +242,13 @@ impl Render for HostsArea {
         let head = div()
             .flex()
             .flex_shrink_0()
-            .justify_end()
+            .justify_between()
+            .gap(tokens::SPACE_M)
             .px(tokens::SPACE_XL)
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
+            .child(command_palette::field(cx))
             .child(
                 Button::new("new-host")
                     .icon(IconName::Plus)

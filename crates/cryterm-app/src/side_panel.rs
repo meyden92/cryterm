@@ -6,7 +6,9 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::{AreaContext, Host, HostId, SessionState, SessionTab, running_time::running_time};
+use crate::{
+    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, running_time::running_time,
+};
 
 /// What the side panel is about.
 pub enum Subject {
@@ -28,7 +30,7 @@ impl SidePanel {
         Self { context, subject }
     }
 
-    fn host(&self, cx: &App) -> Option<Host> {
+    pub(crate) fn host(&self, cx: &App) -> Option<Host> {
         match &self.subject {
             Subject::Host(id) => self.context.hosts.read(cx).get((*id)?).cloned(),
             Subject::Session(tab) => Some(tab.read(cx).host().clone()),
@@ -113,6 +115,14 @@ impl RenderOnce for SidePanel {
             ));
         };
         let live = self.live_session(host.id, cx);
+        let has_session = self.context.sessions.read(cx).has_session(host.id, cx);
+        let open_another = has_session.then(|| {
+            Button::new("open-another-session")
+                .label("Open another session")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
+                })
+        });
         panel
             .child(
                 div()
@@ -135,7 +145,8 @@ impl RenderOnce for SidePanel {
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
-                    .children(self.actions(host, live, cx)),
+                    .children(self.actions(host, live, cx))
+                    .children(open_another),
             )
     }
 }
