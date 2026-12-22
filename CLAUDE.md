@@ -1,11 +1,5 @@
 # Agent Guidelines
 
-## Communication
-
-- Talk to the user in German, with real umlauts and `ß`. Code, identifiers, comments, logs and errors stay English.
-- Long answers open with `**TL;DR:**`, 1–2 sentences.
-- A finished task ends with the headings **Blockiert auf dich** (only when something is), **Geändert**, **Gefunden**, **So testest du es**.
-
 ## A question is a question
 
 When the user asks a question, answer it. Do not implement it.
