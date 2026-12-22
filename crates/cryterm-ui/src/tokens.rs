@@ -81,3 +81,4 @@ pub const FONT_SIZE_TERMINAL: Pixels = px(14.);
 pub const NAVIGATION_WIDTH: Pixels = px(184.);
 pub const TAB_MAX_WIDTH: Pixels = px(200.);
 pub const TOOLTIP_MAX_WIDTH: Pixels = px(400.);
+pub const SIDE_PANEL_WIDTH: Pixels = px(272.);

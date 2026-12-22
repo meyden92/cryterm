@@ -1,11 +1,12 @@
 //! Shows every color, size, icon and component to judge them by eye.
 
 use cryterm_ui::{
-    Assets, DetailList, EmptyState, LiveDot,
+    Assets, Card, DetailList, EmptyState, LiveDot, SectionHeading, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, Hsla, IntoElement, Pixels, QuitMode, Render, Window, WindowOptions,
+    Context, Div, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode, Render, Role,
+    Window, WindowOptions,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, WindowExt,
@@ -85,7 +86,16 @@ const ICONS: [IconName; 9] = [
     IconName::Plus,
 ];
 
-struct Gallery;
+/// The names on the cards, of which the second one is selected.
+const CARDS: [&str; 3] = [
+    "atlas",
+    "harbor",
+    "a-host-with-a-name-that-does-not-fit-on-its-card",
+];
+
+struct Gallery {
+    card_focus: [FocusHandle; CARDS.len()],
+}
 
 fn section(title: &'static str) -> Div {
     div()
@@ -140,6 +150,19 @@ fn host_details(id: &'static str) -> DetailList {
         .row(
             "Fingerprint",
             "SHA256:Il1O0oExampleExampleExampleExampleExample00",
+        )
+}
+
+fn card(index: usize, focus: &FocusHandle) -> Card {
+    let name = CARDS[index];
+    Card::new(("card", index), name, focus)
+        .selected(index == 1)
+        .child(TruncatedText::new("name", name))
+        .child(
+            div()
+                .text_size(tokens::FONT_SIZE_S)
+                .text_color(tokens::TEXT_MUTED)
+                .child(TruncatedText::new("address", "alice@192.0.2.10")),
         )
 }
 
@@ -206,6 +229,9 @@ impl Render for Gallery {
                 .border_color(tokens::BORDER_STRONG)
                 .child(format!("{name}, {} px", f32::from(radius)))
         });
+
+        let cards = self.card_focus.iter().enumerate();
+        let cards = cards.map(|(index, focus)| div().w(px(200.)).child(card(index, focus)));
 
         div().size_full().child(
             div()
@@ -294,11 +320,28 @@ impl Render for Gallery {
                 .child(
                     section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),
                 )
-                .child(section("DetailList").child(
-                    row().child(frame().child(host_details("details"))).child(
-                        frame().child(host_details("details-in-terminal-font").terminal_font()),
+                .child(
+                    section("DetailList").child(
+                        row()
+                            .child(frame().child(host_details("details")))
+                            .child(
+                                frame().child(
+                                    host_details("details-in-terminal-font").terminal_font(),
+                                ),
+                            )
+                            .child(frame().child(host_details("details-cut-off").truncated())),
                     ),
-                ))
+                )
+                .child(
+                    section("SectionHeading")
+                        .child(SectionHeading::new("heading", "All hosts"))
+                        .child(SectionHeading::new("nested-heading", "Homelab").nested()),
+                )
+                .child(
+                    section("Card")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(row().id("cards").role(Role::ListBox).children(cards)),
+                )
                 .overflow_y_scrollbar(),
         )
     }
@@ -310,8 +353,12 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_ui::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Gallery))
-                .detach();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| Gallery {
+                    card_focus: CARDS.map(|_| cx.focus_handle().tab_stop(true)),
+                })
+            })
+            .detach();
             cx.activate(true);
         });
 }
