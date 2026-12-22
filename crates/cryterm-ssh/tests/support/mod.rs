@@ -1,8 +1,12 @@
+#![allow(dead_code, reason = "every test binary uses a part of it")]
+
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+
+use cryterm_ssh::{SessionOptions, SessionTimings, WindowSize, load_private_key};
 
 /// A path without a file, for the one test that uses this name.
 pub fn unused_path(name: &str) -> PathBuf {
@@ -22,4 +26,22 @@ pub fn generate_key(name: &str, arguments: &[&str]) -> PathBuf {
         .expect("ssh-keygen runs");
     assert!(status.success());
     path
+}
+
+/// Options for a session with a server on this machine.
+pub fn options(port: u16, key: &Path) -> SessionOptions {
+    SessionOptions {
+        host: "127.0.0.1".to_owned(),
+        port,
+        user: "test".to_owned(),
+        key: load_private_key(key).unwrap(),
+        expected_host_key: None,
+        size: WindowSize {
+            columns: 80,
+            rows: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+        timings: SessionTimings::default(),
+    }
 }

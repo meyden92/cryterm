@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use cryterm_ssh::{SessionOptions, SessionTimings, WindowSize, load_private_key, open};
+use cryterm_ssh::open;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -12,7 +12,7 @@ use tokio::{
     time::timeout,
 };
 
-use support::generate_key;
+use support::{generate_key, options};
 
 /// The name lists of the SSH_MSG_KEXINIT that the next client sends.
 async fn offered_algorithms(listener: TcpListener) -> Vec<Vec<String>> {
@@ -49,20 +49,7 @@ async fn offered_algorithms(listener: TcpListener) -> Vec<Vec<String>> {
 async fn offers_only_current_algorithms() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let key = generate_key("algorithms", &["-t", "ed25519", "-N", ""]);
-    let options = SessionOptions {
-        host: "127.0.0.1".to_owned(),
-        port: listener.local_addr().unwrap().port(),
-        user: "test".to_owned(),
-        key: load_private_key(&key).unwrap(),
-        expected_host_key: None,
-        size: WindowSize {
-            columns: 80,
-            rows: 24,
-            pixel_width: 0,
-            pixel_height: 0,
-        },
-        timings: SessionTimings::default(),
-    };
+    let options = options(listener.local_addr().unwrap().port(), &key);
     let _session = open(options, &Handle::current());
     let offered = timeout(Duration::from_secs(10), offered_algorithms(listener))
         .await

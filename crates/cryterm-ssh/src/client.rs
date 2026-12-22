@@ -1,6 +1,6 @@
 use russh::{
-    Preferred,
-    client::{self, Config},
+    Channel, Preferred,
+    client::{self, ChannelOpenHandle, Config, Msg, Session},
     keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate},
 };
 use tokio::sync::{mpsc, watch};
@@ -51,7 +51,8 @@ pub(crate) fn config(timings: SessionTimings) -> Config {
     }
 }
 
-/// Answers russh's question about the host key.
+/// Answers russh's question about the host key and keeps the Host from opening
+/// channels.
 pub(crate) struct Client {
     /// The key to insist on. Without one, the owner of the session is asked.
     pub(crate) trusted: Option<HostKey>,
@@ -100,5 +101,84 @@ impl client::Handler for Client {
         }
         self.trusted = Some(key);
         Ok(true)
+    }
+
+    // CryTerm never asks a Host to open a channel. Dropping the reply rejects
+    // it, while russh accepts by default and keeps it until the Host closes it.
+    // Only channels of an unknown type are rejected by russh itself.
+
+    async fn server_channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        _channel: Channel<Msg>,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        _channel: Channel<Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _channel: Channel<Msg>,
+        _address: &str,
+        _port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _channel: Channel<Msg>,
+        _socket_path: &str,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        _channel: Channel<Msg>,
+        _address: &str,
+        _port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _channel: Channel<Msg>,
+        _socket_path: &str,
+        _reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), ClientError> {
+        Ok(())
     }
 }
