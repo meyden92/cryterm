@@ -271,6 +271,11 @@ impl SessionTab {
                 format!("Cannot reach an SSH server at {host}, port {port}.")
             }
             EndReason::TimedOut => "The host did not answer in time.".to_owned(),
+            EndReason::NegotiationFailed => {
+                "Cannot agree on a secure connection with the host. It may only support outdated \
+                 algorithms."
+                    .to_owned()
+            }
             EndReason::HostKeyRejected => {
                 "You did not trust the host, so CryTerm did not log in.".to_owned()
             }
@@ -279,6 +284,9 @@ impl SessionTab {
                 .to_owned(),
             EndReason::AuthenticationRejected => {
                 format!("The host rejected the login as {user} with this key.")
+            }
+            EndReason::ShellRefused => {
+                "The host accepted the login, but did not open a shell.".to_owned()
             }
             EndReason::ConnectionLost => "The connection to the host was lost.".to_owned(),
         }

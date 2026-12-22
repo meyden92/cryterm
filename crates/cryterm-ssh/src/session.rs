@@ -89,10 +89,14 @@ pub enum EndReason {
     /// Nothing answers at the address, or nothing that CryTerm can talk to.
     Unreachable,
     TimedOut,
+    /// The Host speaks SSH, but there is no secure way to talk to it.
+    NegotiationFailed,
     HostKeyRejected,
     /// The Host has another key than the expected one.
     HostKeyChanged,
     AuthenticationRejected,
+    /// The Host accepts the login, but opens no shell in a terminal.
+    ShellRefused,
     ConnectionLost,
 }
 
@@ -251,7 +255,13 @@ async fn connect(
                 ClientError::HostKeyChanged => EndReason::HostKeyChanged,
                 ClientError::Ssh(error) => {
                     tracing::warn!(%error, "cannot agree on a connection with the host");
-                    EndReason::Unreachable
+                    match error {
+                        // No SSH server, or one that hung up first.
+                        russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
+                            EndReason::Unreachable
+                        }
+                        _ => EndReason::NegotiationFailed,
+                    }
                 }
             })?;
         if !authenticate(&mut connection, options.user, options.key)
@@ -260,7 +270,16 @@ async fn connect(
         {
             return Err(refusal(connection).await);
         }
-        let (channel, size) = start_shell(&connection, wishes).await.map_err(lost)?;
+        let (channel, size) =
+            start_shell(&connection, wishes)
+                .await
+                .map_err(|error| match error {
+                    russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
+                        tracing::warn!(%error, "the host refuses the shell");
+                        EndReason::ShellRefused
+                    }
+                    error => lost(error),
+                })?;
         Ok(Shell {
             connection,
             channel,
