@@ -135,6 +135,25 @@ async fn keeps_the_output_when_a_new_session_is_connected(cx: &mut TestAppContex
     window.wait_for_size_on_host();
 }
 
+/// The notice above the terminal takes away rows until the user reconnects.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn tells_a_new_session_the_size_after_the_notice_is_gone(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    // Long enough for the first session to be told the size.
+    window.watch(Duration::from_millis(500));
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+
+    window.click("reconnect");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.wait_for_size_on_host();
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn tells_the_host_the_size_of_the_terminal(cx: &mut TestAppContext) {

@@ -397,7 +397,7 @@ fn details_list(details: &[(&'static str, String)], cx: &App) -> impl IntoElemen
         }))
 }
 
-/// Opens a session with the target in the size of the terminal.
+/// Opens a session with the target in the size the terminal has reported last.
 fn connect(
     target: &LaunchTarget,
     terminal: &Entity<TerminalView>,
@@ -411,7 +411,7 @@ fn connect(
         user: target.user.clone(),
         key: target.key.clone(),
         expected_host_key: cx.default_global::<TrustedHosts>().0.get(&address).cloned(),
-        size: window_size(terminal.read(cx).size()),
+        size: window_size(terminal.read(cx).reported_size()),
         timings: target.timings,
     };
     let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());

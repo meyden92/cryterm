@@ -129,6 +129,12 @@ impl TerminalView {
         self.terminal.size()
     }
 
+    /// The size in the last [`TerminalViewEvent::Resized`]. A program that starts
+    /// with it is told of every later change.
+    pub fn reported_size(&self) -> TerminalSize {
+        self.reported_size
+    }
+
     /// The visible lines, separated by `\n`, without spaces at their ends.
     pub fn screen_text(&self) -> String {
         self.terminal.screen_text()
