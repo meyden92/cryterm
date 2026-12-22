@@ -1,9 +1,9 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, mem, rc::Rc, time::Duration};
 
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
-    grid::{Dimensions, Scroll},
+    grid::{Cursor as GridCursor, Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
     term::{
@@ -11,7 +11,7 @@ use alacritty_terminal::{
         cell::{Cell, Flags},
         viewport_to_point,
     },
-    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb, Timeout},
+    vte::ansi::{Color, CursorShape, Handler, NamedColor, Processor, Rgb, Timeout},
 };
 
 use crate::{
@@ -78,16 +78,9 @@ impl Terminal {
     /// Sizes below 2 columns or 1 row are raised to that.
     pub fn new(size: TerminalSize) -> Self {
         let size = size.at_least_minimum();
-        let config = Config {
-            scrolling_history: SCROLLBACK_LINES,
-            osc52: Osc52::Disabled,
-            ..Config::default()
-        };
         let events = EventQueue::default();
-        let mut term = Term::new(config, &size, events.clone());
-        disable_alternate_scroll(&mut term);
         Self {
-            term,
+            term: new_term(size, events.clone()),
             osc_limit: OscLimit::default(),
             parser: Processor::new(),
             events,
@@ -145,6 +138,41 @@ impl Terminal {
         self.size = size.at_least_minimum();
         self.term.resize(self.size);
         self.clear_selection();
+    }
+
+    /// Makes the terminal ready for another program. Only the lines on the
+    /// screen and in the history are left of the former one, and the output goes
+    /// on below them.
+    pub fn restart(&mut self) {
+        if self.on_alternate_screen() {
+            self.term.swap_alt();
+        }
+        // Only the lines move on, so that no state can be forgotten here.
+        let mut term = new_term(self.size, self.events.clone());
+        mem::swap(term.grid_mut(), self.term.grid_mut());
+        self.term = term;
+        self.osc_limit = OscLimit::default();
+        self.parser = Processor::new();
+
+        let grid = self.term.grid_mut();
+        let last_used = (0..grid.screen_lines() as i32)
+            .rev()
+            .map(Line)
+            .find(|&line| !grid[line].is_clear());
+        let cursor_line = grid.cursor.point.line;
+        let below = last_used.map_or(cursor_line, |line| cursor_line.max(line + 1));
+        // The cursors carry attributes and charsets.
+        grid.cursor = GridCursor::default();
+        grid.saved_cursor = GridCursor::default();
+        grid.cursor.point.line = below.min(grid.bottommost_line());
+        if let Some(line) = last_used {
+            // It may have gone on in a line that is empty by now.
+            let last_column = grid.last_column();
+            grid[line][last_column].flags.remove(Flags::WRAPLINE);
+        }
+        if below > self.term.bottommost_line() {
+            LimitedTerm(&mut self.term).linefeed();
+        }
     }
 
     /// Moves the view by `lines`, back into the history when they are positive.
@@ -367,7 +395,7 @@ impl Terminal {
         let mut background = colors::resolve(cell.bg, changed);
         let inverse = cell.flags.contains(Flags::INVERSE);
         if inverse {
-            std::mem::swap(&mut foreground, &mut background);
+            mem::swap(&mut foreground, &mut background);
         }
         let default_background = cell.bg == Color::Named(NamedColor::Background) && !inverse;
         ScreenCell {
@@ -392,6 +420,17 @@ impl Terminal {
             },
         }
     }
+}
+
+fn new_term(size: TerminalSize, events: EventQueue) -> Term<EventQueue> {
+    let config = Config {
+        scrolling_history: SCROLLBACK_LINES,
+        osc52: Osc52::Disabled,
+        ..Config::default()
+    };
+    let mut term = Term::new(config, &size, events);
+    disable_alternate_scroll(&mut term);
+    term
 }
 
 fn columns_of(cell: &Cell) -> usize {
@@ -584,6 +623,24 @@ mod tests {
     }
 
     #[test]
+    fn forgets_attributes_and_the_shape_of_the_cursor_when_it_restarts() {
+        let mut terminal = Terminal::new(TerminalSize {
+            columns: 10,
+            rows: 2,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        // The attributes also belong to the saved cursor.
+        terminal.feed(b"\x1b[1;4;31;44m\x1b7\x1b[4 q");
+        terminal.restart();
+        terminal.feed(b"a\x1b8\x1b[Cb");
+        let [plain] = styles("p");
+        assert!(terminal.cells().all(|cell| cell.style == plain));
+        let cursor = terminal.cursor().expect("a visible cursor");
+        assert_eq!(cursor.shape, CursorShape::Block);
+    }
+
+    #[test]
     fn survives_scrolling_and_selecting_whatever_a_program_prints() {
         // A fixed linear congruential generator, so that a failure is repeatable.
         let mut state = 7u32;
@@ -620,6 +677,9 @@ mod tests {
         });
         let mut copied = 0;
         for _ in 0..50_000 {
+            if random(200) == 0 {
+                terminal.restart();
+            }
             let position = ScreenPosition {
                 line: random(terminal.size.rows.into()),
                 column: random(terminal.size.columns.into()),

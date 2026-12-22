@@ -394,3 +394,100 @@ fn removes_control_characters_from_pasted_text() {
     assert_eq!(pasted(&format!("a{controls}b"))[0], "a\t\r\rb");
     assert_eq!(pasted("\x1b\x07"), ["", ""]);
 }
+
+#[test]
+fn forgets_the_modes_of_a_program_when_it_restarts() {
+    let mut terminal = terminal(10, 4);
+    terminal.feed(numbered(1..=20).as_bytes());
+    // Title stack, color, tab stops, charset, modes, scroll region, and most of
+    // them once more on the alternate screen.
+    let leftovers = "\x1b]2;old\x07\x1b[22t\x1b]4;1;#010203\x07\x1b[3g\x1b(0\x1b)0\x0e\x1b7\
+                     \x1b[4h\x1b[20h\x1b[?1h\x1b[?6h\x1b[?7l\x1b[?25l\x1b[?1000h\x1b[?1004h\
+                     \x1b[?1007h\x1b[?2004h\x1b[2;3r";
+    terminal.feed(leftovers.as_bytes());
+    terminal.feed(b"\x1b[?1049h");
+    terminal.feed(leftovers.as_bytes());
+    // Longer than what is kept of it.
+    terminal.feed(format!("\x1b]2;{}", "x".repeat(5_000)).as_bytes());
+    terminal.restart();
+
+    terminal.feed(b"new");
+    assert_eq!(terminal.screen_text(), "18\n19\n20\nnew");
+    // The end of the OSC is only the bell now, and the title stack is empty.
+    assert_eq!(terminal.feed(b"\x07"), [TerminalEvent::Bell]);
+    assert_eq!(terminal.feed(b"\x1b[23t"), []);
+    assert_eq!(terminal.paste_bytes("text"), b"text");
+    for (mode, state) in [
+        ("4", 2),
+        ("20", 2),
+        ("?1", 2),
+        ("?6", 2),
+        ("?7", 1),
+        ("?25", 1),
+        ("?1000", 2),
+        ("?1004", 2),
+        ("?1007", 2),
+        ("?1049", 2),
+        ("?2004", 2),
+    ] {
+        assert_eq!(
+            reply(&mut terminal, &format!("\x1b[{mode}$p")),
+            format!("\x1b[{mode};{state}$y")
+        );
+    }
+    assert_eq!(
+        reply(&mut terminal, "\x1b]4;1;?\x07"),
+        "\x1b]4;1;rgb:e5e5/6161/6c6c\x07"
+    );
+    // The charset, also of the saved cursor and of the second slot.
+    terminal.feed(b"\x1b8q\x0eq\x0f");
+    assert_eq!(terminal.screen_text(), "qq\n19\n20\nnew");
+    terminal.feed(b"\r\tx");
+    assert_eq!(terminal.screen_text(), "qq      x\n19\n20\nnew");
+    // Without a scroll region everything moves up.
+    terminal.feed(b"\x1b[4;1H\r\nend");
+    assert_eq!(terminal.screen_text(), "19\n20\nnew\nend");
+    terminal.scroll(17);
+    assert!(terminal.screen_text().starts_with("2\n3\n"));
+}
+
+#[test]
+fn drops_half_a_character_when_it_restarts() {
+    let mut terminal = terminal(10, 2);
+    terminal.feed(&"ü".as_bytes()[..1]);
+    terminal.restart();
+    terminal.feed(b"a");
+    assert_eq!(terminal.screen_text(), "a\n");
+}
+
+#[test]
+fn copies_a_wrapped_line_apart_from_what_follows_a_restart() {
+    // The rest of the line has been deleted again.
+    let mut terminal = terminal(4, 3);
+    terminal.feed(b"abcde\x08\x1b[K");
+    terminal.restart();
+    terminal.feed(b"$");
+    // A wider screen would join the lines.
+    terminal.resize(size(8, 3));
+    assert_eq!(terminal.screen_text(), "abcd\n$\n");
+}
+
+#[test]
+fn restarts_below_everything_on_the_screen() {
+    for (output, expected) in [
+        ("", "$\n\n"),
+        ("one\r\n", "one\n$\n"),
+        ("one", "one\n$\n"),
+        // The cursor is above the last line.
+        ("one\r\ntwo\x1b[H", "one\ntwo\n$"),
+        ("one\r\ntwo\r\nthree\x1b[H", "two\nthree\n$"),
+        // A program may have left a gap on purpose.
+        ("one\r\n\r\n", "one\n\n$"),
+    ] {
+        let mut terminal = terminal(10, 3);
+        terminal.feed(output.as_bytes());
+        terminal.restart();
+        terminal.feed(b"$");
+        assert_eq!(terminal.screen_text(), expected, "{output:?}");
+    }
+}

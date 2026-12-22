@@ -68,8 +68,6 @@ pub struct SessionTab {
     /// The title that the program on the Host has set.
     title: Option<String>,
     terminal: Entity<TerminalView>,
-    /// Whether the terminal shows a session, maybe a former one.
-    terminal_in_use: bool,
     session: Rc<SessionHandle>,
     /// The open question about the host key, with its dialog.
     question: Option<(HostKeyPrompt, DialogId)>,
@@ -80,7 +78,12 @@ pub struct SessionTab {
 impl SessionTab {
     /// Connects to the target at once.
     pub fn new(target: LaunchTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (terminal, terminal_events) = new_terminal(window, cx);
+        let terminal = cx.new(|cx| {
+            let mut terminal = TerminalView::new(window, cx);
+            terminal.set_input_enabled(false, cx);
+            terminal
+        });
+        let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         let (session, session_events) = connect(&target, &terminal, window, cx);
         cx.on_release(|tab, _| tab.session.close()).detach();
         Self {
@@ -88,7 +91,6 @@ impl SessionTab {
             state: SessionState::Connecting,
             title: None,
             terminal,
-            terminal_in_use: false,
             session,
             question: None,
             _session_events: session_events,
@@ -104,7 +106,7 @@ impl SessionTab {
         &self.terminal
     }
 
-    /// The old output stays until the new session is connected.
+    /// The output of the new session goes on below the old one.
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.session, self._session_events) = connect(&self.target, &self.terminal, window, cx);
         self.state = SessionState::Connecting;
@@ -120,15 +122,13 @@ impl SessionTab {
         match event {
             SessionEvent::HostKey(prompt) => self.ask(prompt, window, cx),
             SessionEvent::Connected => {
-                if self.terminal_in_use {
-                    // The former session may have left modes behind.
-                    (self.terminal, self._terminal_events) = new_terminal(window, cx);
-                    self.title = None;
-                }
-                self.terminal_in_use = true;
                 self.state = SessionState::Connected;
-                self.terminal
-                    .update(cx, |terminal, cx| terminal.set_input_enabled(true, cx));
+                self.title = None;
+                self.terminal.update(cx, |terminal, cx| {
+                    // A former session may have left modes behind.
+                    terminal.restart(cx);
+                    terminal.set_input_enabled(true, cx);
+                });
                 self.terminal.focus_handle(cx).focus(window, cx);
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
@@ -364,20 +364,6 @@ fn details_list(details: &[(&'static str, String)], cx: &App) -> impl IntoElemen
                         .child(value.clone()),
                 )
         }))
-}
-
-/// A terminal that takes no input yet.
-fn new_terminal(
-    window: &mut Window,
-    cx: &mut Context<SessionTab>,
-) -> (Entity<TerminalView>, Subscription) {
-    let terminal = cx.new(|cx| {
-        let mut terminal = TerminalView::new(window, cx);
-        terminal.set_input_enabled(false, cx);
-        terminal
-    });
-    let events = cx.subscribe(&terminal, SessionTab::handle_terminal_event);
-    (terminal, events)
 }
 
 /// Opens a session with the target in the size of the terminal.

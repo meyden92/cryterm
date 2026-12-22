@@ -110,6 +110,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Makes the view ready for another program, see [`Terminal::restart`].
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        self.terminal.restart();
+        cx.notify();
+    }
+
     /// Whether the user can type. Replies to the program are sent either way.
     pub fn set_input_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.input_enabled = enabled;

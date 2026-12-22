@@ -107,10 +107,11 @@ async fn insists_on_the_host_key_it_has_accepted(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
-async fn keeps_the_output_until_a_new_session_is_connected(cx: &mut TestAppContext) {
+async fn keeps_the_output_when_a_new_session_is_connected(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    window.run_command("echo last words; exit");
+    // Leaves a charset behind that has no letters.
+    window.run_command("echo last words; printf '\\033(0'; exit");
     window.wait_for_end(EndReason::ClosedByHost {
         exit_status: Some(0),
     });
@@ -120,11 +121,13 @@ async fn keeps_the_output_until_a_new_session_is_connected(cx: &mut TestAppConte
     window.click("reconnect");
     window.wait_for_state(SessionState::Connected);
     window.wait_for_prompt();
-    assert!(!window.screen().contains("last words"));
+    let kept = window.screen();
+    assert!(kept.contains("\nlast words\n"), "{kept}");
     window.run_command("echo $((6 * 7))");
     window.wait_until("the new session answers", |window| {
         window.screen().contains("\n42\n")
     });
+    window.wait_for_size_on_host();
 }
 
 #[gpui_kit::test]
