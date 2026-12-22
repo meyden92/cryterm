@@ -1,6 +1,6 @@
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
-use crate::{Host, SessionState, SessionTab};
+use crate::{Host, HostId, SessionState, SessionTab};
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
 #[derive(Default)]
@@ -117,6 +117,12 @@ impl Sessions {
         self.tabs
             .iter()
             .filter(|tab| tab.read(cx).state() == SessionState::Connected)
+    }
+
+    /// Whether any Session with the Host goes on.
+    pub(crate) fn has_session(&self, host: HostId, cx: &App) -> bool {
+        let mut tabs = self.tabs.iter().map(|tab| tab.read(cx));
+        tabs.any(|tab| tab.host().id == host && !tab.has_ended())
     }
 
     fn tab(&self, id: EntityId) -> Option<&Entity<SessionTab>> {

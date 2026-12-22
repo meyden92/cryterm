@@ -10,8 +10,14 @@ use std::{
 
 use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
-use gpui_kit::{TestAppContext, px, test::TestWindowExt};
-use support::{generate_key, log::Log, network::Network, session::Window, test_host::TestHost};
+use gpui_kit::{OperatingSystem, TestAppContext, px, test::TestWindowExt};
+use support::{
+    generate_key,
+    log::Log,
+    network::Network,
+    session::{Window, run_on},
+    test_host::TestHost,
+};
 use tracing_subscriber::util::SubscriberInitExt;
 
 /// How long Ctrl+C may take during a flood. A debug build needs up to 3 s to show
@@ -668,4 +674,204 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
         .len();
     window.quit();
     host.wait_for_log(before + ended, "Received disconnect from", 2);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_the_shortcuts_from_the_host(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.input("echo ");
+    window.toggle_palette();
+    window.input("nothing of this");
+    window.toggle_palette();
+    assert_eq!(window.palette(), None);
+    window.input("$((6 * 7))");
+    window.press("enter");
+    window.wait_until("the output is on the screen", |window| {
+        window.screen().contains("\n42\n")
+    });
+    let screen = window.screen();
+    assert!(screen.contains("$ echo $((6 * 7))\n"), "{screen}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leaves_ctrl_and_altgr_to_the_host(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("stty raw -echo; head -c 3 | od -An -c | tr -d ' '; stty sane");
+    window.watch(Duration::from_millis(500));
+    for keys in ["ctrl-k", "ctrl-w", "ctrl-q"] {
+        window.press(keys);
+    }
+    window.wait_until("the program has all three", |window| {
+        window.screen().contains("\\v027021")
+    });
+    window.wait_for_prompt();
+
+    // Linux reports only the character.
+    window.input("echo 'l\\@{");
+    window.run_on(OperatingSystem::Windows);
+    for (key, character) in [
+        ("ctrl-alt-ß->\\", "\\"),
+        ("ctrl-alt-q->@", "@"),
+        ("ctrl-alt-7->{", "{"),
+    ] {
+        window.press_altgr_on_windows(key, character);
+    }
+    window.input("w'");
+    window.press("enter");
+    window.wait_until("the characters are back", |window| {
+        window.screen().contains("\nl\\@{\\@{w\n")
+    });
+    assert_eq!(window.palette(), None);
+    assert_eq!(window.titles(), ["Vault", "127.0.0.1"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn opens_the_palette_above_the_question_about_the_host_key(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let before = host.log().len();
+    let hosts = vec![Host {
+        name: "harbor".to_owned(),
+        ..host.target().into()
+    }];
+    let mut window = Window::open_with(hosts, Some(host.target()), cx).await;
+    window.tab = window.sessions(|sessions, _, _| sessions.tabs().first().cloned());
+    window.wait_for_state(SessionState::AwaitingHostKey);
+
+    window.toggle_palette();
+    window.choose("no such thing");
+    window.press("tab");
+    window.press("enter");
+    window.press("space");
+    assert!(window.palette().is_some());
+    window.press("escape");
+    assert_eq!(window.palette(), None);
+    assert!(window.asks_for_host_key());
+
+    // Goes to another tab, whose question replaces this one.
+    window.toggle_palette();
+    window.choose("harbor");
+    assert_eq!(window.shown_tab(), "harbor");
+    assert_eq!(window.state(), SessionState::AwaitingHostKey);
+    window.toggle_palette();
+    window.choose("127");
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    assert!(window.asks_for_host_key());
+    // The tabs are above the question, but below the palette.
+    window.toggle_palette();
+    window.click_tab(0);
+    assert!(window.palette().is_some());
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    window.press("escape");
+    assert!(window.asks_for_host_key());
+
+    assert_eq!(window.state(), SessionState::AwaitingHostKey);
+    assert!(!host.log()[before..].contains("Accepted publickey"));
+}
+
+/// The keys that the user presses are meant for the palette.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leaves_the_keyboard_to_the_palette(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open(host.target(), cx).await;
+    window.toggle_palette();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert!(!window.asks_for_host_key());
+    window.input("vault");
+    window.press("escape");
+    assert_eq!(window.palette(), None);
+    assert!(window.asks_for_host_key());
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+
+    window.click("reconnect");
+    window.toggle_palette();
+    window.wait_for_state(SessionState::Connected);
+    window.choose("snippets");
+    assert_eq!(window.shown_area(), "Snippets");
+    window.click_tab(1);
+    window.wait_for_prompt();
+    assert!(!window.screen().contains("snippets"));
+
+    window.run_command("exit 0");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    window.click("reconnect");
+    window.toggle_palette();
+    window.wait_for_state(SessionState::Connected);
+    window.press("escape");
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn survives_the_end_of_the_session_that_the_palette_has_selected(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("sleep 1; exit");
+    window.click_tab(0);
+    window.toggle_palette();
+    window.input("127");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    assert!(window.label("session-notice").is_some());
+
+    // Now even its tab is gone.
+    window.click_tab(0);
+    window.toggle_palette();
+    window.input("127");
+    window.sessions(|sessions, window, cx| {
+        let tab = sessions.tabs()[0].entity_id();
+        sessions.close(tab, window, cx);
+    });
+    window.press("enter");
+    assert_eq!(window.palette(), None);
+    assert_eq!(window.titles(), ["Vault"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn finds_everything_while_two_sessions_flood_it(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("yes");
+    let target = Host {
+        name: "second".to_owned(),
+        ..host.target().into()
+    };
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at(2);
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("yes");
+    window.wait_until("the flood is on the screen", |window| {
+        window.screen().contains("\ny\ny\n")
+    });
+
+    let started = Instant::now();
+    for (search, title) in [("127", "127.0.0.1"), ("second", "second")] {
+        window.toggle_palette();
+        window.watch(Duration::from_millis(50));
+        window.choose(search);
+        assert_eq!(window.shown_tab(), title);
+        assert_eq!(window.terminal_focused(), Some(true));
+        window.watch(Duration::from_millis(50));
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
 }

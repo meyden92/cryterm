@@ -219,6 +219,9 @@ impl SessionTab {
         self.session = session;
         self._session_events = session_events;
         self.state = SessionState::Connecting;
+        // The button that was pressed is gone now. Later the keyboard may be in
+        // use elsewhere.
+        self.terminal.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -245,9 +248,6 @@ impl SessionTab {
                     terminal.restart(cx);
                     terminal.set_input_enabled(true, cx);
                 });
-                if self.shown {
-                    self.terminal.focus_handle(cx).focus(window, cx);
-                }
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             // The tab has given the reason for the end itself.
@@ -264,13 +264,14 @@ impl SessionTab {
 
     /// Settles the open question if the user has trusted a key of this address
     /// since the session began. Otherwise asks, but not while another tab is
-    /// shown.
-    fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// shown or while another dialog has the keyboard. Whoever closes that one
+    /// calls this.
+    pub(crate) fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(question) = &mut self.question else {
             return;
         };
         let Some(trusted) = trusted_host_key(&self.host.target, cx) else {
-            if self.shown && question.dialog.is_none() {
+            if self.shown && question.dialog.is_none() && !window.has_active_dialog(cx) {
                 let dialog = ask(&self.host.target, question.prompt.host_key(), window, cx);
                 question.dialog = Some(dialog);
             }

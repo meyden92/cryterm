@@ -4,8 +4,9 @@ use gpui_kit::{
     Role, ScrollHandle, SharedString, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Icon, Sizable, TitleBar,
+        Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogId,
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
         tooltip::Tooltip,
@@ -14,7 +15,10 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::{AREAS, AreaContext, Host, Hosts, LaunchTarget, SessionState, Sessions};
+use crate::{
+    AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
+    command_palette,
+};
 
 /// Draws an element above the first dialog, but below one that is opened on top
 /// of it. The priorities of GPUI Kit rise by a thousand from dialog to dialog.
@@ -22,12 +26,15 @@ const ABOVE_FIRST_DIALOG: usize = 1500;
 
 /// The content of CryTerm's main window.
 pub struct AppWindow {
+    hosts: Entity<Hosts>,
     sessions: Entity<Sessions>,
     /// The index of the shown Area in [`AREAS`].
     area: usize,
     /// The view of every Area in [`AREAS`], if it has one.
     area_views: Vec<Option<AnyView>>,
     tabs_scroll: ScrollHandle,
+    /// The Command Palette while it is open.
+    palette: Option<DialogId>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
 }
@@ -58,13 +65,109 @@ impl AppWindow {
             area: 0,
             area_views: area_views.collect(),
             tabs_scroll: ScrollHandle::new(),
+            palette: None,
             revealed: None,
+            hosts,
             sessions,
         }
     }
 
     pub fn sessions(&self) -> &Entity<Sessions> {
         &self.sessions
+    }
+
+    pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing gives the keyboard back, which a command may pass on.
+        let palette_was_open = self.close_palette(window, cx);
+        match command {
+            Command::OpenCommandPalette if palette_was_open => {}
+            Command::OpenCommandPalette => {
+                let offer = command_palette::Offer {
+                    groups: vec![
+                        command_palette::sessions(self.sessions.read(cx), cx),
+                        command_palette::hosts(self.hosts.read(cx)),
+                        command_palette::areas(),
+                        command_palette::commands(self, cx),
+                    ],
+                    placeholder: "Find a host or run a command",
+                    nothing_found: "Nothing found",
+                };
+                self.open_palette(offer, window, cx);
+            }
+            Command::NewSession => {
+                let hosts = self.hosts.read(cx);
+                let offer = command_palette::Offer {
+                    groups: vec![command_palette::hosts(hosts)],
+                    placeholder: "Find a host",
+                    nothing_found: match hosts.list() {
+                        [] => "No hosts yet. Your hosts will come with the vault.",
+                        _ => "No host found",
+                    },
+                };
+                self.open_palette(offer, window, cx);
+            }
+            Command::OpenAnotherSession => {
+                if let Some(host) = self.host_with_session(cx) {
+                    self.sessions
+                        .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
+                }
+            }
+            Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
+                if let Some(tab) = sessions.active().map(Entity::entity_id) {
+                    sessions.close(tab, window, cx);
+                }
+            }),
+            Command::ShowArea(index) => {
+                self.area = index;
+                self.sessions
+                    .update(cx, |sessions, cx| sessions.show(None, window, cx));
+            }
+            Command::Connect(id) => {
+                let hosts = self.hosts.read(cx).list();
+                if let Some(host) = hosts.iter().find(|host| host.id == id).cloned() {
+                    self.sessions
+                        .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
+                }
+            }
+            Command::ShowSession(tab) => self
+                .sessions
+                .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
+        }
+        cx.notify();
+    }
+
+    fn open_palette(
+        &mut self,
+        offer: command_palette::Offer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app_window = cx.weak_entity();
+        self.palette = Some(command_palette::open(offer, app_window, window, cx));
+    }
+
+    /// Returns whether it was open.
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(palette) = self.palette.take() else {
+            return false;
+        };
+        window.close_dialog_by_id(palette, cx);
+        // A question about a host key has waited until now.
+        if let Some(tab) = self.sessions.read(cx).active().cloned() {
+            tab.update(cx, |tab, cx| tab.review_question(window, cx));
+        }
+        true
+    }
+
+    pub(crate) fn palette_is_open(&self) -> bool {
+        self.palette.is_some()
+    }
+
+    /// The Host that the window is about, if it has a Session.
+    pub(crate) fn host_with_session(&self, cx: &App) -> Option<Host> {
+        let sessions = self.sessions.read(cx);
+        let host = sessions.active()?.read(cx).host();
+        sessions.has_session(host.id, cx).then(|| host.clone())
     }
 
     fn title_bar(&mut self, cx: &App) -> TitleBar {
@@ -129,6 +232,15 @@ impl AppWindow {
                     sessions.show(shown, window, cx);
                 });
             });
+        let new_session = Button::new("new-session")
+            .small()
+            .ghost()
+            .icon(IconName::Plus)
+            .accessibility_label("New session")
+            .tooltip("New session")
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
+            });
         TitleBar::new().child(
             div()
                 // Without a width of its own, many tabs would push the window
@@ -139,7 +251,15 @@ impl AppWindow {
                 // Windows takes a click on anything else for the title bar. On
                 // the tabs themselves, this would keep the wheel from the bar.
                 .child(div().flex_none().occlude().child(vault))
-                .child(div().min_w_0().occlude().child(tabs)),
+                .child(div().min_w_0().occlude().child(tabs))
+                .child(
+                    div()
+                        .flex_none()
+                        .self_center()
+                        .px(tokens::SPACE_XS)
+                        .occlude()
+                        .child(new_session),
+                ),
         )
     }
 
@@ -214,8 +334,9 @@ impl Render for AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            // The question concerns one tab only, so the others stay in reach.
-            .child(match asking {
+            // The question concerns one tab only, so the others stay in reach. A
+            // click there would go through the palette, though.
+            .child(match asking && !self.palette_is_open() {
                 true => deferred(title_bar)
                     .with_priority(ABOVE_FIRST_DIALOG)
                     .into_any_element(),
