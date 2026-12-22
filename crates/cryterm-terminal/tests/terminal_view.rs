@@ -1108,9 +1108,6 @@ async fn scrolls_while_dragging_beyond_the_edge(cx: &mut TestAppContext) {
     terminal.update(cx, |_, window, cx| {
         window.pointer_up(point(px(2.), px(-1.)), MouseButton::Left, cx)
     });
-    terminal
-        .view
-        .update(cx, |view, cx| view.feed(b"\x1b[6n", cx));
     let line = terminal.first_line(cx);
     terminal.settle(cx);
     assert_eq!(terminal.first_line(cx), line);

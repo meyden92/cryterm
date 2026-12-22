@@ -167,6 +167,19 @@ fn reports_titles_without_control_characters_and_at_most_256_characters_long() {
 }
 
 #[test]
+fn stores_only_the_part_of_a_title_it_reports() {
+    let mut terminal = terminal(80, 24);
+    // The program can push the stored title thousands of times.
+    let title = format!("\x1b]2;{}\x07\x1b[22t", "ü".repeat(1_000));
+    terminal.feed(title.as_bytes());
+    terminal.feed(b"\x1b]2;other\x07");
+    assert_eq!(
+        terminal.feed(b"\x1b[23t"),
+        [TerminalEvent::TitleChanged(Some("ü".repeat(256)))]
+    );
+}
+
+#[test]
 fn reports_the_bell() {
     assert_eq!(terminal(80, 24).feed(b"\x07"), [TerminalEvent::Bell]);
 }

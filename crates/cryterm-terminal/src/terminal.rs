@@ -32,7 +32,7 @@ pub struct TerminalSize {
 
 impl TerminalSize {
     /// A wide character needs two columns, the cursor a row.
-    fn at_least_minimum(self) -> Self {
+    pub(crate) fn at_least_minimum(self) -> Self {
         Self {
             columns: self.columns.max(2),
             rows: self.rows.max(1),
@@ -480,8 +480,6 @@ impl Timeout for NoSynchronizedUpdates {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::vte::ansi::Handler;
-
     use super::*;
 
     /// The styles of the first cells after `output`.
@@ -499,27 +497,6 @@ mod tests {
 
     fn rgb(r: u8, g: u8, b: u8) -> Rgb {
         Rgb { r, g, b }
-    }
-
-    #[test]
-    fn stores_only_the_part_of_a_title_it_reports() {
-        let mut terminal = Terminal::new(TerminalSize {
-            columns: 10,
-            rows: 1,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
-        // The program can push the stored title thousands of times.
-        let title = format!("\x1b]2;{}\x07", "ü".repeat(1_000));
-        terminal.feed(title.as_bytes());
-        terminal.term.push_title();
-        // `Term` itself reports what it had stored.
-        terminal.term.pop_title();
-        let events = terminal.events.0.take();
-        assert!(
-            matches!(events.as_slice(), [Event::Title(title)] if *title == "ü".repeat(256)),
-            "{events:?}"
-        );
     }
 
     #[test]

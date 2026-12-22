@@ -147,14 +147,15 @@ impl TerminalView {
         self.cell_size = cell_size;
         // The tolerance keeps a cell that fits exactly despite rounding.
         let cells = |length: Pixels, cell: Pixels| (length / cell + 0.01) as u16;
-        let columns = cells(area.size.width, cell_size.width).max(2);
-        let rows = cells(area.size.height, cell_size.height).max(1);
-        let size = TerminalSize {
-            columns,
-            rows,
-            pixel_width: f32::from(cell_size.width * f32::from(columns)) as u16,
-            pixel_height: f32::from(cell_size.height * f32::from(rows)) as u16,
-        };
+        let mut size = TerminalSize {
+            columns: cells(area.size.width, cell_size.width),
+            rows: cells(area.size.height, cell_size.height),
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+        .at_least_minimum();
+        size.pixel_width = f32::from(cell_size.width * f32::from(size.columns)) as u16;
+        size.pixel_height = f32::from(cell_size.height * f32::from(size.rows)) as u16;
         if size == self.terminal.size() {
             return;
         }
