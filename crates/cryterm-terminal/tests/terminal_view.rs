@@ -824,6 +824,34 @@ async fn scrolls_with_wheel_trackpad_and_keyboard(cx: &mut TestAppContext) {
     assert_eq!(terminal.sent(), "", "scrolling is not input");
 }
 
+/// Windows can be told to scroll a screen per notch, and reports `u32::MAX` lines.
+#[gpui_kit::test]
+async fn scrolls_at_most_a_screen_at_once(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    let notch = u32::MAX as f32;
+    for (lines, first_line) in [(notch, "39"), (1., "38"), (-notch, "69"), (-1., "70")] {
+        terminal.turn_wheel(lines, cx);
+        assert_eq!(terminal.first_line(cx), first_line, "{lines}");
+    }
+}
+
+#[gpui_kit::test]
+async fn wheel_sends_at_most_a_screen_of_arrow_keys_at_once(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed("\x1b[?1049h\x1b[?1007h", cx);
+    // Not `u32::MAX`: without a limit that would be gigabytes of keys.
+    for (lines, keys) in [
+        (1_000., "\x1b[A".repeat(31)),
+        (1., "\x1b[A".into()),
+        (-1_000., "\x1b[B".repeat(31)),
+        (-1., "\x1b[B".into()),
+    ] {
+        terminal.turn_wheel(lines, cx);
+        assert_eq!(terminal.sent(), keys, "{lines}");
+    }
+}
+
 #[gpui_kit::test]
 async fn only_input_of_the_user_returns_to_the_end(cx: &mut TestAppContext) {
     let terminal = Fixture::open(cx).await;

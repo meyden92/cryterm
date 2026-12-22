@@ -4,8 +4,8 @@ use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
-    Role, ScrollEvent, Size, Subscription, Task, TestSupportExt, TouchPhase, UTF16Selection,
-    Window, div, point, prelude::*, px,
+    Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt, TouchPhase,
+    UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
@@ -46,8 +46,8 @@ pub struct TerminalView {
     origin: Point<Pixels>,
     cell_size: Size<Pixels>,
     selecting: Option<Selecting>,
-    /// How far the wheel has turned since the last whole line.
-    scroll_remainder: Pixels,
+    /// The part of a line that the wheel has turned since the last whole one.
+    scroll_remainder: f32,
     reported_size: TerminalSize,
     pending_report: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
@@ -88,7 +88,7 @@ impl TerminalView {
             origin: Point::default(),
             cell_size: Size::default(),
             selecting: None,
-            scroll_remainder: Pixels::ZERO,
+            scroll_remainder: 0.,
             reported_size: size,
             pending_report: None,
             _subscriptions: subscriptions,
@@ -196,15 +196,21 @@ impl TerminalView {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let line_height = self.cell_size.height;
-        let turned = event.delta.pixel_delta(line_height).y;
-        let turned_back = turned * self.scroll_remainder.signum() < Pixels::ZERO;
+        let turned = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => pixels.y / self.cell_size.height,
+        };
+        // Windows reports `u32::MAX` lines when set to scroll a screen per notch.
+        let screen = f32::from(self.terminal.size().rows);
+        let turned = turned.clamp(-screen, screen);
+        let turned_back = turned * self.scroll_remainder < 0.;
         if event.touch_phase == TouchPhase::Started || turned_back {
-            self.scroll_remainder = Pixels::ZERO;
+            self.scroll_remainder = 0.;
         }
         self.scroll_remainder += turned;
-        let lines = (self.scroll_remainder / line_height) as i32;
-        self.scroll_remainder -= line_height * lines as f32;
+        let lines = self.scroll_remainder.trunc();
+        self.scroll_remainder -= lines;
+        let lines = lines as i32;
         if lines == 0 {
             return;
         }
