@@ -146,6 +146,12 @@ impl<'a> Window<'a> {
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
     }
 
+    /// Lets time pass for GPUI, but not for the network.
+    pub fn advance_clock(&mut self, duration: Duration) {
+        self.cx.executor().advance_clock(duration);
+        self.cx.run_until_parked();
+    }
+
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
     /// the time of the test, in which nothing arrives from the network.
     #[track_caller]

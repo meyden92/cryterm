@@ -112,3 +112,17 @@ fn ends_with_a_message_when_the_arguments_are_unusable() {
     assert!(stderr.contains("--user is missing"), "{stderr}");
     assert!(stderr.contains("Usage: cryterm"), "{stderr}");
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn ends_with_a_message_when_the_key_of_the_example_hosts_is_missing() {
+    let path = support::unused_path("example-hosts-missing");
+    let output = Command::new(env!("CARGO_BIN_EXE_cryterm"))
+        .env("CRYTERM_EXAMPLE_HOSTS", &path)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(path.to_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("the file does not exist"), "{stderr}");
+}

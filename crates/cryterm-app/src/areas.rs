@@ -1,14 +1,22 @@
-use cryterm_ui::EmptyState;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, Render, Window, assets::IconName,
-};
+use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Hosts, Sessions};
+use crate::{Host, Hosts, Sessions, hosts_area::HostsArea};
 
 /// What the view of an Area works with.
+#[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub sessions: Entity<Sessions>,
+}
+
+impl AreaContext {
+    /// Connects to the Host, or shows its tab, and notes when that was.
+    pub fn connect(&self, host: &Host, window: &mut Window, cx: &mut App) {
+        self.hosts
+            .update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
+        self.sessions
+            .update(cx, |sessions, cx| sessions.connect(host, window, cx));
+    }
 }
 
 /// A part of the app that the navigation leads to.
@@ -30,7 +38,7 @@ pub const AREAS: &[Area] = &[
         name: "Hosts",
         icon: IconName::Server,
         purpose: "Here you will find all your hosts and connect to them.",
-        view: Some(|_, _, cx| cx.new(|_| HostsArea).into()),
+        view: Some(|context, _, cx| cx.new(|_| HostsArea::new(context)).into()),
         at_bottom: false,
     },
     Area {
@@ -69,16 +77,3 @@ pub const AREAS: &[Area] = &[
         at_bottom: true,
     },
 ];
-
-struct HostsArea;
-
-impl Render for HostsArea {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        EmptyState::new(
-            "no-hosts",
-            "No hosts yet",
-            "Your hosts will come with the vault.",
-        )
-        .icon(IconName::Server)
-    }
-}

@@ -1,0 +1,159 @@
+use cryterm_ui::{DetailList, EmptyState, LiveDot, SectionHeading, tokens};
+use gpui_kit::{
+    App, Entity, Hsla, IntoElement, RenderOnce, Role, TestSupportExt, Window,
+    component::button::{Button, ButtonVariants},
+    div,
+    prelude::*,
+};
+
+use crate::{AreaContext, Host, HostId, SessionState, SessionTab, running_time::running_time};
+
+/// What the side panel is about.
+pub enum Subject {
+    /// The selected Host, if there is one.
+    Host(Option<HostId>),
+    /// The Session whose tab is shown.
+    Session(Entity<SessionTab>),
+}
+
+/// Shows the details of a Host beside the content of the window.
+#[derive(IntoElement)]
+pub struct SidePanel {
+    context: AreaContext,
+    subject: Subject,
+}
+
+impl SidePanel {
+    pub fn new(context: AreaContext, subject: Subject) -> Self {
+        Self { context, subject }
+    }
+
+    fn host(&self, cx: &App) -> Option<Host> {
+        match &self.subject {
+            Subject::Host(id) => self.context.hosts.read(cx).get((*id)?).cloned(),
+            Subject::Session(tab) => Some(tab.read(cx).host().clone()),
+        }
+    }
+
+    /// The connected Session that the panel is about, if there is one.
+    fn live_session(&self, host: HostId, cx: &App) -> Option<Entity<SessionTab>> {
+        match &self.subject {
+            Subject::Host(_) => self
+                .context
+                .sessions
+                .read(cx)
+                .live_session(host, cx)
+                .cloned(),
+            Subject::Session(tab) => {
+                (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
+            }
+        }
+    }
+
+    fn actions(self, host: Host, live: Option<Entity<SessionTab>>, cx: &App) -> Vec<Button> {
+        let mut actions = Vec::new();
+        let Some(tab) = live else {
+            // In its own tab, a Session that is being connected needs nothing.
+            let can_connect = match &self.subject {
+                Subject::Host(_) => true,
+                Subject::Session(tab) => matches!(tab.read(cx).state(), SessionState::Ended(_)),
+            };
+            if can_connect {
+                let connect = Button::new("connect")
+                    .primary()
+                    .label("Connect")
+                    .on_click(move |_, window, cx| self.context.connect(&host, window, cx));
+                actions.push(connect);
+            }
+            return actions;
+        };
+        if let Subject::Host(_) = self.subject {
+            let id = tab.entity_id();
+            let open = Button::new("open-terminal")
+                .primary()
+                .label("Open terminal")
+                .on_click(move |_, window, cx| {
+                    self.context
+                        .sessions
+                        .update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
+                });
+            actions.push(open);
+        }
+        let disconnect = Button::new("disconnect")
+            .label("Disconnect")
+            .on_click(move |_, _, cx| tab.read(cx).disconnect());
+        actions.push(disconnect);
+        actions
+    }
+}
+
+impl RenderOnce for SidePanel {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let panel = div()
+            .id("side-panel")
+            .test_support()
+            .role(Role::Complementary)
+            .aria_label("Side panel")
+            .w(tokens::SIDE_PANEL_WIDTH)
+            .h_full()
+            .flex_shrink_0()
+            .p(tokens::SPACE_L)
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_L)
+            .border_l_1()
+            .border_color(tokens::BORDER)
+            .bg(Hsla::from(tokens::SURFACE))
+            .text_size(tokens::FONT_SIZE_M);
+        let Some(host) = self.host(cx) else {
+            return panel.child(EmptyState::new(
+                "no-host-selected",
+                "No host selected",
+                "Select a host to see its details.",
+            ));
+        };
+        let live = self.live_session(host.id, cx);
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(tokens::SPACE_XS)
+                    .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                    .children(live.as_ref().and_then(|tab| running_since(tab, cx))),
+            )
+            .child(
+                DetailList::new("host-details")
+                    .row("Address", host.target.host.clone())
+                    .row("Port", host.target.port.to_string())
+                    .row("User", host.target.user.clone())
+                    .row("Key", host.key_name.clone())
+                    .truncated(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(tokens::SPACE_S)
+                    .children(self.actions(host, live, cx)),
+            )
+    }
+}
+
+fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement + use<>> {
+    let since = tab.read(cx).connected_since()?;
+    let elapsed = cx.background_executor().now().duration_since(since);
+    let text = format!("Live for {}", running_time(elapsed));
+    let status = div()
+        .id("running-time")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(tokens::SPACE_S)
+        .text_color(tokens::TEXT_MUTED)
+        .child(LiveDot::new("live"))
+        .child(text);
+    Some(status)
+}

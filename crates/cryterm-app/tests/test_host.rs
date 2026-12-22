@@ -2,11 +2,11 @@
 
 mod support;
 
-use std::{fs, process::Command, time::Duration};
+use std::{cell::Cell, fs, process::Command, rc::Rc, time::Duration};
 
 use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
-use gpui_kit::TestAppContext;
+use gpui_kit::{ElementId, TestAppContext, test::TestWindowExt};
 use support::{generate_key, log::Log, network::Network, session::Window, test_host::TestHost};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -397,4 +397,76 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     window.wait_until("the shell answers", |window| {
         window.screen().contains("\n42\n")
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
+    let test_host = TestHost::shared();
+    let atlas = Host {
+        name: "atlas".to_owned(),
+        ..test_host.target().into()
+    };
+    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
+    let card = ElementId::from(atlas.id);
+    let live = |window: &mut Window| {
+        window.draw();
+        let id = ElementId::from(atlas.id);
+        window.update(|window, _| {
+            let mark = window.within(id).try_find("live")?;
+            mark.label().map(str::to_owned)
+        })
+    };
+    window.update(|window, cx| window.double_click(card, cx));
+    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert_eq!(window.label("running-time"), None);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+
+    // Its own tab does not lead to itself.
+    assert_eq!(window.label("open-terminal"), None);
+    assert_eq!(window.label("connect"), None);
+    window.click_tab(0);
+    assert_eq!(live(&mut window), Some("Live".to_owned()));
+    window.click("open-terminal");
+    assert_eq!(window.shown_tab(), "atlas");
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.click("disconnect");
+    window.wait_for_end(EndReason::ClosedByUser);
+    let notice = "You closed the session.".to_owned();
+    assert_eq!(window.label("session-notice"), Some(notice));
+    assert_eq!(window.tabs().len(), 2);
+    assert_eq!(window.label("running-time"), None);
+    assert_eq!(window.label("disconnect"), None);
+    window.click_tab(0);
+    assert_eq!(live(&mut window), None);
+    assert_eq!(window.label("connect"), Some("Connect".to_owned()));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn tells_for_how_long_a_session_has_been_running(cx: &mut TestAppContext) {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let mut running_time = |later: Duration| {
+        window.advance_clock(later);
+        window.label("running-time").unwrap()
+    };
+    assert_eq!(running_time(Duration::ZERO), "Live for less than 1 min");
+    assert_eq!(running_time(MINUTE), "Live for 1 min");
+    assert_eq!(running_time(MINUTE * 58), "Live for 59 min");
+    assert_eq!(running_time(MINUTE), "Live for 1 h 0 min");
+    assert_eq!(running_time(MINUTE * 74), "Live for 2 h 14 min");
+
+    // Nothing else redraws the window while the Session is idle.
+    let changes = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&changes);
+    let tab = window.tab.clone().unwrap();
+    let _changes =
+        window.update(|_, cx| cx.observe(&tab, move |_, _| counter.set(counter.get() + 1)));
+    window.advance_clock(MINUTE);
+    assert_eq!(changes.get(), 1);
 }

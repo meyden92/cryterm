@@ -2,11 +2,16 @@
 
 mod app_window;
 mod areas;
+#[cfg(debug_assertions)]
+pub mod example_hosts;
 mod host;
+mod hosts_area;
 mod launch;
 pub mod logging;
+mod running_time;
 mod session_tab;
 mod sessions;
+mod side_panel;
 
 pub use app_window::AppWindow;
 pub use areas::{AREAS, Area, AreaContext};

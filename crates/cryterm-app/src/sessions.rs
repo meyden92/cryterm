@@ -1,6 +1,6 @@
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, Window};
 
-use crate::{Host, SessionState, SessionTab};
+use crate::{Host, HostId, SessionState, SessionTab};
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
 #[derive(Default)]
@@ -57,6 +57,11 @@ impl Sessions {
         self.tabs
             .iter()
             .filter(|tab| tab.read(cx).state() == SessionState::Connected)
+    }
+
+    /// The first tab with a connected Session to the Host.
+    pub fn live_session(&self, host: HostId, cx: &App) -> Option<&Entity<SessionTab>> {
+        self.live(cx).find(|tab| tab.read(cx).host().id == host)
     }
 
     fn tab(&self, id: EntityId) -> Option<&Entity<SessionTab>> {
