@@ -84,8 +84,11 @@ impl TagsField {
             }
         }
         let left = left.join(", ");
-        self.text
-            .update(cx, |state, cx| state.set_value(left, window, cx));
+        // Or else the cursor would move while the user corrects it.
+        if left != text {
+            self.text
+                .update(cx, |state, cx| state.set_value(left, window, cx));
+        }
         cx.notify();
         self.problem.is_none()
     }
@@ -105,6 +108,11 @@ impl TagsField {
             InputEvent::PressEnter { .. } if value.trim().is_empty() => cx.emit(Confirmed),
             InputEvent::PressEnter { .. } => {
                 self.end_tag(window, cx);
+            }
+            InputEvent::Change if self.problem.is_some() => {
+                let mut problems = split_tags(&value).filter_map(tag_problem);
+                self.problem = problems.next();
+                cx.notify();
             }
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
         }
