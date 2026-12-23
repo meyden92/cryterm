@@ -1,6 +1,8 @@
-use cryterm_ui::{DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, tokens};
+use cryterm_ui::{
+    DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
+};
 use gpui_kit::{
-    App, Entity, Hsla, IntoElement, RenderOnce, Role, TestSupportExt, Window,
+    App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
     component::{
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
@@ -54,6 +56,20 @@ impl SidePanel {
                 (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
             }
         }
+    }
+
+    /// The title of the live Session, if the Host has others that could be meant.
+    fn ambiguous_title(&self, live: &Entity<SessionTab>, cx: &App) -> Option<SharedString> {
+        let Subject::Host(_) = self.subject else {
+            return None;
+        };
+        let live = live.read(cx);
+        let tabs = self.context.sessions.read(cx).live(cx);
+        let is_ambiguous = tabs
+            .filter(|tab| tab.read(cx).host().id == live.host().id)
+            .nth(1)
+            .is_some();
+        is_ambiguous.then(|| live.title())
     }
 
     /// The connected Sessions besides the one whose tab is shown, if there are any.
@@ -163,6 +179,16 @@ impl RenderOnce for SidePanel {
             ));
         };
         let live = self.live_session(host.id, cx);
+        let status = live.as_ref().and_then(|tab| {
+            let running_since = running_since(tab, cx)?;
+            let title = self.ambiguous_title(tab, cx);
+            let status = div()
+                .flex()
+                .gap(tokens::SPACE_S)
+                .children(title.map(|title| TruncatedText::new("live-session", title)))
+                .child(running_since);
+            Some(status)
+        });
         let also_live = self.also_live(cx);
         let has_session = self.context.sessions.read(cx).has_session(host.id, cx);
         let open_another = has_session.then(|| {
@@ -179,7 +205,7 @@ impl RenderOnce for SidePanel {
                     .flex_col()
                     .gap(tokens::SPACE_XS)
                     .child(SectionHeading::new("side-panel-host", host.name.clone()))
-                    .children(live.as_ref().and_then(|tab| running_since(tab, cx))),
+                    .children(status),
             )
             .child(
                 DetailList::new("host-details")
@@ -209,6 +235,7 @@ fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement 
         .role(Role::Label)
         .aria_label(text.clone())
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(tokens::SPACE_S)
         .text_color(tokens::TEXT_MUTED)

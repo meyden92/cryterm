@@ -1472,3 +1472,31 @@ async fn keeps_the_session_whose_terminal_is_opened_with_a_double_click(cx: &mut
     window.watch(Duration::from_millis(500));
     assert_eq!(window.state(), SessionState::Connected);
 }
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn names_the_session_that_the_side_panel_acts_on(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(3, &host, cx).await;
+    window.click_tab(2);
+    window.click_tab(0);
+    window.click_tile("hosts", 0);
+    let named = |window: &mut Window| window.label("live-session");
+    assert_eq!(named(&mut window), Some("atlas 2".to_owned()));
+    window.click("open-terminal");
+    assert_eq!(window.shown_tab(), "atlas 2");
+
+    window.click_tab(0);
+    window.click("disconnect");
+    window.look_at(2);
+    window.wait_for_end(EndReason::ClosedByUser);
+    assert_eq!(named(&mut window), Some("atlas 3".to_owned()));
+    window.click("disconnect");
+    window.look_at(3);
+    window.wait_for_end(EndReason::ClosedByUser);
+
+    // There is only one left.
+    assert_eq!(named(&mut window), None);
+    window.click("open-terminal");
+    assert_eq!(window.shown_tab(), "atlas");
+}

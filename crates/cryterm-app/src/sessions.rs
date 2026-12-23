@@ -17,10 +17,12 @@ impl Sessions {
     /// Among several, the one last shown counts, preferably with a Session that
     /// goes on. Without any, starts a Session in a new tab.
     pub fn connect(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let recent = self.history.iter().rev().filter_map(|id| self.tab(*id));
-        let mut tabs = recent.filter(|tab| tab.read(cx).host().id == host.id);
-        let last = tabs.clone().next();
-        let open = tabs.find(|tab| !tab.read(cx).has_ended()).or(last).cloned();
+        let going_on = self
+            .recent(host.id, cx)
+            .find(|tab| !tab.read(cx).has_ended());
+        let open = going_on
+            .or_else(|| self.recent(host.id, cx).next())
+            .cloned();
         let Some(tab) = open else {
             return self.open_another(host, window, cx);
         };
@@ -125,9 +127,17 @@ impl Sessions {
         tabs.any(|tab| tab.host().id == host && !tab.has_ended())
     }
 
-    /// The first tab with a connected Session to the Host.
+    /// The tab with a connected Session to the Host. Among several, the one last
+    /// shown counts.
     pub fn live_session(&self, host: HostId, cx: &App) -> Option<&Entity<SessionTab>> {
-        self.live(cx).find(|tab| tab.read(cx).host().id == host)
+        self.recent(host, cx)
+            .find(|tab| tab.read(cx).state() == SessionState::Connected)
+    }
+
+    /// The tabs of the Host, beginning with the one last shown.
+    fn recent(&self, host: HostId, cx: &App) -> impl Iterator<Item = &Entity<SessionTab>> {
+        let tabs = self.history.iter().rev().filter_map(|id| self.tab(*id));
+        tabs.filter(move |tab| tab.read(cx).host().id == host)
     }
 
     fn tab(&self, id: EntityId) -> Option<&Entity<SessionTab>> {
