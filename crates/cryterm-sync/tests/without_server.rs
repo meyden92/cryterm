@@ -129,6 +129,8 @@ async fn tells_a_wrong_address_from_an_outage_and_from_other_versions() {
 #[tokio::test]
 #[expect(deprecated, reason = "the app uses ring as well")]
 async fn an_invalid_certificate_is_an_error_of_its_own() {
+    // Shows what the operating system says if this fails.
+    tracing_subscriber::fmt().with_test_writer().init();
     let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let key = PrivateKeyDer::try_from(key.as_ref().to_vec()).unwrap();
     let certificate = CertificateDer::from(STANDARD.decode(CERTIFICATE).unwrap());
