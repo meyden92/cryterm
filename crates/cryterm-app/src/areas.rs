@@ -1,22 +1,13 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Host, Hosts, Sessions, hosts_area::HostsArea};
+use crate::{Hosts, Sessions, hosts_area::HostsArea};
 
-/// What the view of an Area works with.
+/// The Hosts and Sessions of the window, for the views of the Areas and for the
+/// side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub sessions: Entity<Sessions>,
-}
-
-impl AreaContext {
-    /// Connects to the Host, or shows its tab, and notes when that was.
-    pub fn connect(&self, host: &Host, window: &mut Window, cx: &mut App) {
-        self.hosts
-            .update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
-        self.sessions
-            .update(cx, |sessions, cx| sessions.connect(host, window, cx));
-    }
 }
 
 /// A part of the app that the navigation leads to.

@@ -6,7 +6,7 @@ use cryterm_ui::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    KeyboardButton, Pixels, Render, Role, Window,
+    KeyboardButton, Pixels, Render, Role, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, ElementExt, Selectable,
@@ -26,6 +26,10 @@ use crate::{
 const CARD_MIN_WIDTH: Pixels = px(180.);
 /// The same for the tiles of the live Sessions.
 const TILE_MIN_WIDTH: Pixels = px(240.);
+
+/// What the empty Vault says.
+pub(crate) const NO_HOSTS: &str = "No hosts yet";
+pub(crate) const NO_HOSTS_HINT: &str = "Your hosts will come with the vault.";
 
 const LIST_COLUMNS: [ListColumn; 5] = [
     ListColumn {
@@ -189,7 +193,9 @@ impl HostsArea {
             _ => click.click_count() == 2,
         };
         if connects {
-            self.context.connect(host, window, cx);
+            self.context
+                .sessions
+                .update(cx, |sessions, cx| sessions.connect(host, window, cx));
         }
     }
 
@@ -200,7 +206,6 @@ impl HostsArea {
 
     fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
         let focus = self.focus_handle(host.id, is_tab_stop, cx);
-        let address = format!("{}@{}", host.target.user, host.target.host);
         Card::new(host.id, host.name.clone(), &focus)
             .selected(self.selected == Some(host.id))
             .child(name(&host, self.is_live(host.id, cx)))
@@ -208,7 +213,7 @@ impl HostsArea {
                 div()
                     .text_size(tokens::FONT_SIZE_S)
                     .text_color(tokens::TEXT_MUTED)
-                    .child(TruncatedText::new("address", address)),
+                    .child(TruncatedText::new("address", host.target.user_at_host())),
             )
             .on_click(cx.listener(move |area, click, window, cx| {
                 area.choose(&host, click, window, cx);
@@ -319,7 +324,7 @@ impl HostsArea {
         Some(zone)
     }
 
-    fn view_switch(&self, cx: &mut Context<Self>) -> ButtonGroup {
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id, name, icon, view| {
             Button::new(id)
                 .icon(icon)
@@ -330,14 +335,20 @@ impl HostsArea {
                     cx.notify();
                 }))
         };
-        ButtonGroup::new("hosts-view")
+        let buttons = ButtonGroup::new("hosts-view-buttons")
             .child(button(
                 "show-cards",
                 "Cards",
                 IconName::LayoutGrid,
                 HostsView::Cards,
             ))
-            .child(button("show-list", "List", IconName::List, HostsView::List))
+            .child(button("show-list", "List", IconName::List, HostsView::List));
+        div()
+            .id("hosts-view")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("View")
+            .child(buttons)
     }
 }
 
@@ -368,13 +379,9 @@ impl Columns {
 impl Render for HostsArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hosts = if self.context.hosts.read(cx).list().is_empty() {
-            EmptyState::new(
-                "no-hosts",
-                "No hosts yet",
-                "Your hosts will come with the vault.",
-            )
-            .icon(IconName::Server)
-            .into_any_element()
+            EmptyState::new("no-hosts", NO_HOSTS, NO_HOSTS_HINT)
+                .icon(IconName::Server)
+                .into_any_element()
         } else {
             div()
                 .flex()

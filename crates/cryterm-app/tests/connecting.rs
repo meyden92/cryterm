@@ -11,7 +11,7 @@ use std::{
 
 use cryterm_app::{Host, SessionState};
 use cryterm_ssh::EndReason;
-use gpui_kit::TestAppContext;
+use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{network::silent_host, session::Window, target};
 
 /// Hosts with these names, which all have the same address.
@@ -318,4 +318,68 @@ async fn shortens_a_long_title_but_tells_it_in_full(cx: &mut TestAppContext) {
     // The button is still there.
     window.close_tab(1);
     assert_eq!(window.titles(), ["Vault", "short"]);
+}
+
+/// What the user types next is meant for the terminal in view.
+#[gpui_kit::test]
+async fn leaves_the_keyboard_to_the_terminal_until_another_tab_is_shown(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let hosts = hosts(["press-a", "press-b"], port);
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    for host in &hosts {
+        window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
+    }
+    window.draw();
+    for (bar, tab) in [("window-tabs", 0_usize), ("vault-tab", 0)] {
+        window.update(|window, cx| {
+            let from = window.within(bar).find(tab).bounds().center();
+            let terminal = window.find("terminal").bounds().center();
+            window.drag(from, terminal, cx);
+        });
+        assert_eq!(window.terminal_focused(), Some(true), "dragged in {bar}");
+        window.update(|window, cx| window.within(bar).right_click(tab, cx));
+        assert_eq!(
+            window.terminal_focused(),
+            Some(true),
+            "right click in {bar}"
+        );
+        assert_eq!(window.shown_tab(), "press-b");
+    }
+
+    // The keyboard still leads to the tabs.
+    let tab_focused = |window: &mut Window| {
+        let tabs = window.elements(Role::Tab);
+        let tab = tabs.into_iter().find(|tab| tab.focused() == Some(true));
+        tab.map(|tab| tab.label().unwrap().to_owned())
+    };
+    window.wait_until("a tab has the keyboard", |window| {
+        window.press("shift-tab");
+        tab_focused(window).as_deref() == Some("press-b")
+    });
+    window.press("left");
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "press-a");
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
+#[gpui_kit::test]
+async fn leads_through_the_vault_by_keyboard_after_leaving_a_terminal(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let leave: [fn(&mut Window); 2] = [
+        |window| window.click_tab(0),
+        |window| {
+            window.toggle_palette();
+            window.choose("hosts");
+        },
+    ];
+    let mut window = Window::open(target("leave", port), cx).await;
+    for leave in leave {
+        window.click_tab(1);
+        assert_eq!(window.terminal_focused(), Some(true));
+        leave(&mut window);
+        assert_eq!(window.shown_tab(), "Vault");
+        window.press("tab");
+        let focused = window.elements(Role::Tab)[0].focused();
+        assert_eq!(focused, Some(true));
+    }
 }

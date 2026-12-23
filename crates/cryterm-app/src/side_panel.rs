@@ -1,6 +1,8 @@
-use cryterm_ui::{DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, tokens};
+use cryterm_ui::{
+    DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
+};
 use gpui_kit::{
-    App, Entity, Hsla, IntoElement, RenderOnce, Role, TestSupportExt, Window,
+    App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
     component::{
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
@@ -10,8 +12,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, monitor_tile::monitor_tile,
-    running_time::live_for,
+    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, first_click::first_click,
+    monitor_tile::monitor_tile, running_time::live_for,
 };
 
 /// What the side panel is about.
@@ -56,6 +58,20 @@ impl SidePanel {
         }
     }
 
+    /// The title of the live Session, if the Host has others that could be meant.
+    fn ambiguous_title(&self, live: &Entity<SessionTab>, cx: &App) -> Option<SharedString> {
+        let Subject::Host(_) = self.subject else {
+            return None;
+        };
+        let live = live.read(cx);
+        let tabs = self.context.sessions.read(cx).live(cx);
+        let is_ambiguous = tabs
+            .filter(|tab| tab.read(cx).host().id == live.host().id)
+            .nth(1)
+            .is_some();
+        is_ambiguous.then(|| live.title())
+    }
+
     /// The connected Sessions besides the one whose tab is shown, if there are any.
     fn also_live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let Subject::Session(shown) = &self.subject else {
@@ -97,20 +113,42 @@ impl SidePanel {
         Some(section)
     }
 
-    fn actions(self, host: Host, live: Option<Entity<SessionTab>>, cx: &App) -> Vec<Button> {
+    fn actions(
+        self,
+        host: Host,
+        live: Option<Entity<SessionTab>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Button> {
+        // In the Vault one of these buttons takes the place of the other when the
+        // Session ends, and the keyboard with it. In a tab the terminal gets it.
+        let shared_focus = matches!(self.subject, Subject::Host(_)).then(|| {
+            let focus =
+                window.use_keyed_state("connect-or-disconnect", cx, |_, cx| cx.focus_handle());
+            focus.read(cx).clone()
+        });
+        let share_focus = |button: Button| match &shared_focus {
+            Some(focus) => button.track_focus(focus),
+            None => button,
+        };
         let mut actions = Vec::new();
         let Some(tab) = live else {
             // In its own tab, a Session that is being connected needs nothing.
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
-                Subject::Session(tab) => matches!(tab.read(cx).state(), SessionState::Ended(_)),
+                Subject::Session(tab) => tab.read(cx).has_ended(),
             };
             if can_connect {
-                let connect = Button::new("connect")
-                    .primary()
-                    .label("Connect")
-                    .on_click(move |_, window, cx| self.context.connect(&host, window, cx));
-                actions.push(connect);
+                let connect =
+                    Button::new("connect")
+                        .primary()
+                        .label("Connect")
+                        .on_click(first_click(move |window, cx| {
+                            self.context
+                                .sessions
+                                .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
+                        }));
+                actions.push(share_focus(connect));
             }
             return actions;
         };
@@ -119,23 +157,23 @@ impl SidePanel {
             let open = Button::new("open-terminal")
                 .primary()
                 .label("Open terminal")
-                .on_click(move |_, window, cx| {
+                .on_click(first_click(move |window, cx| {
                     self.context
                         .sessions
                         .update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
-                });
+                }));
             actions.push(open);
         }
         let disconnect = Button::new("disconnect")
             .label("Disconnect")
-            .on_click(move |_, _, cx| tab.read(cx).disconnect());
-        actions.push(disconnect);
+            .on_click(first_click(move |_, cx| tab.read(cx).disconnect()));
+        actions.push(share_focus(disconnect));
         actions
     }
 }
 
 impl RenderOnce for SidePanel {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let panel = div()
             .id("side-panel")
             .test_support()
@@ -160,14 +198,24 @@ impl RenderOnce for SidePanel {
             ));
         };
         let live = self.live_session(host.id, cx);
+        let status = live.as_ref().and_then(|tab| {
+            let running_since = running_since(tab, cx)?;
+            let title = self.ambiguous_title(tab, cx);
+            let status = div()
+                .flex()
+                .gap(tokens::SPACE_S)
+                .children(title.map(|title| TruncatedText::new("live-session", title)))
+                .child(running_since);
+            Some(status)
+        });
         let also_live = self.also_live(cx);
         let has_session = self.context.sessions.read(cx).has_session(host.id, cx);
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
                 .label("Open another session")
-                .on_click(|_, window, cx| {
+                .on_click(first_click(|window, cx| {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
-                })
+                }))
         });
         panel
             .child(
@@ -176,7 +224,7 @@ impl RenderOnce for SidePanel {
                     .flex_col()
                     .gap(tokens::SPACE_XS)
                     .child(SectionHeading::new("side-panel-host", host.name.clone()))
-                    .children(live.as_ref().and_then(|tab| running_since(tab, cx))),
+                    .children(status),
             )
             .child(
                 DetailList::new("host-details")
@@ -191,7 +239,7 @@ impl RenderOnce for SidePanel {
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
-                    .children(self.actions(host, live, cx))
+                    .children(self.actions(host, live, window, cx))
                     .children(open_another),
             )
             .children(also_live)
@@ -206,6 +254,7 @@ fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement 
         .role(Role::Label)
         .aria_label(text.clone())
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(tokens::SPACE_S)
         .text_color(tokens::TEXT_MUTED)

@@ -37,6 +37,11 @@ pub enum LaunchError {
 }
 
 impl LaunchTarget {
+    /// The usual way to write who logs in where, such as "root@192.0.2.1".
+    pub(crate) fn user_at_host(&self) -> String {
+        format!("{}@{}", self.user, self.host)
+    }
+
     /// Reads the start arguments, without the name of the program, and the
     /// key file. Without any argument there is no target.
     pub fn from_args(

@@ -679,3 +679,77 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// The first click already puts another button below the pointer.
+#[gpui_kit::test]
+async fn takes_a_double_click_in_the_side_panel_for_one(cx: &mut TestAppContext) {
+    let (listener, atlas) = silent_host("atlas", &key("double-click"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let double_click = |window: &mut Window, button: &'static str| {
+        window.draw();
+        window.update(|window, cx| window.double_click(button, cx));
+        assert_eq!(window.terminal_focused(), Some(true), "after {button}");
+    };
+    click_card(&mut window, "atlas");
+    double_click(&mut window, "connect");
+    assert_eq!(window.titles(), ["Vault", "atlas"]);
+
+    window.look_at(1);
+    drop(listener.accept().unwrap());
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    double_click(&mut window, "connect");
+    assert_eq!(window.titles(), ["Vault", "atlas"]);
+    assert_eq!(window.state(), SessionState::Connecting);
+
+    double_click(&mut window, "open-another-session");
+    assert_eq!(window.titles(), ["Vault", "atlas", "atlas 2"]);
+}
+
+#[gpui_kit::test]
+async fn notes_a_reconnection_as_the_last_use(cx: &mut TestAppContext) {
+    let (listener, atlas) = silent_host("atlas", &key("reconnect-used"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    double_click_card(&mut window, "atlas");
+    window.look_at(1);
+    drop(listener.accept().unwrap());
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    let before = SystemTime::now();
+    window.click("reconnect");
+    assert!(window.last_used()[0] >= Some(before));
+}
+
+#[gpui_kit::test]
+async fn cuts_off_a_long_line_above_the_terminal(cx: &mut TestAppContext) {
+    let (_listener, mut endless) = silent_host("atlas", &key("long-line"));
+    endless.target.user = "user ".repeat(80);
+    let line = format!("{}@127.0.0.1", endless.target.user);
+    let mut window = Window::open_with(vec![endless], None, cx).await;
+    double_click_card(&mut window, "atlas");
+    assert_eq!(window.label("session-title").as_ref(), Some(&line));
+    window.update(|window, cx| {
+        let title = window.find("session-title").bounds();
+        let button = window.find("cancel-connecting").bounds();
+        assert!(title.right() <= button.left() && button.right() <= px(1280.));
+        window.hover("session-title", cx);
+    });
+    window.wait_until("the tooltip shows the full text", |window| {
+        window.label("full-text").as_ref() == Some(&line)
+    });
+    let tooltip = window.update(|window, _| window.find("full-text").bounds());
+    assert!(tooltip.size.width <= px(400.), "{tooltip:?}");
+}
+
+#[gpui_kit::test]
+async fn names_the_switch_between_cards_and_the_list(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let groups = window.elements(Role::Group);
+    let group = groups.iter().find(|group| group.label() == Some("View"));
+    let group = group.expect("a group for the view").path().to_vec();
+    for button in ["show-cards", "show-list"] {
+        window.update(|window, _| assert!(window.find(button).path().starts_with(&group)));
+    }
+}

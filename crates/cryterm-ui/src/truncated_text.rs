@@ -1,7 +1,9 @@
 use gpui_kit::{
-    App, ElementId, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
-    component::tooltip::Tooltip, div, prelude::*, px,
+    AnyView, App, ElementId, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
+    component::tooltip::Tooltip, div, prelude::*,
 };
+
+use crate::tokens;
 
 /// One line of text that is cut off where its space ends. A tooltip shows it in
 /// full.
@@ -18,11 +20,31 @@ impl TruncatedText {
             text: text.into(),
         }
     }
+
+    /// The tooltip with the full text, for components that cut off a text
+    /// themselves.
+    pub fn tooltip(
+        id: &'static str,
+        text: SharedString,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        move |window, cx| {
+            let text = text.clone();
+            Tooltip::element(move |_, _| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Tooltip)
+                    .aria_label(text.clone())
+                    .max_w(tokens::TOOLTIP_MAX_WIDTH)
+                    .child(text.clone())
+            })
+            .build(window, cx)
+        }
+    }
 }
 
 impl RenderOnce for TruncatedText {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let full_text = self.text.clone();
         div()
             .id(self.id)
             .test_support()
@@ -30,19 +52,7 @@ impl RenderOnce for TruncatedText {
             .aria_label(self.text.clone())
             .min_w_0()
             .truncate()
-            .tooltip(move |window, cx| {
-                let text = full_text.clone();
-                Tooltip::element(move |_, _| {
-                    div()
-                        .id("full-text")
-                        .test_support()
-                        .role(Role::Tooltip)
-                        .aria_label(text.clone())
-                        .max_w(px(480.))
-                        .child(text.clone())
-                })
-                .build(window, cx)
-            })
+            .tooltip(Self::tooltip("full-text", self.text.clone()))
             .child(self.text)
     }
 }

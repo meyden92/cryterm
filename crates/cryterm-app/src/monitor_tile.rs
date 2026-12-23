@@ -2,7 +2,7 @@ use cryterm_terminal::MonitorElement;
 use cryterm_ui::MonitorTile;
 use gpui_kit::{App, Entity};
 
-use crate::{SessionTab, Sessions, running_time::live_for};
+use crate::{SessionTab, Sessions, first_click::first_click, running_time::live_for};
 
 /// The tile of a Session, which leads to its tab. Only a connected one has it.
 pub fn monitor_tile(
@@ -20,13 +20,8 @@ pub fn monitor_tile(
         live_for(session, cx)?,
         picture,
     )
-    .on_click(move |click, window, cx| {
-        // The second click of a double click was meant for the tile that was
-        // here before the first one.
-        if click.click_count() > 1 {
-            return;
-        }
+    .on_click(first_click(move |window, cx| {
         sessions.update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
-    });
+    }));
     Some(tile)
 }

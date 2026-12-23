@@ -17,7 +17,7 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AREAS, AppWindow, COMMANDS, Command, Host, Hosts, Run, SessionTab, Sessions};
+use crate::{AREAS, AppWindow, COMMANDS, Command, Hosts, Run, SessionTab, Sessions};
 
 const WIDTH: Pixels = px(600.);
 const FIELD_MAX_WIDTH: Pixels = px(320.);
@@ -48,7 +48,7 @@ enum Hint {
 pub(crate) struct Offer {
     pub groups: Vec<CommandGroup>,
     pub placeholder: &'static str,
-    pub nothing_found: &'static str,
+    pub nothing_found: SharedString,
 }
 
 /// Opens the Command Palette. Its entries stay as they are, so that none takes
@@ -78,18 +78,18 @@ pub(crate) fn open(
             .rounded(tokens::RADIUS_L)
             .placeholder(offer.placeholder)
             .empty({
-                let nothing_found = offer.nothing_found;
+                let nothing_found = offer.nothing_found.clone();
                 move |_, _, _| {
                     div()
                         .id("nothing-found")
                         .test_support()
                         .role(Role::Label)
-                        .aria_label(nothing_found)
+                        .aria_label(nothing_found.clone())
                         .py(tokens::SPACE_XL)
                         .text_center()
                         .text_size(tokens::FONT_SIZE_M)
                         .text_color(tokens::TEXT_MUTED)
-                        .child(nothing_found)
+                        .child(nothing_found.clone())
                 }
             });
         let list = offer.groups.iter().cloned().fold(list, CommandList::group);
@@ -161,8 +161,7 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
 
 pub(crate) fn hosts(hosts: &Hosts) -> CommandGroup {
     let entries = hosts.list().iter().map(|host| {
-        let Host { target, .. } = host;
-        let address = SharedString::from(format!("{}@{}", target.user, target.host));
+        let address = SharedString::from(host.target.user_at_host());
         let mut keywords = vec![address.clone()];
         keywords.extend(host.group.as_ref().map(SharedString::from));
         Entry {
