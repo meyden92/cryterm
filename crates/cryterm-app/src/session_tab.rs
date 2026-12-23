@@ -435,8 +435,16 @@ impl SessionTab {
                 self.ask(Prompt::HostKey(prompt), window, cx);
             }
             SessionEvent::LoginQuestion(prompt) => {
-                if let LoginQuestion::Password(_) = prompt.question() {
+                let is_over = match prompt.question() {
                     // The Host has not accepted the last one, or wants another.
+                    LoginQuestion::Password(_) => true,
+                    // The last one has expired.
+                    LoginQuestion::FromHost { prompts, .. } => prompts.iter().any(|prompt| {
+                        let text = prompt.text.to_lowercase();
+                        text.contains("new") && text.contains("password")
+                    }),
+                };
+                if is_over {
                     self.password_to_save = None;
                 }
                 self.state = SessionState::AwaitingLogin;

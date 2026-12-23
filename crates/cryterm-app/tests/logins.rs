@@ -10,7 +10,7 @@ use cryterm_vault::{Contents, HostLogin, Identity, IdentityId, Login};
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
     log::Log,
-    login_host::{CODE_PROMPT, INSTRUCTIONS, LoginHost, NAME_PROMPT},
+    login_host::{CODE_PROMPT, INSTRUCTIONS, LoginHost, NAME_PROMPT, NEW_PASSWORD_PROMPT},
     session::{Window, data_dir_with_hosts},
     vault_host::VaultHost,
 };
@@ -204,18 +204,19 @@ async fn saves_no_password_for_a_login_that_has_changed(cx: &mut TestAppContext)
     let mut atlas = host.target("atlas");
     atlas.login = HostLogin::Identity(admin.id);
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
-    let changes: [Meanwhile; 4] = [
+    let changes: [Meanwhile; 5] = [
         |contents| contents.identities[0].login.user = "root".to_owned(),
         |contents| contents.identities[0].deleted_at = Some(std::time::SystemTime::now()),
         |contents| contents.hosts[0].login = HostLogin::Identity(contents.identities[1].id),
         |contents| {
             contents.hosts[0].login = HostLogin::Own(contents.identities[0].login.clone());
         },
+        |contents| contents.hosts[0].address = "192.0.2.7".to_owned(),
     ];
     for meanwhile in changes {
-        let (login, identities) = (atlas.login.clone(), vec![admin.clone(), guest.clone()]);
+        let (host, identities) = (atlas.host.clone(), vec![admin.clone(), guest.clone()]);
         change(&mut window, |contents| {
-            contents.hosts[0].login = login;
+            contents.hosts[0] = host;
             contents.identities = identities;
         });
         connect(&mut window, &atlas);
@@ -287,6 +288,23 @@ async fn answers_what_the_host_asks(cx: &mut TestAppContext) {
     connect(&mut window, &atlas);
     assert_eq!(window.form_dialog().unwrap(), "“atlas” asks");
     assert_eq!(host.received()[5], password);
+}
+
+#[gpui_kit::test]
+async fn does_not_save_a_password_that_has_expired(cx: &mut TestAppContext) {
+    let host = LoginHost::with_expired_password("logins-expired", PASSWORD, "a new one");
+    let atlas = host.target("atlas");
+    let mut window = Window::open_with(vec![atlas.clone()], cx).await;
+    connect(&mut window, &atlas);
+    window.click("save-password");
+    window.focus("login-password");
+    log_in(&mut window, PASSWORD);
+    window.wait_for_state(SessionState::AwaitingLogin);
+    assert_eq!(window.label("question-0").unwrap(), NEW_PASSWORD_PROMPT);
+    log_in(&mut window, "a new one");
+    window.wait_for_state(SessionState::Connected);
+    window.advance_clock(Duration::ZERO);
+    assert!(!has_password(&mut window));
 }
 
 #[gpui_kit::test]

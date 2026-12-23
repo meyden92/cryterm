@@ -22,6 +22,7 @@ use super::{
 
 /// What the Host asks for after the password.
 pub const CODE_PROMPT: &str = "Verification code:";
+pub const NEW_PASSWORD_PROMPT: &str = "New password:";
 pub const NAME_PROMPT: &str = "Your name:";
 pub const INSTRUCTIONS: &str = "Your password expires soon.";
 
@@ -40,8 +41,8 @@ pub struct LoginHost {
 #[derive(Clone)]
 struct Handler {
     password: &'static str,
-    /// Also has to be right, if there is one.
-    code: Option<&'static str>,
+    /// What the Host asks for after that, and the right answer to it.
+    second: Option<(&'static str, &'static str)>,
     received: Arc<Mutex<Vec<String>>>,
 }
 
@@ -53,10 +54,19 @@ impl LoginHost {
 
     /// Asks for a code and a name after the password.
     pub fn with_code(name: &str, password: &'static str, code: &'static str) -> Self {
-        Self::start(name, password, Some(code))
+        Self::start(name, password, Some((CODE_PROMPT, code)))
     }
 
-    fn start(name: &str, password: &'static str, code: Option<&'static str>) -> Self {
+    /// Asks for a new password after the old one.
+    pub fn with_expired_password(name: &str, old: &'static str, new: &'static str) -> Self {
+        Self::start(name, old, Some((NEW_PASSWORD_PROMPT, new)))
+    }
+
+    fn start(
+        name: &str,
+        password: &'static str,
+        second: Option<(&'static str, &'static str)>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -74,7 +84,7 @@ impl LoginHost {
         let received = Arc::default();
         let handler = Handler {
             password,
-            code,
+            second,
             received: Arc::clone(&received),
         };
         let hang_up = watch::Sender::new(());
@@ -143,7 +153,7 @@ impl server::Handler for Handler {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         let mut received = self.received.lock().unwrap();
         received.push(format!("{user}:{password}"));
-        Ok(match (password == self.password, self.code) {
+        Ok(match (password == self.password, self.second) {
             (true, None) => Auth::Accept,
             (true, Some(_)) => rejects(MethodKind::KeyboardInteractive, true),
             (false, _) => rejects(MethodKind::Password, false),
@@ -159,7 +169,8 @@ impl server::Handler for Handler {
         if let Some(answers) = response {
             let answers = answers.map(|it| String::from_utf8(it.to_vec()).unwrap());
             let answers: Vec<_> = answers.collect();
-            let is_right = answers.first().map(String::as_str) == self.code;
+            let is_right =
+                answers.first().map(String::as_str) == self.second.map(|(_, answer)| answer);
             self.received.lock().unwrap().extend(answers);
             if is_right {
                 return Ok(Auth::Accept);
@@ -169,7 +180,10 @@ impl server::Handler for Handler {
             name: "Two steps".into(),
             instructions: INSTRUCTIONS.into(),
             prompts: vec![
-                (Cow::Borrowed(CODE_PROMPT), false),
+                (
+                    Cow::Borrowed(self.second.map(|(prompt, _)| prompt).unwrap_or_default()),
+                    false,
+                ),
                 (Cow::Borrowed(NAME_PROMPT), true),
             ]
             .into(),

@@ -85,7 +85,11 @@ impl Hosts {
 
     /// The usual way to write who logs in where, such as "root@192.0.2.1".
     pub(crate) fn user_at_host(&self, host: &Host, cx: &App) -> String {
-        format!("{}@{}", self.user(host, cx), host.address)
+        let user = self.user(host, cx);
+        match user.is_empty() {
+            true => host.address.clone(),
+            false => format!("{user}@{}", host.address),
+        }
     }
 
     /// Names the key of the Host for the user.
@@ -163,15 +167,14 @@ impl Hosts {
     }
 
     /// Where the password of this user can be saved. `None` if the Host, which the
-    /// caller has kept for a while, takes its login from elsewhere by now or has
-    /// another user, or if one of them is in the Trash.
+    /// caller has kept for a while, has another address, user or place for its login by
+    /// now, or if one of them is in the Trash.
     pub(crate) fn save_place(&self, host: &Host, user: &str, cx: &App) -> Option<SavePlace> {
         let contents = self.contents(cx)?;
-        let owner = LoginOwner::of(host);
-        if !uses_login(contents, host.id, owner, user) {
+        if !uses_login(contents, host, user) {
             return None;
         }
-        match owner {
+        match LoginOwner::of(host) {
             LoginOwner::Host(_) => Some(SavePlace::Host),
             LoginOwner::Identity(id) => {
                 let mut identities = contents.identities.iter();
@@ -195,15 +198,15 @@ impl Hosts {
         if self.save_place(host, &user, cx).is_none() {
             return Task::ready(Ok(()));
         }
-        let (host, owner) = (host.id, LoginOwner::of(host));
+        let host = host.clone();
         let save = move |vault: &mut Vault| {
             // Another change may have come before.
-            if !uses_login(vault.contents(), host, owner, &user) {
+            if !uses_login(vault.contents(), &host, &user) {
                 return Ok(());
             }
             let password = vault.seal(&password);
             vault.change(|contents| {
-                if let Some(login) = owner.login_mut(contents) {
+                if let Some(login) = LoginOwner::of(&host).login_mut(contents) {
                     login.password = Some(password);
                 }
             })
@@ -280,14 +283,16 @@ impl Hosts {
     }
 }
 
-/// Whether the Host takes its login from there, for this user. Not if one of them
-/// is in the Trash.
-fn uses_login(contents: &Contents, host: HostId, owner: LoginOwner, user: &str) -> bool {
+/// Whether the Host is still at the same address and takes its login from the same
+/// place, for this user. Not if one of them is in the Trash.
+fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
     let mut hosts = contents.hosts.iter();
-    let host = hosts.find(|other| other.id == host && other.deleted_at.is_none());
+    let host = hosts.find(|host| host.id == kept.id && host.deleted_at.is_none());
     host.is_some_and(|host| {
         let login = contents.login(host);
-        LoginOwner::of(host) == owner && login.is_some_and(|login| login.user == user)
+        (&host.address, host.port) == (&kept.address, kept.port)
+            && LoginOwner::of(host) == LoginOwner::of(kept)
+            && login.is_some_and(|login| login.user == user)
     })
 }
 

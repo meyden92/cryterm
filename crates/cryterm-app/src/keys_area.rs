@@ -695,8 +695,8 @@ impl KeysArea {
         let identities = self.context.identities.read(cx).list(cx).cloned();
         let identities: Vec<_> = identities.collect();
         if identities.is_empty() {
-            let text = "An identity is a user and a key that several hosts can share. If one of \
-                        them changes, you change it only here.";
+            let text = "An identity is a user with a key, a password or both that several hosts can \
+                        share. If one of them changes, you change it only here.";
             return div()
                 .id("no-identities")
                 .test_support()
