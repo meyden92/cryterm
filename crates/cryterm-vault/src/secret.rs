@@ -1,0 +1,121 @@
+use std::array;
+
+use unicode_normalization::UnicodeNormalization;
+use zeroize::Zeroizing;
+
+use crate::{crypto::random, hide_in_debug};
+
+const MIN_PASSWORD_CHARS: usize = 12;
+
+/// The digits of Crockford's Base32, five bits each.
+const RECOVERY_CODE_DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const RECOVERY_CODE_LENGTH: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordError {
+    #[error("the password needs at least {MIN_PASSWORD_CHARS} characters")]
+    TooShort,
+}
+
+/// A password that opens a file, such as the Master Password.
+pub struct Password(Zeroizing<String>);
+
+impl Password {
+    /// Normalizes to Unicode NFC, because systems compose umlauts differently.
+    pub fn new(text: &str) -> Result<Self, PasswordError> {
+        // NFC makes UTF-8 at most three times as long. A String that grows
+        // would leave a part of the password behind.
+        let mut normalized = Zeroizing::new(String::with_capacity(text.len() * 3));
+        normalized.extend(text.nfc());
+        if normalized.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(PasswordError::TooShort);
+        }
+        Ok(Self(normalized))
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+/// The Recovery Code: 160 random bits as 32 digits.
+pub struct RecoveryCode(Zeroizing<String>);
+
+impl RecoveryCode {
+    pub(crate) fn random() -> Self {
+        // 256 is a multiple of 32, so every digit is equally likely.
+        let bytes = random::<RECOVERY_CODE_LENGTH>();
+        let mut digits = Zeroizing::new(String::with_capacity(RECOVERY_CODE_LENGTH));
+        digits.extend(
+            bytes
+                .iter()
+                .map(|byte| char::from(RECOVERY_CODE_DIGITS[usize::from(byte % 32)])),
+        );
+        Self(digits)
+    }
+
+    /// Reads a code as typed: the case, spaces and hyphens do not matter, and
+    /// neither do letters mistaken for the digits 0 and 1. `None` if it is not
+    /// a complete code.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut digits = Zeroizing::new(String::with_capacity(RECOVERY_CODE_LENGTH));
+        for typed in text.chars() {
+            let digit = match typed.to_ascii_uppercase() {
+                '-' => continue,
+                space if space.is_whitespace() => continue,
+                'O' => '0',
+                'I' | 'L' => '1',
+                other => other,
+            };
+            let known = RECOVERY_CODE_DIGITS.iter().any(|&d| char::from(d) == digit);
+            if !known || digits.len() == RECOVERY_CODE_LENGTH {
+                return None;
+            }
+            digits.push(digit);
+        }
+        (digits.len() == RECOVERY_CODE_LENGTH).then_some(Self(digits))
+    }
+
+    /// The code in four digits each, as the user writes it down.
+    pub fn groups(&self) -> [&str; 8] {
+        array::from_fn(|group| &self.0[group * 4..][..4])
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+/// The key that the content of one Vault is encrypted with.
+///
+/// It is boxed, because moving an array leaves a copy behind.
+pub struct VaultKey(Box<Zeroizing<[u8; 32]>>);
+
+impl VaultKey {
+    pub fn from_bytes(bytes: &[u8; 32]) -> Self {
+        Self(Box::new(Zeroizing::new(*bytes)))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn random() -> Self {
+        Self(Box::new(random()))
+    }
+}
+
+/// A text that is overwritten when it is dropped, such as a private key.
+pub struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    pub fn new(text: String) -> Self {
+        Self(Zeroizing::new(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+hide_in_debug!(Password, RecoveryCode, VaultKey, SecretText);

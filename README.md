@@ -31,6 +31,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
+| `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 
 ## Connect to a host
@@ -49,6 +50,20 @@ cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
 Without arguments the app opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+
+## Where the vault is stored
+
+The app does not use the vault file yet. It will be a single encrypted file, `vault.cryterm`, in the data folder of the user:
+
+| System | Folder |
+| :-- | :-- |
+| macOS | `~/Library/Application Support/CryTerm` |
+| Windows | `%APPDATA%\CryTerm` |
+| Linux | `$XDG_DATA_HOME/CryTerm`, by default `~/.local/share/CryTerm` |
+
+On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault.
+
+The master password or the recovery code opens the file. If both are lost, nobody can read it any more. The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
 
 ## Keyboard shortcuts
 
@@ -142,6 +157,7 @@ It starts without Postgres as well and recovers on its own once Postgres is back
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) defines the project's terms.
+- [`docs/threat-model.md`](docs/threat-model.md) says what the vault protects, and against whom.
 - [`docs/adr/`](docs/adr/) records the architecture decisions.
 
 ## License

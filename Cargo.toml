@@ -10,19 +10,36 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow = "1"
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4"
 gpui-kit = "=1.1.0"
+hkdf = "0.13"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+tempfile = "3"
 thiserror = "2"
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1"
 unicode-width = "0.2"
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = "warn"
+
+# Without optimization, opening a vault takes seconds.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+chacha20.opt-level = 3
+poly1305.opt-level = 3
+sha2.opt-level = 3
