@@ -13,7 +13,7 @@ pub use browser::browse;
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
 pub use server::{TestServer, config};
-pub use users::{TestCredentials, TestUser};
+pub use users::{Answer, TestCredentials, TestEvents, TestUser};
 
 /// A Sign-in Service that never answers.
 const ISSUER: &str = "http://127.0.0.1:1";

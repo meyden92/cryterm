@@ -22,6 +22,7 @@ use url::Url;
 use crate::{
     SyncServer,
     body::Body,
+    random,
     refusal::{Refusal, in_time},
     sign_in_service::Attempt,
 };
@@ -48,6 +49,9 @@ pub async fn begin(
 }
 
 async fn authorization_url(server: &SyncServer, start: &SignInStart) -> Result<Url, Refusal> {
+    if !server.is_ready() {
+        return Err(Refusal(ErrorCode::DatabaseUnavailable));
+    }
     let has_refresh_token = in_time(async {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (
@@ -133,6 +137,9 @@ pub async fn callback(
         return page(StatusCode::BAD_REQUEST, "This link is not valid.");
     };
     let begun = in_time(async {
+        if !server.is_ready() {
+            return Err(Refusal(ErrorCode::DatabaseUnavailable));
+        }
         Ok(sqlx::query_as::<_, Begun>(
             // Taken out, so that a second callback cannot use the code of the
             // Sign-in Service once more: that may revoke the refresh token.
@@ -403,12 +410,6 @@ fn page(status: StatusCode, text: &str) -> Response {
          <p>{text}</p></html>"
     );
     (status, Html(html)).into_response()
-}
-
-fn random<const N: usize>() -> [u8; N] {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).expect("the operating system has randomness");
-    bytes
 }
 
 /// 256 random bits that need no escaping in a URL.

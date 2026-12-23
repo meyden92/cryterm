@@ -1,12 +1,20 @@
+use std::time::Duration;
+
 use cryterm_sync_protocol::{
-    DeviceId, DeviceState, DeviceToken, PROTOCOL, PROTOCOL_HEADER, VaultId,
+    DeviceId, DeviceState, DeviceToken, ErrorBody, ErrorCode, Event, PROTOCOL, PROTOCOL_HEADER,
+    VaultId,
 };
 use cryterm_sync_server::UserId;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::{
+    Method, StatusCode,
+    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::time::timeout;
 
-use crate::{ISSUER, random};
+use crate::{ISSUER, TestServer, random};
 
 /// A user the Sign-in Service was never asked about.
 pub struct TestUser {
@@ -24,6 +32,12 @@ pub struct TestCredentials {
     pub token: DeviceToken,
 }
 
+/// The answer to a request, or its status and error code.
+pub type Answer<T> = Result<T, (StatusCode, ErrorCode)>;
+
+/// An open event connection.
+pub struct TestEvents(reqwest::Response);
+
 impl TestCredentials {
     /// Sends what the app sends with every request of this device.
     pub fn client(&self) -> reqwest::Client {
@@ -36,6 +50,51 @@ impl TestCredentials {
             .no_proxy()
             .build()
             .expect("a client")
+    }
+
+    /// Sends a request of this device and returns the body of the answer, which
+    /// is empty for `204`.
+    pub async fn send(
+        &self,
+        server: &TestServer,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Answer<Vec<u8>> {
+        let url = format!("{}{path}", server.url());
+        let mut request = self.client().request(method, url);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.expect("an answer");
+        let status = response.status();
+        let body = response.bytes().await.expect("a body").to_vec();
+        if status.is_success() {
+            assert_eq!(status == StatusCode::NO_CONTENT, body.is_empty());
+            return Ok(body);
+        }
+        let ErrorBody { error, .. } = serde_json::from_slice(&body).expect("an error code");
+        Err((status, error))
+    }
+
+    /// Connects this device to `GET /events`.
+    pub async fn events(&self, server: &TestServer) -> TestEvents {
+        let url = format!("{}/events", server.url());
+        let response = self.client().get(url).send().await.expect("an answer");
+        assert_eq!(response.status(), StatusCode::OK);
+        TestEvents(response)
+    }
+}
+
+impl TestEvents {
+    /// The next event, `None` once the connection has ended.
+    pub async fn next(&mut self) -> Option<Event> {
+        let chunk = timeout(Duration::from_secs(5), self.0.chunk())
+            .await
+            .expect("an event")
+            .expect("a proper end")?;
+        let json = chunk.strip_prefix(b"data: ").expect("an event");
+        Some(serde_json::from_slice(json).expect("a known event"))
     }
 }
 

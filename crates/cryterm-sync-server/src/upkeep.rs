@@ -16,7 +16,7 @@ use crate::{
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// How long to wait before storing a refresh token is tried again.
-const STORE_INTERVAL: Duration = Duration::from_secs(1);
+const STORE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Runs until the Sync Server stops. It finishes a check that has begun,
 /// because a refresh token whose successor is lost shuts the user out.
@@ -81,7 +81,11 @@ impl SyncServer {
                 // The old token can be used up, so giving up would shut the
                 // user out, and going on would do the same to the next ones.
                 match stored.await {
-                    Err(_) if !self.events().is_closed() => sleep(STORE_INTERVAL).await,
+                    Err(_) if !self.events().is_closed() => tokio::select! {
+                        () = sleep(STORE_INTERVAL) => {}
+                        // Once more, and then it is lost.
+                        () = self.events().closed() => {}
+                    },
                     result => return result,
                 }
             },

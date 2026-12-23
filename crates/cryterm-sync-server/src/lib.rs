@@ -1,6 +1,6 @@
 //! The Sync Server: the self-hosted service that carries the Vault between
 //! devices and only ever sees it encrypted. So far users sign in with their
-//! devices, which receive events.
+//! devices, which exchange the Vault but cannot approve each other yet.
 
 mod access;
 mod body;
@@ -13,6 +13,7 @@ mod sign_in;
 mod sign_in_service;
 mod tables;
 mod upkeep;
+mod vault;
 
 use std::{io, sync::Arc, time::Duration};
 
@@ -23,7 +24,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use cryterm_sync_protocol::{ErrorCode, MAX_BODY, PROTOCOL, PROTOCOL_HEADER};
+use cryterm_sync_protocol::{ErrorCode, MAX_BODY, MAX_VAULT_BODY, PROTOCOL, PROTOCOL_HEADER};
 use sqlx::PgPool;
 use tokio::{
     net::TcpListener,
@@ -34,7 +35,7 @@ use tokio::{
 
 use sign_in_service::SignInService;
 
-pub use access::{AnyDevice, Approved, UserId, Waiting};
+pub use access::{AnyDevice, Approved, NotRemoved, UserId, Waiting};
 pub use config::{Config, ConfigError};
 pub use events::Events;
 pub use refusal::Refusal;
@@ -82,6 +83,10 @@ impl SyncServer {
         let _ = self.0.ready.subscribe().wait_for(|ready| *ready).await;
     }
 
+    fn is_ready(&self) -> bool {
+        *self.0.ready.borrow()
+    }
+
     fn set_ready(&self) {
         self.0.ready.send_replace(true);
     }
@@ -98,10 +103,22 @@ impl SyncServer {
 /// The HTTP interface of the Sync Server. Until the tables exist, only
 /// `/health` and `/info` answer with more than an error.
 pub fn router(server: SyncServer) -> Router {
+    let with_a_vault = Router::new()
+        .route(
+            "/vault",
+            get(vault::fetch)
+                .post(vault::create)
+                .put(vault::push)
+                .delete(vault::delete),
+        )
+        .route("/vault/key", post(vault::change_key))
+        .layer(DefaultBodyLimit::max(MAX_VAULT_BODY));
     let for_the_app = Router::new()
         .route("/events", get(events::events))
+        .route("/recovery", post(vault::recover))
         .route("/sign-in/complete", post(sign_in::complete))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .merge(with_a_vault)
         .layer(middleware::from_fn(require_protocol))
         .layer(middleware::from_fn_with_state(
             server.clone(),
@@ -110,8 +127,8 @@ pub fn router(server: SyncServer) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/info", get(info::info))
-        // For the browser. Without the tables they send it to the app with an
-        // error.
+        // For the browser. They look for the tables themselves, because they
+        // send it to the app with the error.
         .route("/sign-in", get(sign_in::begin))
         .route("/sign-in/callback", get(sign_in::callback))
         .merge(for_the_app)
@@ -159,7 +176,7 @@ async fn require_tables(
     request: Request,
     next: Next,
 ) -> Result<Response, Refusal> {
-    if !*server.0.ready.borrow() {
+    if !server.is_ready() {
         return Err(Refusal(ErrorCode::DatabaseUnavailable));
     }
     Ok(next.run(request).await)
@@ -171,4 +188,10 @@ async fn require_protocol(request: Request, next: Next) -> Result<Response, Refu
         return Err(Refusal(ErrorCode::ProtocolMismatch));
     }
     Ok(next.run(request).await)
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("the operating system has randomness");
+    bytes
 }
