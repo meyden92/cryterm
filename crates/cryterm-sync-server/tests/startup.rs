@@ -9,15 +9,22 @@ use std::{
     process::{Output, Stdio},
 };
 
-use cryterm_sync_server::Config;
-use support::{closed_port, database_unavailable, get_health, postgres_url};
+use cryterm_sync_testing::{config, postgres_url};
+use support::{closed_port, database_unavailable, get_health};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, ChildStderr, Command},
 };
 #[cfg(unix)]
 use {
-    std::time::Duration,
+    cryterm_sync_protocol::{
+        DeviceId, DeviceState, PROTOCOL, PROTOCOL_HEADER, PublicKey, SignInComplete, SignInStart,
+        SignedIn, SigningIn, UnlockSecret,
+    },
+    cryterm_sync_testing::{TestProvider, TestServer, browse},
+    sha2::{Digest, Sha256},
+    sqlx::{Connection, PgConnection},
+    std::time::{Duration, Instant},
     tokio::{
         io::AsyncWriteExt,
         net::{TcpListener, TcpStream},
@@ -25,7 +32,11 @@ use {
     },
 };
 
-/// The binary with none of the variables it or sqlx reads.
+/// Appears in no other value.
+const CLIENT_SECRET: &str = "hunter2-client-secret";
+
+/// The binary with none of the variables sqlx reads. Those for signing in are
+/// valid; the others are left to the test.
 fn sync_server() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cryterm-sync-server"));
     for (name, _) in std::env::vars_os() {
@@ -38,6 +49,10 @@ fn sync_server() -> Command {
         .env_remove("DATABASE_URL")
         .env_remove("CRYTERM_LISTEN_ADDR")
         .env_remove("RUST_LOG")
+        .env("CRYTERM_PUBLIC_URL", "https://sync.example.org")
+        .env("CRYTERM_OIDC_ISSUER", "https://login.example.org")
+        .env("CRYTERM_OIDC_CLIENT_ID", "cryterm")
+        .env("CRYTERM_OIDC_CLIENT_SECRET", CLIENT_SECRET)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     command
@@ -104,6 +119,15 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// The reason of the first failed health check. The tables can fail to be
+/// created for the same reason, which is logged as well.
+fn failed_health_check(log: &str) -> &str {
+    let (_, rest) = log
+        .split_once("health check failed: ")
+        .unwrap_or_else(|| panic!("no failed health check: {log}"));
+    rest.lines().next().unwrap_or_default()
+}
+
 #[tokio::test]
 async fn refuses_to_start_without_a_database_url() {
     let output = sync_server().output().await.expect("the binary runs");
@@ -150,15 +174,57 @@ async fn names_an_invalid_variable_without_its_value() {
     }
 }
 
+/// Starts the binary with a valid `DATABASE_URL`, but expects it to end.
+async fn log_of_failed_start(command: &mut Command) -> String {
+    let output = command
+        .env("DATABASE_URL", "postgres://cryterm@127.0.0.1/cryterm")
+        .env("CRYTERM_LISTEN_ADDR", "127.0.0.1:0")
+        .output()
+        .await
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    stderr(&output)
+}
+
+#[tokio::test]
+async fn names_a_missing_or_invalid_variable_for_signing_in() {
+    let invalid_addresses = [
+        "",
+        "http://hunter2.example.org",
+        "https://hunter2@sync.example.org",
+        "hunter2 example org",
+    ];
+    for (variable, invalid_values) in [
+        ("CRYTERM_PUBLIC_URL", invalid_addresses.as_slice()),
+        ("CRYTERM_OIDC_ISSUER", &invalid_addresses),
+        ("CRYTERM_OIDC_CLIENT_ID", &[""]),
+        ("CRYTERM_OIDC_CLIENT_SECRET", &[""]),
+    ] {
+        let missing = log_of_failed_start(sync_server().env_remove(variable)).await;
+        assert!(
+            missing.contains(&format!("{variable} is not set")),
+            "{missing}"
+        );
+        for value in invalid_values {
+            let invalid = log_of_failed_start(sync_server().env(variable, value)).await;
+            assert!(
+                invalid.contains(&format!("{variable} is invalid")),
+                "{invalid}"
+            );
+            assert!(!invalid.contains("hunter2"), "{invalid}");
+        }
+    }
+}
+
 #[test]
-fn debug_output_hides_the_database_url() {
-    let config = Config {
-        database_url: "postgres://cryterm:hunter2@127.0.0.1/cryterm".to_owned(),
-        listen_addr: "127.0.0.1:8080".parse().unwrap(),
-    };
+fn debug_output_hides_the_database_url_and_the_client_secret() {
+    let database_url = "postgres://cryterm:hunter2@127.0.0.1/cryterm".to_owned();
+    let mut config = config("127.0.0.1:8080".parse().unwrap(), database_url);
+    config.oidc_client_secret = CLIENT_SECRET.to_owned();
     let debug = format!("{config:?}");
     assert!(debug.contains("127.0.0.1:8080"), "{debug}");
     assert!(!debug.contains("postgres://"), "{debug}");
+    assert!(!debug.contains(CLIENT_SECRET), "{debug}");
 }
 
 #[tokio::test]
@@ -207,8 +273,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("health check failed: "), "{log}");
-    assert!(log.contains("Connection refused"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("Connection refused"), "{log}");
 
     // Accepts connections and never answers.
     let hanging = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -216,7 +282,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("no answer from Postgres"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("no answer from Postgres"), "{log}");
     assert!(!log.contains("Connection refused"), "{log}");
 }
 
@@ -234,7 +301,8 @@ async fn logs_no_character_of_a_password_that_cannot_be_used() {
     assert_eq!(get_health(server.address).await, database_unavailable());
 
     let log = server.into_log().await;
-    assert!(log.contains("characters that cannot be used"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("characters that cannot be used"), "{log}");
     assert!(!log.contains(r"\u{7}"), "{log}");
 }
 
@@ -247,7 +315,7 @@ async fn logs_a_rejected_login_without_the_credentials() {
 
     let log = server.into_log().await;
     // The code Postgres gives for a wrong user name or password.
-    assert!(log.contains("28P01"), "{log}");
+    assert!(failed_health_check(&log).contains("28P01"), "{log}");
     assert!(!log.contains("wrong-user"), "{log}");
     assert!(!log.contains("wrong-password"), "{log}");
 }
@@ -261,7 +329,11 @@ async fn completes_open_requests_when_told_to_stop() {
         let port = database.local_addr().unwrap().port();
         let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
         let request = tokio::spawn(get_health(server.address));
-        let _connection = database.accept().await.unwrap();
+        // One connection is for the tables, the other for the request.
+        let _connections = [
+            database.accept().await.unwrap(),
+            database.accept().await.unwrap(),
+        ];
 
         server.signal(signal).await;
 
@@ -288,4 +360,176 @@ async fn stops_although_a_client_never_finishes_its_request() {
         .await
         .expect("the process ends");
     assert_eq!(exit.unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn stops_at_once_with_open_event_connections_and_logs_no_secret() {
+    let database = TestServer::start().await;
+    let device = database.user().await.device(DeviceState::Approved).await;
+    let mut server = Running::start(&database.database_url()).await;
+    let url = format!("http://{}/events", server.address);
+    let mut connections = Vec::new();
+    while connections.len() < 3 {
+        let response = device.client().get(&url).send().await.unwrap();
+        // Answers with 503 until it has looked at the tables.
+        if response.status() == 200 {
+            connections.push(response);
+        }
+    }
+
+    let stopping = Instant::now();
+    server.signal("-TERM").await;
+    let exit = timeout(Duration::from_secs(10), server.process.wait())
+        .await
+        .expect("the process ends");
+    let elapsed = stopping.elapsed();
+    assert_eq!(exit.unwrap().code(), Some(0));
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    for mut connection in connections {
+        assert_eq!(connection.chunk().await.unwrap(), None);
+    }
+
+    let log = server.into_log().await;
+    assert!(log.contains("stopped"), "{log}");
+    assert!(!log.contains("unfinished request"), "{log}");
+    assert!(!log.contains(device.token.encode().as_str()), "{log}");
+    assert!(!log.contains(CLIENT_SECRET), "{log}");
+}
+
+/// Waits until the binary has looked at the tables.
+#[cfg(unix)]
+async fn ready(server: &Running) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/events", server.address);
+    while client.get(&url).send().await.unwrap().status() == 503 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+fn query(url: &str) -> impl Iterator<Item = String> {
+    let url = reqwest::Url::parse(url).unwrap();
+    let values: Vec<_> = url
+        .query_pairs()
+        .filter(|(name, _)| name != "error")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    values.into_iter()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn logs_nothing_about_who_signs_in_and_how() {
+    let provider = TestProvider::start().await;
+    provider.sign_in_as("hunter2-subject");
+    let database = TestServer::start().await;
+    let mut tables = PgConnection::connect(&database.database_url())
+        .await
+        .unwrap();
+    // The browser ends up there, because the binary chooses its port itself.
+    let public_url = format!("http://127.0.0.1:{}", closed_port().await);
+    let mut command = sync_server();
+    command
+        .env("DATABASE_URL", database.database_url())
+        .env("CRYTERM_PUBLIC_URL", &public_url)
+        .env("CRYTERM_OIDC_ISSUER", provider.url())
+        // The one the provider knows.
+        .env("CRYTERM_OIDC_CLIENT_SECRET", "development-only");
+    let server = Running::start_command(&mut command).await;
+    ready(&server).await;
+
+    let id = DeviceId([0xab; 16]);
+    let start = SignInStart {
+        challenge: Sha256::digest("hunter2-verifier").into(),
+        port: closed_port().await.try_into().unwrap(),
+        state: "hunter2-state".to_owned(),
+        device: None,
+    };
+    let start = format!("http://{}/sign-in?{}", server.address, start.to_query());
+    let mut secrets = vec![
+        "hunter2".to_owned(),
+        "development-only".to_owned(),
+        id.to_string(),
+    ];
+    let mut code = String::new();
+    // The second sign-in is turned down.
+    for blocked in [false, true] {
+        if blocked {
+            provider.block("hunter2-subject");
+        }
+        let callback = browse(&start).await;
+        assert!(callback.starts_with(&public_url), "{callback}");
+        secrets.extend(query(&callback));
+        let (nonce, verifier): (String, String) =
+            sqlx::query_as("SELECT nonce, pkce_verifier FROM sign_ins WHERE user_id IS NULL")
+                .fetch_one(&mut tables)
+                .await
+                .unwrap();
+        secrets.extend([nonce, verifier]);
+        let callback = callback.replace(&public_url, &format!("http://{}", server.address));
+        let end = browse(&callback).await;
+        assert_eq!(end.contains("error=sign_in_failed"), blocked, "{end}");
+        secrets.extend(query(&end));
+        if !blocked {
+            let (_, rest) = end.split_once("code=").unwrap();
+            code = rest.split('&').next().unwrap().to_owned();
+        }
+    }
+    let request = SignInComplete {
+        code,
+        verifier: "hunter2-verifier".to_owned(),
+        device: SigningIn::New {
+            id,
+            public_key: PublicKey([1; 32]),
+            unlock_secret: UnlockSecret::new([7; 32]),
+        },
+    };
+    let answer = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{}/sign-in/complete", server.address))
+        .header(PROTOCOL_HEADER, PROTOCOL)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    let SignedIn::Waiting { token, .. } = answer.json().await.unwrap() else {
+        panic!("not registered");
+    };
+    secrets.push(token.encode().as_str().to_owned());
+    let mut log = server.into_log().await;
+
+    // Checks the user when it starts.
+    provider.unblock("hunter2-subject");
+    let refresh_token = "SELECT refresh_token FROM users WHERE refresh_token IS NOT NULL";
+    let old: String = sqlx::query_scalar(refresh_token)
+        .fetch_one(&mut tables)
+        .await
+        .unwrap();
+    let server = Running::start_command(&mut command).await;
+    let new = timeout(Duration::from_secs(10), async {
+        loop {
+            let new: String = sqlx::query_scalar(refresh_token)
+                .fetch_one(&mut tables)
+                .await
+                .unwrap();
+            if new != old {
+                break new;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let new = new.await.expect("the user is checked");
+    secrets.extend([old, new]);
+    log += &server.into_log().await;
+
+    assert!(log.contains("a sign-in was turned down"), "{log}");
+    assert!(log.contains("SELECT id, refresh_token FROM users"), "{log}");
+    for secret in secrets {
+        assert!(!log.contains(&secret), "{secret} is in the log: {log}");
+    }
 }

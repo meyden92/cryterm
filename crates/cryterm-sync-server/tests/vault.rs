@@ -1,0 +1,617 @@
+//! Exchanging the Vault. All tests need the Postgres from `compose.yaml`;
+//! `just test-e2e` runs them. What is encrypted is any bytes here, because the
+//! Sync Server does not understand it.
+
+use std::time::Duration;
+
+use cryterm_sync_protocol::{
+    Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange, KeyChanged, KeyGeneration, KeyWrap,
+    MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed, RecoveryProof, RemovalNotice,
+    StateId, StoredVault, VaultId,
+};
+use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser};
+use futures_util::future::join_all;
+use reqwest::{Method, StatusCode};
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use sqlx::{Connection, PgConnection};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
+
+const NO_VAULT: (StatusCode, ErrorCode) = (StatusCode::NOT_FOUND, ErrorCode::NoVault);
+const STALE: (StatusCode, ErrorCode) = (StatusCode::CONFLICT, ErrorCode::Stale);
+const NOT_APPROVED: (StatusCode, ErrorCode) = (StatusCode::FORBIDDEN, ErrorCode::NotApproved);
+
+const PROOF: [u8; 32] = [8; 32];
+
+fn blob(text: &str) -> Blob {
+    Blob(text.as_bytes().to_vec())
+}
+
+fn proof_hash(proof: [u8; 32]) -> [u8; 32] {
+    Sha256::digest(proof).into()
+}
+
+fn new_vault(vault_id: VaultId) -> NewVault {
+    NewVault {
+        vault_id,
+        generation: KeyGeneration {
+            number: 1,
+            id: [1; 16],
+        },
+        sealed: blob("first"),
+        recovery_envelope: blob("first envelope"),
+        recovery_proof_hash: proof_hash(PROOF),
+    }
+}
+
+fn wrap(device: &TestCredentials, sender: &TestCredentials) -> (DeviceId, KeyWrap) {
+    let wrap = KeyWrap {
+        sender: sender.id,
+        sealed: blob(&format!("key for {}", device.id)),
+    };
+    (device.id, wrap)
+}
+
+fn removal(device: &TestCredentials, sender: &TestCredentials) -> (DeviceId, RemovalNotice) {
+    let notice = RemovalNotice {
+        sender: sender.id,
+        sealed: blob("notice"),
+    };
+    (device.id, notice)
+}
+
+/// A change to the second key, which only the named devices get.
+fn key_change(expected: StateId, wraps: Vec<(DeviceId, KeyWrap)>) -> KeyChange {
+    KeyChange {
+        expected,
+        generation: KeyGeneration {
+            number: 2,
+            id: [2; 16],
+        },
+        sealed: blob("under a new key"),
+        wraps,
+        recovery_envelope: blob("second envelope"),
+        recovery_proof_hash: proof_hash([9; 32]),
+        removed: Vec::new(),
+    }
+}
+
+/// The requests of one device.
+struct Device<'a> {
+    server: &'a TestServer,
+    credentials: &'a TestCredentials,
+}
+
+fn as_device<'a>(server: &'a TestServer, credentials: &'a TestCredentials) -> Device<'a> {
+    Device {
+        server,
+        credentials,
+    }
+}
+
+impl Device<'_> {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&impl Serialize>,
+    ) -> Answer<Vec<u8>> {
+        self.credentials.send(self.server, method, path, body).await
+    }
+
+    async fn send_json<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Answer<T> {
+        let body = self.send(method, path, Some(body)).await?;
+        Ok(serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn create(&self, vault: &NewVault) -> Answer<StateId> {
+        let created = self.send_json(Method::POST, "/vault", vault).await;
+        created.map(|Pushed { state }| state)
+    }
+
+    async fn fetch(&self) -> Answer<StoredVault> {
+        let body = self.send(Method::GET, "/vault", None::<&()>).await?;
+        Ok(serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn push(&self, expected: StateId, sealed: Blob) -> Answer<StateId> {
+        let push = Push { expected, sealed };
+        let pushed = self.send_json(Method::PUT, "/vault", &push).await;
+        pushed.map(|Pushed { state }| state)
+    }
+
+    async fn change_key(&self, change: &KeyChange) -> Answer<KeyChanged> {
+        self.send_json(Method::POST, "/vault/key", change).await
+    }
+
+    async fn recover(&self, proof: [u8; 32]) -> Answer<Blob> {
+        let proof = RecoveryProof::new(proof);
+        self.send_json(Method::POST, "/recovery", &proof).await
+    }
+
+    async fn delete(&self) -> Answer<()> {
+        let body = self.send(Method::DELETE, "/vault", None::<&()>).await?;
+        assert_eq!(body, b"");
+        Ok(())
+    }
+}
+
+/// A user with a Vault in its first state, and the device that created it.
+async fn with_vault(server: &TestServer) -> (TestUser, TestCredentials, StateId) {
+    let user = server.user().await;
+    let device = user.device(DeviceState::Waiting).await;
+    let state = as_device(server, &device)
+        .create(&new_vault(user.vault))
+        .await
+        .unwrap();
+    (user, device, state)
+}
+
+async fn database(server: &TestServer) -> PgConnection {
+    PgConnection::connect(&server.database_url()).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn the_first_device_creates_the_vault_and_may_repeat_that() {
+    let server = TestServer::start().await;
+    let user = server.user().await;
+    let device = user.device(DeviceState::Waiting).await;
+    let other = user.device(DeviceState::Waiting).await;
+    let vault = new_vault(user.vault);
+    let (device, other) = (as_device(&server, &device), as_device(&server, &other));
+
+    let state = device.create(&vault).await.unwrap();
+    assert_eq!(
+        device.fetch().await.unwrap(),
+        StoredVault {
+            state,
+            vault_id: vault.vault_id,
+            generation: vault.generation,
+            sealed: vault.sealed.clone(),
+            wrap: None,
+        }
+    );
+
+    let newer = device.push(state, blob("second")).await.unwrap();
+    // The state it got then, so that it sees that there is a newer one.
+    assert_eq!(device.create(&vault).await, Ok(state));
+    assert_eq!(device.fetch().await.unwrap().state, newer);
+
+    let exists = (StatusCode::CONFLICT, ErrorCode::VaultExists);
+    let another = new_vault(VaultId([7; 16]));
+    assert_eq!(device.create(&another).await, Err(exists));
+    assert_eq!(other.create(&vault).await, Err(exists));
+    assert_eq!(other.fetch().await, Err(NOT_APPROVED));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn only_one_of_many_devices_creates_the_vault() {
+    let server = TestServer::start().await;
+    let user = server.user().await;
+    let devices = join_all((0..10).map(|_| user.device(DeviceState::Waiting))).await;
+    let answers = join_all(devices.iter().enumerate().map(async |(number, device)| {
+        let vault = new_vault(VaultId([number as u8; 16]));
+        as_device(&server, device).create(&vault).await
+    }))
+    .await;
+    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1);
+    for (device, created) in devices.iter().zip(&answers) {
+        let fetched = as_device(&server, device).fetch().await;
+        assert_eq!(fetched.map(|vault| vault.state).ok(), created.ok());
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_state_that_is_not_based_on_the_latest_changes_nothing() {
+    let server = TestServer::start().await;
+    let (user, device, first) = with_vault(&server).await;
+    let other = user.device(DeviceState::Approved).await;
+    let (device, other) = (as_device(&server, &device), as_device(&server, &other));
+
+    let second = device.push(first, blob("second")).await.unwrap();
+    assert_ne!(first, second);
+    for expected in [first, StateId([7; 16])] {
+        assert_eq!(other.push(expected, blob("lost")).await, Err(STALE));
+        let change = key_change(expected, Vec::new());
+        assert_eq!(other.change_key(&change).await, Err(STALE));
+    }
+    let stored = other.fetch().await.unwrap();
+    assert_eq!((stored.state, stored.sealed), (second, blob("second")));
+    assert_eq!(stored.generation.number, 1);
+
+    let known = |state| format!("/vault?known={state}");
+    let fetch = async |path: String| device.send(Method::GET, &path, None::<&()>).await;
+    assert_eq!(fetch(known(second)).await, Ok(Vec::new()));
+    let newer: StoredVault = serde_json::from_slice(&fetch(known(first)).await.unwrap()).unwrap();
+    assert_eq!(newer.state, second);
+    assert_eq!(
+        fetch("/vault?known=second".to_owned()).await,
+        Err((StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn of_many_changes_at_once_exactly_one_wins() {
+    let server = TestServer::start().await;
+    let (_, device, first) = with_vault(&server).await;
+    let device = as_device(&server, &device);
+
+    let answers = join_all((0..20).map(async |number: u8| {
+        let answer = device.push(first, Blob(vec![number])).await;
+        answer.map(|state| (state, Blob(vec![number])))
+    }))
+    .await;
+    let (won, lost): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+    assert_eq!(won.len(), 1);
+    assert!(lost.iter().all(|answer| *answer == Err(STALE)));
+    let stored = device.fetch().await.unwrap();
+    assert_eq!(won[0], Ok((stored.state, stored.sealed)));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_new_key_reaches_the_named_devices_and_removes_others() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let forgotten = user.device(DeviceState::Approved).await;
+    let lost = user.device(DeviceState::Approved).await;
+    let lost_before = user.device(DeviceState::Removed).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let mut events_of_lost = lost.events(&server).await;
+    let mut events_of_forgotten = forgotten.events(&server).await;
+
+    let mut change = key_change(
+        first,
+        [&laptop, &desktop, &lost, &new]
+            .map(|device| wrap(device, &laptop))
+            .to_vec(),
+    );
+    // One device has signed itself off.
+    let mut gone = lost.clone();
+    gone.id = DeviceId([7; 16]);
+    change.removed = [&lost, &lost_before, &gone]
+        .map(|device| removal(device, &laptop))
+        .to_vec();
+    let changed = as_device(&server, &laptop)
+        .change_key(&change)
+        .await
+        .unwrap();
+    assert_eq!(changed.without_wrap, [forgotten.id]);
+
+    for device in [&laptop, &desktop] {
+        assert_eq!(
+            as_device(&server, device).fetch().await.unwrap(),
+            StoredVault {
+                state: changed.state,
+                vault_id: user.vault,
+                generation: change.generation,
+                sealed: change.sealed.clone(),
+                wrap: Some(wrap(device, &laptop).1),
+            }
+        );
+    }
+    for device in [&forgotten, &new] {
+        let answer = as_device(&server, device).fetch().await;
+        assert_eq!(answer, Err(NOT_APPROVED));
+    }
+    let removed = (StatusCode::FORBIDDEN, ErrorCode::Removed);
+    for device in [&lost, &lost_before] {
+        let device = as_device(&server, device);
+        assert_eq!(device.fetch().await, Err(removed));
+        assert_eq!(device.recover([9; 32]).await, Err(removed));
+        assert_eq!(device.delete().await, Err(removed));
+        assert_eq!(device.create(&new_vault(user.vault)).await, Err(removed));
+    }
+    let notices: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM devices WHERE removal_sealed = 'notice'")
+            .fetch_one(&mut database(&server).await)
+            .await
+            .unwrap();
+    assert_eq!(notices, 2);
+    while events_of_lost.next().await.is_some() {}
+    while events_of_forgotten.next().await.is_some() {}
+
+    // The old Recovery Code is worth nothing any more, the new one is.
+    let new = as_device(&server, &new);
+    let wrong = (StatusCode::FORBIDDEN, ErrorCode::WrongProof);
+    assert_eq!(new.recover(PROOF).await, Err(wrong));
+    assert_eq!(new.recover([9; 32]).await, Ok(blob("second envelope")));
+    assert_eq!(new.fetch().await.unwrap().wrap, None);
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn wraps_of_the_key_before_count_no_more() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let change = key_change(first, vec![wrap(&laptop, &laptop), wrap(&desktop, &laptop)]);
+    let changed = as_device(&server, &laptop).change_key(&change).await;
+
+    let mut change = key_change(changed.unwrap().state, vec![wrap(&laptop, &desktop)]);
+    change.generation.number = 3;
+    let changed = as_device(&server, &laptop).change_key(&change).await;
+    assert_eq!(changed.unwrap().without_wrap, [desktop.id]);
+    let stored = as_device(&server, &laptop).fetch().await.unwrap();
+    assert_eq!(stored.wrap, Some(wrap(&laptop, &desktop).1));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_change_of_the_key_happens_as_a_whole_or_not_at_all() {
+    let mut server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let mut database = database(&server).await;
+
+    // Stops the change halfway.
+    let mut lock = database.begin().await.unwrap();
+    sqlx::query("LOCK TABLE key_wraps IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut change = key_change(first, vec![wrap(&laptop, &laptop)]);
+    change.removed = vec![removal(&desktop, &laptop)];
+    let url = format!("{}/vault/key", server.url());
+    let request = laptop.client().post(url).json(&change).send();
+    let request = tokio::spawn(request);
+    let waiting = "SELECT count(*) FROM pg_locks WHERE NOT granted
+                   AND relation = 'key_wraps'::regclass";
+    while sqlx::query_scalar::<_, i64>(waiting)
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap()
+        == 0
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.set_reachable(false).await;
+    assert_eq!(
+        request.await.unwrap().unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    lock.rollback().await.unwrap();
+    server.set_reachable(true).await;
+
+    for device in [&laptop, &desktop] {
+        let stored = as_device(&server, device).fetch().await.unwrap();
+        assert_eq!((stored.state, stored.sealed), (first, blob("first")));
+        assert_eq!(stored.generation.number, 1);
+    }
+    let new = user.device(DeviceState::Waiting).await;
+    let envelope = as_device(&server, &new).recover(PROOF).await;
+    assert_eq!(envelope, Ok(blob("first envelope")));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn the_recovery_code_lets_a_device_in_but_cannot_be_guessed() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let guessing = user.device(DeviceState::Waiting).await;
+    let (new, guessing) = (as_device(&server, &new), as_device(&server, &guessing));
+    let mut events = laptop.events(&server).await;
+
+    assert_eq!(new.recover(PROOF).await, Ok(blob("first envelope")));
+    assert_eq!(new.fetch().await.unwrap().state, first);
+    assert_eq!(events.next().await, Some(Event::Devices));
+    // An approved device may need it as well, if it has no wrap.
+    assert_eq!(new.recover(PROOF).await, Ok(blob("first envelope")));
+
+    let wrong = (StatusCode::FORBIDDEN, ErrorCode::WrongProof);
+    for _ in 2..10 {
+        assert_eq!(guessing.recover([1; 32]).await, Err(wrong));
+    }
+    let too_many = (
+        StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::TooManyRecoveryAttempts,
+    );
+    assert_eq!(guessing.recover(PROOF).await, Err(too_many));
+    assert_eq!(guessing.fetch().await, Err(NOT_APPROVED));
+
+    let hour_later = "UPDATE users SET recovery_attempts_since =
+                      recovery_attempts_since - interval '1 hour'";
+    sqlx::query(hour_later)
+        .execute(&mut database(&server).await)
+        .await
+        .unwrap();
+    assert_eq!(guessing.recover(PROOF).await, Ok(blob("first envelope")));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn after_the_vault_is_deleted_devices_wait_and_removed_ones_stay_removed() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let lost = user.device(DeviceState::Removed).await;
+    let change = key_change(first, vec![wrap(&laptop, &laptop), wrap(&desktop, &laptop)]);
+    as_device(&server, &laptop)
+        .change_key(&change)
+        .await
+        .unwrap();
+    let mut events = desktop.events(&server).await;
+
+    as_device(&server, &laptop).delete().await.unwrap();
+    while events.next().await.is_some() {}
+    for device in [&laptop, &desktop] {
+        let answer = as_device(&server, device).fetch().await;
+        assert_eq!(answer, Err(NOT_APPROVED));
+    }
+    // Still there, so that the devices can open their Local Copies.
+    let with_secret: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM devices WHERE unlock_secret IS NOT NULL")
+            .fetch_one(&mut database(&server).await)
+            .await
+            .unwrap();
+    assert_eq!(with_secret, 2);
+    assert_eq!(as_device(&server, &laptop).delete().await, Err(NO_VAULT));
+    let gone = as_device(&server, &laptop).recover([9; 32]).await;
+    assert_eq!(gone, Err(NO_VAULT));
+
+    let vault = new_vault(VaultId([7; 16]));
+    as_device(&server, &desktop).create(&vault).await.unwrap();
+    let stored = as_device(&server, &desktop).fetch().await.unwrap();
+    assert_eq!((stored.vault_id, stored.wrap), (vault.vault_id, None));
+    let answer = as_device(&server, &laptop).fetch().await;
+    assert_eq!(answer, Err(NOT_APPROVED));
+    let removed = (StatusCode::FORBIDDEN, ErrorCode::Removed);
+    let lost = as_device(&server, &lost);
+    assert_eq!(lost.fetch().await, Err(removed));
+    assert_eq!(lost.recover(PROOF).await, Err(removed));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_waiting_device_can_delete_the_vault_only_after_a_new_sign_in() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let mut database = database(&server).await;
+    let mut signed_in = async |ago: &str| {
+        sqlx::query("UPDATE devices SET signed_in_at = now() - $1::interval")
+            .bind(ago)
+            .execute(&mut database)
+            .await
+            .unwrap();
+    };
+
+    signed_in("10 minutes 1 second").await;
+    let too_old = (StatusCode::FORBIDDEN, ErrorCode::SignInTooOld);
+    assert_eq!(as_device(&server, &new).delete().await, Err(too_old));
+    let stored = as_device(&server, &laptop).fetch().await.unwrap();
+    assert_eq!(stored.state, first);
+
+    signed_in("9 minutes").await;
+    as_device(&server, &new).delete().await.unwrap();
+
+    // An approved one needs none.
+    signed_in("1 day").await;
+    let laptop = as_device(&server, &laptop);
+    laptop.create(&new_vault(user.vault)).await.unwrap();
+    laptop.delete().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn users_neither_see_nor_change_what_belongs_to_others() {
+    let server = TestServer::start().await;
+    let (alice, laptop, first) = with_vault(&server).await;
+    let desktop = alice.device(DeviceState::Approved).await;
+    let mut events_of_alice = desktop.events(&server).await;
+
+    // Without a Vault, Bob gets the same answers as if Alice had none.
+    let bob = server.user().await;
+    let foreign = bob.device(DeviceState::Approved).await;
+    let device = as_device(&server, &foreign);
+    let change = key_change(first, Vec::new());
+    assert_eq!(device.fetch().await, Err(NO_VAULT));
+    assert_eq!(device.push(first, blob("bob")).await, Err(NO_VAULT));
+    assert_eq!(device.change_key(&change).await, Err(NO_VAULT));
+    assert_eq!(device.recover(PROOF).await, Err(NO_VAULT));
+    assert_eq!(device.delete().await, Err(NO_VAULT));
+
+    // With one, even of the same ID, he cannot reach her devices.
+    let foreign = bob.device(DeviceState::Waiting).await;
+    let device = as_device(&server, &foreign);
+    let state = device.create(&new_vault(alice.vault)).await.unwrap();
+    let mut change = key_change(
+        state,
+        vec![wrap(&foreign, &foreign), wrap(&laptop, &foreign)],
+    );
+    change.removed = vec![removal(&laptop, &foreign), removal(&desktop, &foreign)];
+    device.change_key(&change).await.unwrap();
+
+    let stored = as_device(&server, &laptop).fetch().await.unwrap();
+    assert_eq!((stored.state, stored.wrap), (first, None));
+    let second = as_device(&server, &laptop)
+        .push(first, blob("second"))
+        .await
+        .unwrap();
+    // Her connection is still open and has heard nothing of Bob.
+    let event = events_of_alice.next().await;
+    assert_eq!(event, Some(Event::Vault { state: second }));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn reports_changes_to_the_other_devices() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let mut of_laptop = laptop.events(&server).await;
+    let mut of_desktop = desktop.events(&server).await;
+    let (laptop, desktop) = (as_device(&server, &laptop), as_device(&server, &desktop));
+
+    let second = laptop.push(first, blob("second")).await.unwrap();
+    let event = of_desktop.next().await;
+    assert_eq!(event, Some(Event::Vault { state: second }));
+
+    let wraps = [&laptop, &desktop].map(|device| wrap(device.credentials, laptop.credentials));
+    let change = key_change(second, wraps.to_vec());
+    let KeyChanged { state, .. } = desktop.change_key(&change).await.unwrap();
+    // The first that the laptop hears, so nothing of its own change.
+    let event = of_laptop.next().await;
+    assert_eq!(event, Some(Event::Vault { state }));
+    assert_eq!(of_laptop.next().await, Some(Event::Devices));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn takes_a_vault_up_to_the_largest_size() {
+    let server = TestServer::start().await;
+    let (_, credentials, first) = with_vault(&server).await;
+    let device = as_device(&server, &credentials);
+
+    let largest = Blob(vec![0xa5; MAX_SEALED_VAULT]);
+    let state = device.push(first, largest.clone()).await.unwrap();
+    let stored = device.fetch().await.unwrap();
+    assert!(stored.sealed == largest, "the Vault comes back unchanged");
+
+    let too_large = Err((StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge));
+    let larger = Blob(vec![0xa5; MAX_SEALED_VAULT + 1]);
+    assert_eq!(device.push(state, larger.clone()).await, too_large);
+    let mut change = key_change(state, Vec::new());
+    change.sealed = larger;
+    assert_eq!(
+        device
+            .change_key(&change)
+            .await
+            .map(|changed| changed.state),
+        too_large
+    );
+
+    // Turned down as soon as it is too long, without waiting for the rest.
+    let address = server.url().replace("http://", "");
+    let mut stream = TcpStream::connect(&address).await.unwrap();
+    let request = format!(
+        "PUT /vault HTTP/1.1\r\nHost: {address}\r\ncryterm-protocol: 1\r\n\
+         Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Content-Length: 100000000\r\n\r\n",
+        credentials.token.encode().as_str()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let start = vec![b' '; MAX_VAULT_BODY + 1];
+    stream.write_all(&start).await.unwrap();
+    let mut answer = [0; 12];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut answer))
+        .await
+        .expect("an answer")
+        .unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 413");
+}

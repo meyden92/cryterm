@@ -12,22 +12,28 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "0.23"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 dirs = "6"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui-kit = "=1.1.0"
 hkdf = "0.13"
 hmac = "0.13"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 keyring = "4.2"
 keyring-core = "1.1"
+reqwest = { version = "0.13", default-features = false }
+ring = "0.17"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 secmem-proc = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 ssh-key = { version = "0.7", default-features = false, features = ["encryption"] }
 ssh2-config = "0.10"
 tempfile = "3"
@@ -37,6 +43,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1"
 unicode-width = "0.2"
+url = { version = "2", features = ["serde"] }
 zeroize = "1"
 
 [workspace.lints.rust]

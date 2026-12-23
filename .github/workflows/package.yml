@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: ghcr.io/meyden92/cryterm-sync-server
+
 defaults:
   run:
     shell: bash
@@ -64,3 +67,75 @@ jobs:
           path: dist
           if-no-files-found: error
           retention-days: 14
+
+  # Each architecture builds on a runner of its own, because emulation takes
+  # many times as long. Only a pushed tag publishes, a run by hand just builds.
+  image:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.build.outputs.amd64 }}
+      arm64: ${{ steps.build.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GITHUB_TOKEN"
+      # The default builder cannot push an image without a tag.
+      - run: docker buildx create --use
+      - name: Build the image and push it without a tag
+        id: build
+        env:
+          ARCH: ${{ matrix.arch }}
+          PUSH: ${{ github.event_name == 'push' }}
+        run: |
+          docker buildx build --file crates/cryterm-sync-server/Dockerfile \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="${GITHUB_REF_NAME#v}" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=GPL-3.0-only \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=$PUSH" \
+            --metadata-file "$RUNNER_TEMP/image.json" .
+          digest=$(jq --exit-status --raw-output '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          echo "$ARCH=$digest" >>"$GITHUB_OUTPUT"
+
+  # Runs only if both architectures were built.
+  publish-image:
+    needs: image
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GITHUB_TOKEN"
+      - name: Combine the architectures and set the tags
+        env:
+          AMD64: ${{ needs.image.outputs.amd64 }}
+          ARM64: ${{ needs.image.outputs.arm64 }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tags=(--tag "$IMAGE:$version")
+          # A pre-release like 1.2.0-rc.1 moves neither 1.2 nor latest.
+          if [[ $version =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+            tags+=(--tag "$IMAGE:${BASH_REMATCH[1]}" --tag "$IMAGE:latest")
+          fi
+          echo "${tags[@]}"
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$AMD64" "$IMAGE@$ARM64"

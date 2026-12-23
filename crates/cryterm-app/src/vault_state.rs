@@ -58,6 +58,8 @@ pub enum VaultEvent {
     BackupFinished(Result<(), VaultError>),
     /// The key of a Vault may still be in the credential store of the system.
     KeyNotDeleted,
+    /// The credential store of the system has not taken the key of the Vault.
+    KeyNotStored,
 }
 
 /// The Recovery Code that the user has not confirmed yet, readable only with the
@@ -84,6 +86,9 @@ pub struct VaultState {
     backups: BackgroundQueue<()>,
     daily_purge: Task<()>,
     stored_key: StoredKey,
+    /// The user has locked while the Vault was busy, which nobody can stop. It has to
+    /// lock right after that.
+    locked_while_busy: bool,
     finished: mpsc::UnboundedSender<Finish>,
 }
 
@@ -95,7 +100,14 @@ impl VaultState {
         cx.spawn(async move |state, cx| {
             while let Some(finish) = waiting.recv().await {
                 // The state may be gone.
-                let _ = state.update(cx, finish);
+                let _ = state.update(cx, |state, cx| {
+                    finish(state, cx);
+                    if !matches!(state.phase, VaultPhase::Busy)
+                        && mem::take(&mut state.locked_while_busy)
+                    {
+                        state.lock(cx);
+                    }
+                });
             }
         })
         .detach();
@@ -118,6 +130,7 @@ impl VaultState {
             backups: BackgroundQueue::new((), cx),
             daily_purge: Self::purge_daily(cx),
             stored_key: StoredKey::new(cx),
+            locked_while_busy: false,
             finished,
         };
         let find = |state: &mut Self, status, cx: &mut Context<Self>| {
@@ -226,6 +239,10 @@ impl VaultState {
         let replaces = matches!(self.phase, VaultPhase::Locked(_));
         self.is_setting_password = true;
         self.set_busy(cx);
+        if replaces {
+            // Before the Vault goes, because later nobody would know its ID.
+            self.discard_former_key(cx);
+        }
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
@@ -244,7 +261,6 @@ impl VaultState {
                 state.set_phase(phase, cx);
                 state.code_to_show = Some(result?);
                 if replaces {
-                    state.discard_former_key(cx);
                     cx.emit(VaultEvent::Replaced);
                 }
                 cx.emit(VaultEvent::Opened);
@@ -381,6 +397,8 @@ impl VaultState {
     /// Deletes the locked Vault, also one that cannot be opened.
     pub fn start_over(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
         self.set_busy(cx);
+        // Before the Vault goes, because later nobody would know its ID.
+        self.discard_former_key(cx);
         let dir = self.dir.clone();
         self.enqueue(
             move |_| match cryterm_vault::delete(&dir) {
@@ -392,7 +410,6 @@ impl VaultState {
                 let phase = match result {
                     Ok(()) => {
                         state.confirm_recovery_code();
-                        state.discard_former_key(cx);
                         cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
                     }
@@ -406,11 +423,13 @@ impl VaultState {
     }
 
     /// Forgets the contents at once, and the key as soon as the changes made
-    /// before are written. Without an open Vault, it only ends the restoring of a
-    /// Backup. The key in the credential store of the system goes in any case.
+    /// before are written. While the Vault is being opened, it locks right after that.
+    /// Otherwise it only ends the restoring of a Backup. The key in the credential store
+    /// of the system goes in any case.
     pub fn lock(&mut self, cx: &mut Context<Self>) {
         self.delete_key_for_locking(cx);
         if self.contents().is_none() {
+            self.locked_while_busy = matches!(self.phase, VaultPhase::Busy);
             if self.is_restoring() {
                 cx.emit(VaultEvent::RestoringStopped);
             }
