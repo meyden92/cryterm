@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use cryterm_vault::{Host, RecoveryCode, VaultError};
@@ -766,6 +766,12 @@ impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            // An input method may keep the press of a key to itself.
+            .capture_key_up(cx.listener(|app_window, _, _, cx| {
+                app_window.auto_locker.update(cx, |locker, cx| {
+                    locker.handle_input(SystemTime::now(), cx);
+                });
+            }))
             .child(AutoLocker::mouse_listener(&self.auto_locker))
             .child(self.content(window, cx))
     }

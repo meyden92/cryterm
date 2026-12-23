@@ -16,8 +16,8 @@ use cryterm_terminal::TerminalSize;
 use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
-    ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
+    ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
     PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling, VisualTestContext,
     WindowHandle,
     base::Root,
@@ -233,6 +233,22 @@ impl<'a> Window<'a> {
         self.draw();
         self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));
         self.cx.run_until_parked();
+    }
+
+    /// Presses a key for an input method, which writes this text into the terminal.
+    /// The window only gets to know that the key is let go.
+    pub fn compose(&mut self, key: &'static str, text: &str) {
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        self.update(|window, cx| {
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(text, cx);
+        });
+        self.dispatch(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
     }
 
     /// Whether something hangs on the pointer. GPUI draws it above everything

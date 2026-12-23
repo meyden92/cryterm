@@ -5,8 +5,8 @@ use std::{
 
 use cryterm_vault::AutoLock;
 use gpui_kit::{
-    App, Context, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseMoveEvent, ScrollEvent,
-    Styled, Subscription, Task, Window, canvas,
+    App, Context, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseEvent, MouseMoveEvent,
+    Pixels, Point, ScrollEvent, Styled, Subscription, Task, Window, canvas,
 };
 
 use crate::{VaultPhase, VaultState};
@@ -21,6 +21,8 @@ pub struct AutoLocker {
     /// The computer went to sleep while the Vault was being opened, which nobody
     /// can stop. It has to lock right after that.
     slept_while_busy: bool,
+    /// Where the mouse was last seen.
+    pointer: Option<Point<Pixels>>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -72,6 +74,7 @@ impl AutoLocker {
             vault,
             countdown: None,
             slept_while_busy: false,
+            pointer: None,
         }
     }
 
@@ -164,20 +167,33 @@ impl AutoLocker {
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {
-                notice::<MouseMoveEvent>(&locker, window);
-                notice::<MouseDownEvent>(&locker, window);
-                notice::<ScrollEvent>(&locker, window);
+                notice(&locker, window, |locker, event: &MouseMoveEvent| {
+                    // Windows also sends one when it draws a window under a mouse
+                    // that rests.
+                    locker.pointer.replace(event.position) != Some(event.position)
+                });
+                notice(&locker, window, |_, _: &MouseDownEvent| true);
+                notice(&locker, window, |_, _: &ScrollEvent| true);
             },
         )
         .absolute()
     }
 }
 
-fn notice<Event: gpui_kit::MouseEvent>(locker: &Entity<AutoLocker>, window: &mut Window) {
+/// `is_input` tells whether the event comes from the user.
+fn notice<Event: MouseEvent>(
+    locker: &Entity<AutoLocker>,
+    window: &mut Window,
+    is_input: fn(&mut AutoLocker, &Event) -> bool,
+) {
     let locker = locker.clone();
-    window.on_mouse_event(move |_: &Event, phase, _, cx: &mut App| {
+    window.on_mouse_event(move |event: &Event, phase, _, cx: &mut App| {
         if phase == DispatchPhase::Capture {
-            locker.update(cx, |locker, cx| locker.handle_input(SystemTime::now(), cx));
+            locker.update(cx, |locker, cx| {
+                if is_input(locker, event) {
+                    locker.handle_input(SystemTime::now(), cx);
+                }
+            });
         }
     });
 }

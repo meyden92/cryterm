@@ -6,7 +6,7 @@ mod support;
 use std::time::{Duration, SystemTime};
 
 use cryterm_app::{SessionState, VaultPhase};
-use cryterm_vault::{AutoLock, Password};
+use cryterm_vault::{AutoLock, KdfCost, Password, Vault};
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
     network::silent_host,
@@ -118,15 +118,69 @@ async fn locks_after_unlocking_if_the_computer_went_to_sleep_meanwhile(cx: &mut 
     window.unlock();
 }
 
+/// Every job that ends with a new Recovery Code. The user still gets to see it,
+/// but only after unlocking.
 #[gpui_kit::test]
-async fn locks_while_the_password_is_being_changed(cx: &mut TestAppContext) {
+async fn shows_a_new_recovery_code_after_the_computer_has_slept(cx: &mut TestAppContext) {
+    let new_vault = tempfile::tempdir().unwrap();
+    let mut window = Window::start(new_vault.path(), cx).await;
+    window.vault(|vault, cx| drop(vault.create(password(), cx)));
+    sleep_and_find_code(&mut window);
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, code) = Vault::create(dir.path(), &password(), KdfCost::MINIMUM).unwrap();
+    drop(vault);
+    let mut window = Window::start(dir.path(), cx).await;
+    window.vault(|vault, cx| drop(vault.reset_password(code, password(), cx)));
+    sleep_and_find_code(&mut window);
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+
     let mut window = Window::open_with(Vec::new(), cx).await;
-    window.vault(|vault, cx| {
-        let password = || Password::new(PASSWORD).unwrap();
-        drop(vault.change_password(password(), password(), cx));
-    });
+    window.vault(|vault, cx| drop(vault.change_password(password(), password(), cx)));
+    sleep_and_find_code(&mut window);
+}
+
+fn password() -> Password {
+    Password::new(PASSWORD).unwrap()
+}
+
+/// The job is still running when the computer goes to sleep.
+fn sleep_and_find_code(window: &mut Window) {
     window.auto_locker(|locker, cx| locker.handle_sleep(cx));
-    window.vault(|vault, _| assert!(vault.contents().is_none()));
+    window.advance_clock(Duration::ZERO);
+    window.assert_only_the_lock_screen_is_there();
+    assert_eq!(window.form_title(), "CryTerm is locked");
+    window.input(PASSWORD);
+    window.press("enter");
+    assert_eq!(window.form_title(), "Write down your recovery code");
+    assert!(window.label("recovery-code").is_some());
+}
+
+/// Windows sends such an event when a window is drawn anew under the pointer.
+#[gpui_kit::test]
+async fn ignores_a_mouse_that_does_not_move(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.move_mouse(300.);
+    window.advance_clock(minutes(9));
+    window.move_mouse(300.);
+    window.advance_clock(minutes(1));
+    assert!(window.is_locked());
+}
+
+/// It keeps the presses of the keys to itself.
+#[gpui_kit::test]
+async fn counts_what_an_input_method_writes_into_the_terminal(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let mut window = Window::open(target("auto-lock-composed", port), cx).await;
+    window.advance_clock(minutes(9));
+    window.compose("k", "\u{304b}");
+    window.advance_clock(minutes(9));
+    assert!(!window.is_locked());
+    window.advance_clock(minutes(1));
+    assert!(window.is_locked());
 }
 
 fn auto_lock(window: &mut Window) -> AutoLock {
