@@ -6,7 +6,7 @@ use cryterm_ui::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    KeyboardButton, Pixels, Render, Role, Window,
+    KeyboardButton, Pixels, Render, Role, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, ElementExt, Selectable,
@@ -324,7 +324,7 @@ impl HostsArea {
         Some(zone)
     }
 
-    fn view_switch(&self, cx: &mut Context<Self>) -> ButtonGroup {
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id, name, icon, view| {
             Button::new(id)
                 .icon(icon)
@@ -335,14 +335,20 @@ impl HostsArea {
                     cx.notify();
                 }))
         };
-        ButtonGroup::new("hosts-view")
+        let buttons = ButtonGroup::new("hosts-view-buttons")
             .child(button(
                 "show-cards",
                 "Cards",
                 IconName::LayoutGrid,
                 HostsView::Cards,
             ))
-            .child(button("show-list", "List", IconName::List, HostsView::List))
+            .child(button("show-list", "List", IconName::List, HostsView::List));
+        div()
+            .id("hosts-view")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("View")
+            .child(buttons)
     }
 }
 

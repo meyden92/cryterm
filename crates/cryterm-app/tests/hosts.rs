@@ -742,3 +742,14 @@ async fn cuts_off_a_long_line_above_the_terminal(cx: &mut TestAppContext) {
     let tooltip = window.update(|window, _| window.find("full-text").bounds());
     assert!(tooltip.size.width <= px(400.), "{tooltip:?}");
 }
+
+#[gpui_kit::test]
+async fn names_the_switch_between_cards_and_the_list(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let groups = window.elements(Role::Group);
+    let group = groups.iter().find(|group| group.label() == Some("View"));
+    let group = group.expect("a group for the view").path().to_vec();
+    for button in ["show-cards", "show-list"] {
+        window.update(|window, _| assert!(window.find(button).path().starts_with(&group)));
+    }
+}
