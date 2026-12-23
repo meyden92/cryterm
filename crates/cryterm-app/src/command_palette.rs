@@ -1,7 +1,8 @@
+use cryterm_terminal::MonitorElement;
 use cryterm_ui::{TruncatedText, tokens};
 use gpui_kit::{
-    App, AppContext, Focusable, FontWeight, IntoElement, Keystroke, Pixels, Role, SharedString,
-    TestSupportExt, WeakEntity, Window,
+    AnyElement, App, AppContext, Focusable, FontWeight, IntoElement, Keystroke, Pixels, Role,
+    SharedString, TestSupportExt, WeakEntity, Window,
     assets::IconName,
     base::actions::Cancel,
     component::{
@@ -16,15 +17,25 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AREAS, AppWindow, COMMANDS, Command, Host, Hosts, Run, Sessions};
+use crate::{AREAS, AppWindow, COMMANDS, Command, Host, Hosts, Run, SessionTab, Sessions};
 
 const WIDTH: Pixels = px(600.);
 const FIELD_MAX_WIDTH: Pixels = px(320.);
 /// With the padding that GPUI Kit adds, a row is 36 px high.
 const ROW_CONTENT_HEIGHT: Pixels = px(24.75);
 
+const MONITOR_WIDTH: Pixels = px(36.);
+
 /// Tells what the whole Command Palette is for.
 pub(crate) const PLACEHOLDER: &str = "Find a host or run a command";
+
+/// What the start of a row shows.
+#[derive(Clone)]
+enum Mark {
+    Icon(IconName),
+    /// The monitor of the Session, or an icon while it is not connected.
+    Session(WeakEntity<SessionTab>),
+}
 
 /// What the end of a row shows.
 #[derive(Clone)]
@@ -142,7 +153,7 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
         command: Command::ShowSession(tab.entity_id()),
         title: tab.read(cx).title(),
         keywords: Vec::new(),
-        icon: IconName::SquareTerminal,
+        mark: Mark::Session(tab.downgrade()),
         hint: Some(Hint::Text("Go to tab".into())),
     });
     group("Sessions", entries)
@@ -158,7 +169,7 @@ pub(crate) fn hosts(hosts: &Hosts) -> CommandGroup {
             command: Command::Connect(host.id),
             title: SharedString::from(&host.name),
             keywords,
-            icon: IconName::Server,
+            mark: Mark::Icon(IconName::Server),
             hint: Some(Hint::Text(address)),
         }
     });
@@ -170,7 +181,7 @@ pub(crate) fn areas() -> CommandGroup {
         command: Command::ShowArea(index),
         title: area.name.into(),
         keywords: Vec::new(),
-        icon: area.icon,
+        mark: Mark::Icon(area.icon),
         hint: None,
     });
     group("Areas", entries)
@@ -184,7 +195,7 @@ pub(crate) fn commands(app_window: &AppWindow, cx: &App) -> CommandGroup {
         command: entry.command,
         title: entry.title.into(),
         keywords: Vec::new(),
-        icon: entry.icon,
+        mark: Mark::Icon(entry.icon),
         hint: entry.command.keys(cx).map(Hint::Shortcut),
     });
     group("Commands", entries)
@@ -195,7 +206,7 @@ struct Entry {
     title: SharedString,
     /// What the search finds it by, besides its title.
     keywords: Vec<SharedString>,
-    icon: IconName,
+    mark: Mark,
     hint: Option<Hint>,
 }
 
@@ -234,14 +245,14 @@ impl Entry {
             command,
             title,
             keywords,
-            icon,
+            mark,
             hint,
         } = self;
         CommandItem::new()
             .label(title.clone())
             .keywords(keywords)
             .action(Box::new(Run(command)))
-            .child(move |_, _| {
+            .child(move |_, cx| {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -250,7 +261,7 @@ impl Entry {
                     .items_center()
                     .gap(tokens::SPACE_S)
                     .text_size(tokens::FONT_SIZE_M)
-                    .child(Icon::new(icon).size(tokens::FONT_SIZE_L))
+                    .child(mark.clone().render(cx))
                     .child(
                         div()
                             .flex_1()
@@ -259,6 +270,29 @@ impl Entry {
                     )
                     .children(hint.clone().map(Hint::render))
             })
+    }
+}
+
+impl Mark {
+    fn render(self, cx: &App) -> AnyElement {
+        let icon = match self {
+            Self::Icon(icon) => icon,
+            Self::Session(tab) => {
+                let tab = tab.upgrade();
+                if let Some(monitor) = tab.as_ref().and_then(|tab| tab.read(cx).monitor()) {
+                    return div()
+                        .w(MONITOR_WIDTH)
+                        .h_full()
+                        .flex_shrink_0()
+                        .border_1()
+                        .border_color(tokens::BORDER)
+                        .child(MonitorElement::new(monitor.clone()))
+                        .into_any_element();
+                }
+                IconName::SquareTerminal
+            }
+        };
+        Icon::new(icon).size(tokens::FONT_SIZE_L).into_any_element()
     }
 }
 

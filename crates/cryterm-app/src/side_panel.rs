@@ -1,13 +1,17 @@
-use cryterm_ui::{DetailList, EmptyState, LiveDot, SectionHeading, tokens};
+use cryterm_ui::{DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, tokens};
 use gpui_kit::{
     App, Entity, Hsla, IntoElement, RenderOnce, Role, TestSupportExt, Window,
-    component::button::{Button, ButtonVariants},
+    component::{
+        button::{Button, ButtonVariants},
+        scroll::ScrollableElement,
+    },
     div,
     prelude::*,
 };
 
 use crate::{
-    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, running_time::running_time,
+    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, monitor_tile::monitor_tile,
+    running_time::live_for,
 };
 
 /// What the side panel is about.
@@ -50,6 +54,47 @@ impl SidePanel {
                 (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
             }
         }
+    }
+
+    /// The connected Sessions besides the one whose tab is shown, if there are any.
+    fn also_live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let Subject::Session(shown) = &self.subject else {
+            return None;
+        };
+        let sessions = &self.context.sessions;
+        let others = sessions.read(cx).live(cx).filter(|tab| *tab != shown);
+        let tiles = others.filter_map(|tab| monitor_tile(tab, sessions, cx));
+        let tiles: Vec<_> = tiles.map(MonitorTile::compact).collect();
+        if tiles.is_empty() {
+            return None;
+        }
+        let list = div()
+            .id("also-live")
+            .role(Role::ListBox)
+            .aria_label("Also live")
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_S)
+            .children(tiles);
+        let scroll_area = div()
+            .flex_1()
+            .min_h_0()
+            // As wide as the panel, so that the scrollbar covers no tile and the
+            // focus ring is not cut off.
+            .mx(-tokens::SPACE_L)
+            .px(tokens::SPACE_L)
+            .py(tokens::SPACE_XS)
+            .child(list)
+            .overflow_y_scrollbar();
+        let section = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_XS)
+            .child(SectionHeading::new("also-live-heading", "Also live").nested())
+            .child(scroll_area);
+        Some(section)
     }
 
     fn actions(self, host: Host, live: Option<Entity<SessionTab>>, cx: &App) -> Vec<Button> {
@@ -115,6 +160,7 @@ impl RenderOnce for SidePanel {
             ));
         };
         let live = self.live_session(host.id, cx);
+        let also_live = self.also_live(cx);
         let has_session = self.context.sessions.read(cx).has_session(host.id, cx);
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
@@ -148,13 +194,12 @@ impl RenderOnce for SidePanel {
                     .children(self.actions(host, live, cx))
                     .children(open_another),
             )
+            .children(also_live)
     }
 }
 
 fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement + use<>> {
-    let since = tab.read(cx).connected_since()?;
-    let elapsed = cx.background_executor().now().duration_since(since);
-    let text = format!("Live for {}", running_time(elapsed));
+    let text = live_for(tab.read(cx), cx)?;
     let status = div()
         .id("running-time")
         .test_support()

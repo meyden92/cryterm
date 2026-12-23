@@ -10,7 +10,7 @@ use cryterm_ssh::{
     EndReason, HostKey, HostKeyPrompt, SessionEvent, SessionEvents, SessionHandle, SessionOptions,
     WindowSize,
 };
-use cryterm_terminal::{TerminalSize, TerminalView, TerminalViewEvent};
+use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, tokens};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
@@ -111,6 +111,14 @@ struct Question {
     dialog: Option<DialogId>,
 }
 
+/// What a tab has only while its session is connected.
+struct Running {
+    since: Instant,
+    monitor: Entity<Monitor>,
+    /// Announces every minute.
+    _minutes: Task<()>,
+}
+
 /// A terminal that is connected to a Host.
 pub struct SessionTab {
     host: Host,
@@ -127,9 +135,8 @@ pub struct SessionTab {
     feeding: bool,
     session: Rc<SessionHandle>,
     question: Option<Question>,
-    /// Since when the session is connected, with the task that announces every
-    /// minute of it.
-    running: Option<(Instant, Task<()>)>,
+    /// Set as long as the session is connected.
+    running: Option<Running>,
     _session_events: Task<()>,
     _subscriptions: [Subscription; 2],
 }
@@ -196,7 +203,12 @@ impl SessionTab {
     /// When the session was connected, unless it is over. The tab notifies its
     /// observers whenever another minute has passed since then.
     pub fn connected_since(&self) -> Option<Instant> {
-        self.running.as_ref().map(|(since, _)| *since)
+        self.running.as_ref().map(|running| running.since)
+    }
+
+    /// The small live picture of the terminal while the session is connected.
+    pub fn monitor(&self) -> Option<&Entity<Monitor>> {
+        self.running.as_ref().map(|running| &running.monitor)
     }
 
     /// Ends the session, whatever it is doing. The tab stays.
@@ -252,13 +264,17 @@ impl SessionTab {
             }
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
-                let since = cx.background_executor().now();
-                self.running = Some((since, cx.spawn(announce_minutes(since))));
                 self.program_title = None;
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.
                     terminal.restart(cx);
                     terminal.set_input_enabled(true, cx);
+                });
+                let since = cx.background_executor().now();
+                self.running = Some(Running {
+                    since,
+                    monitor: cx.new(|cx| Monitor::new(&self.terminal, cx)),
+                    _minutes: cx.spawn(announce_minutes(since)),
                 });
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),

@@ -1,8 +1,8 @@
 //! Shows every color, size, icon and component to judge them by eye.
 
 use cryterm_ui::{
-    Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, SectionHeading,
-    TruncatedText,
+    Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile,
+    SectionHeading, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -90,7 +90,8 @@ const ICONS: [IconName; 12] = [
     IconName::Plus,
 ];
 
-/// The names on the cards and in the rows, of which the second one is selected.
+/// The names on the cards, in the rows and on the tiles. The second card and the
+/// second row are selected.
 const NAMES: [&str; 3] = [
     "atlas",
     "harbor",
@@ -190,6 +191,15 @@ fn list_row(index: usize, focus: &FocusHandle) -> ListRow {
         .child(TruncatedText::new("address", "192.0.2.10"))
 }
 
+fn monitor_tile(id: &'static str, index: usize) -> MonitorTile {
+    let picture = div()
+        .size_full()
+        .bg(Hsla::from(tokens::SURFACE))
+        .text_color(tokens::TEXT_MUTED)
+        .child("Picture");
+    MonitorTile::new((id, index), NAMES[index], "Live for 2 h 14 min", picture)
+}
+
 fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
     window.open_alert_dialog(cx, |alert, _, _| {
         alert
@@ -258,6 +268,12 @@ impl Render for Gallery {
         let cards = cards.map(|(index, focus)| div().w(px(200.)).child(card(index, focus)));
         let rows = self.row_focus.iter().enumerate();
         let rows = rows.map(|(index, focus)| list_row(index, focus));
+
+        let tiles = (0..NAMES.len()).map(|index| monitor_tile("tile", index));
+        let compact = (0..NAMES.len()).map(|index| monitor_tile("compact-tile", index).compact());
+        let tiles = tiles
+            .chain(compact)
+            .map(|tile| div().w(px(240.)).child(tile));
 
         div().size_full().child(
             div()
@@ -378,6 +394,11 @@ impl Render for Gallery {
                                 .child(ListHeader::new(&LIST_COLUMNS))
                                 .children(rows),
                         ),
+                )
+                .child(
+                    section("MonitorTile")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(row().id("tiles").role(Role::ListBox).children(tiles)),
                 )
                 .overflow_y_scrollbar(),
         )

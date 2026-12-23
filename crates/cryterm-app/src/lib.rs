@@ -11,6 +11,7 @@ mod hosts_area;
 mod last_used;
 mod launch;
 pub mod logging;
+mod monitor_tile;
 mod running_time;
 mod session_tab;
 mod sessions;

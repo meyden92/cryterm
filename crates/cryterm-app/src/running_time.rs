@@ -1,7 +1,18 @@
 use std::time::Duration;
 
+use gpui_kit::App;
+
+use crate::SessionTab;
+
+/// Tells how long the Session has been connected, if it is.
+pub fn live_for(tab: &SessionTab, cx: &App) -> Option<String> {
+    let now = cx.background_executor().now();
+    let elapsed = now.duration_since(tab.connected_since()?);
+    Some(format!("Live for {}", running_time(elapsed)))
+}
+
 /// How long a Session has been running, to the minute, such as "2 h 14 min".
-pub fn running_time(elapsed: Duration) -> String {
+fn running_time(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) => "less than 1 min".to_owned(),
