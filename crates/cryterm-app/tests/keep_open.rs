@@ -16,7 +16,7 @@ use cryterm_vault::{
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
     key_store::{Access, TestKeyStore},
-    session::{PASSWORD, Window, data_dir_with_vault},
+    session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_vault},
 };
 use tempfile::TempDir;
 
@@ -815,4 +815,109 @@ async fn takes_the_warning_back_if_there_is_no_store(cx: &mut TestAppContext) {
     store.hang(false);
     settle(&mut window, &store);
     assert!(!window.is_there("key-notice"));
+}
+
+/// The store has the key of an earlier start, but is not there this time.
+#[gpui_kit::test]
+async fn warns_about_a_key_in_a_store_that_is_missing_now(cx: &mut TestAppContext) {
+    let (dir, store) = kept_open();
+    store.set_missing(true);
+    let mut window = Window::start_with_key_store(dir.path(), &store, cx).await;
+    settle(&mut window, &store);
+    window.unlock();
+    window.wait_until("it tells", |window| window.is_there("key-notice"));
+    assert_eq!(window.label("key-notice").as_deref(), Some(NOT_STORED));
+    window.click("dismiss-key-notice");
+    window.press_lock();
+    window.wait_until("it warns", |window| window.is_there("key-notice"));
+    assert_eq!(
+        window.label("key-notice").as_deref(),
+        Some(OPENS_AFTER_RESTART)
+    );
+    window.close();
+
+    // The warning is right.
+    store.set_missing(false);
+    let mut window = Window::start_with_key_store(dir.path(), &store, cx).await;
+    wait_until_open(&mut window);
+}
+
+/// The store deletes the key only after the Vault has been opened and locked.
+#[gpui_kit::test]
+async fn stores_the_key_again_after_a_lock_while_it_opened_the_vault(cx: &mut TestAppContext) {
+    let (dir, store) = kept_open();
+    store.hang(true);
+    let mut window = Window::start_with_key_store(dir.path(), &store, cx).await;
+    store.hang(false);
+    while !window.vault(|vault, _| matches!(vault.phase(), VaultPhase::Busy)) {
+        thread::sleep(Duration::from_millis(1));
+        window.tick();
+    }
+    store.hang(true);
+    window.vault(|vault, cx| vault.lock(cx));
+    window.advance_clock(Duration::ZERO);
+    assert!(window.is_locked());
+    store.hang(false);
+    wait_until_empty(&mut window, &store);
+    settle(&mut window, &store);
+    window.unlock();
+    window.wait_until("the key is there again", |_| !store.is_empty());
+}
+
+/// The form on the lock screen has already been sent.
+#[gpui_kit::test]
+async fn shows_the_lock_screen_again_after_a_lock_while_a_form_opened_the_vault(
+    cx: &mut TestAppContext,
+) {
+    const NEW_PASSWORD: &str = "another invented password";
+    let backups = tempfile::tempdir().unwrap();
+    let path = backups.path().join("backup");
+    for restores in [false, true] {
+        let dir = data_dir_with_vault();
+        let mut vault = Vault::unlock(dir.path(), &password()).unwrap();
+        let code = vault.change_password(&password()).unwrap();
+        vault
+            .write_backup(&path, &password(), KdfCost::MINIMUM)
+            .unwrap();
+        drop(vault);
+        let mut window = Window::start(dir.path(), cx).await;
+        if restores {
+            window.click("restore-backup");
+            window.click("choose-backup");
+            window.choose_file(Some(path.clone()));
+            window.input(PASSWORD);
+            window.press("enter");
+            window.click("answer-yes");
+        } else {
+            window.click("forgot-password");
+            window.input(&code.groups().concat());
+            window.press("enter");
+        }
+        window.input(NEW_PASSWORD);
+        window.press("enter");
+        window.input(NEW_PASSWORD);
+        window.update(|window, cx| window.press("enter", cx));
+        window.vault(|vault, cx| {
+            assert!(matches!(vault.phase(), VaultPhase::Busy));
+            vault.lock(cx);
+        });
+        window.advance_clock(Duration::ZERO);
+
+        assert!(window.is_locked());
+        assert_eq!(window.form_title(), "CryTerm is locked");
+        assert_eq!(
+            window.label("vault-form-hint").as_deref(),
+            Some(
+                "The new master password is set. Unlock the vault with it to see the new recovery code."
+            )
+        );
+        window.input(NEW_PASSWORD);
+        window.press("enter");
+        confirm_recovery_code(&mut window);
+        assert!(!window.is_locked());
+        window.press_lock();
+        assert_eq!(window.label("vault-form-hint"), None);
+        window.close();
+        std::fs::remove_file(&path).unwrap();
+    }
 }

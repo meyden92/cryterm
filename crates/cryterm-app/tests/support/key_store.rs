@@ -38,8 +38,13 @@ impl TestKeyStore {
     /// The system offers none.
     pub fn missing() -> Self {
         let store = Self::default();
-        store.0.content.lock().unwrap().is_missing = true;
+        store.set_missing(true);
         store
+    }
+
+    /// Whether the system offers it. Its keys stay.
+    pub fn set_missing(&self, is_missing: bool) {
+        self.0.content.lock().unwrap().is_missing = is_missing;
     }
 
     pub fn key(&self, vault: VaultId) -> Option<VaultKey> {

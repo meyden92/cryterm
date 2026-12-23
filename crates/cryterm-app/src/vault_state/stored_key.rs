@@ -346,8 +346,10 @@ impl VaultState {
             }
             Err(error) => {
                 let is_kept_open = self.is_kept_open();
-                // Then a late answer still counts.
-                if !is_kept_open || error != KeyStoreError::NoAnswer {
+                // Then a late answer still counts, and a store that is missing now may
+                // have a key of an earlier start.
+                let can_wait = matches!(error, KeyStoreError::NoAnswer | KeyStoreError::Missing);
+                if !is_kept_open || !can_wait {
                     // An older key may be there, or this one may get there later.
                     self.delete_key(KeyProblem::LeftBehind, cx);
                     self.stored_key.is_wanted = is_kept_open;
@@ -368,6 +370,7 @@ impl VaultState {
         let (Entry::Current(id) | Entry::Unknown(id)) = self.stored_key.entry else {
             return;
         };
+        self.stored_key.entry = Entry::Unknown(id);
         cx.notify();
         if let Some(deletion) = &mut self.stored_key.deletion
             && deletion.id == id
@@ -382,7 +385,6 @@ impl VaultState {
         let Some(deleted) = StoredKeys::delete(id, cx) else {
             return;
         };
-        self.stored_key.entry = Entry::Unknown(id);
         self.stored_key.deletion = Some(Deletion {
             id,
             problem,
@@ -396,17 +398,18 @@ impl VaultState {
             return;
         };
         let (id, problem) = (deletion.id, deletion.problem);
-        match result {
-            // It has not had one since CryTerm has started, so there is no key.
-            Ok(()) | Err(KeyStoreError::Missing) => {
+        match (result, problem) {
+            // Without a store there is no key either, unless one of an earlier start
+            // might still open the Vault.
+            (Ok(()), _) | (Err(KeyStoreError::Missing), KeyProblem::LeftBehind) => {
                 self.stored_key.deletion = None;
                 if self.stored_key.entry == Entry::Unknown(id) {
                     self.stored_key.entry = Entry::None;
                 }
                 self.forget_left_behind(id);
             }
-            Err(KeyStoreError::NoAnswer) if deletion.is_overdue => return,
-            Err(error) => {
+            (Err(KeyStoreError::NoAnswer), _) if deletion.is_overdue => return,
+            (Err(error), _) => {
                 tracing::error!("the key is not deleted: {error}");
                 match error {
                     KeyStoreError::NoAnswer => deletion.is_overdue = true,
