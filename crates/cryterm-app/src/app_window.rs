@@ -214,8 +214,13 @@ impl AppWindow {
         let tabs = self.sessions.read(cx).tabs().to_vec();
         let changes = tabs.iter().map(|tab| {
             cx.observe_in(tab, window, |app_window, _, window, cx| {
-                // Without a connected Session there is nothing left to ask.
-                if app_window.sessions.read(cx).live(cx).next().is_none() {
+                // Without a connected Session there is nothing left to ask. But a
+                // question about a host key would get the keys meant for this one.
+                let sessions = app_window.sessions.read(cx);
+                let host_key_waits = sessions
+                    .active()
+                    .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
+                if sessions.live(cx).next().is_none() && !host_key_waits {
                     app_window.keep_open(window, cx);
                 }
             })
@@ -522,7 +527,7 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
     deferred(title_bar.occlude()).with_priority(ABOVE_DIALOGS)
 }
 
-/// Opens the question whether to end all Sessions. Only `Close sessions` means yes.
+/// Opens the question whether to end all Sessions. Only its main button means yes.
 fn ask_to_close(
     sessions: &Entity<Sessions>,
     window: &mut Window,
@@ -540,9 +545,10 @@ fn ask_to_close(
             }
         };
         let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
-        let title = match sessions.read(cx).live(cx).count() {
-            1 => "Close 1 session?".to_owned(),
-            count => format!("Close {count} sessions?"),
+        let (title, answer) = match sessions.read(cx).live(cx).count() {
+            0 => ("Quit CryTerm?".to_owned(), "Quit"),
+            1 => ("Close 1 session?".to_owned(), "Close sessions"),
+            count => (format!("Close {count} sessions?"), "Close sessions"),
         };
         alert
             .title(title)
@@ -569,7 +575,7 @@ fn ask_to_close(
                     .child(
                         Button::new("close-sessions")
                             .primary()
-                            .label("Close sessions")
+                            .label(answer)
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             )

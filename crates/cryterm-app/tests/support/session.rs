@@ -9,9 +9,9 @@ use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessi
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, InputEvent,
-    KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo, PlatformTarget,
-    Role, ScrollDelta, TestAppContext, VisualTestContext, WindowHandle,
+    AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
+    InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
+    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
     base::Root,
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
@@ -531,6 +531,15 @@ impl<'a> Window<'a> {
 
     pub fn is_active(&mut self) -> bool {
         self.update(|window, _| window.is_window_active())
+    }
+
+    /// Leaves the frame of the window and its buttons to the app, like most
+    /// desktops on Linux.
+    pub fn draw_frame(&mut self) {
+        let tiling = Tiling::default();
+        self.cx
+            .simulate_window_decorations_change(self.handle.into(), Decorations::Client { tiling });
+        self.cx.run_until_parked();
     }
 
     pub fn is_open(&mut self) -> bool {
