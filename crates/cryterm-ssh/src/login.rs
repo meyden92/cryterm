@@ -232,25 +232,38 @@ impl Attempt<'_> {
     }
 
     async fn try_password(&mut self) -> Result<AuthResult, EndReason> {
-        let password = match self.saved_password.take() {
-            Some(password) => password,
+        let result = match self.saved_password.take() {
+            Some(password) => self.send_password(password).await,
             None => {
                 let (prompt, answer) =
                     LoginPrompt::new(LoginQuestion::Password(self.password_reason));
                 // russh goes on reading, so the end shows in its handle.
                 let ended = async { reason_of((&mut self.connection).await) };
                 let event = SessionEvent::LoginQuestion(prompt);
-                the_password(answers(self.owner.ask(event, answer, ended).await?)?)
+                let password = the_password(answers(self.owner.ask(event, answer, ended).await?)?);
+                let owner = self.owner;
+                let checked = owner.check(self.send_password(password)).await;
+                checked.map_err(|_| EndReason::TimedOut)?
             }
         };
-        let sent = self
-            .connection
-            .authenticate_password(&self.user, password.as_str());
-        let result = sent.await.unwrap_or_else(|_| nothing_left());
-        if is_rejection(&result) {
+        // Nothing left may also mean that the connection is gone.
+        if let AuthResult::Failure {
+            partial_success: false,
+            remaining_methods,
+        } = &result
+            && !remaining_methods.is_empty()
+        {
             self.count_rejected_password()?;
         }
         Ok(result)
+    }
+
+    async fn send_password(&mut self, password: Zeroizing<String>) -> AuthResult {
+        let result = self
+            .connection
+            .authenticate_password(&self.user, password.as_str())
+            .await;
+        result.unwrap_or_else(|_| nothing_left())
     }
 
     /// Lets the Host ask its questions, of which one may be for the password.
@@ -295,6 +308,7 @@ impl Attempt<'_> {
                 return Err(EndReason::AuthenticationRejected);
             }
             let prompts: Vec<_> = prompts.into_iter().map(HostPrompt::from).collect();
+            let mut is_from_owner = false;
             let answers = if prompts.is_empty() {
                 Vec::new()
             } else if asks_for_password(&prompts) {
@@ -306,6 +320,7 @@ impl Attempt<'_> {
                 let password = match self.saved_password.take() {
                     Some(password) => password,
                     None => {
+                        is_from_owner = true;
                         let question = LoginQuestion::Password(self.password_reason);
                         the_password(self.ask_in_conversation(question).await?)
                     }
@@ -313,6 +328,7 @@ impl Attempt<'_> {
                 vec![password]
             } else {
                 owner_asked = true;
+                is_from_owner = true;
                 let question = LoginQuestion::FromHost {
                     name: plain(&name),
                     instructions: plain(&instructions),
@@ -321,10 +337,15 @@ impl Attempt<'_> {
                 self.ask_in_conversation(question).await?
             };
             let answers = answers.iter().map(|answer| answer.to_string()).collect();
-            response = self
+            let checking = self
                 .connection
-                .authenticate_keyboard_interactive_respond(answers)
-                .await;
+                .authenticate_keyboard_interactive_respond(answers);
+            response = if is_from_owner {
+                let checked = self.owner.check(checking).await;
+                checked.map_err(|_| EndReason::TimedOut)?
+            } else {
+                checking.await
+            };
         }
     }
 
@@ -380,16 +401,6 @@ fn answers(answer: Option<LoginAnswer>) -> Result<Vec<Zeroizing<String>>, EndRea
 
 fn the_password(answers: Vec<Zeroizing<String>>) -> Zeroizing<String> {
     answers.into_iter().next().unwrap_or_default()
-}
-
-fn is_rejection(result: &AuthResult) -> bool {
-    matches!(
-        result,
-        AuthResult::Failure {
-            partial_success: false,
-            ..
-        }
-    )
 }
 
 /// What russh reports for most methods when the connection is gone. [`refusal`]

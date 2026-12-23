@@ -3,7 +3,13 @@
 
 mod support;
 
-use std::{borrow::Cow, collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    io::{self, Write},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use cryterm_ssh::{
     EndReason, HostPrompt, LoginPrompt, LoginQuestion, PasswordReason, SessionEvent, SessionEvents,
@@ -82,13 +88,24 @@ struct Host {
     /// The answers to the attempts, in this order.
     script: VecDeque<Auth>,
     received: mpsc::UnboundedSender<Received>,
+    /// How long the Host takes to check a password or an answer.
+    check_time: Duration,
+    /// Ends the connection at an attempt for which the script has no answer.
+    hangs_up: bool,
 }
 
 impl Host {
-    fn answer(&mut self, received: Received) -> Result<Auth, russh::Error> {
+    async fn answer(&mut self, received: Received) -> Result<Auth, russh::Error> {
+        if matches!(received, Received::Password(_) | Answers(_)) {
+            sleep(self.check_time).await;
+        }
         // Fails when the test is over.
         let _ = self.received.send(received);
-        Ok(self.script.pop_front().expect("an attempt too many"))
+        match self.script.pop_front() {
+            Some(answer) => Ok(answer),
+            None if self.hangs_up => Err(russh::Error::Disconnect),
+            None => panic!("an attempt too many"),
+        }
     }
 }
 
@@ -96,7 +113,7 @@ impl server::Handler for Host {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        self.answer(Nothing)
+        self.answer(Nothing).await
     }
 
     async fn auth_publickey(
@@ -104,11 +121,11 @@ impl server::Handler for Host {
         _user: &str,
         _key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        self.answer(Key)
+        self.answer(Key).await
     }
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
-        self.answer(Received::Password(password.to_owned()))
+        self.answer(Received::Password(password.to_owned())).await
     }
 
     async fn auth_keyboard_interactive<'a>(
@@ -117,14 +134,15 @@ impl server::Handler for Host {
         _submethods: &str,
         response: Option<Response<'a>>,
     ) -> Result<Auth, Self::Error> {
-        self.answer(match response {
+        let received = match response {
             None => Conversation,
             Some(answers) => Answers(
                 answers
                     .map(|it| String::from_utf8(it.to_vec()).unwrap())
                     .collect(),
             ),
-        })
+        };
+        self.answer(received).await
     }
 
     async fn channel_open_session(
@@ -168,6 +186,8 @@ struct Setup {
     password: Option<&'static str>,
     connect_timeout: Duration,
     max_auth_attempts: usize,
+    check_time: Duration,
+    hangs_up: bool,
     script: Vec<Auth>,
 }
 
@@ -179,6 +199,8 @@ impl Setup {
             password: None,
             connect_timeout: Duration::from_secs(10),
             max_auth_attempts: 100,
+            check_time: Duration::ZERO,
+            hangs_up: false,
             script,
         }
     }
@@ -211,6 +233,8 @@ impl Setup {
         let host = Host {
             script: self.script.into(),
             received: sender,
+            check_time: self.check_time,
+            hangs_up: self.hangs_up,
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -466,6 +490,72 @@ async fn tells_why_it_asks_for_the_password() {
     login.asked_for_password(PasswordReason::NoneSaved).await;
 }
 
+/// The Host wants two factors and is told off for neither.
+#[tokio::test]
+async fn starts_over_after_a_part_of_the_login_is_accepted() {
+    let script = vec![
+        rejects(&[PublicKey, Password]),
+        rejects(&[PublicKey, Password]),
+        // Now the Host takes the key as well, and wants the password again.
+        wants_more(&[PublicKey, Password]),
+        wants_more(&[PublicKey, Password]),
+        Auth::Accept,
+    ];
+    let setup = Setup::new("starts-over", script).with_key();
+    let mut login = setup.with_password("saved").log_in().await;
+    let prompt = login.asked_for_password(PasswordReason::Rejected).await;
+    give(prompt, &["1"]);
+    // Not with the same key again.
+    let prompt = login.asked_for_password(PasswordReason::NoneSaved).await;
+    give(prompt, &["2"]);
+    login.connected().await;
+    assert_eq!(
+        login.received(),
+        [Key, password("saved"), password("1"), Key, password("2")]
+    );
+}
+
+#[tokio::test]
+async fn asks_the_questions_of_the_host_again_after_a_part_of_the_login_is_accepted() {
+    let both = &[KeyboardInteractive, Password];
+    let script = vec![
+        // The Host has no questions yet.
+        rejects(both),
+        rejects(both),
+        wants_more(&[KeyboardInteractive]),
+        asks(&[("Code:", false)]),
+        Auth::Accept,
+    ];
+    let setup = Setup::new("questions-later", script).with_password("secret");
+    let mut login = setup.log_in().await;
+    let (prompt, ..) = login.asked_by_host().await;
+    give(prompt, &["123456"]);
+    login.connected().await;
+    assert_eq!(
+        login.received(),
+        [
+            Nothing,
+            Conversation,
+            password("secret"),
+            Conversation,
+            answer("123456")
+        ]
+    );
+}
+
+/// The password is what the user can do something about.
+#[tokio::test]
+async fn tells_about_the_password_when_the_key_is_rejected_after_it() {
+    let script = vec![
+        rejects(&[Password]),
+        rejects(&[PublicKey, Password]),
+        rejects(&[Password]),
+    ];
+    let setup = Setup::new("key-later", script).with_key();
+    let mut login = setup.with_password("saved").log_in().await;
+    login.asked_for_password(PasswordReason::Rejected).await;
+}
+
 /// Whichever way the Host asks for it.
 #[tokio::test]
 async fn sends_the_saved_password_only_once() {
@@ -651,14 +741,14 @@ async fn cleans_and_shortens_the_texts_of_the_host() {
         rejects(&[KeyboardInteractive]),
         asks_as(
             "\u{202e}atl\u{1b}[31mas\u{2066}\0",
-            "one\ntwo\u{2028}three\t\u{85}four",
+            "one\ntwo\u{2028}three\u{85}four\u{b}five\u{c}six",
             &[("\u{200f}Co\u{7}de\r", false), (&long, true)],
         ),
     ];
     let mut login = Setup::new("cleaned", script).log_in().await;
     let (_, name, instructions, prompts) = login.asked_by_host().await;
     assert_eq!(name, "atl[31mas");
-    assert_eq!(instructions, "one two three four");
+    assert_eq!(instructions, "one two three four five six");
     assert_eq!(prompts[0].text, "Code");
     assert_eq!(prompts[1].text, "ä".repeat(1000));
 }
@@ -700,6 +790,58 @@ async fn a_long_open_question_does_not_count_as_time_for_connecting() {
     }
 }
 
+/// The Host may wait for a tap on a phone.
+#[tokio::test]
+async fn time_for_checking_an_answer_does_not_count_as_time_for_connecting() {
+    for script in [
+        vec![rejects(&[Password]), Auth::Accept],
+        vec![
+            rejects(&[KeyboardInteractive]),
+            asks(&[("Code:", false)]),
+            Auth::Accept,
+        ],
+    ] {
+        let mut setup = Setup::new("checking", script);
+        setup.connect_timeout = Duration::from_secs(2);
+        setup.check_time = Duration::from_secs(3);
+        let mut login = setup.log_in().await;
+        give(login.asked().await, &["1"]);
+        login.connected().await;
+    }
+
+    // Nobody is there who could be waiting for it.
+    let mut setup = Setup::new("silent", vec![rejects(&[Password]), Auth::Accept]);
+    setup.connect_timeout = Duration::from_secs(1);
+    setup.check_time = Duration::from_secs(3);
+    let mut login = setup.with_password("saved").log_in().await;
+    login.ended(EndReason::TimedOut).await;
+}
+
+#[tokio::test]
+async fn tells_a_lost_connection_from_a_third_rejected_password() {
+    for (method, mut script) in [
+        (Password, vec![rejects(&[Password])]),
+        (KeyboardInteractive, vec![rejects(&[KeyboardInteractive])]),
+    ] {
+        for _ in 0..2 {
+            if method == KeyboardInteractive {
+                script.push(asks(&[("Password:", false)]));
+            }
+            script.push(rejects(&[method]));
+        }
+        if method == KeyboardInteractive {
+            script.push(asks(&[("Password:", false)]));
+        }
+        let mut setup = Setup::new("third-lost", script);
+        setup.hangs_up = true;
+        let mut login = setup.log_in().await;
+        for text in ["1", "2", "3"] {
+            give(login.asked().await, &[text]);
+        }
+        login.ended(EndReason::ConnectionLost).await;
+    }
+}
+
 #[tokio::test]
 async fn ends_when_the_host_hangs_up_while_a_question_is_open() {
     for script in [
@@ -728,6 +870,59 @@ async fn tells_a_goodbye_after_too_many_attempts_from_a_lost_connection() {
     let script = vec![rejects(&[])];
     let mut login = Setup::new("nothing-left", script).with_key().log_in().await;
     login.ended(EndReason::AuthenticationRejected).await;
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Including the way to every end that the login logs something about.
+#[tokio::test]
+async fn logs_no_secrets_and_no_questions() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    // Everything in this test runs on one thread.
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let conversation = |end| {
+        vec![
+            rejects(&[KeyboardInteractive]),
+            asks(&[("Password:", false)]),
+            asks_as("hidden", "hidden", &[("hidden", false)]),
+            end,
+        ]
+    };
+    for (end, hangs_up) in [
+        (Auth::Accept, false),
+        (asks(&vec![("hidden", false); 11]), false),
+        (rejects(&[]), false),
+        (asks(&[]), true),
+    ] {
+        let mut setup = Setup::new("logged", conversation(end));
+        setup.hangs_up = hangs_up;
+        let mut login = setup.with_password("hidden").log_in().await;
+        let (prompt, ..) = login.asked_by_host().await;
+        give(prompt, &["hidden"]);
+        login.next().await;
+        login.handle.close();
+        login.handle.ended().await;
+    }
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("session ended"), "{log}");
+    assert!(!log.contains("hidden"), "{log}");
 }
 
 #[tokio::test]

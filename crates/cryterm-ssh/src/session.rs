@@ -61,7 +61,8 @@ pub struct WindowSize {
 #[derive(Clone, Copy, Debug)]
 pub struct SessionTimings {
     /// For everything until the shell runs, without the time in which the
-    /// owner decides about the host key or answers for the login.
+    /// owner decides about the host key or answers for the login, and in which
+    /// the Host checks such an answer.
     pub connect_timeout: Duration,
     /// How long the Host may be silent before it is asked for a sign of life.
     pub keepalive_interval: Duration,

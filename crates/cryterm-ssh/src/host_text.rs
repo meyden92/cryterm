@@ -6,7 +6,7 @@ const MAX_CHARS: usize = 1000;
 pub(crate) fn plain(text: &str) -> String {
     let characters = text.chars().filter_map(|character| match character {
         // Without a space, the words around them would become one.
-        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => Some(' '),
+        '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
         // They change the direction of the text around them.
         '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
             None
