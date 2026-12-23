@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
 use cryterm_vault::{
-    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, Vault, VaultError,
+    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, SshKey, Vault,
+    VaultError,
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
@@ -114,6 +115,12 @@ impl Hosts {
         } else {
             Ok(login)
         }
+    }
+
+    /// The key, unless it is gone or in the Trash or the Vault is locked.
+    pub(crate) fn usable_key<'a>(&self, id: KeyId, cx: &'a App) -> Option<&'a SshKey> {
+        let mut keys = self.contents(cx)?.keys.iter();
+        keys.find(|key| key.id == id && key.deleted_at.is_none())
     }
 
     /// See [`VaultState::private_key`].

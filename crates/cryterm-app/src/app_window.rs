@@ -421,6 +421,11 @@ impl AppWindow {
                 self.show_area(index, window, cx);
                 area.update(cx, |area, cx| area.import_hosts(window, cx));
             }
+            Command::AnswerKeyRequest => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| tab.focus_key_request(window, cx));
+                }
+            }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
                 if let Some(tab) = sessions.active().map(Entity::entity_id) {
                     sessions.close(tab, window, cx);
@@ -658,7 +663,7 @@ impl AppWindow {
             let id = tab.entity_id();
             Tab::new()
                 .label(session.title())
-                .prefix(state_mark(session.state()))
+                .prefix(state_mark(session.state(), session.needs_answer(cx)))
                 .suffix(
                     Button::new("close")
                         .small()
@@ -1000,9 +1005,13 @@ fn clipboard_notice(cx: &App) -> Option<impl IntoElement> {
     Some(notice("clipboard-notice", message, dismiss))
 }
 
-/// A bar at the top of the window. It takes the keyboard from nobody, because the
+/// A bar above the content of the window or of a tab. It takes the keyboard from nobody, because the
 /// reason for it may lie in the background.
-fn notice(id: &'static str, message: impl Into<SharedString>, dismiss: Button) -> impl IntoElement {
+pub(crate) fn notice(
+    id: &'static str,
+    message: impl Into<SharedString>,
+    dismiss: Button,
+) -> impl IntoElement {
     let message = message.into();
     div()
         .id(id)
@@ -1110,26 +1119,24 @@ fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
 }
 
-/// Shows the state of a Session beside its name.
-fn state_mark(state: SessionState) -> AnyElement {
+/// Shows the state of a Session beside its name, but first of all whether it
+/// needs the user.
+fn state_mark(state: SessionState, needs_answer: bool) -> AnyElement {
     let mark = div()
         .id("state")
         .test_support()
         .role(Role::Image)
         .size(tokens::SPACE_S)
         .rounded_full();
-    match state {
-        SessionState::Connected => LiveDot::new("state").into_any_element(),
-        SessionState::AwaitingHostKey | SessionState::AwaitingLogin => mark
+    if needs_answer {
+        return mark
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
-            .into_any_element(),
-        SessionState::Connecting
-        | SessionState::Ended(_)
-        | SessionState::WithoutKey
-        | SessionState::UnreadablePassword
-        | SessionState::UnreadableHostKey
-        | SessionState::UnsavedHostKey(_) => mark
+            .into_any_element();
+    }
+    match state {
+        SessionState::Connected => LiveDot::new("state").into_any_element(),
+        _ => mark
             .aria_label(state.label())
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))

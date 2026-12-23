@@ -33,7 +33,9 @@ use tokio::{
 
 use crate::{
     Hosts,
+    app_window::notice,
     form_dialog::open_form_dialog,
+    key_requests::KeyRequests,
     login_dialog::{LoginAnswers, LoginDialog},
     vault_state::explain,
 };
@@ -179,11 +181,15 @@ pub struct SessionTab {
     question: Option<Question>,
     /// The user wants to save it once the Host has accepted it.
     password_to_save: Option<SecretText>,
+    /// What the Host may do with the keys that are forwarded to it.
+    key_requests: Entity<KeyRequests>,
+    /// Whether the Host has refused to forward an agent, until the user has seen it.
+    forwarding_refused: bool,
     /// Set as long as the session is connected.
     running: Option<Running>,
     /// Gets the private key first.
     session_events: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl SessionTab {
@@ -205,7 +211,14 @@ impl SessionTab {
         // tab it was given.
         let vault_changes = cx.observe_in(&hosts, window, |tab, _, window, cx| {
             tab.review_question(window, cx);
+            tab.key_requests
+                .update(cx, |requests, cx| requests.review(window, cx));
         });
+        let key_requests = cx.new(|cx| {
+            let terminal = terminal.focus_handle(cx);
+            KeyRequests::new(hosts.clone(), terminal, cx)
+        });
+        let request_changes = cx.observe(&key_requests, |_, _, cx| cx.notify());
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         cx.on_release(|tab, _| tab.disconnect()).detach();
         let mut tab = Self {
@@ -223,9 +236,11 @@ impl SessionTab {
             session: None,
             question: None,
             password_to_save: None,
+            key_requests,
+            forwarding_refused: false,
             running: None,
             session_events: Task::ready(()),
-            _subscriptions: [terminal_events, vault_changes],
+            _subscriptions: [terminal_events, vault_changes, request_changes],
         };
         tab.connect(window, cx);
         tab
@@ -254,6 +269,23 @@ impl SessionTab {
     pub(crate) fn is_asking(&self) -> bool {
         let question = self.question.as_ref();
         question.is_some_and(|question| question.dialog.is_some())
+    }
+
+    /// Whether the user has to decide something for the session to go on, or for
+    /// what the Host wants to do with a key.
+    pub(crate) fn needs_answer(&self, cx: &App) -> bool {
+        self.state.needs_answer() || self.wants_key(cx)
+    }
+
+    /// Whether the bar with the question about a key is open.
+    pub(crate) fn wants_key(&self, cx: &App) -> bool {
+        self.key_requests.read(cx).is_asking()
+    }
+
+    /// Gives that bar the keyboard, which it never takes itself.
+    pub(crate) fn focus_key_request(&self, window: &mut Window, cx: &mut App) {
+        self.key_requests
+            .update(cx, |requests, cx| requests.focus(window, cx));
     }
 
     pub(crate) fn has_ended(&self) -> bool {
@@ -337,10 +369,20 @@ impl SessionTab {
         // after the session is told to end, so that this is its reason.
         self.question = None;
         self.password_to_save = None;
+        self.pause_forwarding(true);
+        self.key_requests
+            .update(cx, |requests, cx| requests.refuse_all(window, cx));
+    }
+
+    fn pause_forwarding(&self, paused: bool) {
+        if let Some(session) = &self.session {
+            session.pause_forwarding(paused);
+        }
     }
 
     pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
         self.locked = false;
+        self.pause_forwarding(false);
         let enabled = self.state == SessionState::Connected;
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(enabled, cx));
@@ -360,6 +402,7 @@ impl SessionTab {
     fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
         self.password_to_save = None;
+        self.forwarding_refused = false;
         self.login = self.hosts.read(cx).access(&self.host, cx).ok().cloned();
         let Some(login) = &self.login else {
             self.state = SessionState::WithoutKey;
@@ -399,12 +442,15 @@ impl SessionTab {
             cx.notify();
             return None;
         };
+        let forwarded_keys = self
+            .key_requests
+            .update(cx, |requests, cx| requests.begin(&self.host, cx));
         let options = SessionOptions {
             host: self.host.address.clone(),
             port: self.host.port,
             login,
             known_host_keys,
-            forwarded_keys: Vec::new(),
+            forwarded_keys,
             size: window_size(self.terminal.read(cx).reported_size()),
             timings: self.timings,
         };
@@ -450,8 +496,12 @@ impl SessionTab {
                 self.state = SessionState::AwaitingLogin;
                 self.ask(Prompt::Login(prompt), window, cx);
             }
-            // No keys are forwarded.
-            SessionEvent::ForwardingRefused | SessionEvent::SignatureRequest(_) => {}
+            SessionEvent::ForwardingRefused => self.forwarding_refused = true,
+            // May come before `Connected`.
+            SessionEvent::SignatureRequest(prompt) => {
+                self.key_requests
+                    .update(cx, |requests, cx| requests.handle(prompt, window, cx));
+            }
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
                 self.save_password(cx);
@@ -474,6 +524,9 @@ impl SessionTab {
             SessionEvent::Ended(reason) => {
                 self.take_prompt(window, cx);
                 self.password_to_save = None;
+                self.forwarding_refused = false;
+                self.key_requests
+                    .update(cx, |requests, cx| requests.refuse_all(window, cx));
                 self.state = SessionState::Ended(reason);
                 self.running = None;
                 self.terminal
@@ -771,7 +824,7 @@ impl Render for SessionTab {
             )),
             _ => None,
         };
-        let notice = match (self.state, end, obstacle) {
+        let ended = match (self.state, end, obstacle) {
             (_, Some(end), None) => Some(end),
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
             (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
@@ -796,13 +849,30 @@ impl Render for SessionTab {
                         .on_click(cx.listener(|tab, _, window, cx| tab.reconnect(window, cx))),
                 )
         });
+        let forwarding_refused = self.forwarding_refused.then(|| {
+            let dismiss =
+                Button::new("dismiss-forwarding-refused").on_click(cx.listener(|tab, _, _, cx| {
+                    tab.forwarding_refused = false;
+                    cx.notify();
+                }));
+            let message = "The host does not allow agent forwarding.";
+            notice("forwarding-refused", message, dismiss)
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(bar)
-            .children(notice)
-            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .children(ended)
+            .children(forwarding_refused)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.terminal.clone())
+                    .child(self.key_requests.clone()),
+            )
     }
 }
 

@@ -335,6 +335,16 @@ impl RenderOnce for SidePanel {
             Some(name) => details.row("Identity", name),
             None => details,
         };
+        let keys = host.forwarded_keys.iter();
+        let keys = keys.filter_map(|key| Some(key_name(contents?, Some(*key))));
+        let keys: Vec<_> = keys.collect();
+        let forwarding = DetailList::new("agent-forwarding").row(
+            "Agent forwarding",
+            match keys.is_empty() {
+                true => "Off".to_owned(),
+                false => keys.join(", "),
+            },
+        );
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {
             Button::new("show-identity")
@@ -358,6 +368,7 @@ impl RenderOnce for SidePanel {
                     .row("Key", key.unwrap_or_default())
                     .truncated(),
             )
+            .child(forwarding)
             .children(known.map(known_host_keys))
             .child(
                 div()

@@ -94,6 +94,16 @@ The area "Keys" also holds the SSH keys in the vault:
 
 Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
 
+## Agent forwarding
+
+Programs on a host, such as `git` or `ssh`, can use keys from the vault without having them. This is off for every host until you turn it on in its form and choose the keys. Do that only for hosts you trust: whoever controls the host can use a key as soon as you have allowed it. A change counts from the next connection on.
+
+- The host sees the public part of the chosen keys, never their names, and gets signatures but no private key. CryTerm answers it itself and leaves the agent of your system alone, see [ADR 0007](docs/adr/0007-cryterm-answers-forwarded-agent-requests.md).
+- The first time a host wants to use a key, a bar above the terminal asks, and says what for. "Allow" applies until the session ends, "Deny" only to this request. The bar never takes the keyboard. To answer without the mouse, choose "Answer key request" in the command palette; Escape goes back to the terminal.
+- While the vault is locked, the host gets no signature, not even with a key you have allowed, so long work that needs one fails then. After unlocking, what you have allowed applies again.
+
+If the host does not allow agent forwarding, the tab says so.
+
 ## Trash
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
@@ -208,7 +218,7 @@ In addition:
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
-`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, and the user `guest` only with the password `development-only`.
+`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, and the user `guest` only with the password `development-only` and without agent forwarding.
 
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 

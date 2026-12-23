@@ -159,6 +159,10 @@ impl LoginForm {
         }
     }
 
+    pub fn key(&self) -> Option<KeyId> {
+        self.key
+    }
+
     /// `None` if the password in the Vault stays as it is. Spaces count, also at
     /// both ends.
     fn password_change(&self, cx: &App) -> Option<Option<SecretText>> {

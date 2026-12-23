@@ -28,6 +28,7 @@ mod import_source;
 mod key_details;
 mod key_export;
 mod key_import;
+mod key_requests;
 mod key_store;
 mod keys_area;
 mod known_hosts;

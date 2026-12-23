@@ -1,22 +1,26 @@
-use cryterm_ui::SectionHeading;
-use cryterm_vault::{Host, HostId, HostLogin, IdentityId, Login};
+use std::collections::HashSet;
+
+use cryterm_ui::{SectionHeading, tokens};
+use cryterm_vault::{Host, HostId, HostLogin, IdentityId, KeyId, Login};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Task, Window,
+    Role, SharedString, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         radio::{Radio, RadioGroup},
     },
+    div,
     prelude::*,
 };
 
 use crate::{
     AreaContext, Command, Run,
-    hosts::{DEFAULT_PORT, blank_host},
+    hosts::{DEFAULT_PORT, blank_host, key_name},
     login_form::LoginForm,
     login_owner::LoginOwner,
     panel_form::{labelled, panel_form},
@@ -46,6 +50,10 @@ pub(crate) struct HostForm {
     uses_identity: bool,
     identity: Option<IdentityId>,
     own_login: Entity<LoginForm>,
+    /// Whether the Host may use keys through agent forwarding.
+    forwards_agent: bool,
+    /// What is chosen stays while forwarding is off, until the Host is saved.
+    forwarded_keys: HashSet<KeyId>,
     problems: Problems,
     saving: Option<Task<()>>,
     focus: FocusHandle,
@@ -63,6 +71,8 @@ struct Fields {
     group: String,
     uses_identity: bool,
     identity: Option<IdentityId>,
+    /// In the order of the Vault.
+    forwarded_keys: Vec<KeyId>,
 }
 
 /// What is wrong with each field.
@@ -71,6 +81,7 @@ struct Problems {
     address: Option<&'static str>,
     port: Option<&'static str>,
     identity: Option<&'static str>,
+    forwarded_keys: Option<&'static str>,
 }
 
 impl HostForm {
@@ -81,8 +92,15 @@ impl HostForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let forwarded_keys: HashSet<_> = host
+            .into_iter()
+            .flat_map(|host| host.forwarded_keys.iter().copied())
+            .collect();
         let original = match host {
-            Some(host) => Fields::of(host),
+            Some(host) => Fields {
+                forwarded_keys: in_order(&context, &forwarded_keys, cx),
+                ..Fields::of(host)
+            },
             None => Fields {
                 port: DEFAULT_PORT.to_string(),
                 ..Fields::default()
@@ -122,6 +140,8 @@ impl HostForm {
                 form.save(window, cx);
             }),
             own_login,
+            forwards_agent: !original.forwarded_keys.is_empty(),
+            forwarded_keys,
             original,
             name,
             address,
@@ -174,6 +194,10 @@ impl HostForm {
             group: text(&self.group),
             uses_identity: self.uses_identity,
             identity: self.identity,
+            forwarded_keys: match self.forwards_agent {
+                true => in_order(&self.context, &self.forwarded_keys, cx),
+                false => Vec::new(),
+            },
         }
     }
 
@@ -197,6 +221,8 @@ impl HostForm {
             // One that was there before may be in the trash.
             identity: (fields.uses_identity && !has_same_login && chosen.is_none())
                 .then_some("Choose an identity."),
+            forwarded_keys: (self.forwards_agent && fields.forwarded_keys.is_empty())
+                .then_some("Choose at least one key."),
         };
         let wrong = [
             (self.problems.address, &self.address),
@@ -213,7 +239,8 @@ impl HostForm {
             field.update(cx, |field, cx| field.focus(window, cx));
         }
         cx.notify();
-        let (None, None, Some(port)) = (first_wrong, self.problems.identity, port) else {
+        let chosen_wrong = self.problems.identity.or(self.problems.forwarded_keys);
+        let (None, None, Some(port)) = (first_wrong, chosen_wrong, port) else {
             return;
         };
 
@@ -341,9 +368,101 @@ impl HostForm {
                     )
             })
     }
+
+    /// Begins with the key of the login, because that is the one the Host knows
+    /// already. Another login later changes nothing here.
+    fn set_forwards_agent(&mut self, forwards_agent: bool, cx: &mut Context<Self>) {
+        self.forwards_agent = forwards_agent;
+        self.problems.forwarded_keys = None;
+        if forwards_agent && self.forwarded_keys.is_empty() {
+            let identity = self
+                .identity
+                .and_then(|id| self.context.identities.read(cx).get(id, cx));
+            let key = match self.uses_identity {
+                true => identity.and_then(|identity| identity.login.key),
+                false => self.own_login.read(cx).key(),
+            };
+            let hosts = self.context.hosts.read(cx);
+            let key = key.filter(|key| hosts.usable_key(*key, cx).is_some());
+            self.forwarded_keys.extend(key);
+        }
+        cx.notify();
+    }
+
+    fn forwarding(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let hint = |text: &'static str| {
+            div()
+                .text_size(tokens::FONT_SIZE_S)
+                .text_color(tokens::TEXT_MUTED)
+                .child(text)
+        };
+        let contents = self.context.vault.read(cx).contents();
+        let keys = contents.into_iter().flat_map(|contents| {
+            // One in the Trash can only be taken away.
+            let keys = contents.keys.iter().filter(|key| {
+                key.deleted_at.is_none() || self.original.forwarded_keys.contains(&key.id)
+            });
+            keys.map(|key| (key.id, key_name(contents, Some(key.id))))
+        });
+        let keys = keys.map(|(id, name)| {
+            Checkbox::new(SharedString::from(format!("forward-{id:?}")))
+                .label(name)
+                .checked(self.forwarded_keys.contains(&id))
+                .disabled(self.is_saving())
+                .on_change(cx.listener(move |form, is_chosen, _, cx| {
+                    match is_chosen {
+                        true => form.forwarded_keys.insert(id),
+                        false => form.forwarded_keys.remove(&id),
+                    };
+                    form.problems.forwarded_keys = None;
+                    cx.notify();
+                }))
+        });
+        let keys: Vec<_> = keys.collect();
+        let problem = self.problems.forwarded_keys;
+        let choice = self.forwards_agent.then(|| {
+            div()
+                .id("forwarded-keys")
+                .test_support()
+                .role(Role::Group)
+                .aria_label("Keys for agent forwarding")
+                .pl(tokens::SPACE_L)
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_S)
+                .when(keys.is_empty(), |choice| {
+                    choice.child(hint("There are no keys in the vault yet."))
+                })
+                .children(keys)
+                .children(problem.map(|text| named_problem("forwarding-problem", text)))
+        });
+        labelled(
+            "Agent forwarding",
+            Checkbox::new("forward-agent")
+                .label("Let this host use keys")
+                .checked(self.forwards_agent)
+                .disabled(self.is_saving())
+                .on_change(cx.listener(|form, forwards_agent, _, cx| {
+                    form.set_forwards_agent(*forwards_agent, cx);
+                })),
+        )
+        .child(hint(
+            "Turn this on only for hosts you trust. CryTerm asks before a host uses a key.",
+        ))
+        .children(choice)
+    }
+}
+
+/// The order decides which key a program on the Host tries first.
+fn in_order(context: &AreaContext, chosen: &HashSet<KeyId>, cx: &App) -> Vec<KeyId> {
+    let contents = context.vault.read(cx).contents().into_iter();
+    let keys = contents.flat_map(|contents| &contents.keys);
+    let keys = keys.map(|key| key.id).filter(|id| chosen.contains(id));
+    keys.collect()
 }
 
 impl Fields {
+    /// Leaves out the keys for agent forwarding, whose order the Host does not know.
     fn of(host: &Host) -> Self {
         let identity = match host.login {
             HostLogin::Identity(id) => Some(id),
@@ -359,6 +478,7 @@ impl Fields {
             group: host.group.clone().unwrap_or_default(),
             uses_identity: identity.is_some(),
             identity,
+            forwarded_keys: Vec::new(),
         }
     }
 
@@ -387,6 +507,9 @@ impl Fields {
         if self.group != original.group {
             host.group = Some(self.group).filter(|group| !group.is_empty());
         }
+        if self.forwarded_keys != original.forwarded_keys {
+            host.forwarded_keys = self.forwarded_keys;
+        }
         match (self.uses_identity, self.identity) {
             (true, Some(id)) if !original.uses_identity || original.identity != Some(id) => {
                 host.login = HostLogin::Identity(id);
@@ -413,6 +536,7 @@ impl Render for HostForm {
             address,
             port,
             identity,
+            forwarded_keys: _,
         } = self.problems;
         let login: AnyElement = match self.uses_identity {
             true => labelled("Identity", self.identity_menu(cx))
@@ -420,7 +544,7 @@ impl Render for HostForm {
                 .into_any_element(),
             false => self.own_login.clone().into_any_element(),
         };
-        let fields: [AnyElement; 6] = [
+        let fields: [AnyElement; 7] = [
             labelled("Name", input("Name", &self.name).id("host-name")).into_any_element(),
             labelled(
                 "Address",
@@ -440,6 +564,7 @@ impl Render for HostForm {
             .into_any_element(),
             labelled("Login", self.login_choice(cx)).into_any_element(),
             login,
+            self.forwarding(cx).into_any_element(),
         ];
         let title = match self.host {
             Some(_) => "Edit host",

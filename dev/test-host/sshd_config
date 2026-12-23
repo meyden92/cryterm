@@ -12,8 +12,9 @@ LogLevel VERBOSE
 # The tests get refused on purpose, which must not lock out the next one.
 PerSourcePenalties no
 
-# Has no key.
+# Has no key and gets no agent.
 Match User guest
     AuthenticationMethods password
     PasswordAuthentication yes
     PubkeyAuthentication no
+    AllowAgentForwarding no
