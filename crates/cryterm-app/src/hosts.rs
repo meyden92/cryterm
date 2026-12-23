@@ -124,7 +124,12 @@ impl Hosts {
     }
 
     pub fn add(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.change(|contents| contents.hosts.push(host), cx)
+        let add = |contents: &mut Contents| {
+            let mut host = host;
+            leave_out_missing_key(&mut host, contents);
+            contents.hosts.push(host);
+        };
+        self.change(add, cx)
     }
 
     pub fn update(
@@ -205,9 +210,20 @@ impl Hosts {
 
 fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {
     move |contents| {
-        if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
-            update(host);
+        if let Some(position) = contents.hosts.iter().position(|host| host.id == id) {
+            let mut host = contents.hosts[position].clone();
+            update(&mut host);
+            leave_out_missing_key(&mut host, contents);
+            contents.hosts[position] = host;
         }
+    }
+}
+
+/// The user may have deleted the key for good after choosing it for the Host.
+fn leave_out_missing_key(host: &mut Host, contents: &Contents) {
+    if let HostLogin::Own(login) = &mut host.login {
+        let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+        login.key = login.key.filter(is_there);
     }
 }
 

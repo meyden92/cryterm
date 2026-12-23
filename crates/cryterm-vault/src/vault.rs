@@ -332,6 +332,12 @@ impl Vault {
         self.change(|current| *current = contents)
     }
 
+    /// Writes a file of this name beside the Vault, replacing it as a whole. Only
+    /// the user can read it.
+    pub fn write_beside(&self, name: &str, bytes: &[u8]) -> Result<(), VaultError> {
+        folder::write_file(&self.dir, name, bytes)
+    }
+
     pub fn seal(&self, secret: &SecretText) -> SealedSecret {
         SealedSecret::seal(&self.key, secret)
     }
