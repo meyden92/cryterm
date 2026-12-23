@@ -1,0 +1,168 @@
+//! Restoring what is in the Trash, and deleting it for good.
+
+mod support;
+
+use std::time::{Duration, SystemTime};
+
+use cryterm_vault::{Contents, HostLogin, IdentityId, KeyId, Login, Vault};
+use support::{PASSWORD, create, password};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Two Hosts, an Identity and a key that refer to each other. Every one of
+/// them is in the Trash since `deleted_at`.
+fn all_deleted(vault: &Vault, deleted_at: SystemTime) -> Contents {
+    let mut contents = support::contents(vault);
+    contents.hosts[0].deleted_at = Some(deleted_at);
+    contents.hosts[1].deleted_at = Some(deleted_at);
+    contents.identities[0].deleted_at = Some(deleted_at);
+    contents.keys[0].deleted_at = Some(deleted_at);
+    contents
+}
+
+#[test]
+fn restoring_changes_nothing_but_the_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = all_deleted(&vault, SystemTime::now());
+    let mut expected = contents.clone();
+
+    contents.restore_host(contents.hosts[1].id);
+    expected.hosts[1].deleted_at = None;
+    assert!(contents == expected, "only this host is restored");
+
+    contents.restore_identity(contents.identities[0].id);
+    expected.identities[0].deleted_at = None;
+    assert!(contents == expected, "only this identity is restored");
+
+    contents.restore_key(contents.keys[0].id);
+    expected.keys[0].deleted_at = None;
+    assert!(contents == expected, "only this key is restored");
+}
+
+#[test]
+fn nothing_refers_to_a_purged_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = all_deleted(&vault, SystemTime::now());
+    let mut other_key = contents.keys[0].clone();
+    other_key.id = KeyId::random();
+    contents.hosts[0].forwarded_keys.push(other_key.id);
+    let mut other_identity = contents.identities[0].clone();
+    other_identity.id = IdentityId::random();
+    other_identity.login.key = Some(other_key.id);
+    contents.identities.push(other_identity);
+    contents.keys.push(other_key.clone());
+
+    let mut expected = contents.clone();
+    expected.keys = vec![other_key.clone()];
+    expected.hosts[0].forwarded_keys = vec![other_key.id];
+    let HostLogin::Own(login) = &mut expected.hosts[1].login else {
+        panic!("the second host has a login of its own");
+    };
+    login.key = None;
+    expected.identities[0].login.key = None;
+
+    contents.purge_key(contents.keys[0].id);
+    assert!(contents == expected);
+}
+
+#[test]
+fn hosts_keep_the_user_of_a_purged_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = all_deleted(&vault, SystemTime::now());
+    let mut other_identity = contents.identities[0].clone();
+    other_identity.id = IdentityId::random();
+    let mut other_host = contents.hosts[0].clone();
+    other_host.login = HostLogin::Identity(other_identity.id);
+    contents.identities.push(other_identity.clone());
+    contents.hosts.push(other_host);
+
+    let mut expected = contents.clone();
+    expected.identities = vec![other_identity];
+    expected.hosts[0].login = HostLogin::Own(Login {
+        user: "bosun".to_owned(),
+        key: None,
+        password: None,
+    });
+
+    contents.purge_identity(contents.identities[0].id);
+    assert!(contents == expected);
+}
+
+/// A Host behind a purged Jump Host must not be connected to directly, so it
+/// keeps saying which Host is missing.
+#[test]
+fn purging_a_host_removes_only_this_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = all_deleted(&vault, SystemTime::now());
+    let mut expected = contents.clone();
+    expected.hosts.remove(0);
+    contents.purge_host(contents.hosts[0].id);
+    assert!(contents == expected);
+}
+
+#[test]
+fn the_trash_keeps_everything_for_30_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vault, _) = create(dir.path());
+    let deleted_at = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+    let mut deleted = all_deleted(&vault, deleted_at);
+    // Not in the Trash, and a user of what is purged.
+    deleted.hosts[0].deleted_at = None;
+    vault
+        .change(|contents| *contents = deleted.clone())
+        .unwrap();
+
+    for time in [Duration::ZERO, 29 * DAY, 30 * DAY] {
+        vault
+            .change(|contents| contents.purge_expired(deleted_at + time))
+            .unwrap();
+        assert!(vault.contents() == &deleted, "{time:?}");
+    }
+
+    vault
+        .change(|contents| contents.purge_expired(deleted_at + 31 * DAY))
+        .unwrap();
+    drop(vault);
+    let vault = Vault::unlock(dir.path(), &password(PASSWORD)).unwrap();
+    let contents = vault.contents();
+    assert!(contents.identities.is_empty() && contents.keys.is_empty());
+    let [host] = contents.hosts.as_slice() else {
+        panic!("{} hosts", contents.hosts.len());
+    };
+    assert_eq!(host.id, deleted.hosts[0].id);
+    assert_eq!(contents.login(host).unwrap().user, "bosun");
+    assert!(host.forwarded_keys.is_empty());
+}
+
+#[test]
+fn a_deletion_in_the_future_counts_as_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let now = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+    let mut contents = all_deleted(&vault, now + 400 * DAY);
+
+    contents.purge_expired(now);
+    assert!(contents == all_deleted_like(&contents, now));
+
+    // The 30 days start there, and not only once the clock has caught up.
+    contents.purge_expired(now + 29 * DAY);
+    assert_eq!(contents.hosts.len(), 2);
+    contents.purge_expired(now + 31 * DAY);
+    assert!(contents.hosts.is_empty());
+    assert!(contents.identities.is_empty());
+    assert!(contents.keys.is_empty());
+}
+
+fn all_deleted_like(contents: &Contents, deleted_at: SystemTime) -> Contents {
+    let mut contents = contents.clone();
+    for host in &mut contents.hosts {
+        host.deleted_at = Some(deleted_at);
+    }
+    contents.identities[0].deleted_at = Some(deleted_at);
+    contents.keys[0].deleted_at = Some(deleted_at);
+    contents
+}

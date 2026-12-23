@@ -10,6 +10,7 @@ mod crypto;
 mod file;
 mod hex;
 mod secret;
+mod trash;
 mod vault;
 
 pub use contents::{

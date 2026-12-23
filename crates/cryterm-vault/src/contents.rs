@@ -59,23 +59,24 @@ impl Contents {
 
     /// Everything that is sealed with the key of the Vault, the Trash included.
     pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {
-        let hosts = self
-            .hosts
-            .iter_mut()
-            .filter_map(|host| match &mut host.login {
-                HostLogin::Own(login) => Some(login),
-                HostLogin::Identity(_) => None,
-            });
-        let identities = self
-            .identities
-            .iter_mut()
-            .map(|identity| &mut identity.login);
-        let passwords = hosts
-            .chain(identities)
+        let passwords = logins_mut(&mut self.hosts, &mut self.identities)
             .filter_map(|login| login.password.as_mut());
         let private_keys = self.keys.iter_mut().map(|key| &mut key.private_key);
         passwords.chain(private_keys)
     }
+}
+
+/// The logins of all Hosts that have their own, and of all Identities.
+pub(crate) fn logins_mut<'a>(
+    hosts: &'a mut [Host],
+    identities: &'a mut [Identity],
+) -> impl Iterator<Item = &'a mut Login> {
+    let hosts = hosts.iter_mut().filter_map(|host| match &mut host.login {
+        HostLogin::Own(login) => Some(login),
+        HostLogin::Identity(_) => None,
+    });
+    let identities = identities.iter_mut().map(|identity| &mut identity.login);
+    hosts.chain(identities)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
