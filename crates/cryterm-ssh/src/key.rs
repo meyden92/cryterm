@@ -146,7 +146,7 @@ pub fn write_private_key(
     // Created with the rights 0600 and removed again unless it is persisted.
     let mut file = NamedTempFile::new_in(folder)?;
     file.write_all(text.as_bytes())?;
-    file.as_file().sync_all()?;
+    // Not synced: some network drives cannot, and the key stays in the Vault.
     file.persist(path)?;
     Ok(())
 }

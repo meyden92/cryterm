@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: the sync server knows users and devices, but nobody can sign in yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
 
 ## Download a test build
 
@@ -34,13 +34,13 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
 ## Hosts
 
 The area "Hosts" holds the hosts in the vault:
 
-- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user with one of the [SSH keys](#ssh-keys) in the vault, a [password](#passwords), both or neither, or an [identity](#identities). Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
@@ -60,13 +60,31 @@ The app reads a private key from the vault each time it connects and lets go of 
 - Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
 - The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
-- `ProxyJump`, `ProxyCommand`, `HostKeyAlias` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy or with a `HostKeyAlias` is not taken over.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
+## Identities
+
+An identity is a login with a name, made of a user, an SSH key and a password, that several hosts can share. If one of them changes, you change it in one place. The area "Keys" shows the identities above the keys:
+
+- **New identity** and **Edit** open a form in the side panel, which works like the one for a host. A change counts for all hosts of the identity from their next connection on, and open sessions go on as they are.
+- To use one, choose "Identity" instead of "Own login" in the form of a host. The side panel shows the identity of the host, "Show identity" leads to it, and there you see all hosts that use it.
+- **Delete** names these hosts and moves the identity to the [trash](#trash). You cannot connect to them until you restore it or give them another login.
+
+## Passwords
+
+A password can be saved in the vault, in the form of a host or of an identity. The form never shows it again, only that it is saved: "Replace" and "Remove" change it, and "Copy" copies it once you confirm it. The clipboard is cleared as after copying a [private key](#ssh-keys).
+
+- The app tries the key first, then the saved password. If the host still wants one, the tab asks and says why. "Save password" saves what you type once the host has accepted it, in the host or in its identity, unless that login has changed meanwhile.
+- If the host asks something itself, such as a one-time code, the tab shows its text in a frame. Answers to such questions are never saved.
+- A tab in the background only gets a mark until you go there. Switching tabs answers nothing, but discards what you have typed.
+
+The app sends nothing of this before you have confirmed the host key.
+
 ## SSH keys
 
-The area "Keys" holds the SSH keys in the vault:
+The area "Keys" also holds the SSH keys in the vault:
 
 - **Import files** and **Paste key** take private keys in OpenSSH format: Ed25519, ECDSA or RSA. If a key has a passphrase, the app asks for it once and does not keep it. "Skip" leaves out only this key. macOS hides `~/.ssh` in its file dialog until you press `⇧⌘.`.
 - **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
@@ -76,11 +94,21 @@ The area "Keys" holds the SSH keys in the vault:
 
 Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
 
+## Agent forwarding
+
+Programs on a host, such as `git` or `ssh`, can use keys from the vault without having them. This is off for every host until you turn it on in its form and choose the keys. Do that only for hosts you trust: whoever controls the host can use a key as soon as you have allowed it. A change counts from the next connection on.
+
+- The host sees the public part of the chosen keys, never their names, and gets signatures but no private key. CryTerm answers it itself and leaves the agent of your system alone, see [ADR 0007](docs/adr/0007-cryterm-answers-forwarded-agent-requests.md).
+- The first time a host wants to use a key, a bar above the terminal asks, and says what for. "Allow" applies until the session ends, "Deny" only to this request. The bar never takes the keyboard. To answer without the mouse, choose "Answer key request" in the command palette; Escape goes back to the terminal.
+- While the vault is locked, the host gets no signature, not even with a key you have allowed, so long work that needs one fails then. After unlocking, what you have allowed applies again.
+
+If the host does not allow agent forwarding, the tab says so.
+
 ## Trash
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
 
-- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
 - **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
@@ -117,7 +145,7 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 
@@ -141,7 +169,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Locking
 
@@ -185,12 +213,12 @@ In addition:
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
-`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
+`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, and the user `guest` only with the password `development-only` and without agent forwarding.
 
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 
@@ -217,7 +245,9 @@ The sync server is configured through environment variables:
 | `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
+
+Every release publishes an image for x64 and arm64:
 
 ```sh
 docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \

@@ -1,39 +1,47 @@
 //! The Sync Server: the self-hosted service that carries the Vault between
-//! devices and only ever sees it encrypted. So far it knows users and devices
-//! and passes events on.
+//! devices and only ever sees it encrypted. So far users sign in with their
+//! devices, which exchange the Vault but cannot approve each other yet.
 
 mod access;
+mod body;
 mod config;
 mod events;
 mod health;
 mod info;
 mod refusal;
+mod sign_in;
+mod sign_in_service;
 mod tables;
+mod upkeep;
+mod vault;
 
-use std::{future::pending, io, sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
-use cryterm_sync_protocol::{ErrorCode, MAX_BODY, PROTOCOL, PROTOCOL_HEADER};
+use cryterm_sync_protocol::{ErrorCode, MAX_BODY, MAX_VAULT_BODY, PROTOCOL, PROTOCOL_HEADER};
 use sqlx::PgPool;
 use tokio::{
     net::TcpListener,
     sync::{oneshot, watch},
+    task::JoinSet,
     time::sleep,
 };
 
-pub use access::{AnyDevice, Approved, UserId, Waiting};
+use sign_in_service::SignInService;
+
+pub use access::{AnyDevice, Approved, NotRemoved, UserId, Waiting};
 pub use config::{Config, ConfigError};
 pub use events::Events;
 pub use refusal::Refusal;
 
-/// How long open requests may take once the Sync Server has to stop. Its own
-/// answers take 4 s at most, and Docker kills the process after 10 s.
+/// How long open requests and the upkeep may take once the Sync Server has to
+/// stop. Docker kills the process after 10 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What all requests share. A clone is the same Sync Server.
@@ -42,18 +50,24 @@ pub struct SyncServer(Arc<Inner>);
 
 struct Inner {
     pool: PgPool,
-    #[expect(dead_code, reason = "signing in needs it")]
-    config: Config,
+    sign_in_service: SignInService,
     events: Events,
     /// Whether the tables exist.
     ready: watch::Sender<bool>,
 }
 
 impl SyncServer {
+    #[expect(
+        deprecated,
+        reason = "ring lacks post-quantum algorithms, but the alternative is not allowed in the tree"
+    )]
     pub fn new(pool: PgPool, config: Config) -> Self {
+        // For the connection to the Sign-in Service. Fails if it is installed
+        // already.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         Self(Arc::new(Inner {
             pool,
-            config,
+            sign_in_service: SignInService::new(&config),
             events: Events::new(),
             ready: watch::Sender::new(false),
         }))
@@ -69,41 +83,67 @@ impl SyncServer {
         let _ = self.0.ready.subscribe().wait_for(|ready| *ready).await;
     }
 
+    fn is_ready(&self) -> bool {
+        *self.0.ready.borrow()
+    }
+
+    fn set_ready(&self) {
+        self.0.ready.send_replace(true);
+    }
+
     fn pool(&self) -> &PgPool {
         &self.0.pool
+    }
+
+    fn sign_in_service(&self) -> &SignInService {
+        &self.0.sign_in_service
     }
 }
 
 /// The HTTP interface of the Sync Server. Until the tables exist, only
 /// `/health` and `/info` answer with more than an error.
 pub fn router(server: SyncServer) -> Router {
+    let with_a_vault = Router::new()
+        .route(
+            "/vault",
+            get(vault::fetch)
+                .post(vault::create)
+                .put(vault::push)
+                .delete(vault::delete),
+        )
+        .route("/vault/key", post(vault::change_key))
+        .layer(DefaultBodyLimit::max(MAX_VAULT_BODY));
     let for_the_app = Router::new()
         .route("/events", get(events::events))
+        .route("/recovery", post(vault::recover))
+        .route("/sign-in/complete", post(sign_in::complete))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(middleware::from_fn(require_protocol));
-    let with_tables = for_the_app.layer(middleware::from_fn_with_state(
-        server.clone(),
-        require_tables,
-    ));
+        .merge(with_a_vault)
+        .layer(middleware::from_fn(require_protocol))
+        .layer(middleware::from_fn_with_state(
+            server.clone(),
+            require_tables,
+        ));
     Router::new()
         .route("/health", get(health::health))
         .route("/info", get(info::info))
-        .merge(with_tables)
+        // For the browser. They look for the tables themselves, because they
+        // send it to the app with the error.
+        .route("/sign-in", get(sign_in::begin))
+        .route("/sign-in/callback", get(sign_in::callback))
+        .merge(for_the_app)
         .with_state(server)
 }
 
-/// Answers requests until `stop` resolves, and creates the tables as soon as
-/// Postgres answers.
+/// Answers requests and does the upkeep until `stop` resolves.
 pub async fn serve(
     listener: TcpListener,
     server: SyncServer,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let tables = async {
-        tables::prepare(server.pool()).await;
-        server.0.ready.send_replace(true);
-        pending::<()>().await;
-    };
+    // Ends with this function, even if that is dropped.
+    let mut tasks = JoinSet::new();
+    tasks.spawn(upkeep::run(server.clone()));
 
     let (stopping, stopped) = oneshot::channel();
     let stopping_server = server.clone();
@@ -114,15 +154,19 @@ pub async fn serve(
         // Fails when nobody waits any more.
         let _ = stopping.send(());
     });
+    let finished = async {
+        http.await?;
+        tasks.join_next().await;
+        io::Result::Ok(())
+    };
     let time_is_up = async {
         // An error means that the server has ended on its own.
         let _ = stopped.await;
         sleep(STOP_TIMEOUT).await;
     };
     tokio::select! {
-        result = http.into_future() => result?,
+        result = finished => result?,
         () = time_is_up => tracing::warn!("closed connections with an unfinished request"),
-        () = tables => {}
     }
     Ok(())
 }
@@ -132,7 +176,7 @@ async fn require_tables(
     request: Request,
     next: Next,
 ) -> Result<Response, Refusal> {
-    if !*server.0.ready.borrow() {
+    if !server.is_ready() {
         return Err(Refusal(ErrorCode::DatabaseUnavailable));
     }
     Ok(next.run(request).await)
@@ -144,4 +188,10 @@ async fn require_protocol(request: Request, next: Next) -> Result<Response, Refu
         return Err(Refusal(ErrorCode::ProtocolMismatch));
     }
     Ok(next.run(request).await)
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("the operating system has randomness");
+    bytes
 }

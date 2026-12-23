@@ -3,6 +3,7 @@
 pub mod clipboard;
 pub mod key_store;
 pub mod log;
+pub mod login_host;
 pub mod network;
 pub mod session;
 pub mod test_host;

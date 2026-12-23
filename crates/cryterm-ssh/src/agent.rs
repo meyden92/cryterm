@@ -2,7 +2,14 @@
 //! keys and signs with them, each time after the owner of the session has agreed,
 //! and can do nothing else.
 
-use std::{convert::Infallible, fmt, sync::Arc};
+use std::{
+    convert::Infallible,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use russh::{
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf,
@@ -79,6 +86,7 @@ impl SignaturePrompt {
         let _ = self.answer.send(key);
     }
 
+    /// The same goes for all requests for this key that wait for their turn.
     pub fn refuse(self) {}
 
     /// Resolves once an answer no longer counts, because the Host has stopped
@@ -117,6 +125,9 @@ struct ForwardedKey {
     /// Held while the owner is asked about this key, so that there is one
     /// question at a time.
     question: Mutex<()>,
+    /// How often the owner has refused. That goes for every request that waits by
+    /// then, or else a Host could ask again and again until the owner gives in.
+    refusals: AtomicUsize,
 }
 
 impl Agent {
@@ -135,6 +146,7 @@ impl Agent {
                 .expect("a key that has been read can be sent"),
             key,
             question: Mutex::new(()),
+            refusals: AtomicUsize::new(0),
         });
         Some(Self {
             shared: Arc::new(Shared {
@@ -240,7 +252,11 @@ impl Shared {
             return None;
         }
 
+        let refusals = forwarded.refusals.load(Ordering::Relaxed);
         let _question = forwarded.question.lock().await;
+        if forwarded.refusals.load(Ordering::Relaxed) != refusals {
+            return None;
+        }
         let (answer, answered) = oneshot::channel();
         // Dropped with this future.
         let (_waiting, waiting) = watch::channel(());
@@ -252,7 +268,10 @@ impl Shared {
         };
         let event = SessionEvent::SignatureRequest(prompt);
         self.events.send(event).await.ok()?;
-        let key = answered.await.ok()?;
+        let Ok(key) = answered.await else {
+            forwarded.refusals.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
         if key.public_key().key_data() != forwarded.key.key_data() {
             tracing::warn!("another key than the requested one was given for a signature");
             return None;

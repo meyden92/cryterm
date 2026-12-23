@@ -1,9 +1,12 @@
-use std::{fmt, time::SystemTime};
+use std::{fmt, num::NonZeroU16, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::form_urlencoded;
 
 use crate::{
-    DeviceId, DeviceToken, KeyGeneration, StateId, UnlockSecret, VaultId, encoding::base64,
+    DeviceId, DeviceToken, KeyGeneration, StateId, UnlockSecret, VaultId,
+    encoding::{base64, hex},
 };
 
 /// The public X25519 key of a device.
@@ -33,6 +36,68 @@ pub struct Info {
     pub service: String,
     pub protocol: u32,
     pub version: String,
+}
+
+/// The query of `GET /sign-in`, which the app opens in the browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInStart {
+    /// SHA-256 of the [`verifier`](SignInComplete::verifier), in hex.
+    #[serde(with = "hex")]
+    pub challenge: [u8; 32],
+    /// Where the app waits on `127.0.0.1` for the browser to return.
+    pub port: NonZeroU16,
+    /// Comes back unchanged, at most [`MAX_STATE`](crate::MAX_STATE) bytes.
+    pub state: String,
+    /// The known device that wants to unlock. Without it, a new device signs
+    /// in.
+    pub device: Option<DeviceId>,
+}
+
+/// The query with which the browser returns to
+/// `http://127.0.0.1:<port>/signed-in`. It has either a code or an error.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInReturn {
+    pub state: String,
+    pub code: Option<String>,
+    pub error: Option<ErrorCode>,
+}
+
+impl SignInStart {
+    /// The query as part of a URL.
+    pub fn to_query(&self) -> String {
+        query(self)
+    }
+}
+
+impl SignInReturn {
+    /// The query as part of a URL.
+    pub fn to_query(&self) -> String {
+        query(self)
+    }
+}
+
+impl fmt::Debug for SignInReturn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignInReturn")
+            .field("state", &"<hidden>")
+            .field("code", &"<hidden>")
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+/// The fields under their names in JSON, without those that are empty.
+fn query(fields: &impl Serialize) -> String {
+    let fields = serde_json::to_value(fields).expect("the fields have JSON");
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields.as_object().expect("the fields have names") {
+        match value {
+            Value::Null => {}
+            Value::String(text) => drop(query.append_pair(name, text)),
+            other => drop(query.append_pair(name, &other.to_string())),
+        }
+    }
+    query.finish()
 }
 
 /// Exchanges the one-time code that the browser brought back.
@@ -135,6 +200,7 @@ pub struct KeyChange {
     pub expected: StateId,
     pub generation: KeyGeneration,
     pub sealed: Blob,
+    /// For all devices that keep their access, also the one that sends this.
     pub wraps: Vec<(DeviceId, KeyWrap)>,
     pub recovery_envelope: Blob,
     /// SHA-256 of the new [`RecoveryProof`](crate::RecoveryProof).
@@ -213,6 +279,41 @@ pub enum ErrorCode {
     AlreadyApproved,
     /// The device was removed.
     Removed,
+    /// The body of the request cannot be read.
+    InvalidRequest,
+    /// The body of the request is too large.
+    TooLarge,
+    /// Signing in failed or was cancelled at the Sign-in Service.
+    SignInFailed,
+    /// The Sign-in Service does not answer or is not set up correctly.
+    SignInServiceUnavailable,
+    /// The Sign-in Service gives out no refresh token, for which it has to
+    /// allow `offline_access`.
+    NoOfflineAccess,
+    /// The clocks of the Sync Server and the Sign-in Service differ.
+    WrongClock,
+    TooManySignIns,
+    /// The one-time code is unknown, used or expired, or the verifier is wrong.
+    InvalidCode,
+    /// The user has too many devices that wait for their approval.
+    TooManyDevices,
+    /// The ID of a new device is taken.
+    DeviceExists,
+    /// The known device belongs to another user.
+    WrongUser,
+    /// The user already has a Vault on the Sync Server.
+    VaultExists,
+    /// The change is based on a state that is no longer the latest.
+    Stale,
+    /// The user has no Vault on the Sync Server.
+    NoVault,
+    /// The Recovery Code is not the one of the Vault.
+    WrongProof,
+    /// The Recovery Code was tried too often, and the user has to wait up to an
+    /// hour.
+    TooManyRecoveryAttempts,
+    /// The user has to sign in again on this device first.
+    SignInTooOld,
 }
 
 /// The body of every answer that is an error.
