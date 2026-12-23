@@ -1,6 +1,9 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Hosts, Sessions, VaultState, hosts_area::HostsArea, settings_area::SettingsArea};
+use crate::{
+    Hosts, Sessions, VaultState, hosts_area::HostsArea, keys_area::KeysArea,
+    settings_area::SettingsArea,
+};
 
 /// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
 /// side panel.
@@ -37,7 +40,7 @@ pub const AREAS: &[Area] = &[
         name: "Keys",
         icon: IconName::KeyRound,
         purpose: "Here you will manage the SSH keys that log you in to your hosts.",
-        view: None,
+        view: Some(|context, _, cx| cx.new(|cx| KeysArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {

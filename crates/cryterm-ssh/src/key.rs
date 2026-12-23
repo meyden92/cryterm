@@ -56,7 +56,7 @@ pub fn read_key_file(path: &Path) -> Result<Zeroizing<String>, KeyError> {
 
 /// Reads the text of a private key in OpenSSH format. A passphrase makes this
 /// slow on purpose, so it does not belong on the UI thread. One that is not
-/// needed is ignored.
+/// needed is ignored. The comment of the key becomes a single line.
 pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyError> {
     let key = PrivateKey::from_openssh(text.trim()).map_err(|_| KeyError::Unsupported)?;
     // Known without the passphrase.
@@ -64,11 +64,21 @@ pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<Private
         return Err(KeyError::Unsupported);
     }
     if !key.is_encrypted() {
-        return Ok(key);
+        return Ok(with_plain_comment(key));
     }
     let passphrase = passphrase.ok_or(KeyError::PassphraseNeeded)?;
     key.decrypt(passphrase)
+        .map(with_plain_comment)
         .map_err(|_| KeyError::WrongPassphrase)
+}
+
+/// The file may hold any bytes there, but a line break in the public key would
+/// make it two lines of `authorized_keys`.
+fn with_plain_comment(mut key: PrivateKey) -> PrivateKey {
+    let comment = String::from_utf8_lossy(key.comment().as_ref());
+    let plain = comment.replace(char::is_control, " ");
+    key.set_comment(plain);
+    key
 }
 
 /// Makes a new Ed25519 key.

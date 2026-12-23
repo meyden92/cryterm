@@ -23,6 +23,7 @@ use crate::{
     AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SecretClipboard, SessionState,
     Sessions, VaultEvent, VaultPhase, VaultState, command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
+    keys_area::KeysArea,
     lock_screen::LockScreen,
     recovery_code_view::{Confirmed, RecoveryCodeView},
     secret_clipboard::ClipboardProblem,
@@ -328,6 +329,17 @@ impl AppWindow {
         if self.close_question.is_some() {
             return;
         }
+        // What the command shows would get the keyboard behind an open form.
+        let asks_for_host_key = self
+            .sessions
+            .read(cx)
+            .active()
+            .is_some_and(|tab| tab.read(cx).is_asking());
+        let form_is_open =
+            window.has_active_dialog(cx) && self.palette.is_none() && !asks_for_host_key;
+        if form_is_open && command != Command::Quit {
+            return;
+        }
         // Closing gives the keyboard back, which a command may pass on.
         let palette_was_open = self.close_palette(window, cx);
         match command {
@@ -471,10 +483,8 @@ impl AppWindow {
 
     fn close_dialog(&self, dialog: DialogId, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog_by_id(dialog, cx);
-        // A question about a host key has waited until now.
-        if let Some(tab) = self.sessions.read(cx).active().cloned() {
-            tab.update(cx, |tab, cx| tab.review_question(window, cx));
-        }
+        self.sessions
+            .update(cx, |sessions, cx| sessions.review_question(window, cx));
     }
 
     /// The Host that the window is about, if it has a Session.
@@ -643,14 +653,16 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// The panel for what is shown now, unless it is an Area without Hosts.
+    /// The panel for what is shown now, unless it is an Area without one.
     pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
         let subject = match self.sessions.read(cx).active() {
             Some(tab) => Subject::Session(tab.clone()),
             None => {
                 let area = self.area_views[self.area].clone()?;
-                let area = area.downcast::<HostsArea>().ok()?;
-                Subject::Host(area.read(cx).selected())
+                match area.downcast::<HostsArea>() {
+                    Ok(hosts) => Subject::Host(hosts.read(cx).selected()),
+                    Err(area) => Subject::Key(area.downcast::<KeysArea>().ok()?),
+                }
             }
         };
         Some(SidePanel::new(self.context(), subject))

@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     thread,
     time::{Duration, Instant, SystemTime},
@@ -774,6 +774,36 @@ impl<'a> Window<'a> {
         dialogs
             .map(|dialog| dialog.label().unwrap().to_owned())
             .collect()
+    }
+
+    /// The title of the form that lies above the window.
+    pub fn form_dialog(&mut self) -> Option<String> {
+        let dialogs = self.elements(Role::Dialog);
+        assert!(dialogs.len() <= 1, "{dialogs:?}");
+        dialogs.first()?.label().map(str::to_owned)
+    }
+
+    /// Answers the dialog of the system that asks for files. `None` closes it.
+    pub fn choose_files(&mut self, files: Option<Vec<PathBuf>>) {
+        self.cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            files
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Another app copies a text, and the user pastes it into a field.
+    pub fn copy_elsewhere_and_paste(&mut self, text: &str) {
+        self.clipboard.copy_elsewhere(text);
+        let item = ClipboardItem::new_string(text.to_owned());
+        self.update(|_, cx| cx.write_to_clipboard(item));
+        let is_mac = cfg!(target_os = "macos");
+        self.press(if is_mac { "cmd-v" } else { "ctrl-v" });
+    }
+
+    /// What the app has copied without treating it as a secret.
+    pub fn copied(&self) -> Option<String> {
+        self.cx.read_from_clipboard()?.text()
     }
 
     /// Quits the app. The tabs are kept until then, so that no session ends

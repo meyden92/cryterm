@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. The vault stays empty for now: hosts and keys cannot be added. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps SSH keys, but no hosts yet, and the keys are not used to log in so far. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -47,9 +47,19 @@ cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
 | `--user` | User name on the host |
 | `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
 
-The app connects as soon as the vault is unlocked. Without arguments it opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+The app connects as soon as the vault is unlocked. Without arguments it only opens the vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+
+## SSH keys
+
+The area "Keys" holds the SSH keys in the vault:
+
+- **Import files** and **Paste key** take private keys in OpenSSH format: Ed25519, ECDSA or RSA. If a key has a passphrase, the app asks for it once and does not keep it. "Skip" leaves out only this key. macOS hides `~/.ssh` in its file dialog until you press `⇧⌘.`.
+- **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
+- **Delete** moves a key to the trash and names the hosts and identities that use it before. Importing the same key again brings it back.
+
+Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
 
 ## Where the vault is stored
 

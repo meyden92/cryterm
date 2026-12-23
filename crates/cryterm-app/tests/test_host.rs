@@ -431,6 +431,24 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     });
 }
 
+/// The form lies above the tab, for example because the files for an import were
+/// chosen late.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_about_the_host_key_once_a_form_is_closed(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.click_area("Keys");
+    window.click("new-key");
+    let target = Host::from(host.target());
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert!(!window.asks_for_host_key());
+    window.click("cancel-form");
+    assert!(window.asks_for_host_key());
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn asks_about_the_host_key_only_while_its_tab_is_shown(cx: &mut TestAppContext) {

@@ -390,16 +390,18 @@ async fn leaves_a_terminal_without_input_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn shows_the_side_panel_only_beside_hosts(cx: &mut TestAppContext) {
+async fn shows_the_side_panel_only_beside_hosts_and_keys(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), None, cx).await;
     let toggle_disabled = |window: &mut Window| {
         window.draw();
         window.update(|window, _| window.find("toggle-side-panel").disabled() == Some(true))
     };
     assert!(!toggle_disabled(&mut window));
-    window.click_area("Keys");
+    window.click_area("Snippets");
     assert_eq!(window.label("side-panel"), None);
     assert!(toggle_disabled(&mut window));
+    window.click_area("Keys");
+    assert!(window.label("side-panel").is_some());
     window.click_area("Hosts");
     assert!(window.label("side-panel").is_some());
 }

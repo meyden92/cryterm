@@ -119,3 +119,16 @@ fn hands_out_the_text_of_a_key_file_for_a_passphrase() {
     fs::write(&path, " ".repeat((1 << 20) + 1)).unwrap();
     assert_eq!(read_key_file(&path), Err(KeyError::Unsupported));
 }
+
+/// A line break would put a second line into `authorized_keys`.
+#[test]
+fn keeps_the_comment_on_one_line() {
+    let mut key = generate_private_key();
+    key.set_comment("me@laptop\nssh-ed25519 another-key");
+    let key = parse_private_key(&private_key_text(&key), None).unwrap();
+    let public = key.public_key().to_openssh().unwrap();
+    assert!(
+        public.ends_with(" me@laptop ssh-ed25519 another-key"),
+        "{public}"
+    );
+}

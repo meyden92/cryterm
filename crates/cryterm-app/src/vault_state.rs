@@ -1,12 +1,13 @@
 use std::{
-    future,
+    future, mem,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
+use cryterm_ssh::{PrivateKey, private_key_text};
 use cryterm_vault::{
-    Contents, KdfCost, KeyId, Password, RecoveryCode, SecretText, Vault, VaultError, VaultStatus,
-    status,
+    Contents, KdfCost, KeyId, Password, RecoveryCode, SecretText, SshKey, Vault, VaultError,
+    VaultStatus, status,
 };
 use gpui_kit::{Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -262,6 +263,29 @@ impl VaultState {
         change: impl FnOnce(&mut Contents) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        self.edit(|vault| vault.change(change), cx)
+    }
+
+    /// Adds the key without its passphrase. If there is one with the same
+    /// fingerprint, that one is the answer, taken out of the Trash if it was
+    /// there. `Missing` unless the Vault is open.
+    pub fn add_key(
+        &mut self,
+        name: String,
+        key: PrivateKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<KeyId, VaultError>> {
+        // Sealed in the same step, because a new Master Password in between would
+        // make the sealed key worthless.
+        self.edit(move |vault| add_key(vault, name, &key), cx)
+    }
+
+    /// Runs `edit`, which writes what it changes.
+    fn edit<R: Send + 'static>(
+        &mut self,
+        edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<R, VaultError>> {
         if self.contents().is_none() {
             return Task::ready(Err(VaultError::Missing));
         }
@@ -269,19 +293,19 @@ impl VaultState {
             |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
                 // When the app quits, nobody is left to be told.
-                vault.change(change).inspect_err(|error| {
+                let answer = edit(vault).inspect_err(|error| {
                     tracing::error!("a change of the vault is not saved: {error}");
                 })?;
-                Ok(vault.contents().clone())
+                Ok((vault.contents().clone(), answer))
             },
             |state, result, cx| match result {
-                Ok(contents) => {
+                Ok((contents, answer)) => {
                     // It may have been locked since the call.
                     if state.contents().is_some() {
                         state.set_phase(VaultPhase::Open(contents), cx);
                         cx.emit(VaultEvent::Changed);
                     }
-                    Ok(())
+                    Ok(answer)
                 }
                 Err(error) => {
                     cx.emit(VaultEvent::ChangeFailed(error));
@@ -357,6 +381,41 @@ fn note_entered_password(vault: &mut Vault) {
     if let Err(error) = vault.change(|contents| contents.settings.password_entered_at = now) {
         tracing::warn!("the time at which the master password was entered is not saved: {error}");
     }
+}
+
+/// See [`VaultState::add_key`].
+fn add_key(vault: &mut Vault, name: String, key: &PrivateKey) -> Result<KeyId, VaultError> {
+    let fingerprint = fingerprint(key);
+    let mut keys = vault.contents().keys.iter();
+    if let Some(known) = keys.find(|known| known.fingerprint == fingerprint) {
+        let id = known.id;
+        if known.deleted_at.is_some() {
+            vault.change(|contents| contents.restore_key(id))?;
+        }
+        return Ok(id);
+    }
+    let text = SecretText::new(mem::take(&mut *private_key_text(key)));
+    let public_key = key.public_key().to_openssh();
+    let added = SshKey {
+        id: KeyId::random(),
+        name,
+        algorithm: key.algorithm().as_str().to_owned(),
+        fingerprint,
+        public_key: public_key.expect("a key that has been read can be written"),
+        private_key: vault.seal(&text),
+        created_at: SystemTime::now(),
+        last_used: None,
+        deleted_at: None,
+    };
+    let id = added.id;
+    vault.change(|contents| contents.keys.push(added))?;
+    Ok(id)
+}
+
+/// Tells keys apart, in the notation of OpenSSH.
+pub(crate) fn fingerprint(key: &PrivateKey) -> String {
+    // SHA-256 is the default.
+    key.fingerprint(Default::default()).to_string()
 }
 
 /// How things stand before anybody has entered a password.

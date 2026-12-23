@@ -13,7 +13,8 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, first_click::first_click,
-    monitor_tile::monitor_tile, running_time::live_for,
+    key_details::key_details, keys_area::KeysArea, monitor_tile::monitor_tile,
+    running_time::live_for,
 };
 
 /// What the side panel is about.
@@ -22,9 +23,11 @@ pub enum Subject {
     Host(Option<HostId>),
     /// The Session whose tab is shown.
     Session(Entity<SessionTab>),
+    /// The key that is selected there, if there is one.
+    Key(Entity<KeysArea>),
 }
 
-/// Shows the details of a Host beside the content of the window.
+/// Shows the details of a Host or a key beside the content of the window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
@@ -40,6 +43,7 @@ impl SidePanel {
         match &self.subject {
             Subject::Host(id) => self.context.hosts.read(cx).get((*id)?).cloned(),
             Subject::Session(tab) => Some(tab.read(cx).host().clone()),
+            Subject::Key(_) => None,
         }
     }
 
@@ -55,6 +59,7 @@ impl SidePanel {
             Subject::Session(tab) => {
                 (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
             }
+            Subject::Key(_) => None,
         }
     }
 
@@ -135,6 +140,7 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(tab) => tab.read(cx).has_ended(),
+                Subject::Key(_) => false,
             };
             if can_connect {
                 let connect =
@@ -199,6 +205,9 @@ impl RenderOnce for SidePanel {
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
             .text_size(tokens::FONT_SIZE_M);
+        if let Subject::Key(area) = &self.subject {
+            return panel.child(key_details(area, cx));
+        }
         let Some(host) = self.host(cx) else {
             return panel.child(EmptyState::new(
                 "no-host-selected",
