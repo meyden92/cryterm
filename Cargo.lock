@@ -1562,6 +1562,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cryterm-sync"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cryterm-sync-protocol",
+ "cryterm-sync-testing",
+ "futures-util",
+ "getrandom 0.4.4",
+ "reqwest 0.13.5",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "cryterm-sync-protocol"
 version = "0.1.0"
 dependencies = [
