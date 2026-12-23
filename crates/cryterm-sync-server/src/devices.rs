@@ -106,10 +106,15 @@ pub async fn remove_other(
         let mut transaction = server.pool().begin().await?;
         // Locked, because approving a device and changing the key begin with it
         // as well.
-        let vault = sqlx::query_scalar("SELECT vault_id FROM vaults WHERE user_id = $1 FOR UPDATE")
-            .bind(user.0)
-            .fetch_optional(&mut *transaction)
-            .await?;
+        // And the device itself can have been removed while its request arrived.
+        let vault = sqlx::query_scalar(
+            "SELECT vault_id FROM vaults WHERE user_id = $1
+                 AND EXISTS (SELECT FROM devices WHERE id = $2 AND state = 'approved') FOR UPDATE",
+        )
+        .bind(user.0)
+        .bind(device.0)
+        .fetch_optional(&mut *transaction)
+        .await?;
         let vault = VaultId(vault.ok_or(Refusal(ErrorCode::NotFound))?);
         if !remove(&mut transaction, user, vault, removed, notice).await? {
             return Err(Refusal(ErrorCode::NotFound));

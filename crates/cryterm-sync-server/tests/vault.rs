@@ -9,7 +9,7 @@ use cryterm_sync_protocol::{
     MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed, RecoveryProof, RemovalNotice,
     StateId, StoredVault, VaultId,
 };
-use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser};
+use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
 use futures_util::future::join_all;
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
@@ -18,7 +18,7 @@ use sqlx::{Connection, PgConnection};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 const NO_VAULT: (StatusCode, ErrorCode) = (StatusCode::NOT_FOUND, ErrorCode::NoVault);
@@ -26,6 +26,9 @@ const STALE: (StatusCode, ErrorCode) = (StatusCode::CONFLICT, ErrorCode::Stale);
 const NOT_APPROVED: (StatusCode, ErrorCode) = (StatusCode::FORBIDDEN, ErrorCode::NotApproved);
 
 const PROOF: [u8; 32] = [8; 32];
+
+/// The Sync Server has checked the device and now reads the body.
+const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 
 fn blob(text: &str) -> Blob {
     Blob(text.as_bytes().to_vec())
@@ -154,6 +157,25 @@ async fn with_vault(server: &TestServer) -> (TestUser, TestCredentials, StateId)
         .await
         .unwrap();
     (user, device, state)
+}
+
+/// Opens a connection for a single request and sends its head.
+async fn send_head(
+    server: &TestServer,
+    device: &TestCredentials,
+    request: &str,
+    body_length: usize,
+) -> TcpStream {
+    let address = server.url().replace("http://", "");
+    let mut stream = TcpStream::connect(&address).await.unwrap();
+    let head = format!(
+        "{request} HTTP/1.1\r\nHost: {address}\r\ncryterm-protocol: 1\r\n\
+         Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {body_length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        device.token.encode().as_str()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
 }
 
 async fn database(server: &TestServer) -> PgConnection {
@@ -322,8 +344,9 @@ async fn a_new_key_reaches_the_named_devices_and_removes_others() {
             .await
             .unwrap();
     assert_eq!(notices, 2);
-    while events_of_lost.next().await.is_some() {}
-    while events_of_forgotten.next().await.is_some() {}
+    // Without hearing of the new state.
+    assert_eq!(events_of_lost.next().await, None);
+    assert_eq!(events_of_forgotten.next().await, None);
 
     // The old Recovery Code is worth nothing any more, the new one is.
     let new = as_device(&server, &new);
@@ -585,6 +608,9 @@ async fn takes_a_vault_up_to_the_largest_size() {
 
     let too_large = Err((StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge));
     let larger = Blob(vec![0xa5; MAX_SEALED_VAULT + 1]);
+    let mut vault = new_vault(VaultId([7; 16]));
+    vault.sealed = larger.clone();
+    assert_eq!(device.create(&vault).await, too_large);
     assert_eq!(device.push(state, larger.clone()).await, too_large);
     let mut change = key_change(state, Vec::new());
     change.sealed = larger;
@@ -597,15 +623,9 @@ async fn takes_a_vault_up_to_the_largest_size() {
     );
 
     // Turned down as soon as it is too long, without waiting for the rest.
-    let address = server.url().replace("http://", "");
-    let mut stream = TcpStream::connect(&address).await.unwrap();
-    let request = format!(
-        "PUT /vault HTTP/1.1\r\nHost: {address}\r\ncryterm-protocol: 1\r\n\
-         Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
-         Content-Length: 100000000\r\n\r\n",
-        credentials.token.encode().as_str()
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut stream = send_head(&server, &credentials, "PUT /vault", 100_000_000).await;
+    let mut allowed = [0; CONTINUE.len()];
+    stream.read_exact(&mut allowed).await.unwrap();
     let start = vec![b' '; MAX_VAULT_BODY + 1];
     stream.write_all(&start).await.unwrap();
     let mut answer = [0; 12];
@@ -614,4 +634,93 @@ async fn takes_a_vault_up_to_the_largest_size() {
         .expect("an answer")
         .unwrap();
     assert_eq!(&answer, b"HTTP/1.1 413");
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_device_changes_nothing_once_it_is_removed() {
+    let server = TestServer::start().await;
+    let (user, laptop, state) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+
+    let push = Push {
+        expected: state,
+        sealed: blob("from a removed device"),
+    };
+    let mut change = key_change(state, vec![wrap(&desktop, &desktop)]);
+    change.removed = vec![removal(&laptop, &desktop)];
+    let (_, notice) = removal(&laptop, &desktop);
+    let requests = [
+        ("PUT /vault".to_owned(), serde_json::to_vec(&push).unwrap()),
+        (
+            "POST /vault/key".to_owned(),
+            serde_json::to_vec(&change).unwrap(),
+        ),
+        (
+            format!("DELETE /devices/{}", laptop.id),
+            serde_json::to_vec(&notice).unwrap(),
+        ),
+    ];
+    // It was approved when it began its requests.
+    let mut open = Vec::new();
+    for (request, body) in &requests {
+        let mut stream = send_head(&server, &desktop, request, body.len()).await;
+        let mut allowed = [0; CONTINUE.len()];
+        stream.read_exact(&mut allowed).await.unwrap();
+        assert_eq!(allowed, CONTINUE);
+        open.push((stream, body));
+    }
+    let (_, notice) = removal(&desktop, &laptop);
+    let path = format!("/devices/{}", desktop.id);
+    let laptop = as_device(&server, &laptop);
+    let removed = laptop.send(Method::DELETE, &path, Some(&notice)).await;
+    removed.unwrap();
+
+    for (mut stream, body) in open {
+        stream.write_all(body).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 4"), "{answer}");
+    }
+    let vault = laptop.fetch().await.unwrap();
+    assert_eq!((vault.state, vault.sealed), (state, blob("first")));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn the_others_hear_of_a_change_whose_device_is_gone() {
+    let server = TestServer::start().await;
+    let (user, laptop, state) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let mut events = desktop.events(&server).await;
+
+    // Keeps the change waiting until the connection is closed.
+    let mut database = database(&server).await;
+    let mut transaction = database.begin().await.unwrap();
+    sqlx::query("SELECT FROM vaults FOR UPDATE")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let push = Push {
+        expected: state,
+        sealed: blob("second"),
+    };
+    let body = serde_json::to_vec(&push).unwrap();
+    let mut stream = send_head(&server, &laptop, "PUT /vault", body.len()).await;
+    stream.write_all(&body).await.unwrap();
+    wait_for_blocked_query(&mut transaction).await;
+    drop(stream);
+    // For the Sync Server to notice.
+    sleep(Duration::from_millis(200)).await;
+    transaction.rollback().await.unwrap();
+
+    let vault = Some(Event::Vault {
+        state: loop {
+            let latest = as_device(&server, &desktop).fetch().await.unwrap().state;
+            if latest != state {
+                break latest;
+            }
+        },
+    });
+    assert_eq!(events.next().await, vault);
 }

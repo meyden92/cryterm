@@ -131,6 +131,7 @@ pub fn router(server: SyncServer) -> Router {
         .route("/sign-in/complete", post(sign_in::complete))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .merge(with_a_vault)
+        .layer(middleware::from_fn(finish_changes))
         .layer(middleware::from_fn(require_protocol))
         .layer(middleware::from_fn_with_state(
             server.clone(),
@@ -181,6 +182,18 @@ pub async fn serve(
         () = time_is_up => tracing::warn!("closed connections with an unfinished request"),
     }
     Ok(())
+}
+
+/// Goes on with a change whose device has closed the connection. Otherwise it
+/// could be committed without its event, and the other devices would not fetch
+/// it.
+async fn finish_changes(request: Request, next: Next) -> Response {
+    if request.method().is_safe() {
+        return next.run(request).await;
+    }
+    tokio::spawn(next.run(request))
+        .await
+        .expect("no request panics")
 }
 
 async fn require_tables(

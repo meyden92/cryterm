@@ -32,7 +32,8 @@ fn check_size(sealed: &Blob) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Why a change did not find the state it is based on.
+/// Why a change did not find the state it is based on. A device that was removed
+/// meanwhile learns that with its next request.
 async fn stale_or_missing(database: &mut PgConnection, user: UserId) -> Refusal {
     let exists = sqlx::query_scalar("SELECT EXISTS (SELECT FROM vaults WHERE user_id = $1)")
         .bind(user.0)
@@ -177,12 +178,15 @@ pub async fn push(
         let mut database = server.pool().acquire().await?;
         // Of two at once, the second waits here and then finds another state.
         let updated = sqlx::query(
-            "UPDATE vaults SET state_id = $1, sealed = $2 WHERE user_id = $3 AND state_id = $4",
+            // The device can have been removed while its request arrived.
+            "UPDATE vaults SET state_id = $1, sealed = $2 WHERE user_id = $3 AND state_id = $4
+                 AND EXISTS (SELECT FROM devices WHERE id = $5 AND state = 'approved')",
         )
         .bind(state.0)
         .bind(push.sealed.0)
         .bind(user.0)
         .bind(push.expected.0)
+        .bind(device.0)
         .execute(&mut *database)
         .await?;
         if updated.rows_affected() == 0 {
@@ -211,6 +215,7 @@ pub async fn change_key(
             "UPDATE vaults SET state_id = $1, key_number = $2, key_id = $3, sealed = $4,
                                recovery_envelope = $5, recovery_proof_hash = $6
              WHERE user_id = $7 AND state_id = $8
+                 AND EXISTS (SELECT FROM devices WHERE id = $9 AND state = 'approved')
              RETURNING vault_id",
         )
         .bind(state.0)
@@ -221,6 +226,7 @@ pub async fn change_key(
         .bind(change.recovery_proof_hash)
         .bind(user.0)
         .bind(change.expected.0)
+        .bind(device.0)
         .fetch_optional(&mut *transaction)
         .await?;
         let Some(vault) = vault else {
@@ -270,11 +276,11 @@ pub async fn change_key(
     .await?;
 
     let events = server.events();
-    events.publish_to_others(user, device, Event::Vault { state });
-    events.publish_to_others(user, device, Event::Devices);
     for &device in removed.iter().chain(&without_wrap) {
         events.disconnect_device(device);
     }
+    events.publish_to_others(user, device, Event::Vault { state });
+    events.publish_to_others(user, device, Event::Devices);
     Ok(Json(KeyChanged {
         state,
         without_wrap,
