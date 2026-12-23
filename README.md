@@ -33,6 +33,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
+| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the connection |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
 | `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
@@ -182,7 +183,7 @@ Locking hides everything behind the lock screen and closes the command palette, 
 
 With the first two, the vault is locked after every start. For the last one, CryTerm puts the key of the vault into the credential store of the system: the login keychain on macOS, the Credential Manager on Windows, or the Secret Service on Linux, such as GNOME Keyring or KDE Wallet. **The vault is then only as safe as your user account and the disk encryption of the device.** Without a credential store, this choice is not available. CryTerm never puts the key into a file instead.
 
-If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. "Start over" cannot find the key of a vault whose file is already damaged when CryTerm starts. If the credential store does not delete the key, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then.
+If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then. Do the same after "Start over" or restoring a backup if the vault file was already damaged when CryTerm started, because it cannot find the key of such a vault.
 
 If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 
