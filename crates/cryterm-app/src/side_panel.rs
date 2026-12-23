@@ -21,7 +21,7 @@ use crate::{
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
-    question::{Question, ask},
+    question::{Question, answer, ask},
     running_time::live_for,
     session_tab::JUMP_HOST,
 };
@@ -139,7 +139,8 @@ impl SidePanel {
                      the host has another key, for example because it was reinstalled."
                 )
                 .into(),
-                yes: "Forget host key",
+                details: None,
+                yes: || answer("Forget host key"),
             };
             let known_hosts = context.hosts.read(cx).known_hosts();
             let address = address.clone();

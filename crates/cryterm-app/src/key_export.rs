@@ -9,11 +9,7 @@ use cryterm_ssh::{parse_private_key, write_private_key};
 use cryterm_vault::{KeyId, SecretText, VaultError};
 use gpui_kit::{
     App, Context, Entity, EventEmitter, Subscription, Task, Window,
-    component::{
-        WindowExt,
-        button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogFooter},
-    },
+    component::button::{Button, ButtonVariants},
     prelude::*,
 };
 use tokio::sync::oneshot;
@@ -22,6 +18,7 @@ use crate::{
     SecretClipboard, Sessions, VaultEvent, VaultState,
     background::BackgroundQueue,
     form_dialog::open_form,
+    question::{Question, ask},
     save_key_form::{SAVE_UNENCRYPTED, SaveKeyForm},
     vault_state::explain,
 };
@@ -99,13 +96,24 @@ impl KeyExport {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = format!("Copy the private key “{name}”?");
+        let question = Question {
+            title: format!("Copy the private key “{name}”?").into(),
+            description: "Anyone who has this text can log in as you. CryTerm clears the \
+                          clipboard after 30 seconds."
+                .into(),
+            details: None,
+            yes: || {
+                Button::new("confirm-copy-private-key")
+                    .danger()
+                    .label("Copy private key")
+            },
+        };
         let export = cx.weak_entity();
-        let copy = move |cx: &mut App| {
+        let copy = move |_: &mut Window, cx: &mut App| {
             // It lives as long as the window.
             let _ = export.update(cx, |export, cx| export.copy(id, name.clone(), cx));
         };
-        ask_to_copy(title, copy, self.sessions.clone(), window, cx);
+        ask(question, copy, self.sessions.clone(), window, cx);
     }
 
     fn copy(&mut self, id: KeyId, name: String, cx: &mut Context<Self>) {
@@ -344,60 +352,6 @@ fn save(path: &Path, text: &SecretText, passphrase: Option<&SecretText>) -> Resu
         io::ErrorKind::Other => "The key cannot be encrypted.".to_owned(),
         reason => format!("The file cannot be written: {reason}."),
     })
-}
-
-/// Only the main button means yes.
-fn ask_to_copy(
-    title: String,
-    copy: impl Fn(&mut App) + Clone + 'static,
-    sessions: Entity<Sessions>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    // Whatever closes it lies in this dialog, so it is the topmost one.
-    let close = move |window: &mut Window, cx: &mut App| {
-        window.close_dialog(cx);
-        sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
-    };
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (enter, escape, cancel) = (close.clone(), close.clone(), close.clone());
-        let (confirm, copy) = (close.clone(), copy.clone());
-        alert
-            .title(title.clone())
-            .description(
-                "Anyone who has this text can log in as you. CryTerm clears the clipboard after \
-                 30 seconds.",
-            )
-            // An animated exit would go on above the lock screen.
-            .entrance(DialogEntrance::None)
-            // Enter without a focused button and Escape.
-            .on_ok(move |_, window, cx| {
-                enter(window, cx);
-                false
-            })
-            .on_cancel(move |_, window, cx| {
-                escape(window, cx);
-                false
-            })
-            .footer(
-                DialogFooter::new()
-                    // The first button gets the focus.
-                    .child(
-                        Button::new("keep-private-key")
-                            .label("Cancel")
-                            .on_click(move |_, window, cx| cancel(window, cx)),
-                    )
-                    .child(
-                        Button::new("confirm-copy-private-key")
-                            .danger()
-                            .label("Copy private key")
-                            .on_click(move |_, window, cx| {
-                                confirm(window, cx);
-                                copy(cx);
-                            }),
-                    ),
-            )
-    });
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ use crate::{
     last_used::last_used,
     monitor_tile::monitor_tile,
     name_form::NameForm,
-    question::{Question, ask},
+    question::{Question, answer, ask},
 };
 
 /// The cards share the width evenly, but none gets narrower than this.
@@ -39,6 +39,9 @@ const TILE_MIN_WIDTH: Pixels = px(240.);
 /// What the empty Vault says.
 pub(crate) const NO_HOSTS: &str = "No hosts yet";
 pub(crate) const NO_HOSTS_HINT: &str = "Add the first one to connect to it.";
+
+/// What the user reads before the changes in the form are lost.
+pub(crate) const UNSAVED_HOST: &str = "What you have typed about the host is not saved.";
 
 const LIST_COLUMNS: [ListColumn; 5] = [
     ListColumn {
@@ -77,11 +80,18 @@ pub struct HostsArea {
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
     /// What the side panel shows instead of the selected Host.
-    form: Option<(Entity<HostForm>, Subscription)>,
+    form: Option<OpenForm>,
     /// The name of the Host that has just been moved to the Trash.
     deleted: Option<String>,
     deleting: Task<()>,
     _vault_events: Subscription,
+}
+
+struct OpenForm {
+    form: Entity<HostForm>,
+    /// Where the user wants to go once the Host is saved.
+    next: Option<Next>,
+    _events: Subscription,
 }
 
 /// What comes after the form that is open now.
@@ -108,12 +118,15 @@ struct Section {
 impl HostsArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
-            _vault_events: cx.subscribe(&context.vault, |area, _, event, _| {
-                if *event == VaultEvent::Locked {
+            _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
+                VaultEvent::Locked => {
                     area.form = None;
                     area.deleted = None;
                     area.deleting = Task::ready(());
                 }
+                // Comes before a deletion tells about itself.
+                VaultEvent::Changed => area.forget_deleted(cx),
+                _ => {}
             }),
             context,
             view: HostsView::Cards,
@@ -134,7 +147,19 @@ impl HostsArea {
 
     /// The form for a Host while it is open.
     pub(crate) fn form(&self) -> Option<&Entity<HostForm>> {
-        self.form.as_ref().map(|(form, _)| form)
+        self.form.as_ref().map(|open| &open.form)
+    }
+
+    /// Whether something that the user has typed would be lost with the window.
+    pub(crate) fn has_unsaved_input(&self, cx: &App) -> bool {
+        self.form()
+            .is_some_and(|form| form.read(cx).has_changes(cx))
+    }
+
+    /// Takes the hint about the deleted Host away.
+    pub(crate) fn forget_deleted(&mut self, cx: &mut Context<Self>) {
+        self.deleted = None;
+        cx.notify();
     }
 
     /// All Hosts in the order in which they are shown.
@@ -175,11 +200,15 @@ impl HostsArea {
         }
     }
 
-    /// Returns whether it is there already. Otherwise the user has to decide first
-    /// whether to discard the changes in the form.
+    /// Returns whether it is there already. Otherwise the form has to be saved
+    /// first, or the user has to decide whether to discard the changes in it.
     fn go_to(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(form) = self.form() {
-            let form = form.read(cx);
+        if let Some(open) = &mut self.form {
+            let form = open.form.read(cx);
+            if form.is_saving() {
+                open.next = Some(next);
+                return false;
+            }
             if let Next::Select(id) = next
                 && form.host() == Some(id)
             {
@@ -216,8 +245,9 @@ impl HostsArea {
         };
         let question = Question {
             title: "Discard your changes?".into(),
-            description: "What you have typed about the host is not saved.".into(),
-            yes: "Discard",
+            description: UNSAVED_HOST.into(),
+            details: None,
+            yes: || answer("Discard"),
         };
         ask(question, discard, self.context.sessions.clone(), window, cx);
     }
@@ -226,7 +256,11 @@ impl HostsArea {
         let form = cx.new(|cx| HostForm::new(self.context.clone(), host, window, cx));
         let events = cx.subscribe_in(&form, window, Self::handle_form_event);
         form.update(cx, |form, cx| form.focus(window, cx));
-        self.form = Some((form, events));
+        self.form = Some(OpenForm {
+            form,
+            next: None,
+            _events: events,
+        });
         cx.notify();
     }
 
@@ -238,9 +272,17 @@ impl HostsArea {
         cx: &mut Context<Self>,
     ) {
         let had_focus = form.read(cx).has_focus(window, cx);
+        let next = self.form.as_mut().and_then(|open| open.next.take());
+        let next = match event {
+            HostFormEvent::NotSaved => return,
+            HostFormEvent::Saved(id) => Some(next.unwrap_or(Next::Select(*id))),
+            HostFormEvent::Cancelled => None,
+        };
         self.form = None;
-        if let HostFormEvent::Saved(id) = event {
-            self.selected = Some(*id);
+        match next {
+            Some(Next::NewHost) => return self.open_form(None, window, cx),
+            Some(Next::Select(id)) => self.selected = Some(id),
+            None => {}
         }
         let selected = self.selected_host(cx).map(|host| host.id);
         if let Some(id) = selected
@@ -301,7 +343,8 @@ impl HostsArea {
         let question = Question {
             title: format!("Merge “{from}” into “{to}”?").into(),
             description: "There is a group with this name already. This cannot be undone.".into(),
-            yes: "Merge",
+            details: None,
+            yes: || answer("Merge"),
         };
         let rename = move |_: &mut Window, cx: &mut App| {
             let (from, to) = (from.clone(), to.clone());
@@ -369,6 +412,10 @@ impl HostsArea {
             .flex_shrink_0()
             .items_center()
             .gap(tokens::SPACE_M)
+            .px(tokens::SPACE_XL)
+            .py(tokens::SPACE_M)
+            .border_b_1()
+            .border_color(tokens::BORDER)
             .child(
                 div()
                     .flex_1()
@@ -379,10 +426,7 @@ impl HostsArea {
                 Button::new("dismiss-deleted-notice")
                     .small()
                     .label("Dismiss")
-                    .on_click(cx.listener(|area, _, _, cx| {
-                        area.deleted = None;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|area, _, _, cx| area.forget_deleted(cx))),
             );
         Some(notice)
     }
@@ -694,7 +738,6 @@ impl Render for HostsArea {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
-            .children(self.deleted_notice(cx))
             .children(self.live(cx))
             .child(
                 div()
@@ -738,6 +781,8 @@ impl Render for HostsArea {
             .flex()
             .flex_col()
             .child(head)
+            // Above what scrolls, or else it would be out of view in a long list.
+            .children(self.deleted_notice(cx))
             .child(div().flex_1().min_h_0().child(content))
     }
 }

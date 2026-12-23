@@ -21,12 +21,15 @@ pub enum Command {
     ToggleSidePanel,
     /// Shows the Area with this index in [`AREAS`](crate::AREAS).
     ShowArea(usize),
+    /// Shows the Area "Keys".
+    ShowKeys,
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.
     Lock,
-    /// Ends the app, but asks before that if a Session is connected.
+    /// Ends the app, but asks before that if a Session is connected or if something
+    /// would be lost.
     Quit,
 }
 

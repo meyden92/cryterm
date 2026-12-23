@@ -327,6 +327,16 @@ impl VaultState {
         self.edit(|vault| vault.change(change), cx)
     }
 
+    /// The same for what the user has not changed. No event tells about it, and an
+    /// error is only logged.
+    pub fn change_silently(
+        &mut self,
+        change: impl FnOnce(&mut Contents) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.write(|vault| vault.change(change), |_, _| {}, cx)
+    }
+
     /// Adds the key without its passphrase. If there is one with the same
     /// fingerprint, that one is the answer, taken out of the Trash if it was
     /// there. `Missing` unless the Vault is open.
@@ -341,10 +351,20 @@ impl VaultState {
         self.edit(move |vault| add_key(vault, name, &key), cx)
     }
 
-    /// Runs `edit`, which writes what it changes.
+    /// Runs `edit`, which writes what it changes, and tells everyone about it.
     fn edit<R: Send + 'static>(
         &mut self,
         edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<R, VaultError>> {
+        self.write(edit, |event, cx| cx.emit(event), cx)
+    }
+
+    /// Runs `edit` and passes what has come of it to `tell`.
+    fn write<R: Send + 'static>(
+        &mut self,
+        edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
+        tell: impl FnOnce(VaultEvent, &mut Context<Self>) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<R, VaultError>> {
         if self.contents().is_none() {
@@ -364,12 +384,12 @@ impl VaultState {
                     // It may have been locked since the call.
                     if state.contents().is_some() {
                         state.set_phase(VaultPhase::Open(contents), cx);
-                        cx.emit(VaultEvent::Changed);
+                        tell(VaultEvent::Changed, cx);
                     }
                     Ok(answer)
                 }
                 Err(error) => {
-                    cx.emit(VaultEvent::ChangeFailed(error));
+                    tell(VaultEvent::ChangeFailed(error), cx);
                     Err(error)
                 }
             },

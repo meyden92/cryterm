@@ -43,6 +43,86 @@ async fn closes_without_a_question_when_nothing_is_connected(cx: &mut TestAppCon
     }
 }
 
+/// A form that somebody has begun to fill in.
+fn begin_new_host(window: &mut Window) {
+    window.toggle_palette();
+    window.choose("new host");
+    window.input("half a name");
+}
+
+const UNSAVED_HOST: &str = "What you have typed about the host is not saved.";
+
+#[gpui_kit::test]
+async fn asks_before_it_discards_a_half_filled_form(cx: &mut TestAppContext) {
+    for end in WAYS_TO_END {
+        let mut window = Window::open_with(Vec::new(), cx).await;
+        window.connect_screen_reader();
+        begin_new_host(&mut window);
+        // Also if the form is out of sight.
+        window.click_area("Keys");
+        end(&mut window);
+        assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+        assert!(window.accessibility_tree().contains(UNSAVED_HOST));
+        window.press("escape");
+        assert!(window.dialogs().is_empty());
+        window.toggle_palette();
+        window.choose("hosts");
+        assert!(window.is_there("host-form-title"));
+        window.press_quit();
+        window.click("close-sessions");
+        assert!(!window.is_open());
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+
+    // Nothing has been typed, or it is given up.
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click("new-host");
+    window.input("x");
+    window.press("escape");
+    window.click("new-host");
+    window.press_quit();
+    assert!(!window.is_open());
+}
+
+/// The Host is still being written when the user quits.
+#[gpui_kit::test]
+async fn takes_the_question_back_when_the_form_is_saved(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    begin_new_host(&mut window);
+    window.press("tab");
+    window.input("192.0.2.7");
+    window.focus("host-user");
+    window.input("alice");
+    window.draw();
+    let is_mac = cfg!(target_os = "macos");
+    // Nothing in the background gets its turn in between.
+    window.update(|window, cx| {
+        window.click("save-host", cx);
+        window.press(if is_mac { "cmd-q" } else { "ctrl-shift-q" }, cx);
+    });
+    window.advance_clock(Duration::ZERO);
+    assert!(window.dialogs().is_empty());
+    assert!(window.is_open() && !window.is_there("host-form-title"));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_about_sessions_and_a_form_at_once(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.connect_screen_reader();
+    begin_new_host(&mut window);
+    window.press_quit();
+    assert_eq!(window.dialogs(), ["Close 1 session?"]);
+    assert!(window.accessibility_tree().contains(UNSAVED_HOST));
+    // The form is left to ask about when the session has ended.
+    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.wait_for_end(EndReason::ClosedByUser);
+    assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+    window.click("close-sessions");
+    assert!(!window.is_open());
+}
+
 /// The system may end the app while the window is open, or the window is gone
 /// first.
 #[gpui_kit::test]

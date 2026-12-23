@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, Command, Run,
+    AreaContext, Command, Run,
     hosts::{DEFAULT_PORT, blank_host, key_name},
     vault_form::named_problem,
 };
@@ -24,6 +24,8 @@ use crate::{
 pub(crate) enum HostFormEvent {
     /// The Host is in the Vault as the form says.
     Saved(HostId),
+    /// The Host could not be written. The window tells why.
+    NotSaved,
     Cancelled,
 }
 
@@ -135,10 +137,21 @@ impl HostForm {
         self.host
     }
 
-    /// Whether something would be lost with the form. What is being saved would
-    /// not.
+    /// Whether something would be lost with the form. That includes what is just
+    /// being saved, because it may fail.
     pub fn has_changes(&self, cx: &App) -> bool {
-        self.saving.is_none() && self.fields(cx) != self.original
+        self.fields(cx) != self.original
+    }
+
+    /// Until it is known whether the Host is saved, the form has to stay.
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.is_saving() {
+            cx.emit(HostFormEvent::Cancelled);
+        }
     }
 
     fn fields(&self, cx: &App) -> Fields {
@@ -154,7 +167,7 @@ impl HostForm {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving.is_some() {
+        if self.is_saving() {
             return;
         }
         let fields = self.fields(cx);
@@ -204,10 +217,10 @@ impl HostForm {
             // Fails when the window is gone.
             let _ = form.update(cx, |form, cx| {
                 form.saving = None;
-                // The window tells about an error.
-                if result.is_ok() {
-                    cx.emit(HostFormEvent::Saved(id));
-                }
+                cx.emit(match result {
+                    Ok(()) => HostFormEvent::Saved(id),
+                    Err(_) => HostFormEvent::NotSaved,
+                });
                 cx.notify();
             });
         }));
@@ -225,7 +238,7 @@ impl HostForm {
             .xsmall()
             .icon(IconName::ChevronDown)
             .accessibility_label("Choose a group")
-            .disabled(self.saving.is_some())
+            .disabled(self.is_saving())
             .dropdown_menu(move |menu, _, cx| {
                 let groups = hosts.read(cx).groups(cx).into_iter();
                 let items = groups.map(|name| {
@@ -253,7 +266,7 @@ impl HostForm {
             .label(name.clone())
             .accessibility_label(format!("Key: {name}"))
             .dropdown_caret(true)
-            .disabled(self.has_identity || self.saving.is_some())
+            .disabled(self.has_identity || self.is_saving())
             .dropdown_menu(move |menu, _, cx| {
                 let contents = vault.read(cx).contents();
                 let keys = contents.into_iter().flat_map(|contents| &contents.keys);
@@ -277,9 +290,7 @@ impl HostForm {
                     .separator()
                     .item(
                         PopupMenuItem::new("Import a key…").on_click(|_, window, cx| {
-                            let keys = AREAS.iter().position(|area| area.name == "Keys");
-                            let keys = keys.expect("there is an Area for keys");
-                            window.dispatch_action(Box::new(Run(Command::ShowArea(keys))), cx);
+                            window.dispatch_action(Box::new(Run(Command::ShowKeys)), cx);
                         }),
                     )
             })
@@ -306,13 +317,16 @@ impl Fields {
     /// Changes only what differs from `original`. The Host may have changed
     /// elsewhere meanwhile, for example because its Group has a new name.
     fn apply(self, original: &Self, port: u16, host: &mut Host) {
-        if self.name.is_empty() {
-            host.name.clone_from(&self.address);
-        } else if self.name != original.name {
-            host.name = self.name;
-        }
+        let has_other_name = self.name != original.name;
+        let follows_address = self.name.is_empty() && host.name == host.address;
         if self.address != original.address {
             host.address = self.address;
+        }
+        if has_other_name || follows_address {
+            host.name = match self.name.is_empty() {
+                true => host.address.clone(),
+                false => self.name,
+            };
         }
         if self.port != original.port {
             host.port = port;
@@ -335,7 +349,7 @@ impl EventEmitter<HostFormEvent> for HostForm {}
 
 impl Render for HostForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_saving = self.saving.is_some();
+        let is_saving = self.is_saving();
         let input = |label, state| Input::new(state).aria_label(label).readonly(is_saving);
         let login = |label, state| input(label, state).disabled(self.has_identity);
         let row = |label: &'static str, field: AnyElement| {
@@ -414,10 +428,10 @@ impl Render for HostForm {
             .id("host-form")
             .track_focus(&self.focus)
             // The fields leave Escape to the elements around them.
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|form, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    cx.emit(HostFormEvent::Cancelled);
+                    form.cancel(cx);
                 }
             }))
             .size_full()
@@ -449,7 +463,8 @@ impl Render for HostForm {
                     .child(
                         Button::new("cancel-host")
                             .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HostFormEvent::Cancelled))),
+                            .disabled(is_saving)
+                            .on_click(cx.listener(|form, _, _, cx| form.cancel(cx))),
                     ),
             )
     }

@@ -327,7 +327,7 @@ impl SessionTab {
         self.state = SessionState::Connecting;
         let key = read_private_key(&self.hosts, key, cx);
         // Only now, because the Vault does one after the other and writing takes
-        // longer. If it fails, the window tells.
+        // longer.
         self.hosts
             .update(cx, |hosts, cx| hosts.mark_used(self.host.id, cx))
             .detach();

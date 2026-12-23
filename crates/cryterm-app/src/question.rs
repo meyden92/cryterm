@@ -1,5 +1,6 @@
 //! Dialogs in which the user confirms something.
 
+use cryterm_ui::DetailList;
 use gpui_kit::{
     App, Entity, SharedString, Window,
     component::{
@@ -15,8 +16,14 @@ use crate::Sessions;
 pub(crate) struct Question {
     pub title: SharedString,
     pub description: SharedString,
-    /// The name of the main button.
-    pub yes: &'static str,
+    pub details: Option<DetailList>,
+    /// Makes the main button.
+    pub yes: fn() -> Button,
+}
+
+/// The usual main button.
+pub(crate) fn answer(label: &'static str) -> Button {
+    Button::new("answer-yes").primary().label(label)
 }
 
 /// Asks the question. Only the main button means yes.
@@ -40,6 +47,7 @@ pub(crate) fn ask(
             .description(question.description.clone())
             // An animated exit would go on above the lock screen.
             .entrance(DialogEntrance::None)
+            .when_some(question.details.clone(), ParentElement::child)
             // Enter without a focused button and Escape.
             .on_ok(move |_, window, cx| {
                 enter(window, cx);
@@ -57,15 +65,10 @@ pub(crate) fn ask(
                             .label("Cancel")
                             .on_click(move |_, window, cx| cancel(window, cx)),
                     )
-                    .child(
-                        Button::new("answer-yes")
-                            .primary()
-                            .label(question.yes)
-                            .on_click(move |_, window, cx| {
-                                confirm(window, cx);
-                                on_yes(window, cx);
-                            }),
-                    ),
+                    .child((question.yes)().on_click(move |_, window, cx| {
+                        confirm(window, cx);
+                        on_yes(window, cx);
+                    })),
             )
     });
 }

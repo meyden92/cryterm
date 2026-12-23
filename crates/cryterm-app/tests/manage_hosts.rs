@@ -10,7 +10,7 @@ use cryterm_vault::{
     Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, Login, Password, SecretText,
     Vault,
 };
-use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
+use gpui_kit::{App, Role, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 use support::{
     network::{accept, silent_host},
     session::{PASSWORD, Window, data_dir_with_hosts, data_dir_with_vault},
@@ -19,6 +19,9 @@ use support::{
 
 /// Something that the user does.
 type Step = fn(&mut Window);
+
+/// Leaves the form for a Host, maybe to the one with this id.
+type Leave = fn(&mut gpui_kit::Window, &mut App, HostId);
 
 /// Every test uses a name of its own.
 fn key(test: &str) -> VaultKey {
@@ -109,7 +112,7 @@ fn is_disabled(window: &mut Window, button: &'static str) -> bool {
 }
 
 #[gpui_kit::test]
-async fn keeps_a_new_host_after_a_restart(cx: &mut TestAppContext) {
+async fn keeps_new_changed_and_deleted_hosts_after_a_restart(cx: &mut TestAppContext) {
     let dir = data_dir_with_vault();
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
@@ -149,6 +152,30 @@ async fn keeps_a_new_host_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(stored(&mut window, "atlas"), created);
     select(&mut window, "atlas");
     assert_eq!(window.label("host-details").unwrap(), details);
+
+    window.click("edit-host");
+    fill(&mut window, "host-name", "harbor");
+    fill(&mut window, "host-port", "2222");
+    window.press("enter");
+    let changed = stored(&mut window, "harbor");
+    assert_eq!((changed.id, changed.port), (created.id, 2222));
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    assert_eq!(names(&mut window), ["harbor"]);
+    assert_eq!(stored(&mut window, "harbor"), changed);
+
+    select(&mut window, "harbor");
+    window.click("delete-host");
+    let deleted = stored(&mut window, "harbor");
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    assert_eq!(names(&mut window), [""; 0]);
+    assert!(deleted.deleted_at.is_some());
+    assert_eq!(stored(&mut window, "harbor"), deleted);
 }
 
 /// Everything that the form does not show, or that nobody has changed in it.
@@ -203,6 +230,18 @@ async fn changes_only_what_was_changed_in_the_form(cx: &mut TestAppContext) {
     expected.name = "192.0.2.99".to_owned();
     expected.address = expected.name.clone();
     assert_eq!(stored(&mut window, "192.0.2.99"), expected);
+
+    // The Host gets a name elsewhere meanwhile.
+    window.click("edit-host");
+    window.vault(|vault, cx| {
+        let change = |contents: &mut Contents| contents.hosts[0].name = "harbor".to_owned();
+        vault.change(change, cx).detach();
+    });
+    fill(&mut window, "host-address", "192.0.2.100");
+    window.press("enter");
+    expected.name = "harbor".to_owned();
+    expected.address = "192.0.2.100".to_owned();
+    assert_eq!(stored(&mut window, "harbor"), expected);
 }
 
 fn fill_form_dialog(window: &mut Window, text: &str) {
@@ -477,6 +516,76 @@ async fn keeps_the_form_if_the_host_cannot_be_saved(cx: &mut TestAppContext) {
     assert!(!window.is_there("unsaved-notice"));
 }
 
+/// The user wants to leave the form before the Host is written.
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn leaves_the_form_only_once_the_host_is_saved(cx: &mut TestAppContext) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let key = key("leaving");
+    let hosts = ["atlas", "harbor"].map(|name| host(name, None, &key));
+    let harbor = hosts[1].id;
+    let dir = data_dir_with_hosts(hosts.to_vec());
+    let set_mode = |mode| {
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    let leave: [(Leave, &str); 4] = [
+        (
+            |window, cx, id| window.click(host_element_id(id), cx),
+            "harbor",
+        ),
+        (|window, cx, _| window.click("new-host", cx), "New host"),
+        (|window, cx, _| window.press("escape", cx), "atlas"),
+        (|window, cx, _| window.click("cancel-host", cx), "atlas"),
+    ];
+    for (index, (leave, shown)) in leave.into_iter().enumerate() {
+        select(&mut window, "atlas");
+        window.click("edit-host");
+        let user = format!("user {index}");
+        fill(&mut window, "host-user", &user);
+        let save_and_leave = |window: &mut Window| {
+            window.draw();
+            // Nothing in the background gets its turn in between.
+            window.update(|window, cx| {
+                window.click("save-host", cx);
+                window.render_frame(cx);
+                leave(window, cx, harbor);
+            });
+            window.advance_clock(Duration::ZERO);
+        };
+        set_mode(0o500);
+        save_and_leave(&mut window);
+        set_mode(0o700);
+        assert!(window.is_there("unsaved-notice"), "{index}");
+        assert!(window.dialogs().is_empty(), "{index}");
+        let title = window.label("host-form-title");
+        assert_eq!(title.as_deref(), Some("Edit host"), "{index}");
+
+        // What was typed is still there, and nobody leaves later on.
+        window.click("save-host");
+        let title = window.label("side-panel-host");
+        assert_eq!(title.as_deref(), Some("atlas"), "{index}");
+        let login = stored(&mut window, "atlas").login;
+        assert!(matches!(login, HostLogin::Own(login) if login.user == user));
+
+        window.click("edit-host");
+        fill(&mut window, "host-user", "carol");
+        save_and_leave(&mut window);
+        assert!(window.dialogs().is_empty(), "{index}");
+        let title = match shown {
+            "New host" => window.label("host-form-title"),
+            _ => window.label("side-panel-host"),
+        };
+        assert_eq!(title.as_deref(), Some(shown), "{index}");
+        let login = stored(&mut window, "atlas").login;
+        assert!(matches!(login, HostLogin::Own(login) if login.user == "carol"));
+        if shown == "New host" {
+            window.press("escape");
+        }
+    }
+}
+
 #[gpui_kit::test]
 async fn renames_merges_and_dissolves_groups(cx: &mut TestAppContext) {
     let key = key("groups");
@@ -549,6 +658,83 @@ async fn finds_new_hosts_in_the_palette_but_no_deleted_ones(cx: &mut TestAppCont
     window.press("escape");
     window.click("dismiss-deleted-notice");
     assert!(!window.is_there("deleted-notice"));
+}
+
+/// Nothing else tells about it, because there was no question.
+#[gpui_kit::test]
+async fn tells_about_a_deleted_host_in_a_scrolled_list(cx: &mut TestAppContext) {
+    let key = key("scrolled");
+    let hosts = (10..70).map(|number| host(&format!("host {number}"), None, &key));
+    let hosts: Vec<_> = hosts.collect();
+    for view in ["show-cards", "show-list"] {
+        let mut window = Window::open_with(hosts.clone(), cx).await;
+        window.resize(880., 540.);
+        window.click(view);
+        let last = names(&mut window).pop().unwrap();
+        let id = host_element_id(stored(&mut window, &last).id);
+        let is_visible = |window: &mut Window| {
+            window.draw();
+            window.update(|window, _| window.find(id.clone()).visible())
+        };
+        assert!(!is_visible(&mut window));
+        window.draw();
+        window.update(|window, cx| {
+            let down = ScrollDelta::Pixels(point(px(0.), px(-100_000.)));
+            window.scroll("all-hosts", down, cx);
+        });
+        assert!(is_visible(&mut window));
+        select(&mut window, &last);
+        window.click("delete-host");
+        window.draw();
+        window.update(|window, _| {
+            let notice = window.find("deleted-notice");
+            assert!(notice.visible() && notice.bounds().bottom() <= px(540.));
+        });
+        window.close();
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+}
+
+#[gpui_kit::test]
+async fn forgets_a_deleted_host_with_the_next_change(cx: &mut TestAppContext) {
+    let key = key("forgets");
+    let hosts = ["atlas", "birch", "cedar", "delta", "elder"];
+    let hosts = hosts.map(|name| host(name, Some("Homelab"), &key));
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
+    let next: [(&str, Step); 4] = [
+        ("atlas", |window| {
+            select(window, "elder");
+            window.click("edit-host");
+            fill(window, "host-port", "2222");
+            window.press("enter");
+        }),
+        ("birch", |window| {
+            window.click("new-host");
+            fill(window, "host-address", "192.0.2.7");
+            fill(window, "host-user", "alice");
+            window.press("enter");
+        }),
+        ("cedar", |window| {
+            choose_for_group(window, "Homelab", 0);
+            fill_form_dialog(window, "Lab");
+        }),
+        ("delta", |window| {
+            window.click_area("Snippets");
+            window.toggle_palette();
+            window.choose("hosts");
+        }),
+    ];
+    for (name, change) in next {
+        select(&mut window, name);
+        window.click("delete-host");
+        // Looking at another Host changes nothing.
+        select(&mut window, "elder");
+        let notice = format!("“{name}” is in the trash now.");
+        assert_eq!(window.label("deleted-notice"), Some(notice));
+        change(&mut window);
+        assert_eq!(window.shown_area(), "Hosts");
+        assert!(!window.is_there("deleted-notice"), "{name}");
+    }
 }
 
 #[gpui_kit::test]
@@ -703,8 +889,9 @@ async fn connects_although_the_last_use_cannot_be_saved(cx: &mut TestAppContext)
     window.sessions(|sessions, window, cx| sessions.connect(&atlas, window, cx));
     accept(&listener);
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(window.is_there("unsaved-notice"));
     assert_eq!(window.last_used(), [None]);
+    // The user has changed nothing.
+    assert!(!window.is_there("unsaved-notice"));
 }
 
 #[gpui_kit::test]

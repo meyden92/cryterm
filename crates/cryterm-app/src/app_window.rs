@@ -25,7 +25,7 @@ use crate::{
     background::QUIT_LIMIT,
     closed_dialogs::look_for_dialogs,
     command_palette,
-    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
+    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT, UNSAVED_HOST},
     keys_area::KeysArea,
     lock_screen::LockScreen,
     recovery_code_view::{Confirmed, RecoveryCodeView},
@@ -39,10 +39,11 @@ use crate::{
 /// The priorities of GPUI Kit rise by a thousand from dialog to dialog.
 const ABOVE_DIALOGS: usize = 2500;
 
-/// The question whether to end all Sessions.
+/// The question whether to close the window.
 struct CloseQuestion {
     dialog: DialogId,
-    /// Of every tab. While the question is open, none can be added.
+    /// Of every tab and of the Area "Hosts", whose form may be saved. While the
+    /// question is open, no tab can be added.
     _changes: Vec<Subscription>,
 }
 
@@ -383,10 +384,10 @@ impl AppWindow {
                     self.toggle_side_panel(cx);
                 }
             }
-            Command::ShowArea(index) => {
-                self.area = index;
-                self.sessions
-                    .update(cx, |sessions, cx| sessions.show(None, window, cx));
+            Command::ShowArea(index) => self.show_area(index, window, cx),
+            Command::ShowKeys => {
+                let (index, _) = self.find_area::<KeysArea>();
+                self.show_area(index, window, cx);
             }
             Command::Connect(id) => {
                 let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
@@ -430,11 +431,18 @@ impl AppWindow {
         }));
     }
 
-    /// Asks before closing if a Session is connected, or if a Recovery Code would
-    /// be lost.
+    /// Whether a Session is connected, or a Recovery Code or a half filled form
+    /// would be lost.
+    fn has_reason_to_ask(&self, cx: &App) -> bool {
+        let (_, hosts_area) = self.find_area::<HostsArea>();
+        self.sessions.read(cx).live(cx).next().is_some()
+            || self.vault.read(cx).has_unconfirmed_code()
+            || hosts_area.read(cx).has_unsaved_input(cx)
+    }
+
+    /// Asks before closing if there is a reason to.
     fn close_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has_code = self.vault.read(cx).has_unconfirmed_code();
-        if self.sessions.read(cx).live(cx).next().is_none() && !has_code {
+        if !self.has_reason_to_ask(cx) {
             return close(window, cx);
         }
         // It may be minimized. On Windows this simulates a press of Alt, which an
@@ -442,28 +450,34 @@ impl AppWindow {
         if !window.is_window_active() {
             window.activate_window();
         }
+        let (_, hosts_area) = self.find_area::<HostsArea>();
+        let form_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+            app_window.review_close_question(window, cx);
+        });
         let tabs = self.sessions.read(cx).tabs().to_vec();
         let changes = tabs.iter().map(|tab| {
             cx.observe_in(tab, window, |app_window, _, window, cx| {
-                // Without a connected Session there is nothing left to ask. But a
-                // question about a host key would get the keys meant for this one.
-                let sessions = app_window.sessions.read(cx);
-                let host_key_waits = sessions
-                    .active()
-                    .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
-                if sessions.live(cx).next().is_none()
-                    && !host_key_waits
-                    && !app_window.vault.read(cx).has_unconfirmed_code()
-                {
-                    app_window.keep_open(window, cx);
-                }
+                app_window.review_close_question(window, cx);
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.collect(),
-            dialog: ask_to_close(&self.sessions, has_code, window, cx),
+            _changes: changes.chain([form_changes]).collect(),
+            dialog: ask_to_close(self, hosts_area, window, cx),
         });
         cx.notify();
+    }
+
+    /// Takes the question back when there is nothing left to ask. But a question
+    /// about a host key would get the keys meant for this one.
+    fn review_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host_key_waits = self
+            .sessions
+            .read(cx)
+            .active()
+            .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
+        if !host_key_waits && !self.has_reason_to_ask(cx) {
+            self.keep_open(window, cx);
+        }
     }
 
     fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -506,18 +520,31 @@ impl AppWindow {
         (has_session && has_access).then_some(host)
     }
 
-    /// Shows the Area "Hosts" with its side panel.
-    fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<HostsArea> {
+    /// The Area with this view, and its index in [`AREAS`].
+    fn find_area<V: Render>(&self) -> (usize, Entity<V>) {
         let mut views = self.area_views.iter().enumerate();
         let area = views.find_map(|(index, view)| {
-            let area = view.clone()?.downcast::<HostsArea>().ok()?;
+            let area = view.clone()?.downcast::<V>().ok()?;
             Some((index, area))
         });
-        let (index, area) = area.expect("there is an Area for Hosts");
+        area.expect("there is an Area with this view")
+    }
+
+    fn show_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.area {
+            let (_, hosts_area) = self.find_area::<HostsArea>();
+            hosts_area.update(cx, HostsArea::forget_deleted);
+        }
         self.area = index;
-        self.side_panel_open = true;
         self.sessions
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
+    }
+
+    /// Shows the Area "Hosts" with its side panel.
+    fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<HostsArea> {
+        let (index, area) = self.find_area::<HostsArea>();
+        self.side_panel_open = true;
+        self.show_area(index, window, cx);
         cx.notify();
         area
     }
@@ -875,14 +902,16 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
     deferred(title_bar.occlude()).with_priority(ABOVE_DIALOGS)
 }
 
-/// Opens the question whether to end all Sessions. Only its main button means yes.
+/// Opens the question whether to close the window. It names everything that would
+/// end or be lost. Only its main button means yes.
 fn ask_to_close(
-    sessions: &Entity<Sessions>,
-    has_code: bool,
+    app_window: &AppWindow,
+    hosts_area: Entity<HostsArea>,
     window: &mut Window,
     cx: &mut Context<AppWindow>,
 ) -> DialogId {
-    let sessions = sessions.clone();
+    let sessions = app_window.sessions.clone();
+    let vault = app_window.vault.clone();
     let app_window = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let cancel = || {
@@ -899,13 +928,19 @@ fn ask_to_close(
             1 => ("Close 1 session?".to_owned(), "Close sessions"),
             count => (format!("Close {count} sessions?"), "Close sessions"),
         };
+        let code = vault.read(cx).has_unconfirmed_code().then_some(
+            "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
+             show it again.",
+        );
+        let form = hosts_area
+            .read(cx)
+            .has_unsaved_input(cx)
+            .then_some(UNSAVED_HOST);
+        let losses: Vec<_> = code.into_iter().chain(form).collect();
         alert
             .title(title)
-            .when(has_code, |alert| {
-                alert.description(
-                    "You have not confirmed your new recovery code yet. After quitting, CryTerm \
-                     cannot show it again.",
-                )
+            .when(!losses.is_empty(), |alert| {
+                alert.description(losses.join(" "))
             })
             // An animated exit would go on above the next question.
             .entrance(DialogEntrance::None)

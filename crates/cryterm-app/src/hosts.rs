@@ -122,12 +122,7 @@ impl Hosts {
         update: impl FnOnce(&mut Host) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        let change = move |contents: &mut Contents| {
-            if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
-                update(host);
-            }
-        };
-        self.change(change, cx)
+        self.change(update_host(id, update), cx)
     }
 
     /// Moves the Host to the Trash. Its Sessions go on.
@@ -155,9 +150,12 @@ impl Hosts {
         self.change_group(name, None, cx)
     }
 
-    /// Notes that the user connects to the Host now.
+    /// Notes that the user connects to the Host now. Nobody is told if it cannot be
+    /// saved.
     pub fn mark_used(&self, id: HostId, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.update(id, |host| host.last_used = Some(SystemTime::now()), cx)
+        let change = update_host(id, |host| host.last_used = Some(SystemTime::now()));
+        self.vault
+            .update(cx, |vault, cx| vault.change_silently(change, cx))
     }
 
     /// Those in the Trash change as well, or else the old Group would come back
@@ -191,6 +189,14 @@ impl Hosts {
 
     fn contents<'a>(&self, cx: &'a App) -> Option<&'a Contents> {
         self.vault.read(cx).contents()
+    }
+}
+
+fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {
+    move |contents| {
+        if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
+            update(host);
+        }
     }
 }
 
