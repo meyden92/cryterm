@@ -352,7 +352,7 @@ impl VaultState {
     }
 
     /// Runs `edit`, which writes what it changes, and tells everyone about it.
-    fn edit<R: Send + 'static>(
+    pub(crate) fn edit<R: Send + 'static>(
         &mut self,
         edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
         cx: &mut Context<Self>,
@@ -527,22 +527,28 @@ pub(crate) fn add_key(
         }
         return Ok(id);
     }
+    let added = sealed_key(vault, name, key);
+    let id = added.id;
+    vault.change(|contents| contents.keys.push(added))?;
+    Ok(id)
+}
+
+/// A new key for this Vault, which has to get it before its Master Password
+/// changes.
+pub(crate) fn sealed_key(vault: &Vault, name: String, key: &PrivateKey) -> SshKey {
     let text = SecretText::new(mem::take(&mut *private_key_text(key)));
     let public_key = key.public_key().to_openssh();
-    let added = SshKey {
+    SshKey {
         id: KeyId::random(),
         name,
         algorithm: key.algorithm().as_str().to_owned(),
-        fingerprint,
+        fingerprint: fingerprint(key),
         public_key: public_key.expect("a key that has been read can be written"),
         private_key: vault.seal(&text),
         created_at: SystemTime::now(),
         last_used: None,
         deleted_at: None,
-    };
-    let id = added.id;
-    vault.change(|contents| contents.keys.push(added))?;
-    Ok(id)
+    }
 }
 
 /// Tells keys apart, in the notation of OpenSSH.

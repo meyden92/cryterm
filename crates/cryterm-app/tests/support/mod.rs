@@ -13,6 +13,7 @@ use std::{
     process::Command,
 };
 
+use tempfile::TempDir;
 use vault_host::{VaultHost, VaultKey};
 
 /// A path without a file, for the one test that uses this name.
@@ -26,6 +27,18 @@ pub fn generate_key(name: &str, passphrase: &str) -> PathBuf {
     let path = unused_path(name);
     let status = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-C", "test", "-N", passphrase, "-f"])
+        .arg(&path)
+        .status()
+        .expect("ssh-keygen runs");
+    assert!(status.success());
+    path
+}
+
+/// Runs ssh-keygen for a new file in the folder, with `name` as its comment.
+pub fn key_file(dir: &TempDir, name: &str, kind: &str, passphrase: &str) -> PathBuf {
+    let path = dir.path().join(name);
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-t", kind, "-C", name, "-N", passphrase, "-f"])
         .arg(&path)
         .status()
         .expect("ssh-keygen runs");

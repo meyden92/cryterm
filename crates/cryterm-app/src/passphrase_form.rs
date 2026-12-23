@@ -4,8 +4,12 @@ use cryterm_ssh::{PrivateKey, parse_private_key};
 use cryterm_ui::tokens;
 use cryterm_vault::SecretText;
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, EventEmitter, IntoElement, Render, Task, Window,
-    component::input::{InputContentType, InputState},
+    App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, IntoElement, Render,
+    Task, Window,
+    component::{
+        WindowExt,
+        input::{InputContentType, InputState},
+    },
     div,
     prelude::*,
 };
@@ -13,14 +17,37 @@ use tokio::sync::oneshot;
 
 use crate::{
     Sessions,
+    closed_dialogs::closed_dialogs,
     form_dialog::{DialogForm, open_form},
+    key_import::KeyText,
     vault_form::{password_field, problem, progress, typed_secret},
 };
+
+/// Waits until no dialog is open, and then asks for the passphrase if the key
+/// needs one. `None` if the user skips it. Fails when the window is gone, or when
+/// the dialog was taken away.
+pub(crate) async fn open_key(
+    name: &str,
+    KeyText { text, key }: KeyText,
+    sessions: &Entity<Sessions>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Option<PrivateKey>> {
+    let mut closed_dialogs = cx.update(|_, cx| closed_dialogs(cx))?;
+    while cx.update(|window, cx| window.has_active_dialog(cx))? {
+        closed_dialogs.changed().await?;
+    }
+    if key.is_some() {
+        return Ok(key);
+    }
+    let answered =
+        cx.update(|window, cx| ask_for_passphrase(name, text, sessions.clone(), window, cx))?;
+    Ok(answered.await?)
+}
 
 /// Asks for the passphrase of a key until one opens it. `key_name` completes
 /// "Passphrase for". The answer is `None` if the user skips the key, and an error
 /// if the dialog was taken away, for example because the Vault has locked.
-pub(crate) fn ask_for_passphrase(
+fn ask_for_passphrase(
     key_name: &str,
     text: SecretText,
     sessions: Entity<Sessions>,

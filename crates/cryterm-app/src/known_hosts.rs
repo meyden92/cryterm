@@ -83,6 +83,32 @@ impl KnownHosts {
     }
 }
 
+/// Adds host keys that the user has imported for a direct connection. Confirmed
+/// ones stay, and nothing is added beside one that cannot be read.
+pub(crate) fn add_known_keys(contents: &mut Contents, address: &str, port: u16, keys: &[HostKey]) {
+    let is_same = |known: &KnownHost| is_for(known, address, port, None);
+    let stored = contents.known_hosts.iter().filter(|known| is_same(known));
+    let stored = stored.flat_map(|known| &known.keys);
+    let stored: Result<Vec<_>, _> = stored.map(|key| HostKey::from_openssh(key)).collect();
+    let Ok(stored) = stored else {
+        return;
+    };
+    let new = keys.iter().filter(|key| !stored.contains(key));
+    let new: Vec<_> = new.map(HostKey::to_openssh).collect();
+    if new.is_empty() {
+        return;
+    }
+    match contents.known_hosts.iter_mut().find(|known| is_same(known)) {
+        Some(known) => known.keys.extend(new),
+        None => contents.known_hosts.push(KnownHost {
+            address: address.to_owned(),
+            port,
+            jump_host: None,
+            keys: new,
+        }),
+    }
+}
+
 fn is_for(known: &KnownHost, address: &str, port: u16, jump_host: Option<HostId>) -> bool {
     known.address.eq_ignore_ascii_case(address)
         && known.port == port

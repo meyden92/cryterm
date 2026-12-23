@@ -20,10 +20,10 @@ use gpui_kit::{
     test::{ElementSnapshot, TestWindowExt},
 };
 use support::{
+    key_file,
     log::Log,
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_vault},
 };
-use tempfile::TempDir;
 use tracing_subscriber::util::SubscriberInitExt;
 
 const PASSPHRASE: &str = "an invented passphrase";
@@ -75,18 +75,6 @@ fn generate(window: &mut Window, name: &str) {
     window.input(name);
     window.press("enter");
     assert_eq!(window.form_dialog(), None);
-}
-
-/// Runs ssh-keygen for a new file in the folder, with `name` as its comment.
-fn key_file(dir: &TempDir, name: &str, kind: &str, passphrase: &str) -> PathBuf {
-    let path = dir.path().join(name);
-    let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", kind, "-C", name, "-N", passphrase, "-f"])
-        .arg(&path)
-        .status()
-        .expect("ssh-keygen runs");
-    assert!(status.success());
-    path
 }
 
 fn public_key(path: &Path) -> String {

@@ -8,6 +8,7 @@ assets::icon_assets!(
         ArrowLeftRight,
         CodeXml,
         Ellipsis,
+        Import,
         KeyRound,
         LayoutGrid,
         List,

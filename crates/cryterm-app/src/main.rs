@@ -5,7 +5,7 @@ use std::{
     process::exit,
 };
 
-use cryterm_app::logging;
+use cryterm_app::{SuggestedSshConfig, logging};
 use gpui_kit::{QuitMode, platform::application};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -31,6 +31,9 @@ fn main() {
             #[cfg(debug_assertions)]
             if let Some(example_hosts) = example_hosts {
                 cx.set_global(example_hosts);
+            }
+            if let Some(home) = dirs::home_dir() {
+                cx.set_global(SuggestedSshConfig(home.join(".ssh/config")));
             }
             let window = cryterm_app::open_main_window(data_dir, cx);
             cx.spawn(async move |cx| match window.await {

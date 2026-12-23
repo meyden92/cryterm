@@ -24,6 +24,7 @@ use crate::{
     AreaContext, Command, Run, VaultEvent, command_palette,
     form_dialog::open_form,
     host_form::{HostForm, HostFormEvent},
+    host_import::{HostImport, ImportClosed},
     hosts::host_element_id,
     last_used::last_used,
     monitor_tile::monitor_tile,
@@ -81,6 +82,8 @@ pub struct HostsArea {
     columns: Columns,
     /// What the side panel shows instead of the selected Host.
     form: Option<OpenForm>,
+    /// What the Area shows instead of the Hosts. Never open together with a form.
+    import: Option<(Entity<HostImport>, Subscription)>,
     /// The name of the Host that has just been moved to the Trash.
     deleted: Option<String>,
     deleting: Task<()>,
@@ -94,11 +97,12 @@ struct OpenForm {
     _events: Subscription,
 }
 
-/// What comes after the form that is open now.
+/// What comes after the form or the import that is open now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Next {
     Select(HostId),
     NewHost,
+    Import,
 }
 
 /// How many cards and how many tiles fit beside each other.
@@ -121,6 +125,7 @@ impl HostsArea {
             _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
                 VaultEvent::Locked => {
                     area.form = None;
+                    area.import = None;
                     area.deleted = None;
                     area.deleting = Task::ready(());
                 }
@@ -135,6 +140,7 @@ impl HostsArea {
             // Correct for the size in which the window opens.
             columns: Columns { cards: 4, tiles: 3 },
             form: None,
+            import: None,
             deleted: None,
             deleting: Task::ready(()),
         }
@@ -193,6 +199,15 @@ impl HostsArea {
         self.go_to(Next::NewHost, window, cx);
     }
 
+    /// Shows what can be imported, with the same exception.
+    pub(crate) fn import_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(Next::Import, window, cx);
+    }
+
+    pub(crate) fn is_importing(&self) -> bool {
+        self.import.is_some()
+    }
+
     /// Opens the form for the selected Host.
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(host) = self.selected_host(cx).cloned() {
@@ -203,6 +218,16 @@ impl HostsArea {
     /// Returns whether it is there already. Otherwise the form has to be saved
     /// first, or the user has to decide whether to discard the changes in it.
     fn go_to(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((import, _)) = &self.import {
+            let import = import.read(cx);
+            if next == Next::Import || import.is_saving() {
+                return false;
+            }
+            if import.has_changes(cx) {
+                self.ask_to_discard(next, window, cx);
+                return false;
+            }
+        }
         if let Some(open) = &mut self.form {
             let form = open.form.read(cx);
             if form.is_saving() {
@@ -225,9 +250,11 @@ impl HostsArea {
 
     fn discard_form(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
+        self.import = None;
         match next {
             Next::Select(id) => self.selected = Some(id),
             Next::NewHost => self.open_form(None, window, cx),
+            Next::Import => self.open_import(window, cx),
         }
         cx.notify();
     }
@@ -243,9 +270,13 @@ impl HostsArea {
                 }
             });
         };
+        let (title, description) = match self.is_importing() {
+            true => ("Stop the import?", "Nothing has been imported yet."),
+            false => ("Discard your changes?", UNSAVED_HOST),
+        };
         let question = Question {
-            title: "Discard your changes?".into(),
-            description: UNSAVED_HOST.into(),
+            title: title.into(),
+            description: description.into(),
             details: None,
             yes: || answer("Discard"),
         };
@@ -261,6 +292,16 @@ impl HostsArea {
             next: None,
             _events: events,
         });
+        cx.notify();
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let import = cx.new(|cx| HostImport::new(self.context.clone(), window, cx));
+        let closed = cx.subscribe(&import, |area, _, _: &ImportClosed, cx| {
+            area.import = None;
+            cx.notify();
+        });
+        self.import = Some((import, closed));
         cx.notify();
     }
 
@@ -281,6 +322,7 @@ impl HostsArea {
         self.form = None;
         match next {
             Some(Next::NewHost) => return self.open_form(None, window, cx),
+            Some(Next::Import) => return self.open_import(window, cx),
             Some(Next::Select(id)) => self.selected = Some(id),
             None => {}
         }
@@ -681,6 +723,15 @@ impl HostsArea {
     }
 }
 
+fn import_button(id: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::Import)
+        .label("Import")
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(Run(Command::ImportHosts)), cx);
+        })
+}
+
 fn new_host_button(id: &'static str) -> Button {
     Button::new(id)
         .icon(IconName::Plus)
@@ -716,10 +767,19 @@ impl Columns {
 
 impl Render for HostsArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((import, _)) = &self.import {
+            return import.clone().into_any_element();
+        }
         let hosts = if self.context.hosts.read(cx).list(cx).next().is_none() {
             EmptyState::new("no-hosts", NO_HOSTS, NO_HOSTS_HINT)
                 .icon(IconName::Server)
-                .action(new_host_button("new-first-host"))
+                .action(
+                    div()
+                        .flex()
+                        .gap(tokens::SPACE_M)
+                        .child(new_host_button("new-first-host"))
+                        .child(import_button("import-first-hosts")),
+                )
                 .into_any_element()
         } else {
             div()
@@ -774,6 +834,7 @@ impl Render for HostsArea {
                     .flex_shrink_0()
                     .gap(tokens::SPACE_M)
                     .child(self.view_switch(cx))
+                    .child(import_button("import-hosts"))
                     .child(new_host_button("new-host")),
             );
         div()
@@ -784,5 +845,6 @@ impl Render for HostsArea {
             // Above what scrolls, or else it would be out of view in a long list.
             .children(self.deleted_notice(cx))
             .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }

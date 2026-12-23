@@ -16,6 +16,8 @@ pub enum Command {
     OpenAnotherSession,
     /// Opens the form for a new Host.
     NewHost,
+    /// Shows what can be taken over from an SSH config.
+    ImportHosts,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
     ToggleSidePanel,
@@ -105,6 +107,13 @@ pub const COMMANDS: &[CommandEntry] = &[
         command: Command::NewHost,
         title: "New host",
         icon: IconName::Server,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        command: Command::ImportHosts,
+        title: "Import hosts",
+        icon: IconName::Import,
         shortcut: None,
         is_offered: |_, _| true,
     },

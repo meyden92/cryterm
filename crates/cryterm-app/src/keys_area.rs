@@ -10,20 +10,19 @@ use gpui_kit::{
     PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     assets::IconName,
-    component::{Disableable, Sizable, WindowExt, button::Button, scroll::ScrollableElement},
+    component::{Disableable, Sizable, button::Button, scroll::ScrollableElement},
     div,
     prelude::*,
 };
 
 use crate::{
     AreaContext, SecretClipboard, VaultEvent, VaultState,
-    closed_dialogs::closed_dialogs,
     delete_key_dialog::{KeyUsers, ask_to_delete},
     form_dialog::open_form,
     key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
-    passphrase_form::ask_for_passphrase,
+    passphrase_form::open_key,
     vault_form::progress,
     vault_state::{explain, fingerprint},
 };
@@ -249,12 +248,12 @@ impl KeysArea {
         cx.notify();
     }
 
-    /// Fails when the window is gone.
+    /// Fails when the window or the dialog for the passphrase is gone.
     async fn import_file(
         path: &Path,
         area: &WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
-    ) -> gpui_kit::Result<()> {
+    ) -> anyhow::Result<()> {
         let name = path.file_name().unwrap_or_default();
         let name = name.to_string_lossy().into_owned();
         let read = cx.background_spawn({
@@ -267,7 +266,8 @@ impl KeysArea {
                 return area.update(cx, |area, cx| area.note(format!("{name}: {error}."), cx));
             }
         };
-        if let Some(key) = Self::open_key(&format!("“{name}”"), text, area, cx).await? {
+        let sessions = area.read_with(cx, |area, _| area.context.sessions.clone())?;
+        if let Some(key) = open_key(&format!("“{name}”"), text, &sessions, cx).await? {
             // The next file may hold the same key.
             area.update(cx, |area, cx| area.store(name, key, None, cx))?
                 .await;
@@ -296,8 +296,9 @@ impl KeysArea {
         self.notes.clear();
         // The clipboard still holds it.
         let copied = SecretText::new(pasted.text.as_str().to_owned());
+        let sessions = self.context.sessions.clone();
         self.importing = Some(cx.spawn_in(window, async move |area, cx| {
-            let opened = Self::open_key("the pasted key", pasted, &area, cx).await;
+            let opened = open_key("the pasted key", pasted, &sessions, cx).await;
             // Fails when the window is gone.
             let _ = area.update(cx, |area, cx| {
                 area.importing = None;
@@ -314,28 +315,6 @@ impl KeysArea {
             });
         }));
         cx.notify();
-    }
-
-    /// Waits until no dialog is open, and then asks for the passphrase if the key
-    /// needs one. `None` if the user skips it. Fails when the window is gone.
-    async fn open_key(
-        name: &str,
-        KeyText { text, key }: KeyText,
-        area: &WeakEntity<Self>,
-        cx: &mut AsyncWindowContext,
-    ) -> anyhow::Result<Option<PrivateKey>> {
-        let mut closed_dialogs = cx.update(|_, cx| closed_dialogs(cx))?;
-        while cx.update(|window, cx| window.has_active_dialog(cx))? {
-            closed_dialogs.changed().await?;
-        }
-        if key.is_some() {
-            return Ok(key);
-        }
-        let answered = area.update_in(cx, |area, window, cx| {
-            let sessions = area.context.sessions.clone();
-            ask_for_passphrase(name, text, sessions, window, cx)
-        })?;
-        Ok(answered.await?)
     }
 
     /// Adds the key to the Vault and selects it, or notes why not. Once a `pasted`

@@ -9,7 +9,8 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, VaultState,
+    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, SuggestedSshConfig,
+    VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -49,6 +50,8 @@ pub struct Window<'a> {
     pub tab: Option<Entity<SessionTab>>,
     /// Takes the place of the real one for secrets.
     pub clipboard: TestClipboard,
+    /// Takes the place of `~/.ssh`. Empty at first.
+    pub ssh_dir: TempDir,
     /// The folder of the Vault, unless it belongs to the test.
     _data_dir: Option<TempDir>,
 }
@@ -110,8 +113,10 @@ impl<'a> Window<'a> {
         // Otherwise a random number of turns counts as the time limit for quitting.
         cx.executor().set_block_on_ticks(100_000..=100_000);
         let clipboard = TestClipboard::default();
+        let ssh_dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             cryterm_app::init(cx);
+            cx.set_global(SuggestedSshConfig(ssh_dir.path().join("config")));
             cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
         });
         let handle = cx
@@ -123,6 +128,7 @@ impl<'a> Window<'a> {
             handle,
             tab: None,
             clipboard,
+            ssh_dir,
             _data_dir: None,
         };
         window.cx.run_until_parked();
@@ -606,6 +612,13 @@ impl<'a> Window<'a> {
         }
     }
 
+    /// Lets this number of tasks go on, or parts of them.
+    pub fn go_on(&mut self, turns: usize) {
+        for _ in 0..turns {
+            self.cx.executor().tick();
+        }
+    }
+
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
     /// the time of the test, in which nothing arrives from the network.
     #[track_caller]
@@ -926,6 +939,15 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Answers the dialog of the system that asks for one file. `None` closes it.
+    pub fn choose_file(&mut self, file: Option<PathBuf>) {
+        self.cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.multiple && !options.directories);
+            file.map(|file| vec![file])
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Answers the dialog of the system that asks where to save a file. `None`
     /// closes it.
     pub fn choose_new_file(&mut self, file: Option<PathBuf>) {
@@ -984,6 +1006,7 @@ impl<'a> Window<'a> {
             handle,
             tab,
             clipboard: _,
+            ssh_dir: _ssh_dir,
             _data_dir,
         } = self;
         drop(tab);

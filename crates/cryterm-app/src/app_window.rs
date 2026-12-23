@@ -380,6 +380,11 @@ impl AppWindow {
                 let area = self.show_hosts(window, cx);
                 area.update(cx, |area, cx| area.new_host(window, cx));
             }
+            Command::ImportHosts => {
+                let (index, area) = self.find_area::<HostsArea>();
+                self.show_area(index, window, cx);
+                area.update(cx, |area, cx| area.import_hosts(window, cx));
+            }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
                 if let Some(tab) = sessions.active().map(Entity::entity_id) {
                     sessions.close(tab, window, cx);
@@ -721,6 +726,8 @@ impl AppWindow {
             None => {
                 let area = self.area_views[self.area].clone()?;
                 match area.downcast::<HostsArea>() {
+                    // The preview needs the room.
+                    Ok(hosts) if hosts.read(cx).is_importing() => return None,
                     Ok(hosts) => Subject::Host(hosts),
                     Err(area) => Subject::Key(area.downcast::<KeysArea>().ok()?),
                 }

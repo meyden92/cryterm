@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, and can import them from an SSH config. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
 
 ## Download a test build
 
@@ -39,6 +39,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 The area "Hosts" holds the hosts in the vault:
 
 - **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Delete** moves a host to the trash. Its open sessions go on.
 
@@ -49,6 +50,17 @@ Before the first login the app shows the fingerprint of the host key and logs in
 If a host shows another key, the app does not log in and offers no way around it: someone may be intercepting the connection. If you know that the host was reinstalled, choose "Forget host key" in the side panel. The app then asks again at the next connection. The side panel also shows the type and fingerprint of the trusted keys, in the area "Hosts" and beside a session that is not connected.
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
+
+### Import from an SSH config
+
+"Import" reads `~/.ssh/config`, or another file you choose, and shows the hosts it names with their address, user, port and key file. Includes and defaults from patterns such as `Host *` count, the patterns themselves do not become hosts. Nothing is taken over before you choose "Import … hosts":
+
+- Hosts that are in the vault already, with the same address, port and user, are marked and not chosen. "Group" puts all chosen hosts into one group.
+- The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once. If you skip it, or the key cannot be read, the host comes without a key.
+- Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay.
+- `ProxyJump`, `ProxyCommand` and `Match` are not supported. The hosts they concern say so, and the host key of a host behind a proxy is not taken over.
+
+Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
 ## SSH keys
 
