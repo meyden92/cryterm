@@ -23,6 +23,11 @@ pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
+
+    /// Another name for the main button, depending on what has been typed.
+    fn main_button(&self, _cx: &App) -> Option<&'static str> {
+        None
+    }
 }
 
 /// What a form does with its result.
@@ -40,7 +45,8 @@ pub(crate) fn open_form<F: DialogForm>(
 ) {
     let title = title.into();
     let weak_form = form.downgrade();
-    let dialog = window.open_dialog(cx, move |dialog, _, _| {
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+        let main = form.read(cx).main_button(cx).unwrap_or(main);
         let submit = || {
             let form = form.clone();
             move |window: &mut Window, cx: &mut App| {

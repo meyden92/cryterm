@@ -6,7 +6,7 @@ use cryterm_ui::{
 };
 use cryterm_vault::{Contents, Host, KeyId, Login, SecretText, SshKey};
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Context, FocusHandle, IntoElement, KeyDownEvent,
+    AnyElement, App, AsyncWindowContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     assets::IconName,
@@ -20,9 +20,11 @@ use crate::{
     closed_dialogs::closed_dialogs,
     delete_key_dialog::{KeyUsers, ask_to_delete},
     form_dialog::open_form,
+    key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
     passphrase_form::ask_for_passphrase,
+    vault_form::progress,
     vault_state::{explain, fingerprint},
 };
 
@@ -52,15 +54,19 @@ pub struct KeysArea {
     focus: HashMap<KeyId, FocusHandle>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,
-    /// What the user has to know about the last import, one line for each key.
+    export: Entity<KeyExport>,
+    /// What the user has to know about the last import or export, one line for
+    /// each key.
     notes: Vec<String>,
-    _vault_changes: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl KeysArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
+        let export =
+            cx.new(|cx| KeyExport::new(context.vault.clone(), context.sessions.clone(), cx));
         Self {
-            _vault_changes: [
+            _subscriptions: [
                 cx.subscribe(&context.vault, |area, _, event, _| {
                     if *event == VaultEvent::Locked {
                         area.importing = None;
@@ -76,7 +82,16 @@ impl KeysArea {
                         );
                     }
                 }),
+                cx.subscribe(&export, |area, _, event, cx| match event {
+                    ExportEvent::Started => {
+                        area.notes.clear();
+                        cx.notify();
+                    }
+                    ExportEvent::Finished(outcome) => area.note(outcome.clone(), cx),
+                }),
+                cx.observe(&export, |_, _, cx| cx.notify()),
             ],
+            export,
             context,
             selected: None,
             focus: HashMap::new(),
@@ -87,6 +102,10 @@ impl KeysArea {
 
     pub fn selected(&self) -> Option<KeyId> {
         self.selected
+    }
+
+    pub(crate) fn export(&self) -> &Entity<KeyExport> {
+        &self.export
     }
 
     /// `None` as well if the selected key is in the Trash or gone.
@@ -366,7 +385,7 @@ impl KeysArea {
         cx.notify();
     }
 
-    /// The notes about the last import, if there are any.
+    /// The notes about the last import or export, if there are any.
     fn notes(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         if self.notes.is_empty() {
             return None;
@@ -513,12 +532,14 @@ impl Render for KeysArea {
                             })),
                     ),
             );
+        let being_written = self.export.read(cx).being_written();
         let content = div()
             .size_full()
             .p(tokens::SPACE_XL)
             .flex()
             .flex_col()
             .gap(tokens::SPACE_L)
+            .children(being_written.map(|name| progress(format!("Saving “{name}”…"))))
             .children(self.notes(cx))
             .child(div().flex_grow(1.).flex_shrink_0().child(self.list(cx)))
             .overflow_y_scrollbar();

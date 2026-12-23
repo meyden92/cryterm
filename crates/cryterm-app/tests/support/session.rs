@@ -844,6 +844,28 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Answers the dialog of the system that asks where to save a file. `None`
+    /// closes it.
+    pub fn choose_new_file(&mut self, file: Option<PathBuf>) {
+        self.cx.simulate_new_path_selection(|_| file);
+        self.cx.run_until_parked();
+    }
+
+    /// Chooses the file and stops as soon as it is being written, or after this
+    /// number of turns. Tells whether it is being written.
+    pub fn choose_new_file_and_stop(&mut self, file: PathBuf, turns: usize) -> bool {
+        self.cx.simulate_new_path_selection(|_| Some(file));
+        for _ in 0..turns {
+            self.cx.executor().tick();
+        }
+        self.label("vault-progress").is_some()
+    }
+
+    /// Whether the system asks where to save a file.
+    pub fn asks_for_new_file(&self) -> bool {
+        self.cx.did_prompt_for_new_path()
+    }
+
     /// Another app copies a text, and the user pastes it into a field.
     pub fn copy_elsewhere_and_paste(&mut self, text: &str) {
         self.clipboard.copy_elsewhere(text);

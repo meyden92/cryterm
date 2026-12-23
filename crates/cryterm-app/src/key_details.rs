@@ -16,6 +16,9 @@ pub(crate) fn key_details(area: &Entity<KeysArea>, cx: &App) -> AnyElement {
         .into_any_element();
     };
     let public_key = key.public_key.clone();
+    let export = area.read(cx).export().clone();
+    let (id, name) = (key.id, key.name.clone());
+    let save = export.clone();
     div()
         .flex()
         .flex_col()
@@ -38,6 +41,27 @@ pub(crate) fn key_details(area: &Entity<KeysArea>, cx: &App) -> AnyElement {
                         .label("Copy public key")
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(public_key.clone()));
+                        }),
+                )
+                .child(
+                    Button::new("copy-private-key")
+                        .label("Copy private key")
+                        .on_click({
+                            let name = name.clone();
+                            move |_, window, cx| {
+                                export.update(cx, |export, cx| {
+                                    export.ask_to_copy(id, name.clone(), window, cx);
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("save-private-key")
+                        .label("Save as file…")
+                        .on_click(move |_, window, cx| {
+                            save.update(cx, |export, cx| {
+                                export.ask_to_save(id, name.clone(), window, cx);
+                            });
                         }),
                 )
                 .child(Button::new("rename-key").label("Rename").on_click({

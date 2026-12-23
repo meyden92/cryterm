@@ -91,12 +91,13 @@ pub(crate) fn named_problem(
         .child(message)
 }
 
-pub(crate) fn progress(label: &'static str) -> impl IntoElement {
+pub(crate) fn progress(label: impl Into<SharedString>) -> impl IntoElement {
+    let label = label.into();
     div()
         .id("vault-progress")
         .test_support()
         .role(Role::Status)
-        .aria_label(label)
+        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap(tokens::SPACE_S)

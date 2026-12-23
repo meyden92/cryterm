@@ -54,6 +54,8 @@ The area "Keys" holds the SSH keys in the vault:
 
 - **Import files** and **Paste key** take private keys in OpenSSH format: Ed25519, ECDSA or RSA. If a key has a passphrase, the app asks for it once and does not keep it. "Skip" leaves out only this key. macOS hides `~/.ssh` in its file dialog until you press `⇧⌘.`.
 - **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
+- **Copy private key** copies the private key as text once you confirm it. The app clears the clipboard after 30 seconds, when it locks and when it quits, unless something else has been copied since.
+- **Save as file…** writes the private key in OpenSSH format, protected with a passphrase if you enter one. Without one the file is not encrypted. On macOS and Linux only your user can read the file, on Windows the rights of the folder apply.
 - **Delete** moves a key to the trash and names the hosts and identities that use it before. Importing the same key again brings it back.
 
 Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
