@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, MouseButton, Pixels,
-    RenderOnce, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, Pixels, RenderOnce,
+    SharedString, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -102,9 +102,9 @@ impl RenderOnce for MonitorTile {
             .rounded(tokens::RADIUS_L)
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
-            // Otherwise the second press of a double click takes the keyboard
-            // away from the terminal that the first click has shown.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+            // A press leaves the keyboard with the terminal. Only a click shows
+            // another one.
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
         let tile = if self.compact {
             tile.items_center()
                 .gap(tokens::SPACE_S)

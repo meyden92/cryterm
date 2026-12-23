@@ -13,8 +13,8 @@ use std::{
 use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
 use gpui_kit::{
-    Bounds, ElementId, Hsla, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
-    test::TestWindowExt,
+    Bounds, ElementId, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
+    test::{ClickOptions, TestWindowExt},
 };
 use support::{
     generate_key,
@@ -1501,4 +1501,20 @@ async fn names_the_session_that_the_side_panel_acts_on(cx: &mut TestAppContext) 
     assert_eq!(named(&mut window), None);
     window.click("open-terminal");
     assert_eq!(window.shown_tab(), "atlas");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leaves_the_keyboard_to_the_terminal_when_a_monitor_is_not_clicked_left(
+    cx: &mut TestAppContext,
+) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(2, &host, cx).await;
+    let tile = window.tiles("also-live")[0].path().last().unwrap().clone();
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        let options = ClickOptions::new().with_button(button);
+        window.update(|window, cx| window.click_with_options(tile.clone(), options, cx));
+        assert_eq!(window.terminal_focused(), Some(true), "after {button:?}");
+        assert_eq!(window.shown_tab(), "atlas 2");
+    }
 }
