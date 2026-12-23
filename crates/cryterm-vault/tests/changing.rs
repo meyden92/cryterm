@@ -201,6 +201,26 @@ fn deleting_leaves_nothing_of_the_vault() {
     create(dir.path());
 }
 
+/// Each of these files can be a whole Vault that an old password opens.
+#[test]
+fn deleting_fails_if_something_of_the_vault_stays() {
+    for name in ["vault.cryterm.a1B2c3D4e5F6.tmp", "vault.cryterm.1.old"] {
+        let dir = tempfile::tempdir().unwrap();
+        drop(create(dir.path()));
+        // A folder cannot be deleted like a file.
+        let undeletable = dir.path().join(name);
+        fs::create_dir(&undeletable).unwrap();
+        let error = delete(dir.path()).unwrap_err();
+        assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
+
+        // The user can try again.
+        assert!(matches!(status(dir.path()), Ok(VaultStatus::Present(_))));
+        fs::remove_dir(&undeletable).unwrap();
+        delete(dir.path()).unwrap();
+        assert_eq!(status(dir.path()), Ok(VaultStatus::Missing));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_user_can_reach_the_files() {

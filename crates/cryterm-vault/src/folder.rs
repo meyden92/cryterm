@@ -56,7 +56,11 @@ pub fn lock(dir: &Path) -> Result<File, VaultError> {
         })?;
     match file.try_lock() {
         Ok(()) => {
-            remove_leftovers(dir);
+            // No reason to keep the user out of the Vault. The next one tries
+            // again.
+            if let Err(error) = remove_leftovers(dir) {
+                tracing::warn!(reason = %error.kind(), "a temporary file of the vault could not be removed");
+            }
             put_back(dir).map_err(not_written)?;
             Ok(file)
         }
@@ -68,20 +72,14 @@ pub fn lock(dir: &Path) -> Result<File, VaultError> {
 /// Removes the temporary files that a crash while writing left behind, because
 /// an old password may still open them. Needs the lock, without which another
 /// CryTerm could be writing one.
-fn remove_leftovers(dir: &Path) {
-    let remove = || -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_name().to_str().is_some_and(is_temporary) {
-                fs::remove_file(entry.path())?;
-            }
+fn remove_leftovers(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_temporary) {
+            fs::remove_file(entry.path())?;
         }
-        Ok(())
-    };
-    // No reason to keep the user out of the Vault. The next one tries again.
-    if let Err(error) = remove() {
-        tracing::warn!(reason = %error.kind(), "a temporary file of the vault could not be removed");
     }
+    Ok(())
 }
 
 fn is_temporary(name: &str) -> bool {
@@ -161,9 +159,12 @@ fn delete_old(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the Vault and those that were replaced. Needs the lock.
+/// Deletes the Vault and every other file that may hold one. If one of them
+/// cannot be deleted, the Vault stays as well. Needs the lock.
 pub fn delete(dir: &Path) -> io::Result<()> {
-    // The replaced ones first: alone, one would become the Vault again.
+    // Again, because the lock only logs a failure.
+    remove_leftovers(dir)?;
+    // Before the Vault: alone, one of them would become the Vault again.
     delete_old(dir)?;
     remove_if_there(&dir.join(FILE_NAME))?;
     log_unsynced(sync_folder(dir));
