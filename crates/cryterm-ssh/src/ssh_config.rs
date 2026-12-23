@@ -35,6 +35,10 @@ const MAX_INCLUDE_DEPTH: usize = 16;
 /// wildcard would otherwise be read in every possible order.
 const MAX_INCLUDED_FILES: usize = 1000;
 
+/// How many problems are reported at most. A long file that is not a config has
+/// one in every line.
+const MAX_PROBLEMS: usize = 1000;
+
 /// What an SSH config says about the Hosts it names.
 pub struct SshConfigHosts {
     pub hosts: Vec<ConfiguredHost>,
@@ -62,6 +66,8 @@ pub enum Note {
     ProxyCommand,
     /// The host key is known by another name than the address.
     HostKeyAlias,
+    /// The trusted keys are not in the `known_hosts` beside the config.
+    UserKnownHostsFile,
     /// Settings that apply under a condition. They are taken over if it can be
     /// checked without a command or the network, and is met.
     Match,
@@ -379,7 +385,7 @@ impl Reader {
 
     /// Reports a line once, however often its file is included.
     fn report(&mut self, problem: Problem) {
-        if !self.problems.contains(&problem) {
+        if self.problems.len() < MAX_PROBLEMS && !self.problems.contains(&problem) {
             self.problems.push(problem);
         }
     }
@@ -483,6 +489,9 @@ fn configured_host(
     }
     if params.host_key_alias.is_some() {
         notes.push(Note::HostKeyAlias);
+    }
+    if params.user_known_hosts_file.is_some() {
+        notes.push(Note::UserKnownHostsFile);
     }
     if depends_on_match {
         notes.push(Note::Match);

@@ -62,12 +62,11 @@ fn has_right_key(store: &TestKeyStore, dir: &Path) -> bool {
     key.is_some_and(|key| Vault::unlock_with_key(dir, &key).is_ok())
 }
 
-/// Lets the store and the window finish whatever is on its way. Only for telling
-/// that nothing happens.
+/// Like [`Window::settle`], also for the store.
 #[track_caller]
 fn settle(window: &mut Window, store: &TestKeyStore) {
     window.wait_until("the store has answered", |_| store.has_answered_all());
-    window.watch(Duration::from_millis(100));
+    window.settle();
     assert!(store.has_answered_all());
 }
 
@@ -221,6 +220,7 @@ async fn ignores_a_late_key_and_leaves_none_in_the_store(cx: &mut TestAppContext
         let mut window = Window::start_with_key_store(dir.path(), &store, cx).await;
         act(&mut window);
         store.hang(false);
+        wait_until_empty(&mut window, &store);
         settle(&mut window, &store);
         assert!(store.is_empty(), "{name}: {:?}", store.calls());
         window.vault(|vault, _| match vault.phase() {
@@ -246,6 +246,7 @@ async fn stays_locked_if_the_user_locks_while_the_key_opens_it(cx: &mut TestAppC
         assert!(window.vault(|vault, _| vault.contents().is_none()));
     }
     window.vault(|vault, cx| vault.lock(cx));
+    wait_until_empty(&mut window, &store);
     settle(&mut window, &store);
     assert!(window.is_locked());
     assert!(store.is_empty());
@@ -377,6 +378,7 @@ async fn stores_no_new_key_once_it_is_locked(cx: &mut TestAppContext) {
         drop(vault.change_password(password(), password(), cx));
         vault.lock(cx);
     });
+    wait_until_empty(&mut window, &store);
     settle(&mut window, &store);
     assert!(window.is_locked());
     assert!(store.is_empty());
@@ -505,6 +507,7 @@ async fn leaves_no_key_behind_when_it_is_not_wanted_any_more(cx: &mut TestAppCon
         });
         act(&mut window);
         store.hang(false);
+        wait_until_empty(&mut window, &store);
         settle(&mut window, &store);
         assert!(store.is_empty(), "{name}");
         if window.is_locked() {
@@ -536,6 +539,9 @@ async fn keeps_the_last_choice_even_if_the_store_answers_just_then(cx: &mut Test
             thread::yield_now();
         }
         window.click_and_go_on("when-quitting");
+        window.wait_until("the last choice counts", |window| {
+            auto_lock(window) == AutoLock::WhenQuitting && store.is_empty()
+        });
         settle(&mut window, &store);
         assert_eq!(auto_lock(&mut window), AutoLock::WhenQuitting, "{round}");
         assert!(store.is_empty(), "{round}");
@@ -655,7 +661,7 @@ async fn quits_only_once_the_choice_to_keep_it_open_is_saved(cx: &mut TestAppCon
         if refuses {
             store.refuse(&[Access::Store]);
             store.hang(false);
-            settle(&mut window, &store);
+            window.wait_until("it tells", |window| window.is_there("key-notice"));
             assert!(window.is_open());
             assert_eq!(window.label("key-notice").as_deref(), Some(NOT_STORED));
             window.close();
@@ -727,8 +733,7 @@ async fn an_older_choice_does_not_cancel_the_one_to_keep_it_open(cx: &mut TestAp
     window.click_and_go_on("when-quitting");
     window.click_and_go_on("only-by-hand");
     window.click_and_go_on("answer-yes");
-    settle(&mut window, &store);
-    assert_eq!(auto_lock(&mut window), AutoLock::Never);
+    window.wait_until("it is saved", |window| auto_lock(window) == AutoLock::Never);
     assert_eq!(chosen(&mut window), ["Only when I lock it"]);
     window.close();
     assert!(has_right_key(&store, dir.path()));
@@ -744,6 +749,7 @@ async fn locks_also_while_the_password_opens_it(cx: &mut TestAppContext) {
         drop(vault.unlock(password(), cx));
         vault.lock(cx);
     });
+    wait_until_empty(&mut window, &store);
     settle(&mut window, &store);
     assert!(window.is_locked());
     assert!(store.is_empty());
@@ -797,8 +803,7 @@ async fn takes_the_lock_screen_away_with_its_forms(cx: &mut TestAppContext) {
         window.tick();
     }
     window.update(|window, cx| window.press("enter", cx));
-    settle(&mut window, &store);
-    assert!(!window.is_locked());
+    wait_until_open(&mut window);
     window.close();
     assert!(Vault::unlock_with_key(dir.path(), &key).is_ok());
 }
@@ -813,8 +818,7 @@ async fn takes_the_warning_back_if_there_is_no_store(cx: &mut TestAppContext) {
     window.advance_clock(Duration::from_secs(5));
     assert_eq!(window.label("key-notice").as_deref(), Some(LEFT_BEHIND));
     store.hang(false);
-    settle(&mut window, &store);
-    assert!(!window.is_there("key-notice"));
+    window.wait_until("it is taken back", |window| !window.is_there("key-notice"));
 }
 
 /// The store has the key of an earlier start, but is not there this time.

@@ -15,8 +15,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::background::BackgroundQueue;
 
+mod quick_unlock;
 mod stored_key;
 
+use quick_unlock::QuickUnlockState;
 use stored_key::StoredKey;
 pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
 
@@ -86,6 +88,7 @@ pub struct VaultState {
     backups: BackgroundQueue<()>,
     daily_purge: Task<()>,
     stored_key: StoredKey,
+    quick_unlock: QuickUnlockState,
     /// The user has locked while the Vault was busy, which nobody can stop. It has to
     /// lock right after that.
     locked_while_busy: bool,
@@ -130,6 +133,7 @@ impl VaultState {
             backups: BackgroundQueue::new((), cx),
             daily_purge: Self::purge_daily(cx),
             stored_key: StoredKey::new(cx),
+            quick_unlock: QuickUnlockState::default(),
             locked_while_busy: false,
             finished,
         };
@@ -137,6 +141,7 @@ impl VaultState {
             state.set_phase(closed_phase(status), cx);
             if let Ok(VaultStatus::Present(vault)) = status {
                 state.ask_for_key(vault, cx);
+                state.find_quick_unlock(vault, cx);
             }
         };
         state.enqueue(move |_| status(&dir), find, cx).detach();
@@ -428,6 +433,7 @@ impl VaultState {
     /// of the system goes in any case.
     pub fn lock(&mut self, cx: &mut Context<Self>) {
         self.delete_key_for_locking(cx);
+        self.stop_asking_for_quick_unlock(cx);
         if self.contents().is_none() {
             self.locked_while_busy = matches!(self.phase, VaultPhase::Busy);
             if self.is_restoring() {
@@ -633,6 +639,7 @@ impl VaultState {
         cx: &mut Context<Self>,
     ) {
         self.code_to_show = code_to_show;
+        self.end_quick_unlock(cx);
         self.set_phase(VaultPhase::Open(contents), cx);
         cx.emit(VaultEvent::Opened);
         self.purge_expired(cx);
