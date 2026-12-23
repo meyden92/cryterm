@@ -1,0 +1,18 @@
+[package]
+name = "cryterm-sync-testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cryterm-sync-protocol = { path = "../cryterm-sync-protocol" }
+cryterm-sync-server = { path = "../cryterm-sync-server" }
+getrandom.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true
