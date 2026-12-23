@@ -606,7 +606,7 @@ impl<'a> Window<'a> {
     pub fn click_area_and_go_on(&mut self, name: &str) {
         self.draw();
         self.update(|window, cx| {
-            let item = window.find_by_label(name);
+            let item = window.within("navigation").find_by_label(name);
             let [.., row, _] = item.path() else {
                 panic!("{name} is not in a row");
             };

@@ -40,7 +40,7 @@ pub const AREAS: &[Area] = &[
         name: "Keys",
         icon: IconName::KeyRound,
         purpose: "Here you will manage the SSH keys that log you in to your hosts.",
-        view: Some(|context, _, cx| cx.new(|cx| KeysArea::new(context, cx)).into()),
+        view: Some(|context, window, cx| cx.new(|cx| KeysArea::new(context, window, cx)).into()),
         at_bottom: false,
     },
     Area {

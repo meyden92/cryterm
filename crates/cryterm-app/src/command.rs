@@ -7,7 +7,7 @@ use gpui_kit::{
 use crate::AppWindow;
 
 /// What the user can do from everywhere in the app.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Command {
     OpenCommandPalette,
     /// Opens the Command Palette with nothing but the Hosts.
@@ -25,6 +25,12 @@ pub enum Command {
     ShowArea(usize),
     /// Shows the Area "Keys".
     ShowKeys,
+    /// Shows the confirmed host keys of this address there.
+    ShowHostKeys {
+        address: String,
+        port: u16,
+        jump_host: Option<HostId>,
+    },
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),
@@ -37,15 +43,15 @@ pub enum Command {
 
 impl Command {
     /// The keys that are bound to it on this system.
-    pub(crate) fn keys(self, cx: &App) -> Option<Keystroke> {
-        let entry = COMMANDS.iter().find(|entry| entry.command == self)?;
+    pub(crate) fn keys(&self, cx: &App) -> Option<Keystroke> {
+        let entry = COMMANDS.iter().find(|entry| entry.command == *self)?;
         let keys = Keystroke::parse(entry.shortcut.as_ref()?.keys(cx));
         Some(keys.expect("the shortcut has been bound"))
     }
 }
 
 /// Runs a command in the main window, whatever has the keyboard.
-#[derive(Clone, Debug, PartialEq, Action)]
+#[derive(Clone, PartialEq, Action)]
 #[action(namespace = cryterm, no_json)]
 pub struct Run(pub Command);
 
@@ -165,14 +171,14 @@ pub const COMMANDS: &[CommandEntry] = &[
 pub(crate) fn init(cx: &mut App) {
     let bindings = COMMANDS.iter().filter_map(|entry| {
         let keys = entry.shortcut.as_ref()?.keys(cx);
-        Some(KeyBinding::new(keys, Run(entry.command), None))
+        Some(KeyBinding::new(keys, Run(entry.command.clone()), None))
     });
     let bindings: Vec<_> = bindings.collect();
     cx.bind_keys(bindings);
     // Shows the keys that are bound by now. Only macOS has this menu.
     cx.set_menus(menus());
     cx.on_action(|Run(command), cx| {
-        let command = *command;
+        let command = command.clone();
         // The window is not free before the action has been dispatched.
         cx.defer(move |cx| run(command, cx));
     });
@@ -182,7 +188,7 @@ fn menus() -> [Menu; 2] {
     let items = |quits: bool| {
         let entries = COMMANDS.iter();
         let entries = entries.filter(move |entry| (entry.command == Command::Quit) == quits);
-        entries.map(|entry| MenuItem::action(entry.title, Run(entry.command)))
+        entries.map(|entry| MenuItem::action(entry.title, Run(entry.command.clone())))
     };
     [
         Menu::new("CryTerm").items(items(true)),

@@ -52,6 +52,8 @@ Before the first login the app shows the fingerprint of the host key and logs in
 
 If a host shows another key, the app does not log in and offers no way around it: someone may be intercepting the connection. If you know that the host was reinstalled, choose "Forget host key" in the side panel. The app then asks again at the next connection. The side panel also shows the type and fingerprint of the trusted keys, in the area "Hosts" and beside a session that is not connected.
 
+"Host keys" in the area "Keys" lists every trusted key with its address, its port, the hosts that use it and the jump host on the way there. There you can copy a fingerprint, or forget a single key, also one of a host that is no longer in the vault.
+
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 
 ### Import from an SSH config

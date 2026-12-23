@@ -28,7 +28,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Sessions,
-    hosts::{DEFAULT_PORT, blank_host},
+    hosts::{address_with_port, blank_host},
     import_change::{ImportChange, ImportedHost, ImportedKey, LeftOut},
     import_source::{FoundHost, ImportSource, KeyFile, read_source},
     key_import::KeyText,
@@ -902,10 +902,7 @@ fn shown_target(host: &ConfiguredHost) -> String {
         user,
         ..
     } = host;
-    match *port {
-        DEFAULT_PORT => format!("{user}@{address}"),
-        port => format!("{user}@{address}:{port}"),
-    }
+    format!("{user}@{}", address_with_port(address, *port))
 }
 
 fn file_name(path: &Path) -> String {

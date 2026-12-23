@@ -7,6 +7,25 @@ use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
 
+/// An address as the user reads it. The usual port goes without saying.
+pub(crate) fn address_with_port(address: &str, port: u16) -> String {
+    match port {
+        DEFAULT_PORT => address.to_owned(),
+        port => format!("{address}:{port}"),
+    }
+}
+
+/// Whether each word of the text is in one of the details, in any case.
+pub(crate) fn contains_words<'a>(text: &str, details: impl Iterator<Item = &'a str>) -> bool {
+    let text = text.to_lowercase();
+    let mut words = text.split_whitespace().peekable();
+    if words.peek().is_none() {
+        return true;
+    }
+    let details: Vec<_> = details.map(str::to_lowercase).collect();
+    words.all(|word| details.iter().any(|detail| detail.contains(word)))
+}
+
 const TAG_MAX_LENGTH: usize = 50;
 /// What stands between two Tags.
 pub(crate) const TAG_SEPARATORS: [char; 3] = [',', '\n', '\r'];
@@ -78,9 +97,7 @@ impl Hosts {
         tags: &[SharedString],
         cx: &'a App,
     ) -> impl Iterator<Item = &'a Host> + use<'a> {
-        let text = text.to_lowercase();
-        let words: Vec<_> = text.split_whitespace().map(str::to_owned).collect();
-        let tags = tags.to_vec();
+        let (text, tags) = (text.to_owned(), tags.to_vec());
         let contents = self.contents(cx);
         self.list(cx).filter(move |host| {
             let has_tag =
@@ -88,16 +105,11 @@ impl Hosts {
             if !tags.iter().all(has_tag) {
                 return false;
             }
-            if words.is_empty() {
-                return true;
-            }
             let login = contents.and_then(|contents| contents.login(host));
             let details = [&host.name, &host.address, &host.notes].into_iter();
             let details = details.chain(login.map(|login| &login.user));
             let details = details.chain(&host.group).chain(&host.tags);
-            let details: Vec<_> = details.map(|detail| detail.to_lowercase()).collect();
-            let is_there = |word: &String| details.iter().any(|detail| detail.contains(word));
-            words.iter().all(is_there)
+            contains_words(&text, details.map(String::as_str))
         })
     }
 

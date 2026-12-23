@@ -29,7 +29,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{Hosts, hosts::Access, vault_state::explain};
+use crate::{Command, Hosts, Run, hosts::Access, vault_state::explain};
 
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
@@ -558,8 +558,9 @@ impl SessionTab {
                 "You did not trust the host, so CryTerm did not log in.".to_owned()
             }
             EndReason::HostKeyChanged => "The host has another key than the one you trusted, so \
-                 CryTerm did not log in. Someone may be intercepting the connection. If you know \
-                 that the host was reinstalled, choose “Forget host key” in the side panel and \
+                 CryTerm did not log in. Someone may be intercepting the connection. Only \
+                 if you know that the host was reinstalled is it right to forget the old key. \
+                 Then choose “Show host keys”, or “Forget host key” in the side panel, and \
                  connect again."
                 .to_owned(),
             EndReason::AuthenticationRejected => {
@@ -629,6 +630,20 @@ impl Render for SessionTab {
             )),
             _ => None,
         };
+        let is_changed = self.state == SessionState::Ended(EndReason::HostKeyChanged);
+        let show_host_keys = is_changed.then(|| {
+            let command = Command::ShowHostKeys {
+                address: self.host.address.clone(),
+                port: self.host.port,
+                jump_host: JUMP_HOST,
+            };
+            Button::new("show-host-keys")
+                .small()
+                .label("Show host keys")
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(Run(command.clone())), cx);
+                })
+        });
         let notice = match (self.state, end, obstacle) {
             (_, Some(end), None) => Some(end),
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
@@ -645,6 +660,7 @@ impl Render for SessionTab {
                 .role(Role::Alert)
                 .aria_label(message.clone())
                 .child(div().flex_1().min_w_0().child(message))
+                .children(show_host_keys)
                 .child(
                     Button::new("reconnect")
                         .small()

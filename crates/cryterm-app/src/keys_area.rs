@@ -4,15 +4,20 @@ use cryterm_ssh::{PrivateKey, generate_private_key};
 use cryterm_ui::{
     EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, Host, KeyId, Login, SecretText, SshKey, VaultError};
+use cryterm_vault::{Contents, Host, HostId, KeyId, Login, SecretText, SshKey, VaultError};
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Entity, IntoElement, KeyDownEvent,
-    PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
-    Window,
+    PathPromptOptions, Pixels, Render, Role, SharedString, Subscription, Task, TestSupportExt,
+    WeakEntity, Window,
     assets::IconName,
-    component::{Disableable, Sizable, button::Button, scroll::ScrollableElement},
+    component::{
+        Disableable, Selectable, Sizable,
+        button::{Button, ButtonGroup},
+        scroll::ScrollableElement,
+    },
     div,
     prelude::*,
+    px,
 };
 
 use crate::{
@@ -20,6 +25,7 @@ use crate::{
     delete_key_dialog::{KeyUsers, ask_to_delete},
     deleted_notice::DeletedNotice,
     form_dialog::open_form,
+    host_keys_view::HostKeysView,
     key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
@@ -48,9 +54,20 @@ const LIST_COLUMNS: [ListColumn; 4] = [
     },
 ];
 
-/// The Area that shows all SSH keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeysView {
+    MyKeys,
+    HostKeys,
+}
+
+/// In a narrow window, the filter gets a line of its own.
+const FILTER_MIN_WIDTH: Pixels = px(200.);
+
+/// The Area that shows all SSH keys, and in another view the confirmed host keys.
 pub struct KeysArea {
     context: AreaContext,
+    view: KeysView,
+    host_keys: Entity<HostKeysView>,
     rows: RowSelection<KeyId>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,
@@ -63,7 +80,7 @@ pub struct KeysArea {
 }
 
 impl KeysArea {
-    pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
+    pub fn new(context: AreaContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let export =
             cx.new(|cx| KeyExport::new(context.vault.clone(), context.sessions.clone(), cx));
         Self {
@@ -94,6 +111,8 @@ impl KeysArea {
             ],
             export,
             deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
+            view: KeysView::MyKeys,
+            host_keys: cx.new(|cx| HostKeysView::new(context.clone(), window, cx)),
             context,
             rows: RowSelection::default(),
             importing: None,
@@ -107,6 +126,26 @@ impl KeysArea {
 
     pub(crate) fn export(&self) -> &Entity<KeyExport> {
         &self.export
+    }
+
+    /// `None` while the other view is shown.
+    pub(crate) fn host_keys(&self) -> Option<&Entity<HostKeysView>> {
+        (self.view == KeysView::HostKeys).then_some(&self.host_keys)
+    }
+
+    pub(crate) fn show_host_keys(
+        &mut self,
+        address: &str,
+        port: u16,
+        jump_host: Option<HostId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.view = KeysView::HostKeys;
+        self.host_keys.update(cx, |host_keys, cx| {
+            host_keys.show(address, port, jump_host, window, cx);
+        });
+        cx.notify();
     }
 
     /// `None` as well if the selected key is in the Trash or gone.
@@ -439,6 +478,70 @@ impl KeysArea {
             .children(rows)
             .into_any_element()
     }
+
+    fn my_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let being_written = self.export.read(cx).being_written();
+        div()
+            .size_full()
+            .p(tokens::SPACE_XL)
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_L)
+            .children(being_written.map(|name| progress(format!("Saving “{name}”…"))))
+            .children(self.notes(cx))
+            .child(div().flex_grow(1.).flex_shrink_0().child(self.list(cx)))
+            .overflow_y_scrollbar()
+    }
+
+    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = |id, name, view| {
+            Button::new(id)
+                .label(name)
+                .selected(self.view == view)
+                .on_click(cx.listener(move |area, _, _, cx| {
+                    area.view = view;
+                    cx.notify();
+                }))
+        };
+        let buttons = ButtonGroup::new("keys-view-buttons")
+            .child(button("show-my-keys", "My keys", KeysView::MyKeys))
+            .child(button("show-known-keys", "Host keys", KeysView::HostKeys));
+        div()
+            .id("keys-view")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("View")
+            .child(buttons)
+    }
+
+    fn key_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let is_importing = self.importing.is_some();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .ml_auto()
+            .gap(tokens::SPACE_S)
+            .child(
+                Button::new("import-files")
+                    .label("Import files")
+                    .disabled(is_importing)
+                    .on_click(cx.listener(|area, _, window, cx| area.import_files(window, cx))),
+            )
+            .child(
+                Button::new("paste-key")
+                    .label("Paste key")
+                    .disabled(is_importing)
+                    .on_click(cx.listener(|area, _, window, cx| area.ask_for_text(window, cx))),
+            )
+            .child(
+                Button::new("new-key")
+                    .icon(IconName::Plus)
+                    .label("New key")
+                    .on_click(cx.listener(|area, _, window, cx| {
+                        area.ask_for_new_key(window, cx);
+                    })),
+            )
+    }
 }
 
 /// Changes a key in the Vault. The window tells if that fails.
@@ -468,65 +571,49 @@ fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host>
 
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_importing = self.importing.is_some();
+        let shows_my_keys = self.view == KeysView::MyKeys;
+        let tools = match self.view {
+            KeysView::MyKeys => self.key_buttons(cx).into_any_element(),
+            KeysView::HostKeys => {
+                let filter = self
+                    .host_keys
+                    .update(cx, |host_keys, cx| host_keys.filter(cx));
+                div()
+                    .flex_1()
+                    .min_w(FILTER_MIN_WIDTH)
+                    .child(filter)
+                    .into_any_element()
+            }
+        };
         let head = div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
-            .justify_between()
             .gap(tokens::SPACE_M)
             .px(tokens::SPACE_XL)
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
             .child(SectionHeading::new("keys-heading", "Keys"))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .gap(tokens::SPACE_S)
-                    .child(
-                        Button::new("import-files")
-                            .label("Import files")
-                            .disabled(is_importing)
-                            .on_click(
-                                cx.listener(|area, _, window, cx| area.import_files(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("paste-key")
-                            .label("Paste key")
-                            .disabled(is_importing)
-                            .on_click(
-                                cx.listener(|area, _, window, cx| area.ask_for_text(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("new-key")
-                            .icon(IconName::Plus)
-                            .label("New key")
-                            .on_click(cx.listener(|area, _, window, cx| {
-                                area.ask_for_new_key(window, cx);
-                            })),
-                    ),
-            );
-        let being_written = self.export.read(cx).being_written();
-        let content = div()
-            .size_full()
-            .p(tokens::SPACE_XL)
-            .flex()
-            .flex_col()
-            .gap(tokens::SPACE_L)
-            .children(being_written.map(|name| progress(format!("Saving “{name}”…"))))
-            .children(self.notes(cx))
-            .child(div().flex_grow(1.).flex_shrink_0().child(self.list(cx)))
-            .overflow_y_scrollbar();
+            .child(self.view_switch(cx))
+            .child(tools);
+        let content = match self.view {
+            KeysView::MyKeys => self.my_keys(cx).into_any_element(),
+            KeysView::HostKeys => div()
+                .size_full()
+                .p(tokens::SPACE_XL)
+                .child(self.host_keys.clone())
+                .into_any_element(),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(head)
-            .child(self.deleted_notice.clone())
+            .when(shows_my_keys, |area| {
+                area.child(self.deleted_notice.clone())
+            })
             .child(div().flex_1().min_h_0().child(content))
     }
 }
