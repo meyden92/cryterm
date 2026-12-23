@@ -102,7 +102,7 @@ In addition:
 
 `docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
 
-The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
+The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
@@ -125,16 +125,22 @@ The sync server is configured through environment variables:
 | `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The image is not published, so build it from the root of the repository:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
 
 ```sh
-docker build --file crates/cryterm-sync-server/Dockerfile --tag cryterm-sync-server .
 docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
     --env CRYTERM_OIDC_CLIENT_ID --env CRYTERM_OIDC_CLIENT_SECRET \
-    --publish 127.0.0.1:8080:8080 cryterm-sync-server
+    --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
 ```
 
 This passes the variables on from the shell. The process in the image does not run as root.
+
+The tag `X.Y.Z` stays on one version, `X.Y` and `latest` move with every release. A pre-release gets only its full version, such as `1.2.0-rc.1`. Until the first release, build the image from the root of the repository:
+
+```sh
+docker build --file crates/cryterm-sync-server/Dockerfile \
+    --tag ghcr.io/meyden92/cryterm-sync-server:latest .
+```
 
 The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front of it that handles HTTPS, and keep the connection to Postgres on a private network.
 
