@@ -230,7 +230,6 @@ async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
     });
 }
 
-/// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
@@ -248,6 +247,7 @@ async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
     assert_eq!(window.terminal_focused(), Some(true));
 }
 
+/// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn interrupts_a_flood_of_requests(cx: &mut TestAppContext) {
@@ -641,7 +641,7 @@ async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) 
 
     let mut turns = window.time_turns(100);
     turns.sort();
-    // Each session may take 4 ms, and a turn has some more to do.
+    // All of them together may take 4 ms, and a turn has some more to do.
     let median = turns[turns.len() / 2];
     assert!(
         median < Duration::from_millis(12),
