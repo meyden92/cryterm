@@ -870,5 +870,6 @@ pub(crate) fn explain(error: VaultError) -> String {
         }
         VaultError::Unreadable(reason) => format!("The vault cannot be read: {reason}."),
         VaultError::NotWritten(reason) => format!("The vault cannot be written: {reason}."),
+        VaultError::TooLargeToSync => "The vault is too large for the sync server.".to_owned(),
     }
 }

@@ -11,6 +11,7 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
+use cryterm_sync_protocol::{RecoveryProof, UnlockSecret, VaultId};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -125,6 +126,22 @@ pub fn key_from_recovery_code(code: &RecoveryCode, salt: &[u8; SALT_LENGTH]) -> 
 }
 
 /// The key for the content of the file.
+/// For the envelope that a device opens after signing in.
+pub fn key_from_unlock_secret(secret: &UnlockSecret) -> Key {
+    derive(secret.expose(), None, "cryterm unlock secret")
+}
+
+/// What proves to the Sync Server that somebody knows the code. It opens nothing.
+pub fn recovery_proof(code: &RecoveryCode, vault_id: VaultId) -> RecoveryProof {
+    let proof = derive(code.as_bytes(), Some(&vault_id.0), "cryterm recovery proof");
+    RecoveryProof::new(*proof)
+}
+
+/// For the form of the Vault that goes to the Sync Server.
+pub fn sealed_vault_key(key: &VaultKey) -> Key {
+    derive(key.as_bytes(), None, "cryterm sealed vault")
+}
+
 pub fn contents_key(key: &VaultKey) -> Key {
     derive(key.as_bytes(), None, "cryterm contents")
 }

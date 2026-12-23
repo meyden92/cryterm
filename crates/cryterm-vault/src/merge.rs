@@ -636,7 +636,7 @@ fn known_hosts(base: &[KnownHost], own: &[KnownHost], server: &[KnownHost]) -> V
     let all = server.iter().chain(new);
     all.filter_map(|known| {
         let of = |side: &HashMap<_, Vec<String>>| side.get(&way(known)).cloned();
-        let [base, own, server] = [&in_base, &in_own, &in_server].map(|side| of(side));
+        let [base, own, server] = [&in_base, &in_own, &in_server].map(of);
         let [base, own, server] = [base, own, server].map(Option::unwrap_or_default);
         let keys = merge_set(&base, &own, &server);
         (!keys.is_empty()).then(|| KnownHost {
