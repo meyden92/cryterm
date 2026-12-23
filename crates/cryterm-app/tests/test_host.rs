@@ -1457,3 +1457,18 @@ async fn stays_usable_with_monitors_of_ten_sessions(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_the_session_whose_terminal_is_opened_with_a_double_click(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(1, &host, cx).await;
+    window.click_tab(0);
+    window.click_tile("hosts", 0);
+    window.draw();
+    window.update(|window, cx| window.double_click("open-terminal", cx));
+    assert_eq!(window.shown_tab(), "atlas");
+    assert_eq!(window.terminal_focused(), Some(true));
+    window.watch(Duration::from_millis(500));
+    assert_eq!(window.state(), SessionState::Connected);
+}

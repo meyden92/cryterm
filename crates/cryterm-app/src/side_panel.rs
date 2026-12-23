@@ -10,8 +10,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, monitor_tile::monitor_tile,
-    running_time::live_for,
+    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, first_click::first_click,
+    monitor_tile::monitor_tile, running_time::live_for,
 };
 
 /// What the side panel is about.
@@ -106,10 +106,13 @@ impl SidePanel {
                 Subject::Session(tab) => matches!(tab.read(cx).state(), SessionState::Ended(_)),
             };
             if can_connect {
-                let connect = Button::new("connect")
-                    .primary()
-                    .label("Connect")
-                    .on_click(move |_, window, cx| self.context.connect(&host, window, cx));
+                let connect =
+                    Button::new("connect")
+                        .primary()
+                        .label("Connect")
+                        .on_click(first_click(move |window, cx| {
+                            self.context.connect(&host, window, cx);
+                        }));
                 actions.push(connect);
             }
             return actions;
@@ -119,16 +122,16 @@ impl SidePanel {
             let open = Button::new("open-terminal")
                 .primary()
                 .label("Open terminal")
-                .on_click(move |_, window, cx| {
+                .on_click(first_click(move |window, cx| {
                     self.context
                         .sessions
                         .update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
-                });
+                }));
             actions.push(open);
         }
         let disconnect = Button::new("disconnect")
             .label("Disconnect")
-            .on_click(move |_, _, cx| tab.read(cx).disconnect());
+            .on_click(first_click(move |_, cx| tab.read(cx).disconnect()));
         actions.push(disconnect);
         actions
     }
@@ -165,9 +168,9 @@ impl RenderOnce for SidePanel {
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
                 .label("Open another session")
-                .on_click(|_, window, cx| {
+                .on_click(first_click(|window, cx| {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
-                })
+                }))
         });
         panel
             .child(

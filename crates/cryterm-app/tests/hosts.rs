@@ -696,3 +696,30 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// The first click already puts another button below the pointer.
+#[gpui_kit::test]
+async fn takes_a_double_click_in_the_side_panel_for_one(cx: &mut TestAppContext) {
+    let (listener, atlas) = silent_host("atlas", &key("double-click"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let double_click = |window: &mut Window, button: &'static str| {
+        window.draw();
+        window.update(|window, cx| window.double_click(button, cx));
+        assert_eq!(window.terminal_focused(), Some(true), "after {button}");
+    };
+    click_card(&mut window, "atlas");
+    double_click(&mut window, "connect");
+    assert_eq!(window.titles(), ["Vault", "atlas"]);
+
+    window.look_at(1);
+    drop(listener.accept().unwrap());
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    double_click(&mut window, "connect");
+    assert_eq!(window.titles(), ["Vault", "atlas"]);
+    assert_eq!(window.state(), SessionState::Connecting);
+
+    double_click(&mut window, "open-another-session");
+    assert_eq!(window.titles(), ["Vault", "atlas", "atlas 2"]);
+}

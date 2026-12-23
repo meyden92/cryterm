@@ -6,6 +6,7 @@ mod command;
 mod command_palette;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
+mod first_click;
 mod host;
 mod hosts_area;
 mod last_used;
