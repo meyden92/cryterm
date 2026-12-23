@@ -89,8 +89,8 @@ pub struct HostsArea {
     context: AreaContext,
     view: HostsView,
     selected: Option<HostId>,
-    /// The Host that got the last click. The first click of a double click may move
-    /// another one there.
+    /// The Host that got the last first click of several in a row. That one may move
+    /// another Host there.
     clicked: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
@@ -666,8 +666,9 @@ impl HostsArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_same = self.clicked.replace(id) == Some(id);
-        if click.click_count() > 1 && !is_same {
+        if click.click_count() <= 1 {
+            self.clicked = Some(id);
+        } else if self.clicked != Some(id) {
             return;
         }
         if !self.go_to(Next::Select(id), window, cx) {
