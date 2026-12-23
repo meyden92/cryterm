@@ -4,10 +4,10 @@ use cryterm_ui::{
     Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile, SectionHeading,
     TruncatedText, tokens,
 };
-use cryterm_vault::{Host, HostId};
+use cryterm_vault::{Contents, Host, HostId};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, KeyboardButton, Pixels, Render, Role, Subscription, Task, TestSupportExt, Window,
+    KeyDownEvent, KeyboardButton, Pixels, Render, Role, Subscription, TestSupportExt, Window,
     assets::IconName,
     component::{
         ElementExt, Selectable, Sizable,
@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run, VaultEvent, command_palette,
+    deleted_notice::DeletedNotice,
     form_dialog::open_form,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
@@ -84,9 +85,7 @@ pub struct HostsArea {
     form: Option<OpenForm>,
     /// What the Area shows instead of the Hosts. Never open together with a form.
     import: Option<(Entity<HostImport>, Subscription)>,
-    /// The name of the Host that has just been moved to the Trash.
-    deleted: Option<String>,
-    deleting: Task<()>,
+    deleted_notice: Entity<DeletedNotice>,
     _vault_events: Subscription,
 }
 
@@ -122,17 +121,13 @@ struct Section {
 impl HostsArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
-            _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
-                VaultEvent::Locked => {
+            _vault_events: cx.subscribe(&context.vault, |area, _, event, _| {
+                if *event == VaultEvent::Locked {
                     area.form = None;
                     area.import = None;
-                    area.deleted = None;
-                    area.deleting = Task::ready(());
                 }
-                // Comes before a deletion tells about itself.
-                VaultEvent::Changed => area.forget_deleted(cx),
-                _ => {}
             }),
+            deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             context,
             view: HostsView::Cards,
             selected: None,
@@ -141,8 +136,6 @@ impl HostsArea {
             columns: Columns { cards: 4, tiles: 3 },
             form: None,
             import: None,
-            deleted: None,
-            deleting: Task::ready(()),
         }
     }
 
@@ -164,8 +157,7 @@ impl HostsArea {
 
     /// Takes the hint about the deleted Host away.
     pub(crate) fn forget_deleted(&mut self, cx: &mut Context<Self>) {
-        self.deleted = None;
-        cx.notify();
+        self.deleted_notice.update(cx, DeletedNotice::forget);
     }
 
     /// All Hosts in the order in which they are shown.
@@ -346,15 +338,10 @@ impl HostsArea {
         };
         let (id, name) = (host.id, host.name.clone());
         let hosts = &self.context.hosts;
-        let deleted = hosts.update(cx, |hosts, cx| hosts.delete(id, cx));
-        self.deleting = cx.spawn(async move |area, cx| {
-            if deleted.await.is_ok() {
-                // Fails when the window is gone.
-                let _ = area.update(cx, |area, cx| {
-                    area.deleted = Some(name);
-                    cx.notify();
-                });
-            }
+        let deletion = hosts.update(cx, |hosts, cx| hosts.delete(id, cx));
+        self.deleted_notice.update(cx, |notice, cx| {
+            let restore = move |contents: &mut Contents| contents.restore_host(id);
+            notice.follow(name, deletion, restore, cx);
         });
     }
 
@@ -440,37 +427,6 @@ impl HostsArea {
                 menu.item(PopupMenuItem::new("Rename").on_click(rename))
                     .item(PopupMenuItem::new("Dissolve").on_click(dissolve))
             })
-    }
-
-    /// Tells where the deleted Host is.
-    fn deleted_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let text = format!("“{}” is in the trash now.", self.deleted.as_ref()?);
-        let notice = div()
-            .id("deleted-notice")
-            .test_support()
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(tokens::SPACE_M)
-            .px(tokens::SPACE_XL)
-            .py(tokens::SPACE_M)
-            .border_b_1()
-            .border_color(tokens::BORDER)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(TruncatedText::new("text", text)),
-            )
-            .child(
-                Button::new("dismiss-deleted-notice")
-                    .small()
-                    .label("Dismiss")
-                    .on_click(cx.listener(|area, _, _, cx| area.forget_deleted(cx))),
-            );
-        Some(notice)
     }
 
     /// Moves the selection and the keyboard from the focused Host to the one
@@ -843,7 +799,7 @@ impl Render for HostsArea {
             .flex_col()
             .child(head)
             // Above what scrolls, or else it would be out of view in a long list.
-            .children(self.deleted_notice(cx))
+            .child(self.deleted_notice.clone())
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }

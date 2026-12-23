@@ -2,7 +2,7 @@ use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
     Hosts, Sessions, VaultState, hosts_area::HostsArea, keys_area::KeysArea,
-    settings_area::SettingsArea,
+    settings_area::SettingsArea, trash_area::TrashArea,
 };
 
 /// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
@@ -63,6 +63,13 @@ pub const AREAS: &[Area] = &[
         purpose: "Here you will forward ports to reach services behind a host.",
         view: None,
         at_bottom: false,
+    },
+    Area {
+        name: "Trash",
+        icon: IconName::Trash,
+        purpose: "Here you will restore what you have deleted.",
+        view: Some(|context, _, cx| cx.new(|_| TrashArea::new(context)).into()),
+        at_bottom: true,
     },
     Area {
         name: "Settings",

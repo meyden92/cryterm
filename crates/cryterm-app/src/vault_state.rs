@@ -2,7 +2,7 @@ use std::{
     future, mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use cryterm_ssh::{PrivateKey, private_key_text};
@@ -14,6 +14,9 @@ use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::background::BackgroundQueue;
+
+/// How often the Trash is looked through while the Vault stays open.
+const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Tells the state about the result of a job.
 type Finish = Box<dyn FnOnce(&mut VaultState, &mut Context<VaultState>) + Send>;
@@ -68,6 +71,16 @@ impl VaultState {
             while let Some(finish) = waiting.recv().await {
                 // The state may be gone.
                 let _ = state.update(cx, finish);
+            }
+        })
+        .detach();
+        cx.spawn(async move |state, cx| {
+            loop {
+                cx.background_executor().timer(PURGE_INTERVAL).await;
+                // Fails when the state is gone.
+                if state.update(cx, Self::purge_expired).is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -337,6 +350,21 @@ impl VaultState {
         self.write(|vault| vault.change(change), |_, _| {}, cx)
     }
 
+    /// Deletes for good what has been in the Trash for too long. Writes nothing if
+    /// there is no such thing. If it cannot be written, the next time will do. Does
+    /// nothing unless the Vault is open.
+    fn purge_expired(&mut self, cx: &mut Context<Self>) {
+        let purge = |vault: &mut Vault| {
+            let mut contents = vault.contents().clone();
+            contents.purge_expired(SystemTime::now());
+            if contents == *vault.contents() {
+                return Ok(());
+            }
+            vault.change(|current| *current = contents)
+        };
+        self.write(purge, |_, _| {}, cx).detach();
+    }
+
     /// Adds the key without its passphrase. If there is one with the same
     /// fingerprint, that one is the answer, taken out of the Trash if it was
     /// there. `Missing` unless the Vault is open.
@@ -420,7 +448,8 @@ impl VaultState {
         )
     }
 
-    /// Shows the contents of the Vault, which has just been opened.
+    /// Shows the contents of the Vault, which has just been unlocked. What is due in
+    /// the Trash goes right after that, unlike when a Backup becomes the Vault.
     fn open(
         &mut self,
         contents: Contents,
@@ -430,6 +459,7 @@ impl VaultState {
         self.code_to_show = code_to_show;
         self.set_phase(VaultPhase::Open(contents), cx);
         cx.emit(VaultEvent::Opened);
+        self.purge_expired(cx);
     }
 
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {

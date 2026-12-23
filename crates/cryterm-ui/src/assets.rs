@@ -14,7 +14,8 @@ assets::icon_assets!(
         List,
         Lock,
         Power,
-        Server
+        Server,
+        Trash
     ]
 );
 

@@ -541,12 +541,21 @@ impl AppWindow {
         area.expect("there is an Area with this view")
     }
 
-    fn show_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Changes the Area behind the tab "Vault". What the last one tells about a
+    /// deletion goes.
+    fn choose_area(&mut self, index: usize, cx: &mut Context<Self>) {
         if index != self.area {
             let (_, hosts_area) = self.find_area::<HostsArea>();
             hosts_area.update(cx, HostsArea::forget_deleted);
+            let (_, keys_area) = self.find_area::<KeysArea>();
+            keys_area.update(cx, KeysArea::forget_deleted);
         }
         self.area = index;
+        cx.notify();
+    }
+
+    fn show_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_area(index, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
     }
@@ -755,8 +764,7 @@ impl AppWindow {
                     .text_size(tokens::FONT_SIZE_M)
                     .active(index == self.area)
                     .on_click(cx.listener(move |app_window, _, _, cx| {
-                        app_window.area = index;
-                        cx.notify();
+                        app_window.choose_area(index, cx);
                     }))
             }))
         };

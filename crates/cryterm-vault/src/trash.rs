@@ -4,7 +4,19 @@ use std::time::{Duration, SystemTime};
 
 use crate::contents::{Contents, HostId, HostLogin, IdentityId, KeyId, Login, logins_mut};
 
-const TIME_IN_TRASH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long the Trash keeps what is in it.
+pub const DAYS_IN_TRASH: u64 = 30;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const TIME_IN_TRASH: Duration = Duration::from_secs(DAYS_IN_TRASH * DAY.as_secs());
+
+/// How many days are left until [`Contents::purge_expired`], a day that has begun
+/// included. A deletion after `now` counts as a new one.
+pub fn days_left_in_trash(deleted_at: SystemTime, now: SystemTime) -> u64 {
+    let passed = now.duration_since(deleted_at).unwrap_or_default();
+    let left = TIME_IN_TRASH.saturating_sub(passed);
+    left.as_nanos().div_ceil(DAY.as_nanos()) as u64
+}
 
 /// Restoring takes one thing out of the Trash as it was, but not the Identity
 /// and keys it uses. Purging deletes one for good, whether it is in the Trash

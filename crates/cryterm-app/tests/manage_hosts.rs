@@ -649,7 +649,7 @@ async fn finds_new_hosts_in_the_palette_but_no_deleted_ones(cx: &mut TestAppCont
     window.press("escape");
     select(&mut window, "atlas");
     window.click("delete-host");
-    let notice = "“atlas” is in the trash now.";
+    let notice = "Moved to trash: “atlas”";
     assert_eq!(window.label("deleted-notice").unwrap(), notice);
     assert!(window.is_there("no-host-selected"));
     assert!(stored(&mut window, "atlas").deleted_at.is_some());
@@ -729,7 +729,7 @@ async fn forgets_a_deleted_host_with_the_next_change(cx: &mut TestAppContext) {
         window.click("delete-host");
         // Looking at another Host changes nothing.
         select(&mut window, "elder");
-        let notice = format!("“{name}” is in the trash now.");
+        let notice = format!("Moved to trash: “{name}”");
         assert_eq!(window.label("deleted-notice"), Some(notice));
         change(&mut window);
         assert_eq!(window.shown_area(), "Hosts");

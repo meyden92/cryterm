@@ -1,5 +1,7 @@
 //! Dialogs in which the user confirms something.
 
+use std::rc::Rc;
+
 use cryterm_ui::DetailList;
 use gpui_kit::{
     App, Entity, SharedString, Window,
@@ -26,9 +28,30 @@ pub(crate) fn answer(label: &'static str) -> Button {
     Button::new("answer-yes").primary().label(label)
 }
 
+type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Another answer than yes and "Cancel".
+#[derive(Clone)]
+pub(crate) struct Alternative {
+    pub button: fn() -> Button,
+    pub on_click: OnAnswer,
+}
+
 /// Asks the question. Only the main button means yes.
 pub(crate) fn ask(
     question: Question,
+    on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    sessions: Entity<Sessions>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    ask_with_alternative(question, None, on_yes, sessions, window, cx);
+}
+
+/// The same with a button between "Cancel" and the main one.
+pub(crate) fn ask_with_alternative(
+    question: Question,
+    alternative: Option<Alternative>,
     on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
     sessions: Entity<Sessions>,
     window: &mut Window,
@@ -42,6 +65,13 @@ pub(crate) fn ask(
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (enter, escape, cancel) = (close.clone(), close.clone(), close.clone());
         let (confirm, on_yes) = (close.clone(), on_yes.clone());
+        let alternative = alternative.clone().map(|alternative| {
+            let close = close.clone();
+            (alternative.button)().on_click(move |_, window, cx| {
+                close(window, cx);
+                (alternative.on_click)(window, cx);
+            })
+        });
         alert
             .title(question.title.clone())
             .description(question.description.clone())
@@ -65,6 +95,7 @@ pub(crate) fn ask(
                             .label("Cancel")
                             .on_click(move |_, window, cx| cancel(window, cx)),
                     )
+                    .children(alternative)
                     .child((question.yes)().on_click(move |_, window, cx| {
                         confirm(window, cx);
                         on_yes(window, cx);

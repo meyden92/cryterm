@@ -30,6 +30,7 @@ async fn leads_to_an_area(cx: &mut TestAppContext) {
         "Snippets",
         "Files",
         "Forwarding",
+        "Trash",
         "Settings",
     ];
     assert_eq!(entries[..areas.len()], areas);

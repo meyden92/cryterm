@@ -23,6 +23,7 @@ pub use contents::{
 pub use crypto::{KdfCost, SealedSecret};
 pub use file::VaultId;
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
+pub use trash::{DAYS_IN_TRASH, days_left_in_trash};
 pub use vault::{Vault, VaultError, VaultStatus, delete, status};
 
 /// Lets `Debug` show the name of a type and nothing of what is in it, because

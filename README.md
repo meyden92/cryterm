@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, and can import them from an SSH config. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, and can import them from an SSH config. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
 
 ## Download a test build
 
@@ -41,7 +41,7 @@ The area "Hosts" holds the hosts in the vault:
 - **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
-- **Delete** moves a host to the trash. Its open sessions go on.
+- **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
 
@@ -70,9 +70,18 @@ The area "Keys" holds the SSH keys in the vault:
 - **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
 - **Copy private key** copies the private key as text once you confirm it. The app clears the clipboard after 30 seconds, when it locks and when it quits, unless something else has been copied since.
 - **Save as file…** writes the private key in OpenSSH format, protected with a passphrase if you enter one. Without one the file is not encrypted. On macOS and Linux only your user can read the file, on Windows the rights of the folder apply.
-- **Delete** moves a key to the trash and names the hosts and identities that use it before. Importing the same key again brings it back.
+- **Delete** moves a key to the [trash](#trash) and names the hosts and identities that use it before. Importing the same key again brings it back.
 
 Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
+
+## Trash
+
+"Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
+
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user.
+
+What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
 ## Where the vault is stored
 

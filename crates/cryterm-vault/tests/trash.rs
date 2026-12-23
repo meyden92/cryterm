@@ -4,7 +4,7 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
-use cryterm_vault::{Contents, HostLogin, IdentityId, KeyId, Login, Vault};
+use cryterm_vault::{Contents, HostLogin, IdentityId, KeyId, Login, Vault, days_left_in_trash};
 use support::{PASSWORD, create, password};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -155,4 +155,19 @@ fn a_clock_that_is_wrong_for_a_while_purges_nothing_too_early() {
     assert!(contents.hosts.is_empty());
     assert!(contents.identities.is_empty());
     assert!(contents.keys.is_empty());
+}
+
+#[test]
+fn counts_the_days_that_are_left() {
+    let deleted_at = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+    let second = Duration::from_secs(1);
+    let left = |now| days_left_in_trash(deleted_at, now);
+    assert_eq!(left(deleted_at), 30);
+    assert_eq!(left(deleted_at + second), 30);
+    assert_eq!(left(deleted_at + DAY), 29);
+    assert_eq!(left(deleted_at + 30 * DAY - second), 1);
+    assert_eq!(left(deleted_at + 30 * DAY), 0);
+    assert_eq!(left(deleted_at + 400 * DAY), 0);
+    // The clock was set back since then.
+    assert_eq!(left(deleted_at - 400 * DAY), 30);
 }

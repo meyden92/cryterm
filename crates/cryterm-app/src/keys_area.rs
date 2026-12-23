@@ -1,12 +1,12 @@
-use std::{collections::HashMap, path::Path, time::SystemTime};
+use std::{path::Path, time::SystemTime};
 
 use cryterm_ssh::{PrivateKey, generate_private_key};
 use cryterm_ui::{
     EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, Host, KeyId, Login, SecretText, SshKey};
+use cryterm_vault::{Contents, Host, KeyId, Login, SecretText, SshKey, VaultError};
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    AnyElement, App, AsyncWindowContext, Context, Entity, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     assets::IconName,
@@ -18,11 +18,13 @@ use gpui_kit::{
 use crate::{
     AreaContext, SecretClipboard, VaultEvent, VaultState,
     delete_key_dialog::{KeyUsers, ask_to_delete},
+    deleted_notice::DeletedNotice,
     form_dialog::open_form,
     key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
     passphrase_form::open_key,
+    row_selection::RowSelection,
     vault_form::progress,
     vault_state::{explain, fingerprint},
 };
@@ -49,14 +51,14 @@ const LIST_COLUMNS: [ListColumn; 4] = [
 /// The Area that shows all SSH keys.
 pub struct KeysArea {
     context: AreaContext,
-    selected: Option<KeyId>,
-    focus: HashMap<KeyId, FocusHandle>,
+    rows: RowSelection<KeyId>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,
     export: Entity<KeyExport>,
     /// What the user has to know about the last import or export, one line for
     /// each key.
     notes: Vec<String>,
+    deleted_notice: Entity<DeletedNotice>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -91,16 +93,16 @@ impl KeysArea {
                 cx.observe(&export, |_, _, cx| cx.notify()),
             ],
             export,
+            deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             context,
-            selected: None,
-            focus: HashMap::new(),
+            rows: RowSelection::default(),
             importing: None,
             notes: Vec::new(),
         }
     }
 
     pub fn selected(&self) -> Option<KeyId> {
-        self.selected
+        self.rows.selected
     }
 
     pub(crate) fn export(&self) -> &Entity<KeyExport> {
@@ -120,34 +122,27 @@ impl KeysArea {
         keys.filter(|key| key.deleted_at.is_none())
     }
 
+    /// Takes the hint about the deleted key away.
+    pub(crate) fn forget_deleted(&mut self, cx: &mut Context<Self>) {
+        self.deleted_notice.update(cx, DeletedNotice::forget);
+    }
+
     fn select(&mut self, id: KeyId, cx: &mut Context<Self>) {
-        self.selected = Some(id);
+        self.rows.selected = Some(id);
         cx.notify();
     }
 
-    /// Moves the selection and the keyboard to the row above or below.
     fn move_selection(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
         let ids: Vec<_> = self.keys(cx).map(|key| key.id).collect();
-        let is_focused = |id| self.focus[id].is_focused(window);
-        let Some(row) = ids.iter().position(is_focused) else {
-            return;
-        };
-        let row = match event.keystroke.key.as_str() {
-            "up" => row.saturating_sub(1),
-            "down" => (row + 1).min(ids.len() - 1),
-            _ => return,
-        };
-        self.select(ids[row], cx);
-        self.focus[&ids[row]].focus(window, cx);
-        cx.stop_propagation();
+        if self.rows.follow_key(event, &ids, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn ask_for_new_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,7 +172,7 @@ impl KeysArea {
         let form = cx.new(|cx| {
             let on_name = move |name, _: &mut Window, cx: &mut App| {
                 let rename = move |key: &mut SshKey| key.name = name;
-                vault.update(cx, |vault, cx| change_key(vault, id, rename, cx));
+                vault.update(cx, |vault, cx| change_key(vault, id, rename, cx).detach());
             };
             NameForm::new(name, on_name, window, cx)
         });
@@ -203,9 +198,15 @@ impl KeysArea {
             identities: identities.map(|identity| identity.name.clone()).collect(),
         };
         let vault = self.context.vault.clone();
+        let notice = self.deleted_notice.clone();
+        let deleted_name = name.clone();
         let delete = move |cx: &mut App| {
             let delete = |key: &mut SshKey| key.deleted_at = Some(SystemTime::now());
-            vault.update(cx, |vault, cx| change_key(vault, id, delete, cx));
+            let deletion = vault.update(cx, |vault, cx| change_key(vault, id, delete, cx));
+            notice.update(cx, |notice, cx| {
+                let restore = move |contents: &mut Contents| contents.restore_key(id);
+                notice.follow(deleted_name.clone(), deletion, restore, cx);
+            });
         };
         let sessions = self.context.sessions.clone();
         ask_to_delete(&name, users, delete, sessions, window, cx);
@@ -393,12 +394,11 @@ impl KeysArea {
 
     fn row(&mut self, key: SshKey, hosts: usize, is_tab_stop: bool, cx: &Context<Self>) -> ListRow {
         let id = key.id;
-        let focus = self.focus.entry(id).or_insert_with(|| cx.focus_handle());
-        let focus = focus.clone().tab_stop(is_tab_stop);
+        let focus = self.rows.focus_handle(id, is_tab_stop, cx);
         // No two keys have the same.
         let row = SharedString::from(key.fingerprint.clone());
         ListRow::new(row, key.name.clone(), &focus, &LIST_COLUMNS)
-            .selected(self.selected == Some(id))
+            .selected(self.selected() == Some(id))
             .child(TruncatedText::new("name", key.name))
             .child(TruncatedText::new("type", key.algorithm))
             .child(TruncatedText::new("fingerprint", key.fingerprint))
@@ -448,13 +448,13 @@ fn change_key(
     id: KeyId,
     change: impl FnOnce(&mut SshKey) + Send + 'static,
     cx: &mut Context<VaultState>,
-) {
+) -> Task<Result<(), VaultError>> {
     let change = move |contents: &mut Contents| {
         if let Some(key) = contents.keys.iter_mut().find(|key| key.id == id) {
             change(key);
         }
     };
-    vault.change(change, cx).detach();
+    vault.change(change, cx)
 }
 
 /// The Hosts that log in with the key or may forward it, without those in the
@@ -527,6 +527,7 @@ impl Render for KeysArea {
             .flex()
             .flex_col()
             .child(head)
+            .child(self.deleted_notice.clone())
             .child(div().flex_1().min_h_0().child(content))
     }
 }

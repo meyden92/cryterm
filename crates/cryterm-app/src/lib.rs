@@ -8,6 +8,7 @@ mod closed_dialogs;
 mod command;
 mod command_palette;
 mod delete_key_dialog;
+mod deleted_notice;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
 mod first_click;
@@ -33,6 +34,7 @@ mod new_password_form;
 mod passphrase_form;
 mod question;
 mod recovery_code_view;
+mod row_selection;
 mod running_time;
 mod save_key_form;
 mod secret_clipboard;
@@ -42,6 +44,7 @@ mod settings_area;
 mod setup;
 mod side_panel;
 mod start_over_form;
+mod trash_area;
 mod vault_form;
 mod vault_state;
 
