@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
 
 ## Download a test build
 
@@ -28,6 +28,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | Crate | Contents |
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
+| `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
 | `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell. Also reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
@@ -40,9 +41,11 @@ The builds are not signed, so macOS and Windows warn before the first start:
 
 The area "Hosts" holds the hosts in the vault:
 
-- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, except in the note, and Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
+- **Note** is free text about a host. The side panel shows it, also beside a session.
 - **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
@@ -63,7 +66,7 @@ The app reads a private key from the vault each time it connects and lets go of 
 - Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
 - The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
-- `ProxyJump`, `ProxyCommand`, `HostKeyAlias` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy or with a `HostKeyAlias` is not taken over.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
@@ -160,6 +163,20 @@ If you lock the vault yourself, the key is deleted, and the vault stays locked, 
 
 If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 
+## Quick Unlock
+
+On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
+
+- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open.
+- **After 14 days** without the master password, CryTerm asks for it once more. It also does if the clock of the computer was set back to before you last entered it.
+- **A new master password switches it off**, and CryTerm offers to switch it on again. "Start over" and restoring a backup on the lock screen switch it off as well.
+- **If the fingerprints on the Mac change**, Quick Unlock switches itself off and says so on the lock screen.
+- **Together with [Only when I lock it](#locking)**, the key in the keychain comes first and opens the vault without a question. Quick Unlock is for the time after you have locked it yourself.
+
+The key of the vault is in the file `quick-unlock` beside the vault, encrypted for a key that never leaves the Secure Enclave of this Mac. On another device the file opens nothing.
+
+Any program of your user account can ask for your fingerprint with this file. **Cancel every request that you have not caused yourself.** The [threat model](docs/threat-model.md) says more about it.
+
 ## Prerequisites
 
 On every system:
@@ -174,7 +191,7 @@ On every system:
 
 In addition:
 
-- **macOS** (arm64): the Xcode Command Line Tools (`xcode-select --install`). The full Xcode is not needed.
+- **macOS** (arm64): the Xcode Command Line Tools (`xcode-select --install`). They bring `swiftc`, which compiles the part of [Quick Unlock](#quick-unlock) that calls macOS. The full Xcode is not needed.
 - **Windows** (x64): the Visual Studio Build Tools with the "Desktop development with C++" workload, and [Git for Windows](https://gitforwindows.org), which brings the `sh` that `just` runs its commands with.
 - **Linux** (x64, Wayland or X11): on Debian and Ubuntu, `just linux-packages` installs the packages needed to build.
 

@@ -232,6 +232,31 @@ async fn filters_with_a_click(cx: &mut TestAppContext) {
     assert_eq!(names(&mut window).len(), 4);
 }
 
+/// The filter moves another Host below the pointer.
+#[gpui_kit::test]
+async fn does_nothing_else_for_a_double_click(cx: &mut TestAppContext) {
+    let key = key("double-click");
+    let hosts = vec![
+        host("atlas", &[], &key),
+        host("birch", &["on the roof", "prod"], &key),
+        host("cedar", &["prod"], &key),
+        host("dune", &["prod", "on the roof"], &key),
+    ];
+    let mut window = Window::open_with(hosts, cx).await;
+    click_tag(&mut window, "birch", 1);
+    assert_eq!(names(&mut window), ["birch", "cedar", "dune"]);
+    window.click_again();
+    assert_eq!(window.tabs().len(), 1);
+    assert!(window.is_there("no-host-selected"));
+
+    // Below the pointer is another tag now.
+    window.click("filter");
+    window.press("backspace");
+    click_tag(&mut window, "cedar", 0);
+    window.click_again();
+    assert_eq!(filter_chips(&mut window), ["prod"]);
+}
+
 #[gpui_kit::test]
 async fn renames_merges_and_removes_tags(cx: &mut TestAppContext) {
     let key = key("rename");
@@ -286,6 +311,20 @@ async fn renames_merges_and_removes_tags(cx: &mut TestAppContext) {
     assert_eq!(tags(&mut window), ["", "", "old"]);
     assert_eq!(filter_chips(&mut window), [""; 0]);
     assert_eq!(names(&mut window), ["atlas", "harbor"]);
+}
+
+/// It could not be undone after the Host is restored.
+#[gpui_kit::test]
+async fn asks_before_a_tag_becomes_one_with_a_tag_in_the_trash(cx: &mut TestAppContext) {
+    let key = key("trash");
+    let mut trashed = host("trashed", &["prod"], &key);
+    trashed.deleted_at = Some(SystemTime::now());
+    let mut window = Window::open_with(vec![host("atlas", &["web"], &key), trashed], cx).await;
+    choose_for_tag(&mut window, "atlas", 0, 0);
+    fill_form_dialog(&mut window, "Prod");
+    assert_eq!(window.dialogs(), ["Merge “web” into “prod”?"]);
+    window.click("answer-yes");
+    assert_eq!(stored(&mut window, "atlas").tags, ["prod"]);
 }
 
 #[cfg(unix)]
@@ -368,6 +407,7 @@ async fn tells_what_is_too_long(cx: &mut TestAppContext) {
 
     // The first wrong field has the keyboard.
     window.press("backspace");
+    assert_eq!(problem(&mut window, "tags-problem"), None);
     window.click("host-note");
     window.press("end");
     window.press("backspace");
@@ -375,6 +415,20 @@ async fn tells_what_is_too_long(cx: &mut TestAppContext) {
     let atlas = stored(&mut window, "atlas");
     assert_eq!(atlas.tags.concat(), longest);
     assert_eq!(atlas.notes.chars().count(), 10_000);
+
+    // The cursor stays where the user shortens the first of two.
+    window.click("edit-host");
+    window.click("host-tags");
+    let (first, second) = ("a".repeat(52), "b".repeat(51));
+    window.input(&format!("{first},{second}"));
+    window.press("home");
+    for _ in 0..2 {
+        window.press("delete");
+    }
+    assert_eq!(
+        labels(&mut window, "host-tags-field", "tag"),
+        [longest, "a".repeat(50)]
+    );
 }
 
 #[gpui_kit::test]

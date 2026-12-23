@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod key_store;
 pub mod log;
 pub mod network;
+pub mod quick_unlock;
 pub mod session;
 pub mod test_host;
 pub mod vault_host;
