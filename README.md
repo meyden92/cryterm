@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: the sync server knows users and devices, but nobody can sign in yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices, but the app does not use it yet.
 
 ## Download a test build
 
@@ -34,7 +34,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
 ## Hosts
 
@@ -185,7 +185,7 @@ In addition:
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
@@ -217,7 +217,9 @@ The sync server is configured through environment variables:
 | `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
+
+Every release publishes an image for x64 and arm64:
 
 ```sh
 docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \

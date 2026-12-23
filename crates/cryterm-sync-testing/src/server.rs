@@ -5,7 +5,7 @@ use cryterm_sync_server::{Config, SyncServer, serve};
 use sqlx::PgPool;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
-use crate::{ISSUER, Relay, TestUser, database::Database};
+use crate::{CLIENT_ID, CLIENT_SECRET, ISSUER, Relay, TestProvider, TestUser, database::Database};
 
 const ANY_FREE_PORT: &str = "127.0.0.1:0";
 
@@ -16,8 +16,8 @@ pub fn config(listen_addr: SocketAddr, database_url: String) -> Config {
         listen_addr,
         public_url: ServerAddress::parse(&format!("http://{listen_addr}")).unwrap(),
         oidc_issuer: ServerAddress::parse(ISSUER).unwrap(),
-        oidc_client_id: "cryterm".to_owned(),
-        oidc_client_secret: "development-only".to_owned(),
+        oidc_client_id: CLIENT_ID.to_owned(),
+        oidc_client_secret: CLIENT_SECRET.to_owned(),
     }
 }
 
@@ -26,6 +26,7 @@ pub fn config(listen_addr: SocketAddr, database_url: String) -> Config {
 pub struct TestServer {
     running: Option<Running>,
     address: SocketAddr,
+    issuer: ServerAddress,
     /// In front of Postgres, unless Postgres is unreachable.
     relay: Option<Relay>,
     relay_address: SocketAddr,
@@ -41,8 +42,18 @@ struct Running {
 }
 
 impl TestServer {
+    /// Nobody can sign in, but users and devices can be created.
     pub async fn start() -> Self {
-        let mut server = Self::start_without_postgres().await;
+        Self::start_ready(ISSUER).await
+    }
+
+    /// Users sign in at the provider.
+    pub async fn start_with(provider: &TestProvider) -> Self {
+        Self::start_ready(&provider.url()).await
+    }
+
+    async fn start_ready(issuer: &str) -> Self {
+        let mut server = Self::start_unready(issuer).await;
         server.set_reachable(true).await;
         server.sync_server().ready().await;
         server
@@ -50,6 +61,11 @@ impl TestServer {
 
     /// Postgres stays unreachable until [`set_reachable`](Self::set_reachable).
     pub async fn start_without_postgres() -> Self {
+        Self::start_unready(ISSUER).await
+    }
+
+    async fn start_unready(issuer: &str) -> Self {
+        let issuer = ServerAddress::parse(issuer).unwrap();
         let database = Database::create().await;
         let options = database.options();
         let postgres_address = format!("{}:{}", options.get_host(), options.get_port())
@@ -62,7 +78,8 @@ impl TestServer {
         let listener = TcpListener::bind(ANY_FREE_PORT).await.unwrap();
         let address = listener.local_addr().unwrap();
         Self {
-            running: Some(Running::start(listener, &database, relay_address)),
+            running: Some(Running::start(listener, &database, relay_address, &issuer)),
+            issuer,
             address,
             relay: None,
             relay_address,
@@ -110,7 +127,12 @@ impl TestServer {
         running.task.await.expect("the server stops");
 
         let listener = TcpListener::bind(self.address).await.unwrap();
-        self.running = Some(Running::start(listener, &self.database, self.relay_address));
+        self.running = Some(Running::start(
+            listener,
+            &self.database,
+            self.relay_address,
+            &self.issuer,
+        ));
         if self.relay.is_some() {
             self.sync_server().ready().await;
         }
@@ -118,9 +140,17 @@ impl TestServer {
 }
 
 impl Running {
-    fn start(listener: TcpListener, database: &Database, relay: SocketAddr) -> Self {
+    fn start(
+        listener: TcpListener,
+        database: &Database,
+        relay: SocketAddr,
+        issuer: &ServerAddress,
+    ) -> Self {
         let address = listener.local_addr().unwrap();
-        let config = config(address, database.url());
+        let config = Config {
+            oidc_issuer: issuer.clone(),
+            ..config(address, database.url())
+        };
         let pool = PgPool::connect_lazy_with(database.options().port(relay.port()));
         let server = SyncServer::new(pool, config);
         let (stop, stopping) = oneshot::channel();

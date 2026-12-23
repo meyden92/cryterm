@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use crate::{ISSUER, random};
 
-/// A user who signed in at some point.
+/// A user the Sign-in Service was never asked about.
 pub struct TestUser {
     pub id: UserId,
     /// The Vault that approved and removed devices belong to. The Sync Server
@@ -42,15 +42,13 @@ impl TestCredentials {
 impl TestUser {
     pub(crate) async fn create(pool: PgPool) -> Self {
         let subject = format!("{:032x}", u128::from_ne_bytes(random()));
-        let id = sqlx::query_scalar(
-            "INSERT INTO users (issuer, subject, refresh_token)
-             VALUES ($1, $2, 'refresh-token') RETURNING id",
-        )
-        .bind(ISSUER)
-        .bind(subject)
-        .fetch_one(&pool)
-        .await
-        .expect("the tables exist");
+        let id =
+            sqlx::query_scalar("INSERT INTO users (issuer, subject) VALUES ($1, $2) RETURNING id")
+                .bind(ISSUER)
+                .bind(subject)
+                .fetch_one(&pool)
+                .await
+                .expect("the tables exist");
         Self {
             id: UserId(id),
             vault: VaultId(random()),
