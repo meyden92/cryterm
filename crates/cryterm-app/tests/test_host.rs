@@ -1518,3 +1518,18 @@ async fn leaves_the_keyboard_to_the_terminal_when_a_monitor_is_not_clicked_left(
         assert_eq!(window.shown_tab(), "atlas 2");
     }
 }
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_the_keyboard_in_the_side_panel_after_disconnecting(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(1, &host, cx).await;
+    window.click_tab(0);
+    window.click_tile("hosts", 0);
+    window.focus("disconnect");
+    window.press("enter");
+    window.wait_for_end(EndReason::ClosedByUser);
+    window.draw();
+    let focused = window.update(|window, _| window.find("connect").focused());
+    assert_eq!(focused, Some(true));
+}

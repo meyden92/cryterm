@@ -113,7 +113,24 @@ impl SidePanel {
         Some(section)
     }
 
-    fn actions(self, host: Host, live: Option<Entity<SessionTab>>, cx: &App) -> Vec<Button> {
+    fn actions(
+        self,
+        host: Host,
+        live: Option<Entity<SessionTab>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Button> {
+        // In the Vault one of these buttons takes the place of the other when the
+        // Session ends, and the keyboard with it. In a tab the terminal gets it.
+        let shared_focus = matches!(self.subject, Subject::Host(_)).then(|| {
+            let focus =
+                window.use_keyed_state("connect-or-disconnect", cx, |_, cx| cx.focus_handle());
+            focus.read(cx).clone()
+        });
+        let share_focus = |button: Button| match &shared_focus {
+            Some(focus) => button.track_focus(focus),
+            None => button,
+        };
         let mut actions = Vec::new();
         let Some(tab) = live else {
             // In its own tab, a Session that is being connected needs nothing.
@@ -131,7 +148,7 @@ impl SidePanel {
                                 .sessions
                                 .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                         }));
-                actions.push(connect);
+                actions.push(share_focus(connect));
             }
             return actions;
         };
@@ -150,13 +167,13 @@ impl SidePanel {
         let disconnect = Button::new("disconnect")
             .label("Disconnect")
             .on_click(first_click(move |_, cx| tab.read(cx).disconnect()));
-        actions.push(disconnect);
+        actions.push(share_focus(disconnect));
         actions
     }
 }
 
 impl RenderOnce for SidePanel {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let panel = div()
             .id("side-panel")
             .test_support()
@@ -222,7 +239,7 @@ impl RenderOnce for SidePanel {
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
-                    .children(self.actions(host, live, cx))
+                    .children(self.actions(host, live, window, cx))
                     .children(open_another),
             )
             .children(also_live)
