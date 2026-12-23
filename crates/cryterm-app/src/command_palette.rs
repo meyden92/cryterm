@@ -1,6 +1,6 @@
 use cryterm_ui::{TruncatedText, tokens};
 use gpui_kit::{
-    App, AppContext, FontWeight, IntoElement, Keystroke, Pixels, Role, SharedString,
+    App, AppContext, Focusable, FontWeight, IntoElement, Keystroke, Pixels, Role, SharedString,
     TestSupportExt, WeakEntity, Window,
     assets::IconName,
     base::actions::Cancel,
@@ -49,7 +49,10 @@ pub(crate) fn open(
     cx: &mut App,
 ) -> DialogId {
     let state = cx.new(|cx| CommandState::new(window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        // A press beside the entries, such as on the title bar, takes the
+        // keyboard away from the search field.
+        state.focus_handle(cx).focus(window, cx);
         let close = {
             let app_window = app_window.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -85,6 +88,8 @@ pub(crate) fn open(
             .width(WIDTH)
             .margin_top(window.viewport_size().height / 6.)
             .p_0()
+            // GPUI Kit would close it without telling the window.
+            .on_ok(|_, _, _| false)
             .on_cancel({
                 let close = close.clone();
                 move |_, window, cx| {
