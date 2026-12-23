@@ -163,7 +163,7 @@ If the system refuses the key, or does not hand it out within 30 seconds, the va
 
 On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
 
-- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open.
+- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open. If the fingerprint is faster than you, the terminal waits for a click, so that the rest of the password reaches no host.
 - **After 14 days** without the master password, CryTerm asks for it once more. It also does if the clock of the computer was set back to before you last entered it.
 - **A new master password switches it off**, and CryTerm offers to switch it on again. "Start over" and restoring a backup on the lock screen switch it off as well.
 - **If the fingerprints on the Mac change**, Quick Unlock switches itself off and says so on the lock screen.

@@ -1,6 +1,6 @@
 use cryterm_vault::{Password, VaultError};
 use gpui_kit::{
-    Context, Div, Entity, IntoElement, Render, Subscription, TestSupportExt, Window,
+    App, Context, Div, Entity, IntoElement, Render, Subscription, TestSupportExt, Window,
     component::{
         Disableable,
         button::{Button, ButtonVariants},
@@ -139,6 +139,11 @@ impl LockScreen {
             Form::Restore(form) => form.update(cx, |form, cx| form.focus(window, cx)),
             Form::StartOver(form) => form.update(cx, |form, cx| form.focus(window, cx)),
         }
+    }
+
+    /// Whether there is a part of the Master Password that was not submitted.
+    pub fn is_typing(&self, cx: &App) -> bool {
+        matches!(self.form, Form::Unlock) && !typed_secret(&self.password, cx).as_str().is_empty()
     }
 
     fn show(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
