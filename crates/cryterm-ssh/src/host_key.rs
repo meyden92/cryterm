@@ -12,7 +12,8 @@ impl HostKey {
     pub(crate) fn new(key: PublicKey) -> Self {
         Self {
             algorithm: key.algorithm(),
-            key,
+            // Without the comment, which would make the same key another one.
+            key: key.key_data().clone().into(),
         }
     }
 

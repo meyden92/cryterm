@@ -99,7 +99,7 @@ pub fn write_private_key(
 }
 
 /// Whether CryTerm can use keys of this type.
-fn is_supported(algorithm: &Algorithm) -> bool {
+pub(crate) fn is_supported(algorithm: &Algorithm) -> bool {
     matches!(
         algorithm,
         Algorithm::Ed25519 | Algorithm::Ecdsa { .. } | Algorithm::Rsa { .. }

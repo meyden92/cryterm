@@ -1,0 +1,533 @@
+//! Reads the Hosts from an SSH config.
+//!
+//! `ssh2-config` understands the lines and works out what applies to a Host.
+//! Finding the lines happens here, because it gives up at the first unusable
+//! line without saying which one, and follows a chain of includes until the
+//! stack overflows.
+
+use std::{
+    env, fs, io,
+    path::{Component, Path, PathBuf, is_separator},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use ssh2_config::{
+    DefaultAlgorithms, Host, HostClause, HostParams, HostQuery, MatchClause, MatchCriterion,
+    ParseRule, SshConfig, SshParserError,
+};
+
+const DEFAULT_PORT: u16 = 22;
+
+/// How deep includes may be nested, as in OpenSSH.
+const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// How many files are read at most. Files that include each other through a
+/// wildcard would otherwise be read in every possible order.
+const MAX_INCLUDED_FILES: usize = 1000;
+
+/// What an SSH config says about the Hosts it names.
+pub struct SshConfigHosts {
+    pub hosts: Vec<ConfiguredHost>,
+    /// What could not be read. The rest is in `hosts`.
+    pub problems: Vec<Problem>,
+}
+
+/// A Host with a name of its own in an SSH config, not just a pattern.
+pub struct ConfiguredHost {
+    pub alias: String,
+    pub address: String,
+    pub port: u16,
+    /// The name of the local user when the config has none, or empty if that is
+    /// unknown.
+    pub user: String,
+    /// In the order OpenSSH tries them. Not all of them need to exist.
+    pub identity_files: Vec<PathBuf>,
+    pub notes: Vec<Note>,
+}
+
+/// Something that changes how OpenSSH connects to a Host and is not taken over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    ProxyJump,
+    ProxyCommand,
+    /// Settings that apply under a condition. They are taken over if it can be
+    /// checked without a command or the network, and is met.
+    Match,
+}
+
+/// A line of an SSH config that is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub file: PathBuf,
+    /// Counted from 1.
+    pub line: usize,
+    pub kind: ProblemKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProblemKind {
+    #[error("the line is not valid")]
+    InvalidLine,
+    #[error("the option is unknown")]
+    UnknownOption,
+    #[error("the included file {} does not exist", .0.display())]
+    MissingFile(PathBuf),
+    #[error("the included file {} cannot be read", .0.display())]
+    UnreadableFile(PathBuf),
+    #[error("the file {} includes itself", .0.display())]
+    IncludeLoop(PathBuf),
+    #[error("too many files are included")]
+    TooManyIncludes,
+}
+
+/// Why nothing of an SSH config can be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SshConfigError {
+    #[error("the file does not exist")]
+    NotFound,
+    #[error("the file cannot be read")]
+    Unreadable,
+}
+
+/// Reads the Hosts from an SSH config and the files it includes. A relative
+/// `Include` starts at the folder of the config, which for `~/.ssh/config` is
+/// the same as in OpenSSH.
+pub fn read_ssh_config(path: &Path) -> Result<SshConfigHosts, SshConfigError> {
+    let content = read_lossy(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => SshConfigError::NotFound,
+        _ => SshConfigError::Unreadable,
+    })?;
+    let mut reader = Reader {
+        home: env::home_dir(),
+        folder: path.parent().unwrap_or(Path::new("")).to_owned(),
+        rules: Vec::new(),
+        aliases: Vec::new(),
+        problems: Vec::new(),
+        ignored_options: Vec::new(),
+        open_files: path.canonicalize().into_iter().collect(),
+        included_files: 0,
+    };
+    reader.read(path, &content, &[]);
+    Ok(reader.finish())
+}
+
+struct Reader {
+    home: Option<PathBuf>,
+    /// Where relative includes start.
+    folder: PathBuf,
+    /// Every block in the order in which it counts. A block with an `Include`
+    /// is split around the blocks of the included file.
+    rules: Vec<Host>,
+    aliases: Vec<String>,
+    problems: Vec<Problem>,
+    /// Patterns from `IgnoreUnknown`.
+    ignored_options: Vec<HostClause>,
+    /// The file being read and those that led to it, as canonical paths.
+    open_files: Vec<PathBuf>,
+    included_files: usize,
+}
+
+impl Reader {
+    /// Reads a file that is included where `conditions` hold.
+    fn read(&mut self, file: &Path, content: &str, conditions: &[MatchClause]) {
+        let mut rule = Host::new(vec![HostClause::new("*".to_owned(), false)], no_params());
+        restrict(&mut rule, conditions);
+        // Editors on Windows may start a file with a mark.
+        let content = content.trim_start_matches('\u{feff}');
+        for (index, line) in content.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let at = |kind| Problem {
+                file: file.to_owned(),
+                line: index + 1,
+                kind,
+            };
+            let keyword = line
+                .split(|c: char| c == '=' || c.is_whitespace())
+                .next()
+                .unwrap_or_default();
+            let starts_block = ["host", "match"].contains(&&*keyword.to_ascii_lowercase());
+
+            if keyword.eq_ignore_ascii_case("include") {
+                let Some(patterns) = self.include_patterns(&line[keyword.len()..]) else {
+                    self.report(at(ProblemKind::InvalidLine));
+                    continue;
+                };
+                let rest = Host {
+                    params: no_params(),
+                    ..rule.clone()
+                };
+                self.rules.push(rule);
+                for pattern in patterns {
+                    self.include(&pattern, &conditions_of(&rest), at);
+                }
+                rule = rest;
+                continue;
+            }
+
+            let mut parsed = match self.parse(line) {
+                Ok(blocks) => blocks,
+                Err(kind) => {
+                    if let Some(kind) = kind {
+                        self.report(at(kind));
+                    }
+                    if starts_block {
+                        // What follows must not count for the block before.
+                        self.rules.push(rule);
+                        rule = Host::new(Vec::new(), no_params());
+                    }
+                    continue;
+                }
+            };
+            if starts_block {
+                let mut block = parsed.pop().expect("the line starts a block");
+                if let Some(criteria) = &mut block.criteria
+                    && criteria
+                        .iter()
+                        .any(|clause| clause.criterion != MatchCriterion::All)
+                {
+                    criteria.push(match_marker());
+                }
+                let names = block.pattern.clone();
+                restrict(&mut block, conditions);
+                self.add_aliases(names, &block);
+                self.rules.push(rule);
+                rule = block;
+            } else {
+                for name in parsed[0].params.ignore_unknown.iter().flatten() {
+                    let pattern = HostClause::new(name.to_ascii_lowercase(), false);
+                    self.ignored_options.push(pattern);
+                }
+                rule.params.overwrite_if_none(&parsed[0].params);
+            }
+        }
+        self.rules.push(rule);
+    }
+
+    /// The blocks that a single line makes: one for the options before the
+    /// first block, and the one it starts. The error is `None` for an option
+    /// that the config itself says to ignore.
+    fn parse(&self, line: &str) -> Result<Vec<Host>, Option<ProblemKind>> {
+        if line.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(Some(ProblemKind::InvalidLine));
+        }
+        let mut config = SshConfig::default().default_algorithms(DefaultAlgorithms::empty());
+        if let Some(home) = &self.home {
+            config = config.home_dir(home);
+        }
+        match config.parse(&mut line.as_bytes(), ParseRule::STRICT) {
+            Ok(config) if config.get_hosts()[0].params.port == Some(0) => {
+                Err(Some(ProblemKind::InvalidLine))
+            }
+            Ok(config) => Ok(config.get_hosts().clone()),
+            Err(SshParserError::UnknownField(name, _)) => {
+                let name = name.to_ascii_lowercase();
+                let mut ignored = self.ignored_options.iter();
+                let is_ignored = ignored.any(|pattern| pattern.intersects(&name));
+                Err((!is_ignored).then_some(ProblemKind::UnknownOption))
+            }
+            Err(_) => Err(Some(ProblemKind::InvalidLine)),
+        }
+    }
+
+    /// Splits the arguments of an `Include`, or returns `None` if they are not
+    /// valid. `Host` is written in the same way.
+    fn include_patterns(&self, arguments: &str) -> Option<Vec<PathBuf>> {
+        let block = self.parse(&format!("Host{arguments}")).ok()?.pop()?;
+        let paths = block.pattern.iter().map(|clause| {
+            let path = clause.to_string();
+            match (path.strip_prefix('~'), &self.home) {
+                (Some(""), Some(home)) => home.clone(),
+                (Some(rest), Some(home)) if rest.starts_with(is_separator) => {
+                    home.join(rest.trim_start_matches(is_separator))
+                }
+                _ => self.folder.join(path),
+            }
+        });
+        Some(paths.collect())
+    }
+
+    /// Reads all files that match `pattern`.
+    fn include(
+        &mut self,
+        pattern: &Path,
+        conditions: &[MatchClause],
+        at: impl Fn(ProblemKind) -> Problem,
+    ) {
+        for path in matching_files(pattern) {
+            let canonical = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                Err(error) => {
+                    self.report(at(unreadable(path, &error)));
+                    continue;
+                }
+            };
+            if self.open_files.contains(&canonical) {
+                self.report(at(ProblemKind::IncludeLoop(canonical)));
+                continue;
+            }
+            if self.open_files.len() > MAX_INCLUDE_DEPTH
+                || self.included_files == MAX_INCLUDED_FILES
+            {
+                self.report(at(ProblemKind::TooManyIncludes));
+                return;
+            }
+            let content = match read_lossy(&path) {
+                Ok(content) => content,
+                Err(error) => {
+                    self.report(at(unreadable(path, &error)));
+                    continue;
+                }
+            };
+            self.included_files += 1;
+            self.open_files.push(canonical);
+            self.read(&path, &content, conditions);
+            self.open_files.pop();
+        }
+    }
+
+    /// Reports a line once, however often its file is included.
+    fn report(&mut self, problem: Problem) {
+        if !self.problems.contains(&problem) {
+            self.problems.push(problem);
+        }
+    }
+
+    /// Adds the names that `block` can be reached by. A name in an included
+    /// file may be out of reach, because the block around the `Include` does
+    /// not match it.
+    fn add_aliases(&mut self, names: Vec<HostClause>, block: &Host) {
+        let mut by_name = conditions_of(block);
+        by_name.retain(|clause| matches!(clause.criterion, MatchCriterion::OriginalHost(_)));
+        let block = SshConfig::from_hosts(vec![Host::new_match(by_name, no_params())]);
+        for HostClause { pattern, negated } in names {
+            if !negated
+                && !has_wildcard(&pattern)
+                && !self.aliases.contains(&pattern)
+                && block.intersecting_hosts(&pattern).next().is_some()
+            {
+                self.aliases.push(pattern);
+            }
+        }
+    }
+
+    fn finish(self) -> SshConfigHosts {
+        let local_user = local_user();
+        let depends_on_match = Arc::new(AtomicBool::new(false));
+        let asked = depends_on_match.clone();
+        let config = SshConfig::from_hosts(self.rules)
+            .default_algorithms(DefaultAlgorithms::empty())
+            // Asked about conditions that need a command or the network, and
+            // about the marker, once all others of the block are met.
+            .match_hook(move |context| {
+                asked.store(true, Ordering::Relaxed);
+                (*context.criterion == match_marker().criterion).then_some(true)
+            });
+        let hosts = self.aliases.into_iter().map(|alias| {
+            depends_on_match.store(false, Ordering::Relaxed);
+            let query = HostQuery::new(&*alias).local_user(&*local_user);
+            let params = config.query_with(&query);
+            let depends_on_match = depends_on_match.load(Ordering::Relaxed);
+            configured_host(
+                alias,
+                params,
+                depends_on_match,
+                &local_user,
+                self.home.as_deref(),
+            )
+        });
+        SshConfigHosts {
+            hosts: hosts.collect(),
+            problems: self.problems,
+        }
+    }
+}
+
+fn unreadable(path: PathBuf, error: &io::Error) -> ProblemKind {
+    match error.kind() {
+        io::ErrorKind::NotFound => ProblemKind::MissingFile(path),
+        _ => ProblemKind::UnreadableFile(path),
+    }
+}
+
+fn configured_host(
+    alias: String,
+    params: HostParams,
+    depends_on_match: bool,
+    local_user: &str,
+    home: Option<&Path>,
+) -> ConfiguredHost {
+    let address = params.host_name.map_or_else(
+        || alias.clone(),
+        |name| expand(&name, |token| (token == 'h').then(|| alias.clone())),
+    );
+    let port = params.port.unwrap_or(DEFAULT_PORT);
+    let user = params.user.unwrap_or_else(|| local_user.to_owned());
+
+    let is_none = |value: &str| value.eq_ignore_ascii_case("none");
+    let identity_files = params.identity_file.into_iter().flatten();
+    let identity_files = identity_files
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .filter(|path| !is_none(path))
+        .map(|path| {
+            let path = expand(&path, |token| match token {
+                'd' => Some(home?.to_str()?.to_owned()),
+                'h' => Some(address.clone()),
+                'n' => Some(alias.clone()),
+                'p' => Some(port.to_string()),
+                'r' => Some(user.clone()),
+                'u' => Some(local_user.to_owned()),
+                _ => None,
+            });
+            PathBuf::from(path)
+        })
+        .collect();
+
+    let mut notes = Vec::new();
+    if (params.proxy_jump).is_some_and(|jumps| !jumps.iter().all(|jump| is_none(jump))) {
+        notes.push(Note::ProxyJump);
+    }
+    if (params.proxy_command).is_some_and(|command| !is_none(&command)) {
+        notes.push(Note::ProxyCommand);
+    }
+    if depends_on_match {
+        notes.push(Note::Match);
+    }
+    ConfiguredHost {
+        alias,
+        address,
+        port,
+        user,
+        identity_files,
+        notes,
+    }
+}
+
+/// Replaces tokens like `%h`. Those without a value stay as they are.
+fn expand(text: &str, value: impl Fn(char) -> Option<String>) -> String {
+    let mut expanded = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        expanded.push_str(before);
+        rest = after;
+        let token = after.chars().next();
+        let value = match token {
+            Some('%') => Some("%".to_owned()),
+            Some(token) => value(token),
+            None => None,
+        };
+        match (token, value) {
+            (Some(token), Some(value)) => {
+                expanded.push_str(&value);
+                rest = &after[token.len_utf8()..];
+            }
+            _ => expanded.push('%'),
+        }
+    }
+    expanded + rest
+}
+
+fn local_user() -> String {
+    env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
+}
+
+fn no_params() -> HostParams {
+    HostParams::new(&DefaultAlgorithms::empty())
+}
+
+/// Stands at the end of a `Match` block to notice that its conditions are met.
+/// The parser accepts no such line.
+fn match_marker() -> MatchClause {
+    MatchClause::new(MatchCriterion::Version(String::new()), false)
+}
+
+/// Makes a block count only where `conditions` hold as well.
+fn restrict(block: &mut Host, conditions: &[MatchClause]) {
+    if conditions.is_empty() && block.criteria.is_none() {
+        return;
+    }
+    let mut criteria = [conditions, &conditions_of(block)].concat();
+    // Conditions that cannot be checked only matter when all others are met.
+    criteria.sort_by_key(|clause| {
+        !matches!(
+            clause.criterion,
+            MatchCriterion::All
+                | MatchCriterion::Canonical
+                | MatchCriterion::Final
+                | MatchCriterion::Host(_)
+                | MatchCriterion::OriginalHost(_)
+                | MatchCriterion::User(_)
+                | MatchCriterion::LocalUser(_)
+        )
+    });
+    *block = Host::new_match(criteria, block.params.clone());
+}
+
+/// The conditions of a block, also for one that starts with `Host`.
+fn conditions_of(block: &Host) -> Vec<MatchClause> {
+    block.criteria.clone().unwrap_or_else(|| {
+        let patterns: Vec<_> = block.pattern.iter().map(HostClause::to_string).collect();
+        let criterion = MatchCriterion::OriginalHost(patterns.join(","));
+        vec![MatchClause::new(criterion, false)]
+    })
+}
+
+fn has_wildcard(pattern: &str) -> bool {
+    pattern.contains(['*', '?'])
+}
+
+/// The files that a path with `*` and `?` stands for, in alphabetical order.
+/// Without wildcards it is the path itself, whether it exists or not.
+fn matching_files(pattern: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::new()];
+    let mut has_wildcards = false;
+    for component in pattern.components() {
+        match component {
+            Component::Normal(name) if has_wildcard(&name.to_string_lossy()) => {
+                has_wildcards = true;
+                let name = name.to_string_lossy();
+                paths = paths.iter().flat_map(|path| entries(path, &name)).collect();
+            }
+            _ => paths.iter_mut().for_each(|path| path.push(component)),
+        }
+    }
+    if has_wildcards {
+        // A broken link stays, to be reported.
+        paths.retain(|path| path.symlink_metadata().is_ok() && !path.is_dir());
+    }
+    paths
+}
+
+/// What `pattern` matches in a folder. As in a shell, hidden files have to be
+/// asked for.
+fn entries(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+    let clause = HostClause::new(pattern.to_owned(), false);
+    let mut paths: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            clause.intersects(&name) && (pattern.starts_with('.') || !name.starts_with('.'))
+        })
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Reads a file, with a replacement character for everything that is not UTF-8.
+fn read_lossy(path: &Path) -> io::Result<String> {
+    // Reading a pipe or a device might never end.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let content = fs::read(path)?;
+    Ok(String::from_utf8_lossy(&content).into_owned())
+}
