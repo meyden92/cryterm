@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::LaunchTarget;
+use cryterm_app::{Host, LaunchTarget};
 use cryterm_ssh::{SessionTimings, load_private_key};
 
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
@@ -35,6 +35,13 @@ impl TestHost {
 
     pub fn target(&self) -> LaunchTarget {
         self.target_with_key(&self.key_path())
+    }
+
+    pub fn named(&self, name: &str) -> Host {
+        Host {
+            name: name.to_owned(),
+            ..self.target().into()
+        }
     }
 
     pub fn key_path(&self) -> PathBuf {

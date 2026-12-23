@@ -2,16 +2,17 @@
 
 mod support;
 
-use std::{net::TcpListener, time::Duration};
+use std::time::Duration;
 
 use cryterm_app::{Host, LaunchTarget, SessionState};
-use cryterm_ssh::{EndReason, SessionTimings, load_private_key};
+use cryterm_ssh::EndReason;
 use gpui_kit::{
     KeyBinding, OperatingSystem, OwnedMenuItem, TestAppContext, point, px, test::TestWindowExt,
 };
 use support::{
-    generate_key,
+    network::silent_host,
     session::{Window, run_on},
+    target,
     test_host::TestHost,
 };
 
@@ -19,23 +20,6 @@ const WAYS_TO_END: [fn(&mut Window); 2] = [
     |window| window.press_close_button(),
     |window| window.press_quit(),
 ];
-
-/// Accepts connections, but never says anything.
-fn silent_host(name: &str) -> (TcpListener, Host) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let target = LaunchTarget {
-        host: "127.0.0.1".to_owned(),
-        port: listener.local_addr().unwrap().port(),
-        user: "dev".to_owned(),
-        key: load_private_key(&generate_key(name, "")).unwrap(),
-        timings: SessionTimings::default(),
-    };
-    let host = Host {
-        name: name.to_owned(),
-        ..target.into()
-    };
-    (listener, host)
-}
 
 /// The test host by another address, so that its key is not trusted yet.
 fn unknown_host(host: &TestHost) -> Host {
@@ -48,9 +32,10 @@ fn unknown_host(host: &TestHost) -> Host {
 
 #[gpui_kit::test]
 async fn closes_without_a_question_when_nothing_is_connected(cx: &mut TestAppContext) {
-    let (_listener, host) = silent_host("quit-connecting");
+    let (_listener, port) = silent_host();
+    let target = target("quit-connecting", port);
     for end in WAYS_TO_END {
-        let mut window = Window::open(host.target.clone(), cx).await;
+        let mut window = Window::open(target.clone(), cx).await;
         assert_eq!(window.state(), SessionState::Connecting);
         end(&mut window);
         assert!(!window.is_open());
@@ -81,8 +66,9 @@ async fn asks_once_before_it_ends_connected_sessions(cx: &mut TestAppContext) {
         assert!(window.dialogs().is_empty());
     }
 
+    let (_listener, port) = silent_host();
+    let silent = Host::from(target("quit-uncounted", port));
     let target = Host::from(host.target());
-    let (_listener, silent) = silent_host("quit-uncounted");
     window.sessions(|sessions, window, cx| {
         sessions.open_another(&target, window, cx);
         sessions.open_another(&silent, window, cx);

@@ -9,10 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::{Host, LaunchTarget, SessionState};
-use cryterm_ssh::{EndReason, SessionTimings, load_private_key};
+use cryterm_app::{Host, SessionState};
+use cryterm_ssh::EndReason;
 use gpui_kit::TestAppContext;
-use support::{generate_key, session::Window};
+use support::{network::silent_host, session::Window, target};
 
 /// Hosts with these names, which all have the same address.
 fn hosts<const N: usize>(names: [&str; N], port: u16) -> [Host; N] {
@@ -20,23 +20,6 @@ fn hosts<const N: usize>(names: [&str; N], port: u16) -> [Host; N] {
         name: name.to_owned(),
         ..target(name, port).into()
     })
-}
-
-fn target(name: &str, port: u16) -> LaunchTarget {
-    LaunchTarget {
-        host: "127.0.0.1".to_owned(),
-        port,
-        user: "dev".to_owned(),
-        key: load_private_key(&generate_key(name, "")).unwrap(),
-        timings: SessionTimings::default(),
-    }
-}
-
-/// Accepts connections, but never says anything.
-fn silent_host() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
 }
 
 #[gpui_kit::test]
@@ -146,19 +129,13 @@ async fn shows_the_session_of_the_start_arguments_in_a_tab(cx: &mut TestAppConte
 #[gpui_kit::test]
 async fn opens_one_tab_for_every_host(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let host = |name: &str| Host {
-        name: name.to_owned(),
-        ..target(name, port).into()
-    };
-    // Both have the same address.
-    let hosts = [host("atlas"), host("harbor")];
+    let hosts = hosts(["atlas", "harbor"], port);
     let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
     for (host, shown) in [(0, "atlas"), (1, "harbor"), (0, "atlas")] {
         window.sessions(|sessions, window, cx| sessions.connect(&hosts[host], window, cx));
         assert_eq!(window.shown_tab(), shown);
     }
-    let names = window.tabs().into_iter().map(|(name, _)| name);
-    assert_eq!(names.collect::<Vec<_>>(), ["Vault", "atlas", "harbor"]);
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
 }
 
 /// The terminal is not drawn meanwhile, so it cannot follow the window.

@@ -7,15 +7,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState};
+use cryterm_app::{Host, LaunchTarget, SessionState};
 use cryterm_ssh::{PrivateKey, SessionTimings, load_private_key};
 use gpui_kit::{
-    ElementId, Role, TestAppContext,
-    base::Root,
-    px,
+    ElementId, Role, TestAppContext, px,
     test::{ElementSnapshot, TestQueryExt, TestWindowExt},
 };
-use support::{generate_key, session::Window};
+use support::{generate_key, network, session::Window};
 
 /// Every test uses a name of its own.
 fn key(test: &str) -> PrivateKey {
@@ -40,30 +38,21 @@ fn host(name: &str, group: Option<&str>, key: &PrivateKey) -> Host {
 
 /// A Host that accepts connections, but never says anything.
 fn silent_host(name: &str, key: &PrivateKey) -> (TcpListener, Host) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (listener, port) = network::silent_host();
     let mut host = host(name, None, key);
     host.target.host = "127.0.0.1".to_owned();
-    host.target.port = listener.local_addr().unwrap().port();
+    host.target.port = port;
     (listener, host)
 }
 
-fn tab_names(window: &mut Window) -> Vec<String> {
-    window.tabs().into_iter().map(|(name, _)| name).collect()
-}
-
-fn elements(window: &mut Window, role: Role) -> Vec<ElementSnapshot> {
-    window.draw();
-    window.update(|window, _| window.find_all_by_role(role))
-}
-
 fn labels(window: &mut Window, role: Role) -> Vec<String> {
-    let elements = elements(window, role).into_iter();
+    let elements = window.elements(role).into_iter();
     let labels = elements.map(|element| element.label().unwrap().to_owned());
     labels.collect()
 }
 
 fn card(window: &mut Window, name: &str) -> ElementSnapshot {
-    let cards = elements(window, Role::ListBoxOption);
+    let cards = window.elements(Role::ListBoxOption);
     let mut cards = cards.into_iter();
     let card = cards.find(|card| card.label() == Some(name));
     card.unwrap_or_else(|| panic!("no card for {name}"))
@@ -80,14 +69,14 @@ fn double_click_card(window: &mut Window, name: &str) {
 }
 
 fn selected_cards(window: &mut Window) -> Vec<String> {
-    let mut cards = elements(window, Role::ListBoxOption);
+    let mut cards = window.elements(Role::ListBoxOption);
     cards.retain(|card| card.selected() == Some(true));
     let names = cards.iter().map(|card| card.label().unwrap().to_owned());
     names.collect()
 }
 
 fn focused_card(window: &mut Window) -> Option<String> {
-    let mut cards = elements(window, Role::ListBoxOption).into_iter();
+    let mut cards = window.elements(Role::ListBoxOption).into_iter();
     let card = cards.find(|card| card.focused() == Some(true))?;
     Some(card.label().unwrap().to_owned())
 }
@@ -137,8 +126,8 @@ async fn shows_the_hosts_by_group(cx: &mut TestAppContext) {
     );
     assert_eq!(window.label("no-hosts"), None);
 
-    let headings = elements(&mut window, Role::Heading);
-    let cards = elements(&mut window, Role::ListBoxOption);
+    let headings = window.elements(Role::Heading);
+    let cards = window.elements(Role::ListBoxOption);
     let top = |elements: &[ElementSnapshot], label: &str| {
         let mut elements = elements.iter();
         let element = elements.find(|element| element.label() == Some(label));
@@ -226,7 +215,7 @@ async fn connects_to_a_host(cx: &mut TestAppContext) {
         assert_eq!(selected_cards(&mut window), [name]);
     }
     let tabs = ["Vault", "atlas", "harbor", "quarry"];
-    assert_eq!(tab_names(&mut window), tabs);
+    assert_eq!(window.titles(), tabs);
 
     // Their tabs are there already.
     for (name, connect) in connect {
@@ -234,7 +223,7 @@ async fn connects_to_a_host(cx: &mut TestAppContext) {
         assert_eq!(window.shown_tab(), name);
         window.click_tab(0);
     }
-    assert_eq!(tab_names(&mut window), tabs);
+    assert_eq!(window.titles(), tabs);
 }
 
 #[gpui_kit::test]
@@ -268,13 +257,7 @@ async fn remembers_when_a_host_was_used(cx: &mut TestAppContext) {
     window.click_tab(0);
     click_card(&mut window, "harbor");
     window.click("connect");
-    let last_used = window.update(|window, cx| {
-        let root = window.root::<Root>().unwrap().unwrap();
-        let app_window = root.read(cx).view().clone();
-        let app_window = app_window.downcast::<AppWindow>().unwrap().read(cx);
-        let hosts = app_window.hosts().read(cx).list().iter();
-        hosts.map(|host| host.last_used).collect::<Vec<_>>()
-    });
+    let last_used = window.last_used();
     assert!(last_used[0] >= Some(before) && last_used[1] >= last_used[0]);
     assert_eq!(last_used[2], None);
 }
@@ -359,7 +342,7 @@ async fn hides_the_side_panel_on_request(cx: &mut TestAppContext) {
     let mut window = Window::open_with(vec![atlas], None, cx).await;
     let shown = |window: &mut Window| window.label("side-panel").is_some();
     double_click_card(&mut window, "atlas");
-    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.look_at_shown();
     window.draw();
     let beside_the_panel = window.size();
     assert!(shown(&mut window));
@@ -382,7 +365,7 @@ async fn leaves_a_terminal_without_input_by_keyboard(cx: &mut TestAppContext) {
     let mut window = Window::open_with(vec![atlas], None, cx).await;
     tab_to_cards(&mut window);
     window.press("enter");
-    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.look_at_shown();
     for (key, button) in [
         ("tab", "toggle-side-panel"),
         ("shift-tab", "cancel-connecting"),
@@ -473,7 +456,7 @@ async fn cuts_off_long_names_and_shows_them_in_a_tooltip(cx: &mut TestAppContext
 
 /// Which of the two buttons for the view is pressed, or both or none.
 fn chosen_views(window: &mut Window) -> Vec<String> {
-    let mut buttons = elements(window, Role::Button);
+    let mut buttons = window.elements(Role::Button);
     buttons.retain(|button| button.checked() == Some(true));
     let names = buttons.iter().map(|button| button.label().unwrap());
     names.map(str::to_owned).collect()
@@ -522,7 +505,7 @@ async fn switches_between_cards_and_a_list(cx: &mut TestAppContext) {
 /// What the cells in the row of the Host say.
 fn row(window: &mut Window, host: &Host) -> Vec<String> {
     let id = ElementId::from(host.id);
-    let mut cells = elements(window, Role::Label);
+    let mut cells = window.elements(Role::Label);
     cells.retain(|cell| cell.path().contains(&id));
     let texts = cells.iter().map(|cell| cell.label().unwrap().to_owned());
     texts.collect()
@@ -661,12 +644,12 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
     click_card(&mut window, "atlas");
     window.resize(880., 540.);
 
-    let columns = elements(&mut window, Role::ColumnHeader);
+    let columns = window.elements(Role::ColumnHeader);
     let columns: Vec<_> = columns.iter().map(ElementSnapshot::bounds).collect();
     for host in [&endless, &short] {
         let row = card(&mut window, &host.name).bounds();
         assert_eq!(row.size.height, px(36.));
-        let mut cells = elements(&mut window, Role::Label);
+        let mut cells = window.elements(Role::Label);
         cells.retain(|cell| cell.path().contains(&host.id.into()));
         assert_eq!(cells.len(), columns.len());
         for (cell, column) in cells.iter().zip(&columns) {
