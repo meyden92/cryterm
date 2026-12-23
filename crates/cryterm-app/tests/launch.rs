@@ -89,7 +89,7 @@ fn ends_with_a_message_when_the_arguments_are_unusable() {
     let encrypted = generate_key("launch-encrypted", "a passphrase");
     for (path, reason) in [
         (missing, KeyError::NotFound),
-        (encrypted, KeyError::Encrypted),
+        (encrypted, KeyError::PassphraseNeeded),
         (env!("CARGO_TARGET_TMPDIR").into(), KeyError::Unreadable),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_cryterm"))

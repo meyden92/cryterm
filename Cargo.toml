@@ -13,7 +13,7 @@ anyhow = "1"
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-getrandom = "0.4"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui-kit = "=1.1.0"
 hkdf = "0.13"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
@@ -21,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+ssh-key = { version = "0.7", default-features = false, features = ["encryption"] }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
@@ -36,10 +37,12 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
-# Without optimization, opening a vault takes seconds.
+# Slow on purpose, and many times slower without optimization.
 [profile.dev.package]
 argon2.opt-level = 3
+bcrypt-pbkdf.opt-level = 3
 blake2.opt-level = 3
+blowfish.opt-level = 3
 chacha20.opt-level = 3
 poly1305.opt-level = 3
 sha2.opt-level = 3

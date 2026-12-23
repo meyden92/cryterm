@@ -2,8 +2,10 @@ mod support;
 
 use std::{fs, path::Path};
 
-use cryterm_ssh::{KeyError, load_private_key};
-use support::{generate_key, unused_path};
+use cryterm_ssh::{
+    KeyError, generate_private_key, load_private_key, parse_private_key, private_key_text,
+};
+use support::{generate_key, public_key_of, unused_path};
 
 fn error(path: &Path) -> KeyError {
     load_private_key(path).expect_err("not a usable key")
@@ -30,7 +32,9 @@ fn tells_apart_why_a_key_cannot_be_used() {
     assert_eq!(error(directory), KeyError::Unreadable);
 
     let encrypted = generate_key("encrypted", &["-t", "ed25519", "-N", "a passphrase"]);
-    assert_eq!(error(&encrypted), KeyError::Encrypted);
+    assert_eq!(error(&encrypted), KeyError::PassphraseNeeded);
+    let text = fs::read_to_string(&encrypted).unwrap();
+    assert!(parse_private_key(&text, Some("a passphrase")).is_ok());
 
     let pem = generate_key("pem", &["-t", "rsa", "-b", "2048", "-m", "PEM", "-N", ""]);
     assert_eq!(error(&pem), KeyError::Unsupported);
@@ -39,4 +43,54 @@ fn tells_apart_why_a_key_cannot_be_used() {
     let binary = unused_path("binary");
     fs::write(&binary, [0xff, 0x00, 0xfe]).unwrap();
     assert_eq!(error(&binary), KeyError::Unsupported);
+}
+
+#[test]
+fn reads_text_with_the_right_passphrase_only() {
+    for (name, kind, size) in [
+        ("text-ed25519", "ed25519", "256"),
+        ("text-ecdsa", "ecdsa", "521"),
+        ("text-rsa", "rsa", "2048"),
+    ] {
+        let path = generate_key(name, &["-t", kind, "-b", size, "-N", "a passphrase"]);
+        let text = fs::read_to_string(&path).unwrap();
+        let error = |passphrase| parse_private_key(&text, passphrase).expect_err(name);
+        assert_eq!(error(None), KeyError::PassphraseNeeded);
+        assert_eq!(error(Some("another one")), KeyError::WrongPassphrase);
+        assert_eq!(error(Some("")), KeyError::WrongPassphrase);
+
+        let key = parse_private_key(&text, Some("a passphrase")).expect(name);
+        let public = fs::read_to_string(path.with_extension("pub")).unwrap();
+        assert_eq!(key.public_key().to_openssh().unwrap(), public.trim());
+    }
+}
+
+#[test]
+fn reads_pasted_text() {
+    let path = generate_key("pasted", &["-t", "ed25519", "-N", ""]);
+    let text = fs::read_to_string(path).unwrap();
+    assert!(parse_private_key(text.trim(), None).is_ok());
+    let windows = format!("\r\n  {}\r\n\r\n", text.replace('\n', "\r\n"));
+    assert!(parse_private_key(&windows, None).is_ok());
+    // A passphrase that is not needed does no harm.
+    assert!(parse_private_key(&text, Some("a passphrase")).is_ok());
+    for text in ["", "not a key", &text[..text.len() / 2]] {
+        let error = parse_private_key(text, None).expect_err("not a key");
+        assert_eq!(error, KeyError::Unsupported);
+    }
+}
+
+#[test]
+fn generates_a_key_that_openssh_reads() {
+    let key = generate_private_key();
+    assert_eq!(key.algorithm().as_str(), "ssh-ed25519");
+    assert_ne!(key.public_key(), generate_private_key().public_key());
+
+    let path = generate_key("generated", &["-t", "ed25519", "-N", ""]);
+    // Over the file of another key, because ssh-keygen insists on its rights.
+    fs::write(&path, private_key_text(&key)).unwrap();
+    assert_eq!(
+        public_key_of(&path, "").as_deref(),
+        Some(key.public_key().to_openssh().unwrap().as_str())
+    );
 }

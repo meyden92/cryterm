@@ -28,6 +28,18 @@ pub fn generate_key(name: &str, arguments: &[&str]) -> PathBuf {
     path
 }
 
+/// What ssh-keygen derives from a private key, or `None` if it cannot read it
+/// with this passphrase.
+pub fn public_key_of(path: &Path, passphrase: &str) -> Option<String> {
+    let output = Command::new("ssh-keygen")
+        .args(["-y", "-P", passphrase, "-f"])
+        .arg(path)
+        .output()
+        .expect("ssh-keygen runs");
+    let public = String::from_utf8(output.stdout).unwrap();
+    output.status.success().then(|| public.trim().to_owned())
+}
+
 /// Options for a session with a server on this machine.
 pub fn options(port: u16, key: &Path) -> SessionOptions {
     SessionOptions {
