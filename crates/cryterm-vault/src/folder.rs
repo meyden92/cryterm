@@ -33,7 +33,9 @@ pub fn create(dir: &Path) -> io::Result<()> {
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir)?;
+    log_unsynced(dir.parent().map_or(Ok(()), sync_folder));
+    Ok(())
 }
 
 /// Keeps every other CryTerm from opening the Vault for as long as the result
@@ -200,8 +202,13 @@ pub fn write(
     key: &VaultKey,
     contents: &Contents,
 ) -> Result<(), VaultError> {
-    let file = write_temporary_vault(dir, header, key, contents)?;
-    put_in_place(dir, file).map_err(not_written)
+    write_file(dir, FILE_NAME, &encode(header, key, contents)?)
+}
+
+/// The same for any file in the folder.
+pub fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), VaultError> {
+    let file = write_temporary_file(dir, bytes)?;
+    put_in_place(dir, file, name).map_err(not_written)
 }
 
 /// Like [`write`], but keeps every replaced Vault until [`remove_old`]. A crash
@@ -212,9 +219,9 @@ pub fn replace(
     key: &VaultKey,
     contents: &Contents,
 ) -> Result<(), VaultError> {
-    let file = write_temporary_vault(dir, header, key, contents)?;
+    let file = write_temporary_file(dir, &encode(header, key, contents)?)?;
     set_aside(dir).map_err(not_written)?;
-    put_in_place(dir, file).map_err(|error| {
+    put_in_place(dir, file, FILE_NAME).map_err(|error| {
         // If this fails as well, the next lock tries again.
         if let Err(error) = put_back(dir) {
             tracing::warn!(reason = %error.kind(), "the old vault could not be put back");
@@ -223,20 +230,14 @@ pub fn replace(
     })
 }
 
-fn write_temporary_vault(
-    dir: &Path,
-    header: &Header,
-    key: &VaultKey,
-    contents: &Contents,
-) -> Result<NamedTempFile, VaultError> {
-    let bytes = encode(header, key, contents)?;
-    let file = write_temporary(dir, PREFIX, &bytes).map_err(not_written)?;
+fn write_temporary_file(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile, VaultError> {
+    let file = write_temporary(dir, PREFIX, bytes).map_err(not_written)?;
     file.as_file().sync_all().map_err(not_written)?;
     Ok(file)
 }
 
-fn put_in_place(dir: &Path, file: NamedTempFile) -> io::Result<()> {
-    file.persist(dir.join(FILE_NAME))?;
+fn put_in_place(dir: &Path, file: NamedTempFile, name: &str) -> io::Result<()> {
+    file.persist(dir.join(name))?;
     log_unsynced(sync_folder(dir));
     Ok(())
 }
