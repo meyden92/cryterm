@@ -64,6 +64,16 @@ impl Events {
         self.closed.send_replace(true);
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    /// Waits for [`close`](Self::close).
+    pub(crate) async fn closed(&self) {
+        // Cannot fail, because `self` holds the sender.
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
+    }
+
     fn send(&self, message: Message) {
         // Fails when nobody is connected.
         let _ = self.messages.send(message);

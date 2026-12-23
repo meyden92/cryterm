@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server knows users and devices, but nobody can sign in yet.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. Users can sign in to the sync server with their devices, but the app does not use it yet.
 
 ## Download a test build
 
@@ -33,7 +33,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
 ## Connect to a host
 
@@ -95,7 +95,7 @@ In addition:
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
@@ -125,7 +125,9 @@ The sync server is configured through environment variables:
 | `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
+
+Every release publishes an image for x64 and arm64:
 
 ```sh
 docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \

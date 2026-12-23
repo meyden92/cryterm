@@ -16,7 +16,7 @@ pub use ids::{DeviceId, KeyGeneration, StateId, VaultId};
 pub use messages::{
     ApprovalMessage, Blob, DeviceInfo, DeviceState, ErrorBody, ErrorCode, Event, Info, KeyChange,
     KeyChanged, KeyWrap, NewVault, OwnDevice, PublicKey, Push, Pushed, RemovalNotice,
-    SignInComplete, SignedIn, SigningIn, StoredVault,
+    SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn, StoredVault,
 };
 pub use secrets::{DeviceToken, RecoveryProof, UnlockSecret};
 
@@ -36,6 +36,9 @@ pub const MAX_SEALED_VAULT: usize = 16 * 1024 * 1024;
 
 /// The most bytes the body of a request without a Vault may have.
 pub const MAX_BODY: usize = 64 * 1024;
+
+/// The most bytes [`SignInStart::state`] may have.
+pub const MAX_STATE: usize = 256;
 
 /// How often the Sync Server gives a sign of life on an open event connection.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(15);

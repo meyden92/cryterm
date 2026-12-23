@@ -7,9 +7,11 @@ use axum::{
 };
 use cryterm_sync_protocol::{DeviceId, DeviceState, DeviceToken, ErrorCode};
 use sha2::{Digest, Sha256};
-use tokio::time::timeout;
 
-use crate::{SyncServer, health::DATABASE_TIMEOUT, refusal::Refusal};
+use crate::{
+    SyncServer,
+    refusal::{Refusal, in_time},
+};
 
 /// A user in the database of this Sync Server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,13 +120,7 @@ async fn identify(
             state,
         })
     };
-    // The pool alone would wait 30 s for a connection.
-    timeout(DATABASE_TIMEOUT, identified)
-        .await
-        .unwrap_or_else(|_| {
-            tracing::warn!("no answer from Postgres within {DATABASE_TIMEOUT:?}");
-            Err(Refusal(ErrorCode::DatabaseUnavailable))
-        })
+    in_time(identified).await
 }
 
 fn token(headers: &HeaderMap) -> Option<DeviceToken> {
