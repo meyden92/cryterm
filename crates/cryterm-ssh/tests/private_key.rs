@@ -94,3 +94,11 @@ fn generates_a_key_that_openssh_reads() {
         Some(key.public_key().to_openssh().unwrap().as_str())
     );
 }
+
+#[test]
+fn refuses_a_file_that_is_too_large_for_a_key() {
+    let path = generate_key("large", &["-t", "ed25519", "-N", ""]);
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text + &" ".repeat(1 << 20)).unwrap();
+    assert_eq!(error(&path), KeyError::Unsupported);
+}

@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::{self, Write},
     path::Path,
 };
@@ -10,6 +9,11 @@ pub use russh::keys::PrivateKey;
 use ssh_key::{Cipher, LineEnding};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
+
+use crate::file;
+
+/// The largest RSA keys take about 13 KB.
+const MAX_KEY_SIZE: usize = 1024 * 1024;
 
 /// Why a text or a file cannot be used as a private key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -28,13 +32,14 @@ pub enum KeyError {
 
 /// Reads a private key in OpenSSH format that has no passphrase.
 pub fn load_private_key(path: &Path) -> Result<PrivateKey, KeyError> {
-    let text = fs::read_to_string(path).map_err(|error| match error.kind() {
+    let content = file::read(path, MAX_KEY_SIZE).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => KeyError::NotFound,
-        // Not even text.
-        io::ErrorKind::InvalidData => KeyError::Unsupported,
+        io::ErrorKind::FileTooLarge => KeyError::Unsupported,
         _ => KeyError::Unreadable,
     })?;
-    parse_private_key(&Zeroizing::new(text), None)
+    let content = Zeroizing::new(content);
+    let text = str::from_utf8(&content).map_err(|_| KeyError::Unsupported)?;
+    parse_private_key(text, None)
 }
 
 /// Reads the text of a private key in OpenSSH format. A passphrase makes this
