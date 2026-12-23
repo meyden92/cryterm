@@ -11,7 +11,7 @@ use cryterm_ssh::{
     WindowSize,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
-use cryterm_ui::{DetailList, tokens};
+use cryterm_ui::{DetailList, TruncatedText, tokens};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
     Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
@@ -435,7 +435,12 @@ impl Render for SessionTab {
         };
 
         let bar = row()
-            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("session-title", title)),
+            )
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)

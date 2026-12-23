@@ -1,7 +1,7 @@
-use cryterm_ui::{EmptyState, LiveDot, tokens};
+use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Focusable, Hsla, IntoElement,
-    MouseDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window,
+    MouseDownEvent, Render, Role, ScrollHandle, Subscription, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -10,7 +10,6 @@ use gpui_kit::{
         kbd::Kbd,
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
-        tooltip::Tooltip,
     },
     deferred, div,
     prelude::*,
@@ -318,7 +317,7 @@ impl AppWindow {
                         .accessibility_label(format!("Close {}", session.title()))
                         .on_click(self.close_on_click(id)),
                 )
-                .tooltip(title_tooltip(session.title()))
+                .tooltip(TruncatedText::tooltip("tab-title", session.title()))
                 .on_click(self.show_on_click(Some(id)))
                 .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
@@ -582,23 +581,6 @@ fn ask_to_close(
 /// ours gets the press, unless this happens in the capture phase.
 fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
-}
-
-/// Tells the whole title of a tab, which may be too long for it.
-fn title_tooltip(title: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |window, cx| {
-        let title = title.clone();
-        let content = move |_: &mut Window, _: &mut App| {
-            div()
-                .id("tab-title")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(title.clone())
-                .max_w(tokens::TOOLTIP_MAX_WIDTH)
-                .child(title.clone())
-        };
-        Tooltip::element(content).build(window, cx)
-    }
 }
 
 /// Shows the state of a Session beside its name.

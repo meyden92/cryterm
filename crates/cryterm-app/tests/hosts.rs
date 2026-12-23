@@ -721,3 +721,24 @@ async fn notes_a_reconnection_as_the_last_use(cx: &mut TestAppContext) {
     window.click("reconnect");
     assert!(window.last_used()[0] >= Some(before));
 }
+
+#[gpui_kit::test]
+async fn cuts_off_a_long_line_above_the_terminal(cx: &mut TestAppContext) {
+    let (_listener, mut endless) = silent_host("atlas", &key("long-line"));
+    endless.target.user = "user ".repeat(80);
+    let line = format!("{}@127.0.0.1", endless.target.user);
+    let mut window = Window::open_with(vec![endless], None, cx).await;
+    double_click_card(&mut window, "atlas");
+    assert_eq!(window.label("session-title").as_ref(), Some(&line));
+    window.update(|window, cx| {
+        let title = window.find("session-title").bounds();
+        let button = window.find("cancel-connecting").bounds();
+        assert!(title.right() <= button.left() && button.right() <= px(1280.));
+        window.hover("session-title", cx);
+    });
+    window.wait_until("the tooltip shows the full text", |window| {
+        window.label("full-text").as_ref() == Some(&line)
+    });
+    let tooltip = window.update(|window, _| window.find("full-text").bounds());
+    assert!(tooltip.size.width <= px(400.), "{tooltip:?}");
+}
