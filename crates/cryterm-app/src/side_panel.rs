@@ -4,16 +4,17 @@ use cryterm_ui::{
 };
 use cryterm_vault::{Host, HostId};
 use gpui_kit::{
-    App, Div, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
+    App, Div, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
+    SharedString, TestSupportExt, Window,
     base::SelectableText,
     component::{
-        Disableable,
+        Disableable, ThemeStyled,
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
     },
-    div,
+    div, point,
     prelude::*,
-    relative,
+    px, relative,
 };
 
 use crate::{
@@ -295,6 +296,12 @@ impl RenderOnce for SidePanel {
                 .child(running_since);
             Some(status)
         });
+        // What the user has attached to the Host may have changed since its Session began.
+        let current = self.context.hosts.read(cx).current(&host, cx).clone();
+        let scroll = format!("about {:?}", host.id);
+        let scroll = window.use_keyed_state(scroll, cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        let note = note(&current, scroll.clone(), window, cx);
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -337,6 +344,7 @@ impl RenderOnce for SidePanel {
             .test_support()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .px(tokens::SPACE_L)
             .flex()
             .flex_col()
@@ -350,8 +358,8 @@ impl RenderOnce for SidePanel {
                     .truncated(),
             )
             .children(known.map(known_host_keys))
-            .children(self.tags(&host))
-            .children(note(&host));
+            .children(self.tags(&current))
+            .children(note);
         panel
             .child(
                 div()
@@ -370,9 +378,11 @@ impl RenderOnce for SidePanel {
                     // As wide as the panel, so that the scrollbar covers no text and
                     // the focus ring is not cut off.
                     .mx(-tokens::SPACE_L)
+                    .relative()
                     .flex()
                     .flex_col()
-                    .child(about),
+                    .child(about)
+                    .vertical_scrollbar(&scroll),
             )
             .child(
                 div()
@@ -416,23 +426,53 @@ fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoEle
     section("host-key-heading", "Trusted host key").child(content)
 }
 
-/// What the user has noted about the Host, if there is something.
-fn note(host: &Host) -> Option<impl IntoElement + use<>> {
+/// What the user has noted about the Host, if there is something. Takes the keyboard,
+/// so that what is selected can be copied, and the arrow keys scroll through it.
+fn note(
+    host: &Host,
+    scroll: ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<impl IntoElement + use<>> {
     if host.notes.is_empty() {
         return None;
     }
     let text = SharedString::from(&host.notes);
+    // What is selected belongs to this Host.
+    let id = SharedString::from(format!("note {:?}", host.id));
+    let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true));
+    let focus = focus.read(cx).clone();
+    let is_focused = focus.is_focused(window);
     let note = div()
         .id("note")
         .test_support()
         .role(Role::Label)
         .aria_label(text.clone())
-        // What is selected belongs to this Host.
-        .child(SelectableText::new(
-            SharedString::from(format!("{:?}", host.id)),
-            text,
-        ));
+        .rounded(tokens::RADIUS_S)
+        .track_focus(&focus)
+        .when(is_focused, |note| note.focus_ring_style(window, cx))
+        .on_key_down(move |event, window, cx| scroll_by_key(&scroll, event, window, cx))
+        .child(SelectableText::new(id, text));
     Some(section("note-heading", "Note").child(note))
+}
+
+fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let line = window.line_height();
+    let page = scroll.bounds().size.height;
+    let top = -scroll.offset().y;
+    let top = match event.keystroke.key.as_str() {
+        "up" => top - line,
+        "down" => top + line,
+        "pageup" => top - page,
+        "pagedown" => top + page,
+        "home" => px(0.),
+        "end" => scroll.max_offset().y,
+        _ => return,
+    };
+    let top = top.clamp(px(0.), scroll.max_offset().y);
+    scroll.set_offset(point(px(0.), -top));
+    window.refresh();
+    cx.stop_propagation();
 }
 
 /// A part of what the panel tells about a Host.

@@ -5,8 +5,8 @@ mod support;
 use std::time::{Duration, SystemTime};
 
 use cryterm_app::host_element_id;
-use cryterm_vault::Host;
-use gpui_kit::{ElementId, Role, TestAppContext, px, test::TestWindowExt};
+use cryterm_vault::{Contents, Host};
+use gpui_kit::{ElementId, Role, TestAppContext, point, px, test::TestWindowExt};
 use support::{
     network::silent_host,
     session::{Window, data_dir_with_hosts, data_dir_with_vault},
@@ -183,8 +183,10 @@ async fn spells_a_tag_as_it_exists_already(cx: &mut TestAppContext) {
     select(&mut window, "atlas");
     window.click("edit-host");
     window.click("host-tags");
-    window.input("PROD,backup,New");
-    // Only what the Host does not have yet is suggested.
+    window.input("PROD,backup,New,");
+    window.input("we");
+    // Only what the Host does not have yet is suggested, and it takes the place of
+    // what is being typed.
     window.focus("choose-tag");
     window.press("enter");
     choose_in_menu(&mut window, 0);
@@ -376,6 +378,59 @@ async fn tells_what_is_too_long(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn shows_tags_and_note_beside_a_session(cx: &mut TestAppContext) {
+    let key = key("session");
+    let (_listener, port) = silent_host();
+    let mut atlas = host("atlas", &["web"], &key);
+    atlas.address = "127.0.0.1".to_owned();
+    atlas.port = port;
+    atlas.notes = "restart the library\n".repeat(200);
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    select(&mut window, "atlas");
+    window.click("connect");
+    assert_eq!(window.shown_tab(), "atlas");
+
+    // Selected with the mouse and copied, while the terminal had the keyboard.
+    window.draw();
+    window.update(|window, cx| {
+        let note = window.find("note").bounds();
+        let line = note.top() + px(8.);
+        let (from, to) = (point(note.left(), line), point(note.right(), line));
+        window.drag(from, to, cx);
+    });
+    let is_mac = cfg!(target_os = "macos");
+    window.press(if is_mac { "cmd-c" } else { "ctrl-c" });
+    assert_eq!(window.copied().unwrap(), "restart the library");
+
+    let top = |window: &mut Window| {
+        window.draw();
+        window.update(|window, _| window.find("note").bounds().top())
+    };
+    let first = top(&mut window);
+    window.press("down");
+    assert!(top(&mut window) < first);
+    window.press("end");
+    window.draw();
+    window.update(|window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        assert_eq!(bounds("note").bottom(), bounds("about-host").bottom());
+    });
+    window.press("home");
+    assert!(top(&mut window) >= first);
+
+    window.vault(|vault, cx| {
+        let change = |contents: &mut Contents| {
+            contents.hosts[0].notes = "all fine".to_owned();
+            contents.hosts[0].tags = vec!["www".to_owned()];
+        };
+        vault.change(change, cx).detach();
+    });
+    window.advance_clock(Duration::ZERO);
+    assert_eq!(window.label("note").unwrap(), "all fine");
+    assert_eq!(labels(&mut window, "side-panel", "tag"), ["www"]);
+}
+
+#[gpui_kit::test]
 async fn moves_nothing_with_many_tags_and_a_long_note(cx: &mut TestAppContext) {
     let key = key("many");
     let (_listener, port) = silent_host();
@@ -447,6 +502,18 @@ async fn moves_nothing_with_many_tags_and_a_long_note(cx: &mut TestAppContext) {
     assert_in_reach(&mut window, "delete-host");
     let about = window.update(|window, _| window.find("about-host").bounds());
     assert!(about.size.height > px(100.), "{about:?}");
+    // A Tag that gets the keyboard comes into view.
+    window.wait_until("the last tag has the keyboard", |window| {
+        window.press("tab");
+        let mut buttons = window.elements(Role::Button).into_iter();
+        buttons.any(|tag| tag.focused() == Some(true) && tag.label() == Some("tag 29"))
+    });
+    window.draw();
+    window.update(|window, _| {
+        let about = window.find("about-host").bounds();
+        let tag = window.within("side-panel").find(("tag", 29_usize)).bounds();
+        assert!(tag.top() >= about.top() && tag.bottom() <= about.bottom());
+    });
     window.click("connect");
     assert_eq!(window.shown_tab(), name);
     let note = window.label("note").unwrap();

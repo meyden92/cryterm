@@ -116,7 +116,7 @@ impl TagsField {
         cx.notify();
     }
 
-    /// Lets the user choose among the Tags that other Hosts have.
+    /// Lets the user choose among the Tags that other Hosts have, instead of typing on.
     fn suggestions(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let hosts = self.hosts.clone();
         let chosen = self.tags.clone();
@@ -126,10 +126,14 @@ impl TagsField {
             tags
         };
         let field = cx.weak_entity();
-        let choose = move |tag, _: &mut Window, cx: &mut App| {
+        let choose = move |tag, window: &mut Window, cx: &mut App| {
             // The menu closes with the form.
             let _ = field.update(cx, |field, cx| {
                 add_tag(&mut field.tags, tag);
+                field.problem = None;
+                field
+                    .text
+                    .update(cx, |text, cx| text.set_value("", window, cx));
                 cx.notify();
             });
         };

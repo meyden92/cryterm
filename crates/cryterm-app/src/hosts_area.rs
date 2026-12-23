@@ -536,7 +536,7 @@ impl HostsArea {
             if change.await.is_err() {
                 return;
             }
-            // Fails when the Vault has locked meanwhile, which made a new filter.
+            // Fails when the window is gone.
             let _ = field.update(cx, |field, cx| {
                 if !field.chips().iter().any(|chip| is_same_tag(chip, &from)) {
                     return;
