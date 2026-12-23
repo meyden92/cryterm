@@ -114,6 +114,15 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// The reason of the first failed health check. The tables can fail to be
+/// created for the same reason, which is logged as well.
+fn failed_health_check(log: &str) -> &str {
+    let (_, rest) = log
+        .split_once("health check failed: ")
+        .unwrap_or_else(|| panic!("no failed health check: {log}"));
+    rest.lines().next().unwrap_or_default()
+}
+
 #[tokio::test]
 async fn refuses_to_start_without_a_database_url() {
     let output = sync_server().output().await.expect("the binary runs");
@@ -259,8 +268,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("health check failed: "), "{log}");
-    assert!(log.contains("Connection refused"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("Connection refused"), "{log}");
 
     // Accepts connections and never answers.
     let hanging = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -268,7 +277,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("no answer from Postgres"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("no answer from Postgres"), "{log}");
     assert!(!log.contains("Connection refused"), "{log}");
 }
 
@@ -286,7 +296,8 @@ async fn logs_no_character_of_a_password_that_cannot_be_used() {
     assert_eq!(get_health(server.address).await, database_unavailable());
 
     let log = server.into_log().await;
-    assert!(log.contains("characters that cannot be used"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("characters that cannot be used"), "{log}");
     assert!(!log.contains(r"\u{7}"), "{log}");
 }
 
@@ -299,7 +310,7 @@ async fn logs_a_rejected_login_without_the_credentials() {
 
     let log = server.into_log().await;
     // The code Postgres gives for a wrong user name or password.
-    assert!(log.contains("28P01"), "{log}");
+    assert!(failed_health_check(&log).contains("28P01"), "{log}");
     assert!(!log.contains("wrong-user"), "{log}");
     assert!(!log.contains("wrong-password"), "{log}");
 }
@@ -313,7 +324,11 @@ async fn completes_open_requests_when_told_to_stop() {
         let port = database.local_addr().unwrap().port();
         let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
         let request = tokio::spawn(get_health(server.address));
-        let _connection = database.accept().await.unwrap();
+        // One connection is for the tables, the other for the request.
+        let _connections = [
+            database.accept().await.unwrap(),
+            database.accept().await.unwrap(),
+        ];
 
         server.signal(signal).await;
 

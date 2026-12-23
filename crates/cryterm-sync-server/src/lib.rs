@@ -33,7 +33,7 @@ pub use events::Events;
 pub use refusal::Refusal;
 
 /// How long open requests may take once the Sync Server has to stop. Its own
-/// answers take 2 s at most, and Docker kills the process after 10 s.
+/// answers take 4 s at most, and Docker kills the process after 10 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What all requests share. A clone is the same Sync Server.
