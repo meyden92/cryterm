@@ -582,6 +582,12 @@ impl<'a> Window<'a> {
     }
 
     pub fn click_area(&mut self, name: &str) {
+        self.click_area_and_go_on(name);
+        self.cx.run_until_parked();
+    }
+
+    /// See [`Window::click_and_go_on`].
+    pub fn click_area_and_go_on(&mut self, name: &str) {
         self.draw();
         self.update(|window, cx| {
             let item = window.find_by_label(name);
@@ -590,7 +596,6 @@ impl<'a> Window<'a> {
             };
             window.click(row.clone(), cx);
         });
-        self.cx.run_until_parked();
     }
 
     /// Lets everything go on for some time.

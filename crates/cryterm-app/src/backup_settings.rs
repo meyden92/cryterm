@@ -14,6 +14,7 @@ use crate::{
     backup_password_form::BackupPasswordForm,
     backup_texts::{describe, log_failed_dialog, suggested_name, why_not_restored},
     form_dialog::open_form,
+    hosts_area::HostsArea,
     open_backup_form::OpenBackupForm,
     question::{Question, answer, ask},
     vault_form::{named_problem, progress},
@@ -171,7 +172,8 @@ impl BackupSettings {
              the trash. Your master password and the settings stay, and sessions go on.",
             describe(&backup)
         );
-        if let Some(unsaved) = self.context.hosts.read(cx).unsaved_input(cx) {
+        let area = self.context.hosts.read(cx).area();
+        if let Some(unsaved) = area.and_then(|area| area.read(cx).unsaved_input(cx)) {
             description = format!("{description} {unsaved}");
         }
         let question = Question {
@@ -195,6 +197,10 @@ impl BackupSettings {
     fn restore(&mut self, backup: Backup, cx: &mut Context<Self>) {
         self.outcome = None;
         self.is_restoring = true;
+        // It must not write into the restored Vault.
+        if let Some(area) = self.context.hosts.read(cx).area() {
+            area.update(cx, HostsArea::end_import);
+        }
         let vault = &self.context.vault;
         let restored = vault.update(cx, |vault, cx| vault.restore(backup, cx));
         cx.spawn(async move |settings, cx| {

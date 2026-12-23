@@ -45,9 +45,9 @@ impl Hosts {
         self.area = Some(area);
     }
 
-    /// See [`HostsArea::unsaved_input`], for whoever does not know the Area.
-    pub(crate) fn unsaved_input(&self, cx: &App) -> Option<&'static str> {
-        self.area.as_ref()?.upgrade()?.read(cx).unsaved_input(cx)
+    /// For whoever does not know the Area.
+    pub(crate) fn area(&self) -> Option<Entity<HostsArea>> {
+        self.area.as_ref()?.upgrade()
     }
 
     pub fn list<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Host> + use<'a> {

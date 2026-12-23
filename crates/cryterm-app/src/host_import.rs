@@ -203,6 +203,12 @@ impl HostImport {
         matches!(self.step, Step::Done(_))
     }
 
+    /// Whether it is too late to stop it.
+    pub fn is_accepted(&self) -> bool {
+        let is_taken = |run: &Run| run.is_saving && run.change.lock().unwrap().is_none();
+        self.is_done() || self.run().is_some_and(is_taken)
+    }
+
     /// Until it is known what has come of it, the import has to stay.
     pub fn is_saving(&self) -> bool {
         self.run().is_some_and(|run| run.is_saving)
@@ -369,10 +375,7 @@ impl HostImport {
 
     /// Ends the run and shows the preview again, unless it is too late for that.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let Step::Preview(preview) = &mut self.step else {
-            return;
-        };
-        let Some(run) = &preview.run else {
+        let Some(run) = self.run() else {
             return;
         };
         if run.is_saving && run.change.lock().unwrap().take().is_none() {

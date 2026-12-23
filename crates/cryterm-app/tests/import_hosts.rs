@@ -773,12 +773,8 @@ async fn writes_nothing_once_it_is_locked(cx: &mut TestAppContext) {
     assert!(file() == before);
 }
 
-/// The question whether to stop it is answered in the last moment.
-#[gpui_kit::test]
-async fn writes_nothing_once_the_user_stops_it(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), cx).await;
-    write_config(&window, "Host atlas\n");
-    open_import(&mut window);
+/// Starts the import and has the question on the screen before it goes on.
+fn ask_to_stop(window: &mut Window) {
     window.focus("start-import");
     let is_mac = cfg!(target_os = "macos");
     // Nothing in the background gets its turn in between.
@@ -788,10 +784,32 @@ async fn writes_nothing_once_the_user_stops_it(cx: &mut TestAppContext) {
     });
     window.input("New host");
     window.update(|window, cx| window.press("enter", cx));
+}
+
+/// The question whether to stop it is answered in the last moment.
+#[gpui_kit::test]
+async fn writes_nothing_once_the_user_stops_it(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config(&window, "Host atlas\n");
+    open_import(&mut window);
+    ask_to_stop(&mut window);
     go_on_until_it_saves(&mut window);
     window.click("answer-yes");
     assert!(window.is_there("host-form-title"));
     assert_eq!(counts(&mut window), [0; 3]);
+}
+
+/// The import goes on behind the question whether to stop it.
+#[gpui_kit::test]
+async fn tells_what_it_did_although_the_user_stops_it_too_late(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config(&window, "Host atlas\n");
+    open_import(&mut window);
+    ask_to_stop(&mut window);
+    window.advance_clock(Duration::ZERO);
+    window.click("answer-yes");
+    assert!(window.is_there("import-summary"));
+    assert_eq!(counts(&mut window), [1, 0, 0]);
 }
 
 /// What the vault has accepted is safe, whatever happens to the window.

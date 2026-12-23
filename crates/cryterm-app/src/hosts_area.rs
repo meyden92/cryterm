@@ -168,9 +168,10 @@ impl HostsArea {
     }
 
     /// Nothing of it is written any more, unless it is too late for that.
-    fn end_import(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_import(&mut self, cx: &mut Context<Self>) {
         if let Some((import, _)) = self.import.take() {
             import.update(cx, |import, cx| import.stop(cx));
+            cx.notify();
         }
     }
 
@@ -275,6 +276,11 @@ impl HostsArea {
         let discard = move |window: &mut Window, cx: &mut App| {
             // The Area lives as long as the window.
             let _ = area.update(cx, |area, cx| {
+                let import = area.import.as_ref();
+                if import.is_some_and(|(import, _)| import.read(cx).is_accepted()) {
+                    // It went on behind the question, and has to tell what it did.
+                    return;
+                }
                 area.discard_form(next, window, cx);
                 if let Next::Select(id) = next {
                     area.focus_host(id, window, cx);

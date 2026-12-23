@@ -17,6 +17,7 @@ use cryterm_ssh::EndReason;
 use cryterm_vault::{Backup, Contents, HostId, KdfCost, Password, Vault, VaultError};
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
+    key_file,
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts},
     test_host::TestHost,
     vault_host::{VaultHost, VaultKey},
@@ -270,6 +271,34 @@ async fn names_an_unfinished_import_before_it_ends_it(cx: &mut TestAppContext) {
         assert!(!window.is_there("import-heading"));
         assert_eq!(names(&mut window).0, ["kept"]);
     }
+}
+
+/// It still reads a key when the user goes on to the settings.
+#[gpui_kit::test]
+async fn keeps_a_running_import_out_of_the_restored_vault(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let kept = host("kept", &key("running-import"));
+    backup_of(vec![kept.clone()], &path);
+    let mut window = Window::open_with(vec![kept], cx).await;
+    let key_path = key_file(&window.ssh_dir, "imported", "ed25519", "");
+    let config = format!("Host atlas\n  IdentityFile {}\n", key_path.display());
+    fs::write(window.ssh_dir.path().join("config"), config).unwrap();
+    window.click_area("Hosts");
+    window.click("import-hosts");
+    window.click_and_go_on("start-import");
+    window.click_area_and_go_on("Settings");
+    window.focus("restore-backup");
+    window.update(|window, cx| window.press("enter", cx));
+    assert_eq!(window.form_dialog().as_deref(), Some("Restore a backup"));
+    open_backup(&mut window, &path, BACKUP_PASSWORD);
+    assert_eq!(window.dialogs(), [REPLACE_ALL]);
+    press_button(&mut window, "answer-yes");
+    let done = "The backup was restored. It has replaced everything that was in the vault.";
+    window.wait_until("the backup is restored", |window| {
+        window.label("backup-note").as_deref() == Some(done)
+    });
+    assert_eq!(names(&mut window).0, ["kept"]);
 }
 
 #[gpui_kit::test]
