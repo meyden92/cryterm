@@ -11,7 +11,7 @@ use std::{
 
 use cryterm_app::{
     AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionState, SessionTab, Sessions,
-    StoredKeys, SuggestedSshConfig, VaultState,
+    StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -638,6 +638,16 @@ impl<'a> Window<'a> {
     pub fn watch(&mut self, duration: Duration) {
         let started = Instant::now();
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
+    }
+
+    /// Lets the window finish whatever is on its way with the Vault. Only for telling
+    /// that nothing happens: what is expected needs [`Window::wait_until`].
+    #[track_caller]
+    pub fn settle(&mut self) {
+        self.wait_until("the vault is not busy", |window| {
+            window.vault(|vault, _| !matches!(vault.phase(), VaultPhase::Busy))
+        });
+        self.watch(Duration::from_millis(100));
     }
 
     /// Lets time pass for GPUI, but not for the network.

@@ -85,12 +85,6 @@ fn wait_until_open(window: &mut Window) {
     window.wait_until("the vault is open", |window| !window.is_locked());
 }
 
-/// Lets the window finish whatever is on its way. Only for telling that nothing
-/// happens.
-fn settle(window: &mut Window) {
-    window.watch(Duration::from_millis(100));
-}
-
 /// Locks like the time without input does.
 #[track_caller]
 fn lock_by_itself(window: &mut Window) {
@@ -163,11 +157,11 @@ async fn opens_the_vault_after_it_was_switched_on_with_the_password(cx: &mut Tes
     assert!(!file(&dir).exists());
     assert!(can_be_switched_on(&mut window));
     lock_by_itself(&mut window);
-    settle(&mut window);
+    window.settle();
     assert!(!window.is_there("quick-unlock"));
     window.close();
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
-    settle(&mut window);
+    window.settle();
     assert!(window.is_locked());
     assert_eq!(quick_unlock.questions(), 1);
 }
@@ -196,7 +190,7 @@ async fn forgets_the_password_in_the_settings_when_it_locks(cx: &mut TestAppCont
     window.press_lock();
     window.unlock();
     window.click("switch-on-quick-unlock");
-    settle(&mut window);
+    window.settle();
     assert!(can_be_switched_on(&mut window));
     assert!(!file(&dir).exists());
 }
@@ -275,11 +269,11 @@ async fn shows_nothing_where_the_system_does_not_support_it(cx: &mut TestAppCont
     quick_unlock.set_availability(Availability::Unsupported);
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
     window.connect_screen_reader();
-    settle(&mut window);
+    window.settle();
     assert!(!window.accessibility_tree().contains("Quick Unlock"));
     window.unlock();
     window.click_area("Settings");
-    settle(&mut window);
+    window.settle();
     assert!(!window.accessibility_tree().contains("Quick Unlock"));
     assert_eq!(quick_unlock.questions(), 0);
 }
@@ -329,17 +323,17 @@ async fn leads_to_the_password_after_cancelling(cx: &mut TestAppContext) {
     wait_for_question(&mut window, &quick_unlock);
     quick_unlock.refuse(QuickUnlockError::Cancelled);
     window.wait_until("it is over", |window| !window.is_there("vault-progress"));
-    settle(&mut window);
+    window.settle();
     window.deactivate();
     window.activate();
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 1);
     assert_eq!(window.label("quick-unlock-problem"), None);
 
     window.click("quick-unlock");
     wait_for_question(&mut window, &quick_unlock);
     quick_unlock.refuse(QuickUnlockError::Cancelled);
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 2);
     // The field has the keyboard.
     window.unlock();
@@ -354,15 +348,15 @@ async fn asks_only_once_the_window_is_active(cx: &mut TestAppContext) {
     quick_unlock.refuse(QuickUnlockError::Cancelled);
     window.deactivate();
     lock_by_itself(&mut window);
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 1);
     window.activate();
     wait_for_question(&mut window, &quick_unlock);
     quick_unlock.refuse(QuickUnlockError::Cancelled);
-    settle(&mut window);
+    window.settle();
     window.deactivate();
     window.activate();
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 2);
 }
 
@@ -377,7 +371,7 @@ async fn does_not_ask_right_after_locking_by_hand(cx: &mut TestAppContext) {
     // Whatever happens to the Vault is no reason to ask either.
     window.input("not the password");
     window.press("enter");
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 1);
     // The user comes back.
     window.deactivate();
@@ -393,7 +387,7 @@ async fn does_not_ask_right_after_locking_by_hand(cx: &mut TestAppContext) {
     window.deactivate();
     quick_unlock.refuse(QuickUnlockError::Cancelled);
     window.activate();
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 3);
 
     // Locking the locked Vault says nothing about the next time.
@@ -412,7 +406,7 @@ async fn ignores_a_late_finger_after_the_password(cx: &mut TestAppContext) {
     window.unlock();
     window.press_lock();
     quick_unlock.confirm();
-    settle(&mut window);
+    window.settle();
     assert!(window.is_locked());
     window.unlock();
 
@@ -421,7 +415,7 @@ async fn ignores_a_late_finger_after_the_password(cx: &mut TestAppContext) {
     wait_for_question(&mut window, &quick_unlock);
     window.unlock();
     quick_unlock.confirm();
-    settle(&mut window);
+    window.settle();
     assert!(!window.is_locked());
     assert_eq!(window.label("unsaved-notice"), None);
 
@@ -434,7 +428,7 @@ async fn ignores_a_late_finger_after_the_password(cx: &mut TestAppContext) {
     lock_by_itself(&mut window);
     window.unlock();
     quick_unlock.confirm();
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), asked);
 }
 
@@ -468,7 +462,7 @@ async fn opens_the_vault_once_if_both_come_together(cx: &mut TestAppContext) {
             window.go_on(turns);
             window.advance_clock(Duration::ZERO);
             wait_until_open(&mut window);
-            settle(&mut window);
+            window.settle();
             assert!(!window.is_locked(), "{typed}: {turns}");
             lock_by_itself(&mut window);
         }
@@ -496,7 +490,7 @@ async fn ignores_a_late_finger_after_locking_or_starting_over(cx: &mut TestAppCo
         act(&mut window);
         assert_eq!(window.label("vault-progress"), None, "{name}");
         quick_unlock.confirm();
-        settle(&mut window);
+        window.settle();
         assert_eq!(quick_unlock.questions(), 1, "{name}");
         window.vault(|vault, _| match vault.phase() {
             VaultPhase::Missing => assert_eq!(name, "start over"),
@@ -522,7 +516,7 @@ async fn is_off_and_offered_again_if_starting_over_fails(cx: &mut TestAppContext
     assert_eq!(window.problem().as_deref(), Some(in_use));
     drop(other);
     quick_unlock.confirm();
-    settle(&mut window);
+    window.settle();
     assert!(window.is_locked());
     assert!(!file(&dir).exists());
     window.click("back-to-unlocking");
@@ -543,7 +537,7 @@ async fn stays_locked_if_the_user_locks_while_the_finger_opens_it(cx: &mut TestA
     quick_unlock.confirm();
     go_on_until_busy(&mut window);
     window.vault(|vault, cx| vault.lock(cx));
-    settle(&mut window);
+    window.settle();
     assert!(window.is_locked());
     assert_eq!(quick_unlock.questions(), 1);
     // The file is not in use any more.
@@ -600,7 +594,7 @@ async fn ends_with_the_old_password_and_is_offered_again(cx: &mut TestAppContext
     window.click("dismiss-quick-unlock-notice");
     assert!(!window.is_there("quick-unlock-notice"));
     window.press_lock();
-    settle(&mut window);
+    window.settle();
     assert!(!window.is_there("quick-unlock"));
     window.close();
 
@@ -640,7 +634,7 @@ async fn ends_with_a_vault_replaced_by_a_backup(cx: &mut TestAppContext) {
     });
     window.wait_until("the file is gone", |_| !file(&dir).exists());
     quick_unlock.confirm();
-    settle(&mut window);
+    window.settle();
     assert!(window.is_there("recovery-code"));
     window.press_lock();
     assert!(!window.is_there("quick-unlock"));
@@ -711,7 +705,7 @@ async fn ignores_a_file_that_is_not_its_own(cx: &mut TestAppContext) {
             }
         }
         let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
-        settle(&mut window);
+        window.settle();
         assert!(!window.is_there("quick-unlock"));
         assert_eq!(quick_unlock.questions(), 0);
         window.unlock();
@@ -740,7 +734,7 @@ async fn comes_after_the_key_in_the_credential_store(cx: &mut TestAppContext) {
     use_store(cx);
     store.hang(true);
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
-    settle(&mut window);
+    window.settle();
     assert_eq!(quick_unlock.questions(), 0);
     store.hang(false);
     wait_until_open(&mut window);
@@ -771,12 +765,12 @@ async fn comes_after_the_key_in_the_credential_store(cx: &mut TestAppContext) {
     quick_unlock.confirm();
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
     window.advance_clock(Duration::from_secs(29));
-    settle(&mut window);
+    window.settle();
     assert!(!quick_unlock.is_asking());
     window.advance_clock(Duration::from_secs(1));
     wait_for_question(&mut window, &quick_unlock);
     store.hang(false);
-    settle(&mut window);
+    window.settle();
     assert!(window.is_locked());
     quick_unlock.confirm();
     wait_until_open(&mut window);
