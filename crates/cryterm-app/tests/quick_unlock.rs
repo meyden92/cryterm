@@ -502,6 +502,20 @@ async fn ignores_a_late_finger_after_locking_or_starting_over(cx: &mut TestAppCo
     }
 }
 
+/// Then nobody knows whose envelope it is, but an older copy of the Vault may exist.
+#[gpui_kit::test]
+async fn leaves_no_envelope_when_a_damaged_vault_goes(cx: &mut TestAppContext) {
+    let (dir, quick_unlock) = switched_on();
+    fs::write(dir.path().join("vault.cryterm"), b"damaged").unwrap();
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    window.click("start-over");
+    window.input("delete");
+    window.press("enter");
+    window.settle();
+    window.vault(|vault, _| assert!(matches!(vault.phase(), VaultPhase::Missing)));
+    assert!(!file(&dir).exists());
+}
+
 /// The envelope goes first, so that it cannot outlive the Vault.
 #[gpui_kit::test]
 async fn is_off_and_offered_again_if_starting_over_fails(cx: &mut TestAppContext) {

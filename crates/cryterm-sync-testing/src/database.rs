@@ -1,4 +1,9 @@
-use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool, postgres::PgConnectOptions};
+use std::time::Duration;
+
+use sqlx::{
+    AssertSqlSafe, ConnectOptions, Connection, PgConnection, PgPool, postgres::PgConnectOptions,
+};
+use tokio::time::{sleep, timeout};
 
 use crate::{postgres_url, random};
 
@@ -62,4 +67,26 @@ async fn run(postgres: &PgConnectOptions, statement: String) {
         .await
         .expect("Postgres runs the statement");
     connection.close().await.expect("Postgres answers");
+}
+
+/// Waits until a query of the Sync Server waits for a lock that this connection
+/// holds.
+pub async fn wait_for_blocked_query(database: &mut PgConnection) {
+    let blocked = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                 SELECT FROM pg_locks
+                 WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))
+             )",
+        )
+        .fetch_one(&mut *database)
+        .await
+        .unwrap()
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), blocked)
+        .await
+        .expect("a query that waits");
 }
