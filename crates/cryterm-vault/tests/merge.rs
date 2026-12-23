@@ -1,0 +1,1082 @@
+//! Bringing two states of a Vault together, and resolving what they disagree on.
+
+mod support;
+
+use std::{fs, time::SystemTime};
+
+use cryterm_sync_protocol::{Blob, DeviceId};
+use cryterm_vault::{
+    CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Contents, Device, DevicePrivateKey,
+    EntryId, EntryValue, Host, HostId, HostLogin, HostValue, IdentityId, IdentityValue, KeyId,
+    KeyValue, KnownHost, Login, Merged, MissingReference, RecoveryRecord, Removal, RemovalKind,
+    Resolution, SealedSecret, SecretText, Shared, Vault, VaultError, VaultKey,
+};
+use support::{create, time};
+use tempfile::TempDir;
+
+const THIS_DEVICE: DeviceId = DeviceId([1; 16]);
+const OTHER_DEVICE: DeviceId = DeviceId([2; 16]);
+
+/// Two Hosts, an Identity and a key that refer to each other, none in the Trash.
+fn setup() -> (TempDir, Vault, Contents) {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = support::contents(&vault);
+    contents.hosts[1].deleted_at = None;
+    contents.identities[0].deleted_at = None;
+    contents.keys[0].deleted_at = None;
+    (dir, vault, contents)
+}
+
+fn changed(base: &Contents, change: impl FnOnce(&mut Contents)) -> Contents {
+    let mut contents = base.clone();
+    change(&mut contents);
+    contents
+}
+
+fn merge_shared(vault: &Vault, base: Option<&Shared>, own: &Shared, server: &Shared) -> Merged {
+    let merged = Shared::merge(base, own, server, vault.key(), THIS_DEVICE).unwrap();
+    assert_eq!(merged.differs_from_server, merged.shared != *server);
+    merged
+}
+
+/// Merges, and checks what holds for every merge: without changes on this
+/// device, everything is as on the Sync Server, and doing it again changes
+/// nothing.
+fn merge(vault: &Vault, base: &Contents, own: &Contents, server: &Contents) -> Contents {
+    let (base, own, server) = (base.shared(), own.shared(), server.shared());
+    let merged = merge_shared(vault, Some(&base), &own, &server).shared;
+    let again = merge_shared(vault, Some(&server), &merged, &server).shared;
+    assert!(again == merged, "merging again changes something");
+    let unchanged = merge_shared(vault, Some(&base), &base, &server).shared;
+    assert!(unchanged == server, "the state of the server is changed");
+    let mut contents = changed(&Contents::clone(vault.contents()), |_| ());
+    contents.set_shared(merged);
+    contents
+}
+
+fn seal(vault: &Vault, text: &str) -> SealedSecret {
+    vault.seal(&SecretText::new(text.to_owned()))
+}
+
+fn login(user: &str) -> Login {
+    Login {
+        user: user.to_owned(),
+        key: None,
+        password: None,
+    }
+}
+
+fn others(contents: &Contents) -> Vec<EntryValue> {
+    let conflicts = contents.conflicts.iter();
+    conflicts.map(|conflict| conflict.other.clone()).collect()
+}
+
+fn a_host(address: &str, user: &str) -> Host {
+    Host {
+        id: HostId::random(),
+        name: address.to_owned(),
+        address: address.to_owned(),
+        port: 22,
+        login: HostLogin::Own(login(user)),
+        forwarded_keys: Vec::new(),
+        group: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        jump_host: None,
+        last_used: None,
+        deleted_at: None,
+    }
+}
+
+#[test]
+fn different_details_of_one_host_come_together() {
+    let (_dir, vault, base) = setup();
+    let own = changed(&base, |contents| contents.hosts[0].name = "own".to_owned());
+    let server = changed(&base, |contents| {
+        contents.hosts[0].notes = "server".to_owned();
+        contents.keys[0].name = "server".to_owned();
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.hosts[0].name, "own");
+    assert_eq!(merged.hosts[0].notes, "server");
+    assert_eq!(merged.keys[0].name, "server");
+    assert!(merged.conflicts.is_empty() && merged.history.is_empty());
+}
+
+/// Tags and forwarded keys are sets, and a deletion depends on more.
+#[test]
+fn every_other_detail_keeps_the_value_of_the_server_and_the_own_as_a_conflict() {
+    let (_dir, vault, base) = setup();
+    let host = base.hosts[0].id;
+    let (identity, key) = (base.identities[0].id, base.keys[0].id);
+    let in_host = |value| EntryValue::Host(host, value);
+    type Case<'a> = (
+        fn(&mut Contents, &str),
+        Box<dyn Fn(&str) -> EntryValue + 'a>,
+    );
+    let cases: [Case; 10] = [
+        (
+            |contents, text| contents.hosts[0].name = text.to_owned(),
+            Box::new(|text| in_host(HostValue::Name(text.to_owned()))),
+        ),
+        (
+            |contents, text| contents.hosts[0].address = text.to_owned(),
+            Box::new(|text| in_host(HostValue::Address(text.to_owned()))),
+        ),
+        (
+            |contents, text| contents.hosts[0].port = text.len() as u16,
+            Box::new(|text| in_host(HostValue::Port(text.len() as u16))),
+        ),
+        (
+            |contents, text| contents.hosts[0].login = HostLogin::Own(login(text)),
+            Box::new(|text| in_host(HostValue::Login(HostLogin::Own(login(text))))),
+        ),
+        (
+            |contents, text| contents.hosts[0].group = Some(text.to_owned()),
+            Box::new(|text| in_host(HostValue::Group(Some(text.to_owned())))),
+        ),
+        (
+            |contents, text| contents.hosts[0].notes = text.to_owned(),
+            Box::new(|text| in_host(HostValue::Notes(text.to_owned()))),
+        ),
+        (
+            |contents, text| {
+                let id = contents.hosts[usize::from(text == "own")].id;
+                contents.hosts[0].jump_host = Some(id);
+            },
+            Box::new(|text| {
+                let id = base.hosts[usize::from(text == "own")].id;
+                in_host(HostValue::JumpHost(Some(id)))
+            }),
+        ),
+        (
+            |contents, text| contents.identities[0].name = text.to_owned(),
+            Box::new(|text| EntryValue::Identity(identity, IdentityValue::Name(text.to_owned()))),
+        ),
+        (
+            |contents, text| contents.identities[0].login = login(text),
+            Box::new(|text| EntryValue::Identity(identity, IdentityValue::Login(login(text)))),
+        ),
+        (
+            |contents, text| contents.keys[0].name = text.to_owned(),
+            Box::new(|text| EntryValue::Key(key, KeyValue::Name(text.to_owned()))),
+        ),
+    ];
+    for (index, (change, value)) in cases.into_iter().enumerate() {
+        let own = changed(&base, |contents| change(contents, "own"));
+        let server = changed(&base, |contents| change(contents, "server"));
+        let merged = merge(&vault, &base, &own, &base);
+        assert!(merged.shared() == own.shared(), "case {index}: only here");
+        let merged = merge(&vault, &base, &own, &own);
+        assert!(merged.shared() == own.shared(), "case {index}: the same");
+
+        let mut merged = merge(&vault, &base, &own, &server);
+        assert!(others(&merged) == [value("own")], "case {index}: both");
+        assert_eq!(merged.conflicts[0].device, Some(THIS_DEVICE));
+        assert_eq!(merged.conflicts_of(value("own").entry()).count(), 1);
+        merged.conflicts.clear();
+        assert!(merged.shared() == server.shared(), "case {index}: both");
+    }
+}
+
+#[test]
+fn the_same_password_sealed_on_two_devices_is_no_conflict() {
+    let (_dir, vault, base) = setup();
+    let with = |password| {
+        let password = Some(seal(&vault, password));
+        changed(&base, |contents| {
+            contents.identities[0].login.password = password;
+        })
+    };
+    let (own, server) = (with("same"), with("same"));
+    assert!(own != server);
+    let merged = merge_shared(
+        &vault,
+        Some(&base.shared()),
+        &own.shared(),
+        &server.shared(),
+    );
+    assert!(merged.shared == server.shared());
+    assert!(!merged.differs_from_server, "nobody has to send anything");
+
+    let merged = merge(&vault, &base, &own, &with("other"));
+    assert_eq!(merged.conflicts.len(), 1);
+}
+
+#[test]
+fn what_another_key_has_sealed_is_damaged() {
+    let (_dir, vault, base) = setup();
+    let (_other_dir, other, _) = setup();
+    let foreign = seal(&other, "foreign");
+    let wrong = changed(&base, |contents| contents.keys[0].private_key = foreign);
+    let [base, wrong] = [base, wrong].map(|contents| contents.shared());
+    for own in [&base, &wrong] {
+        let error = Shared::merge(Some(&base), own, &wrong, vault.key(), THIS_DEVICE);
+        assert_eq!(error.err(), Some(VaultError::Damaged));
+    }
+}
+
+#[test]
+fn sets_take_and_lose_what_either_side_adds_and_removes() {
+    let (_dir, vault, mut base) = setup();
+    let texts = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut more = base.keys[0].clone();
+    more.id = KeyId::random();
+    base.keys.push(more);
+    let [first, second] = [0, 1].map(|index| base.keys[index].id);
+    base.hosts[0].tags = texts(&["a", "b", "c"]);
+    base.hosts[0].forwarded_keys = vec![first];
+    base.known_hosts[0].keys = texts(&["a", "b"]);
+    let known = |address: &str, jump_host, keys: &[&str]| KnownHost {
+        address: address.to_owned(),
+        port: 22,
+        jump_host,
+        keys: texts(keys),
+    };
+    base.known_hosts.push(known("gone.example", None, &["a"]));
+
+    let jump_host = Some(base.hosts[0].id);
+    let own = changed(&base, |contents| {
+        contents.hosts[0].tags = texts(&["own", "c", "a", "both"]);
+        contents.hosts[0].forwarded_keys = vec![first, second];
+        contents.known_hosts[0].keys = texts(&["b", "own"]);
+        contents.known_hosts.remove(1);
+        contents
+            .known_hosts
+            .push(known("NEW.example", None, &["own", "both"]));
+        contents
+            .known_hosts
+            .push(known("new.example", jump_host, &["own"]));
+    });
+    let server = changed(&base, |contents| {
+        contents.hosts[0].tags = texts(&["both", "b", "c", "server"]);
+        contents.hosts[0].forwarded_keys.clear();
+        contents.known_hosts[0].keys = texts(&["server", "a", "b"]);
+        contents
+            .known_hosts
+            .push(known("new.example", None, &["both", "server"]));
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.hosts[0].tags, ["both", "c", "server", "own"]);
+    assert_eq!(merged.hosts[0].forwarded_keys, [second]);
+    let mut first = base.known_hosts[0].clone();
+    first.keys = texts(&["server", "b", "own"]);
+    let expected = [
+        first,
+        known("new.example", None, &["both", "server", "own"]),
+        known("new.example", jump_host, &["own"]),
+    ];
+    assert!(merged.known_hosts == expected);
+    assert!(merged.conflicts.is_empty());
+}
+
+#[test]
+fn new_entries_of_both_sides_stay() {
+    let (_dir, vault, base) = setup();
+    let [own_new, server_new] = ["own", "server"].map(|name| a_host(name, "bosun"));
+    let own = changed(&base, |contents| contents.hosts.insert(0, own_new.clone()));
+    let server = changed(&base, |contents| contents.hosts.push(server_new.clone()));
+    let merged = merge(&vault, &base, &own, &server);
+    let ids: Vec<_> = merged.hosts.iter().map(|host| host.id).collect();
+    let [first, second] = [0, 1].map(|index| base.hosts[index].id);
+    assert_eq!(ids, [first, second, server_new.id, own_new.id]);
+}
+
+/// What a device does with the first Host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Nothing,
+    Rename,
+    /// The second Host is reached through it from now on.
+    Use,
+    Trash(u64),
+    Restore,
+    Purge,
+}
+
+#[test]
+fn a_deletion_only_counts_if_the_other_side_leaves_the_entry_alone() {
+    use Step::*;
+    let (_dir, vault, mut in_use) = setup();
+    in_use.hosts[1].jump_host = None;
+    let in_trash = changed(&in_use, |contents| {
+        contents.hosts[0].deleted_at = Some(time(100));
+    });
+    let host = in_use.hosts[0].id;
+    let after = |base: &Contents, step| {
+        changed(base, |contents| match step {
+            Nothing => {}
+            Rename => contents.hosts[0].name = "renamed".to_owned(),
+            Use => contents.hosts[1].jump_host = Some(host),
+            Trash(seconds) => contents.hosts[0].deleted_at = Some(time(seconds)),
+            Restore => contents.restore_host(host),
+            Purge => contents.purge_host(host),
+        })
+    };
+    // What is left of the Host: nothing, or since when it is in the Trash.
+    // Then whether there is a Conflict.
+    type Left = (Option<Option<u64>>, bool);
+    let gone: Left = (None, false);
+    let trash = |seconds| -> Left { (Some(Some(seconds)), false) };
+    let stays: Left = (Some(None), false);
+    let conflict: Left = (Some(None), true);
+    for (base, one, other, expected) in [
+        (&in_use, Trash(1), Nothing, trash(1)),
+        (&in_use, Trash(1), Rename, conflict),
+        (&in_use, Trash(1), Use, conflict),
+        (&in_use, Purge, Nothing, gone),
+        (&in_use, Purge, Rename, conflict),
+        (&in_use, Purge, Use, conflict),
+        (&in_use, Purge, Trash(1), gone),
+        (&in_use, Purge, Purge, gone),
+        (&in_trash, Purge, Nothing, gone),
+        (&in_trash, Purge, Restore, conflict),
+        (&in_trash, Purge, Trash(1), gone),
+        // Whoever brings back such a reference wants to have it in the Trash.
+        (&in_trash, Purge, Use, trash(100)),
+        (&in_trash, Restore, Nothing, stays),
+        (&in_trash, Restore, Restore, stays),
+        (&in_trash, Restore, Trash(1), conflict),
+    ] {
+        for (own, server) in [(one, other), (other, one)] {
+            let case = format!("{own:?} here, {server:?} there");
+            let merged = merge(&vault, base, &after(base, own), &after(base, server));
+            let left = merged.hosts.iter().find(|left| left.id == host);
+            let left = left.map(|left| left.deleted_at);
+            let seconds = |at: SystemTime| at.duration_since(time(0)).unwrap().as_secs();
+            assert_eq!(left.map(|at| at.map(seconds)), expected.0, "{case}");
+            match others(&merged).as_slice() {
+                [] => assert!(!expected.1, "{case}"),
+                [EntryValue::Host(id, HostValue::DeletedAt(Some(_)))] => {
+                    assert!(expected.1 && *id == host, "{case}");
+                    let deleted_here = matches!(own, Trash(_) | Purge);
+                    let device = merged.conflicts[0].device;
+                    assert_eq!(device == Some(THIS_DEVICE), deleted_here, "{case}");
+                }
+                _ => panic!("another conflict: {case}"),
+            }
+            if [one, other].contains(&Rename) {
+                assert!(
+                    merged.hosts.iter().any(|host| host.name == "renamed"),
+                    "{case}"
+                );
+            }
+        }
+    }
+    let [own, server] = [1, 2].map(|seconds| after(&in_use, Trash(seconds)));
+    let merged = merge(&vault, &in_use, &own, &server);
+    assert_eq!(merged.hosts[0].deleted_at, Some(time(2)));
+    assert!(merged.conflicts.is_empty());
+}
+
+#[test]
+fn a_deletion_on_the_server_names_its_device() {
+    let (_dir, vault, base) = setup();
+    let own = changed(&base, |contents| contents.keys[0].name.push('x'));
+    let server = changed(&base, |contents| {
+        contents.keys[0].deleted_at = Some(time(1));
+        contents.history.push(Change {
+            id: ChangeId::random(),
+            at: time(1),
+            device: Some(OTHER_DEVICE),
+            before: EntryValue::Key(contents.keys[0].id, KeyValue::DeletedAt(None)),
+        });
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.conflicts[0].device, Some(OTHER_DEVICE));
+}
+
+#[test]
+fn a_purged_key_stays_only_for_whoever_has_just_begun_to_use_it() {
+    let (_dir, vault, base) = setup();
+    let (key, identity) = (base.keys[0].id, base.identities[0].id);
+    let purged = changed(&base, |contents| {
+        contents.purge_key(key);
+        contents.purge_identity(identity);
+    });
+    let renamed = changed(&base, |contents| {
+        for host in &mut contents.hosts {
+            host.name.push('x');
+        }
+    });
+    let uses = changed(&base, |contents| {
+        contents.hosts[1].forwarded_keys = vec![key];
+        contents.hosts[1].login = HostLogin::Identity(identity);
+    });
+    for (one, other) in [(&purged, &renamed), (&renamed, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.keys.is_empty() && merged.identities.is_empty());
+        assert_eq!(merged.hosts[0].name, "gatehousex");
+        assert!(merged.hosts[0].forwarded_keys.is_empty());
+        assert!(merged.hosts[0].login == HostLogin::Own(login("bosun")));
+        assert!(matches!(&merged.hosts[1].login, HostLogin::Own(login) if login.key.is_none()));
+        assert!(merged.conflicts.is_empty());
+    }
+    for (one, other) in [(&purged, &uses), (&uses, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert_eq!((merged.keys.len(), merged.identities.len()), (1, 1));
+        assert_eq!(merged.hosts[1].forwarded_keys, [key]);
+        assert_eq!(merged.conflicts_of(EntryId::Key(key)).count(), 1);
+        assert_eq!(merged.conflicts_of(EntryId::Identity(identity)).count(), 1);
+    }
+}
+
+/// A Host that stays on its own would refer to what is gone.
+#[test]
+fn what_stays_refers_to_nothing_that_is_gone() {
+    let (_dir, vault, base) = setup();
+    let (host, key) = (base.hosts[1].id, base.keys[0].id);
+    let purged = changed(&base, |contents| {
+        contents.purge_host(host);
+        contents.purge_key(key);
+    });
+    let renamed = changed(&base, |contents| contents.hosts[1].name.push('x'));
+    for (one, other) in [(&purged, &renamed), (&renamed, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.keys.is_empty());
+        let HostLogin::Own(login) = &merged.hosts[1].login else {
+            panic!("the second host has a login of its own");
+        };
+        assert!(login.key.is_none() && login.password.is_some());
+    }
+}
+
+fn a_change(entry: HostId, port: u16) -> Change {
+    Change {
+        id: ChangeId::random(),
+        at: time(0),
+        device: None,
+        before: EntryValue::Host(entry, HostValue::Port(port)),
+    }
+}
+
+fn a_conflict(entry: HostId, port: u16) -> Conflict {
+    Conflict {
+        id: ConflictId::random(),
+        at: time(0),
+        device: None,
+        other: EntryValue::Host(entry, HostValue::Port(port)),
+    }
+}
+
+#[test]
+fn the_past_of_both_sides_comes_together() {
+    let (_dir, vault, mut base) = setup();
+    let host = base.hosts[0].id;
+    base.history = vec![a_change(host, 1)];
+    base.conflicts = vec![
+        a_conflict(host, 1),
+        a_conflict(host, 2),
+        a_conflict(host, 3),
+    ];
+    let own = changed(&base, |contents| {
+        contents.history.push(a_change(host, 2));
+        // Resolved here.
+        contents.conflicts.remove(0);
+        contents.conflicts.push(a_conflict(host, 4));
+        contents.conflicts.push(a_conflict(host, 5));
+    });
+    let server = changed(&base, |contents| {
+        contents.history.push(a_change(host, 3));
+        // Resolved there.
+        contents.conflicts.remove(1);
+        // The same as here.
+        contents.conflicts.push(a_conflict(host, 4));
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    let changes: Vec<_> = [&base.history[0], &server.history[1], &own.history[1]].into();
+    assert!(merged.history.iter().eq(changes));
+    let conflicts = [&base.conflicts[2], &server.conflicts[2], &own.conflicts[3]];
+    assert!(merged.conflicts.iter().eq(conflicts));
+
+    // The same detail again, with a value that is known already.
+    let own = changed(&own, |contents| contents.hosts[0].port = 5);
+    let server = changed(&server, |contents| contents.hosts[0].port = 6);
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.hosts[0].port, 6);
+    assert!(merged.conflicts.iter().eq(conflicts));
+}
+
+#[test]
+fn the_history_of_both_sides_has_the_last_20_changes() {
+    let (_dir, vault, base) = setup();
+    let host = base.hosts[0].id;
+    let with = |ports: std::ops::Range<u16>| {
+        changed(&base, |contents| {
+            contents.history = ports.map(|port| a_change(host, port)).collect();
+        })
+    };
+    let merged = merge(&vault, &base, &with(100..115), &with(0..15));
+    let ports: Vec<_> = merged.history.iter().map(|change| &change.before).collect();
+    let expected = (10..15).chain(100..115);
+    let expected: Vec<_> = expected
+        .map(|port| EntryValue::Host(host, HostValue::Port(port)))
+        .collect();
+    assert!(ports.into_iter().eq(&expected));
+}
+
+#[test]
+fn an_entry_that_stays_keeps_its_past() {
+    let (_dir, vault, mut base) = setup();
+    let [host, other] = [0, 1].map(|index| base.hosts[index].id);
+    base.history = vec![a_change(host, 1), a_change(other, 1)];
+    base.conflicts = vec![a_conflict(host, 1), a_conflict(other, 1)];
+    let purged = changed(&base, |contents| {
+        contents.purge_host(host);
+        contents.purge_host(other);
+    });
+    let renamed = changed(&base, |contents| {
+        contents.hosts[0].name.push('x');
+        // Was changed, and changed back.
+        contents.history.push(a_change(other, 2));
+        contents.conflicts.push(a_conflict(other, 2));
+    });
+    for (one, other) in [(&purged, &renamed), (&renamed, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.history == base.history[..1]);
+        assert!(merged.conflicts[0] == base.conflicts[0]);
+        // The other one is about the deletion.
+        assert_eq!(merged.conflicts.len(), 2);
+        assert_eq!(merged.conflicts_of(EntryId::Host(host)).count(), 2);
+    }
+}
+
+#[test]
+fn devices_only_ever_become_more_and_stay_removed() {
+    let (_dir, vault, mut base) = setup();
+    let device = |number: u8| Device {
+        id: DeviceId([number; 16]),
+        name: format!("device {number}"),
+        public_key: DevicePrivateKey::random().public_key(),
+        added_at: time(0),
+        pushes: 5,
+        removed: None,
+    };
+    let removed = |kind, seconds| {
+        Some(Removal {
+            at: time(seconds),
+            kind,
+        })
+    };
+    use RemovalKind::{Lost, Removed};
+    base.devices = (0..6).map(device).collect();
+    let own = changed(&base, |contents| {
+        let devices = &mut contents.devices;
+        devices[0].name = "own".to_owned();
+        devices[0].pushes = 7;
+        devices[1].name = "own".to_owned();
+        devices[1].removed = removed(Removed, 1);
+        devices[2].removed = removed(Lost, 1);
+        devices[3].removed = removed(Removed, 1);
+        devices[4].removed = removed(Lost, 1);
+        devices.push(device(10));
+    });
+    let server = changed(&base, |contents| {
+        let devices = &mut contents.devices;
+        devices[0].name = "server".to_owned();
+        devices[0].pushes = 6;
+        devices[2].removed = removed(Removed, 2);
+        devices[3].removed = removed(Lost, 2);
+        devices[4].removed = removed(Lost, 2);
+        devices[5].removed = removed(Removed, 2);
+        devices.push(device(11));
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    assert!(merged.conflicts.is_empty());
+    let found: Vec<_> = merged
+        .devices
+        .iter()
+        .map(|device| {
+            (
+                device.id.0[0],
+                device.name.as_str(),
+                device.pushes,
+                device.removed,
+            )
+        })
+        .collect();
+    let expected = [
+        (0, "server", 7, None),
+        (1, "own", 5, removed(Removed, 1)),
+        (2, "device 2", 5, removed(Lost, 1)),
+        (3, "device 3", 5, removed(Lost, 2)),
+        (4, "device 4", 5, removed(Lost, 2)),
+        (5, "device 5", 5, removed(Removed, 2)),
+        (11, "device 11", 5, None),
+        (10, "device 10", 5, None),
+    ];
+    assert!(found == expected);
+}
+
+#[test]
+fn a_new_way_back_with_the_recovery_code_wins_over_the_old_one() {
+    let (_dir, vault, base) = setup();
+    let with = |number| {
+        changed(&base, |contents| {
+            contents.recovery = Some(RecoveryRecord {
+                envelope: Blob(vec![number]),
+                proof_hash: [number; 32],
+            });
+        })
+    };
+    let (old, own, server) = (with(1), with(2), with(3));
+    assert!(merge(&vault, &old, &own, &old).recovery == own.recovery);
+    assert!(merge(&vault, &old, &old, &server).recovery == server.recovery);
+    assert!(merge(&vault, &old, &own, &server).recovery == server.recovery);
+}
+
+/// Each device adds one half.
+#[test]
+fn jump_hosts_in_a_circle_stay() {
+    let (_dir, vault, mut base) = setup();
+    base.hosts[1].jump_host = None;
+    let [first, second] = [0, 1].map(|index| base.hosts[index].id);
+    let own = changed(&base, |contents| contents.hosts[0].jump_host = Some(second));
+    let server = changed(&base, |contents| contents.hosts[1].jump_host = Some(first));
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.hosts[0].jump_host, Some(second));
+    assert_eq!(merged.hosts[1].jump_host, Some(first));
+    for host in &merged.hosts {
+        assert!(merged.login(host).is_some());
+    }
+}
+
+/// The same entries, typed in on two devices.
+#[test]
+fn without_a_common_state_the_same_entries_become_one() {
+    let (_dir, vault, own) = setup();
+    let mut server = support::contents(&vault);
+    // The own one is in use.
+    server.hosts[0].address = "GATEHOUSE.example".to_owned();
+    server.hosts[0].notes = "other notes".to_owned();
+    server.hosts[0].deleted_at = Some(time(1));
+    server.identities[0].deleted_at = None;
+    server.keys[0].deleted_at = None;
+    let mut own = own;
+    let (own_host, own_key) = (own.hosts[0].id, own.keys[0].id);
+    own.hosts[1].deleted_at = Some(time(1));
+    server.hosts[1].deleted_at = None;
+    own.history = vec![
+        a_change(own_host, 1),
+        Change {
+            before: EntryValue::Host(own_host, HostValue::ForwardedKeys(vec![own_key])),
+            ..a_change(own_host, 1)
+        },
+    ];
+    let behind_own = |port, jump_host| Host {
+        port,
+        jump_host,
+        ..a_host("behind.example", "bosun")
+    };
+    let only_own = [
+        behind_own(1, None),
+        Host {
+            login: HostLogin::Own(login("stoker")),
+            ..own.hosts[1].clone()
+        },
+    ];
+    own.hosts.extend(only_own.clone().map(|host| Host {
+        id: HostId::random(),
+        ..host
+    }));
+    let both = [server.shared(), own.shared()];
+    let merged = merge_shared(&vault, None, &both[1], &both[0]).shared;
+    let again = merge_shared(&vault, Some(&both[0]), &merged, &both[0]).shared;
+    assert!(again == merged, "merging again changes something");
+
+    assert_eq!((merged.identities.len(), merged.keys.len()), (1, 1));
+    assert_eq!(merged.hosts.len(), 4);
+    let ids = [0, 1].map(|index| merged.hosts[index].id);
+    assert_eq!(ids, [0, 1].map(|index| server.hosts[index].id));
+    assert!(
+        merged
+            .hosts
+            .iter()
+            .take(3)
+            .all(|host| host.deleted_at.is_none())
+    );
+    assert_eq!(merged.known_hosts.len(), 1);
+    // All references followed.
+    let (identity, key) = (server.identities[0].id, server.keys[0].id);
+    assert!(merged.hosts[0].login == HostLogin::Identity(identity));
+    assert_eq!(merged.hosts[0].forwarded_keys, [key]);
+    assert_eq!(merged.hosts[3].jump_host, Some(server.hosts[0].id));
+    assert!(matches!(&merged.hosts[3].login, HostLogin::Own(login) if login.key.is_none()));
+    let past: Vec<_> = merged.history.iter().map(|change| &change.before).collect();
+    let host = server.hosts[0].id;
+    let expected = [
+        EntryValue::Host(host, HostValue::Port(1)),
+        EntryValue::Host(host, HostValue::ForwardedKeys(vec![key])),
+    ];
+    assert!(past.into_iter().eq(&expected));
+    let mut contents = own.clone();
+    contents.set_shared(merged);
+    let notes = HostValue::Notes(own.hosts[0].notes.clone());
+    let address = HostValue::Address("gatehouse.example".to_owned());
+    let expected = [address, notes].map(|value| EntryValue::Host(host, value));
+    assert!(others(&contents) == expected);
+}
+
+#[test]
+fn each_entry_is_paired_once_and_with_one_in_use_first() {
+    let (_dir, vault, _) = setup();
+    let empty = vault.contents().clone();
+    let deleted = |host: Host| Host {
+        deleted_at: Some(time(1)),
+        ..host
+    };
+    let same = || a_host("same.example", "bosun");
+    let own = changed(&empty, |contents| {
+        contents.hosts = vec![deleted(same()), same(), same()];
+    });
+    let server = changed(&empty, |contents| {
+        contents.hosts = vec![deleted(same()), same()];
+    });
+    let merged = merge_shared(&vault, None, &own.shared(), &server.shared()).shared;
+    // The third is paired with nobody.
+    let expected = [
+        &Host {
+            deleted_at: None,
+            ..server.hosts[0].clone()
+        },
+        &server.hosts[1],
+        &own.hosts[0],
+    ];
+    assert!(merged.hosts.iter().eq(expected));
+}
+
+#[test]
+fn a_chain_of_jump_hosts_is_recognized_from_its_beginning() {
+    let (_dir, vault, _) = setup();
+    let chain = || {
+        let mut hosts: Vec<Host> = Vec::new();
+        for number in 0..5 {
+            let mut host = a_host(&format!("host-{number}.example"), "bosun");
+            host.jump_host = hosts.first().map(|host| host.id);
+            hosts.insert(0, host);
+        }
+        changed(vault.contents(), |contents| contents.hosts = hosts).shared()
+    };
+    let (own, server) = (chain(), chain());
+    let merged = merge_shared(&vault, None, &own, &server);
+    assert!(merged.shared == server);
+}
+
+#[test]
+fn an_identity_and_a_key_need_more_than_the_same_name() {
+    let (_dir, vault, own) = setup();
+    let mut server = own.clone();
+    server.identities[0].id = IdentityId::random();
+    server.identities[0].login.user = "stoker".to_owned();
+    server.keys[0].id = KeyId::random();
+    server.keys[0].fingerprint = "SHA256:another".to_owned();
+    let merged = merge_shared(&vault, None, &own.shared(), &server.shared()).shared;
+    assert_eq!((merged.identities.len(), merged.keys.len()), (2, 2));
+}
+
+#[test]
+fn a_conflict_ends_with_either_value() {
+    let (_dir, _vault, base) = setup();
+    let host = base.hosts[0].id;
+    let with = changed(&base, |contents| {
+        contents.conflicts = vec![a_conflict(host, 1), a_conflict(host, 2)];
+    });
+    let first = with.conflicts[0].id;
+    let mut kept = with.clone();
+    assert_eq!(kept.resolve(first, Resolution::KeepCurrent), Ok(()));
+    assert!(kept.hosts == base.hosts && kept.conflicts == with.conflicts[1..]);
+    let mut used = with.clone();
+    assert_eq!(used.resolve(first, Resolution::UseOther), Ok(()));
+    assert_eq!(used.hosts[0].port, 1);
+    assert!(used.conflicts == with.conflicts[1..]);
+    let mut unknown = with.clone();
+    let result = unknown.resolve(ConflictId::random(), Resolution::UseOther);
+    assert_eq!(result, Ok(()));
+    assert!(unknown == with);
+}
+
+#[test]
+fn a_value_that_refers_to_what_is_gone_leaves_the_conflict() {
+    let (_dir, _vault, base) = setup();
+    let host = base.hosts[0].id;
+    let mut contents = changed(&base, |contents| {
+        contents.conflicts = vec![Conflict {
+            other: EntryValue::Host(host, HostValue::ForwardedKeys(vec![KeyId::random()])),
+            ..a_conflict(host, 1)
+        }];
+    });
+    let before = contents.clone();
+    let conflict = contents.conflicts[0].id;
+    let result = contents.resolve(conflict, Resolution::UseOther);
+    assert_eq!(result, Err(MissingReference::Key));
+    assert!(contents == before);
+    assert_eq!(contents.resolve(conflict, Resolution::KeepCurrent), Ok(()));
+    assert!(contents.conflicts.is_empty());
+}
+
+/// With the time of the old deletion, it could be gone at once.
+#[test]
+fn using_a_deletion_begins_its_30_days_anew() {
+    let (_dir, _vault, mut contents) = setup();
+    let host = contents.hosts[0].id;
+    contents.conflicts = vec![Conflict {
+        other: EntryValue::Host(host, HostValue::DeletedAt(Some(SystemTime::UNIX_EPOCH))),
+        ..a_conflict(host, 1)
+    }];
+    let start = SystemTime::now();
+    let conflict = contents.conflicts[0].id;
+    contents.resolve(conflict, Resolution::UseOther).unwrap();
+    assert!(contents.hosts[0].deleted_at.unwrap() >= start);
+}
+
+#[test]
+fn what_the_user_types_wins_over_what_arrived_meanwhile() {
+    let (_dir, _vault, shown) = setup();
+    let host = shown.hosts[0].id;
+    let mut contents = changed(&shown, |contents| {
+        contents.hosts[0].name = "arrived".to_owned();
+        contents.hosts[0].notes = "arrived".to_owned();
+        contents.hosts[0].tags.push("arrived".to_owned());
+        contents.hosts[0].port = 2222;
+        contents.history.push(Change {
+            device: Some(OTHER_DEVICE),
+            before: EntryValue::Host(host, HostValue::Name("gatehouse".to_owned())),
+            ..a_change(host, 1)
+        });
+    });
+    let mut edited = shown.hosts[0].clone();
+    edited.name = "typed".to_owned();
+    edited.port = 2222;
+    edited.group = None;
+    edited.tags = vec!["typed".to_owned()];
+    let before = contents.clone();
+    contents.apply_edit(&shown.hosts[0], edited.clone());
+    let expected = Host {
+        notes: "arrived".to_owned(),
+        tags: vec!["typed".to_owned(), "arrived".to_owned()],
+        ..edited.clone()
+    };
+    assert!(contents.hosts[0] == expected);
+    assert!(contents.hosts[1..] == before.hosts[1..] && contents.history == before.history);
+    let name = HostValue::Name("arrived".to_owned());
+    assert!(others(&contents) == [EntryValue::Host(host, name)]);
+    assert_eq!(contents.conflicts[0].device, Some(OTHER_DEVICE));
+
+    // Nothing has arrived for these.
+    let mut identity = shown.identities[0].clone();
+    identity.name = "typed".to_owned();
+    contents.apply_edit(&shown.identities[0], identity.clone());
+    let mut key = shown.keys[0].clone();
+    key.name = "typed".to_owned();
+    contents.apply_edit(&shown.keys[0], key.clone());
+    assert!(contents.identities == [identity] && contents.keys == [key]);
+    assert_eq!(contents.conflicts.len(), 1);
+}
+
+#[test]
+fn an_entry_that_was_deleted_meanwhile_stays_only_with_an_edit() {
+    let (_dir, _vault, shown) = setup();
+    let host = shown.hosts[0].id;
+    let deleted = changed(&shown, |contents| {
+        contents.hosts[0].deleted_at = Some(time(1));
+    });
+    let purged = changed(&shown, |contents| contents.purge_host(host));
+    let mut edited = shown.hosts[0].clone();
+    edited.name = "typed".to_owned();
+    for before in [deleted, purged] {
+        let mut contents = before.clone();
+        contents.apply_edit(&shown.hosts[0], shown.hosts[0].clone());
+        assert!(contents == before, "nothing was typed");
+        contents.apply_edit(&shown.hosts[0], edited.clone());
+        assert!(contents.hosts.contains(&edited));
+        let [EntryValue::Host(id, HostValue::DeletedAt(Some(_)))] = others(&contents)[..] else {
+            panic!("there is a conflict about the deletion");
+        };
+        assert_eq!(id, host);
+    }
+}
+
+/// The same numbers in every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % limit as u64) as usize
+    }
+}
+
+/// One of several devices with the same Vault.
+struct Synced {
+    id: DeviceId,
+    vault: Vault,
+    base: Shared,
+}
+
+impl Synced {
+    /// Gives the Sync Server what this device has, and takes what it has.
+    fn sync(&mut self, server: &mut Shared) {
+        let own = self.vault.contents().shared();
+        let key = self.vault.key();
+        let merged = Shared::merge(Some(&self.base), &own, server, key, self.id).unwrap();
+        let again = Shared::merge(Some(server), &merged.shared, server, key, self.id).unwrap();
+        assert!(
+            again.shared == merged.shared,
+            "merging again changes something"
+        );
+        *server = merged.shared;
+        self.base = server.clone();
+        if own != *server {
+            // Merging writes no History, unlike the user.
+            let change = |contents: &mut Contents| contents.set_shared(server.clone());
+            self.vault.change(change).unwrap();
+            self.vault.change(change).unwrap();
+        }
+    }
+
+    /// Does something to an entry. `text` is what the user types, if it needs
+    /// something typed.
+    fn step(&mut self, random: &mut Random, text: &str) -> (Option<EntryId>, Typed) {
+        let host = random.below(self.vault.contents().hosts.len().max(1));
+        let what = random.below(12);
+        let sealed = seal(&self.vault, "the same password");
+        let vault = &mut self.vault;
+        vault
+            .change(|contents| {
+                let key = contents.keys.first().map(|key| key.id);
+                let other = contents.hosts.first().map(|host| host.id);
+                let text = text.to_owned();
+                let Some(entry) = contents.hosts.get_mut(host) else {
+                    return (None, Typed::No);
+                };
+                let id = entry.id;
+                match what {
+                    0 => entry.name = text,
+                    1 => entry.notes = text,
+                    2 => entry.tags.push(text),
+                    3 => {
+                        entry.login = HostLogin::Own(Login {
+                            user: text,
+                            key,
+                            password: Some(sealed),
+                        });
+                    }
+                    4 => {
+                        let Some(identity) = contents.identities.first_mut() else {
+                            return (None, Typed::No);
+                        };
+                        identity.name = text;
+                        return (Some(EntryId::Identity(identity.id)), Typed::Yes);
+                    }
+                    5 => {
+                        let new = a_host(&text, "bosun");
+                        let id = EntryId::Host(new.id);
+                        contents.hosts.push(new);
+                        return (Some(id), Typed::Yes);
+                    }
+                    _ => {
+                        match what {
+                            6 => entry.deleted_at = Some(SystemTime::now()),
+                            7 => entry.deleted_at = None,
+                            8 => entry.jump_host = other,
+                            9 => entry.forwarded_keys = key.into_iter().collect(),
+                            10 => {
+                                contents.purge_host(id);
+                                return (Some(EntryId::Host(id)), Typed::Purged);
+                            }
+                            _ => {
+                                if let Some(key) = key {
+                                    contents.purge_key(key);
+                                }
+                            }
+                        }
+                        return (None, Typed::No);
+                    }
+                }
+                (Some(EntryId::Host(id)), Typed::Yes)
+            })
+            .unwrap()
+    }
+}
+
+#[derive(PartialEq)]
+enum Typed {
+    Yes,
+    No,
+    /// With everything that was typed on this device before.
+    Purged,
+}
+
+/// Three devices change, delete and sync in any order.
+#[test]
+fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
+    let (dir, mut vault, contents) = setup();
+    vault.change(|own| *own = contents).unwrap();
+    let start = vault.contents().shared();
+    let key = VaultKey::from_bytes(vault.key().as_bytes());
+    drop(vault);
+    let file = fs::read(dir.path().join("vault.cryterm")).unwrap();
+    for seed in 0..20 {
+        let mut random = Random(seed);
+        let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let mut devices = [0, 1, 2].map(|index: usize| {
+            let dir = dirs[index].path();
+            fs::write(dir.join("vault.cryterm"), &file).unwrap();
+            Synced {
+                id: DeviceId([index as u8; 16]),
+                vault: Vault::unlock_with_key(dir, &key).unwrap(),
+                base: start.clone(),
+            }
+        });
+        let mut server = start.clone();
+        // On which device, about which entry, and what.
+        let mut typed: Vec<(usize, EntryId, String)> = Vec::new();
+        for step in 0..30 {
+            let index = random.below(3);
+            if random.below(4) == 0 {
+                devices[index].sync(&mut server);
+                continue;
+            }
+            let text = format!("typed-{step}.");
+            match devices[index].step(&mut random, &text) {
+                (Some(entry), Typed::Yes) => typed.push((index, entry, text)),
+                (Some(entry), Typed::Purged) => {
+                    typed.retain(|(on, about, _)| (*on, *about) != (index, entry));
+                }
+                _ => {}
+            }
+        }
+        for _ in 0..2 {
+            for device in &mut devices {
+                device.sync(&mut server);
+            }
+        }
+        for device in &devices {
+            assert!(device.vault.contents().shared() == server, "seed {seed}");
+        }
+        let json = serde_json::to_string(&server).unwrap();
+        let contents = devices[0].vault.contents();
+        for (_, entry, text) in typed {
+            let exists = match entry {
+                EntryId::Host(id) => contents.hosts.iter().any(|host| host.id == id),
+                EntryId::Identity(id) => contents.identities.iter().any(|i| i.id == id),
+                EntryId::Key(id) => contents.keys.iter().any(|key| key.id == id),
+            };
+            let is_history_full = contents.history_of(entry).count() == CHANGES_PER_ENTRY;
+            assert!(
+                !exists || is_history_full || json.contains(&text),
+                "seed {seed}: {text} is lost"
+            );
+        }
+    }
+}

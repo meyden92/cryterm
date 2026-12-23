@@ -13,6 +13,7 @@ mod file;
 mod folder;
 mod hex;
 mod history;
+mod merge;
 mod secret;
 mod sync;
 mod trash;
@@ -28,9 +29,10 @@ pub use cryterm_sync_protocol::VaultId;
 pub use device_key::DevicePrivateKey;
 pub use file::Protection;
 pub use history::{
-    CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, EntryId, EntryValue, HostValue,
-    IdentityValue, KeyValue, MissingReference,
+    CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Entry, EntryId, EntryValue,
+    HostValue, IdentityValue, KeyValue, MissingReference,
 };
+pub use merge::{Merged, Resolution};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
 pub use sync::{
     Base, Device, JoinedKey, PendingKey, RecoveryRecord, Removal, RemovalKind, Shared, SyncRecord,
