@@ -1,7 +1,7 @@
 use cryterm_ui::{EmptyState, LiveDot, tokens};
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Hsla, IntoElement, Render,
-    Role, ScrollHandle, SharedString, TestSupportExt, Window,
+    AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Focusable, Hsla, IntoElement,
+    Render, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -44,6 +44,7 @@ pub struct AppWindow {
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
+    _focus_lost: Subscription,
 }
 
 impl AppWindow {
@@ -90,8 +91,23 @@ impl AppWindow {
             close_question: None,
             revealed: None,
             side_panel_open: true,
+            _focus_lost: cx.on_focus_lost(window, Self::focus_terminal),
             hosts,
             sessions,
+        }
+    }
+
+    /// Gives the shown terminal the keyboard when the element that had it is
+    /// gone, for example the button that cancels connecting.
+    fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // GPUI Kit keeps the keyboard in an open dialog itself.
+        if !window.has_active_dialog(cx)
+            && let Some(tab) = self.sessions.read(cx).active()
+        {
+            let terminal = tab.read(cx).terminal().focus_handle(cx);
+            terminal.focus(window, cx);
+            // A change at this point is not drawn by itself.
+            window.defer(cx, |window, _| window.refresh());
         }
     }
 

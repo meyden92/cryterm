@@ -899,6 +899,57 @@ async fn opens_the_palette_above_the_question_about_the_host_key(cx: &mut TestAp
     assert!(!host.log()[before..].contains("Accepted publickey"));
 }
 
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_about_the_host_key_after_a_click_beside_the_palette(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open(host.target(), cx).await;
+    window.toggle_palette();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click_tab(0);
+    window.choose("127");
+    assert_eq!(window.palette(), None);
+    assert!(window.asks_for_host_key());
+
+    // The question is below the palette now.
+    window.toggle_palette();
+    window.click_tab(0);
+    window.choose("127");
+    assert!(window.asks_for_host_key());
+    window.click_tab(0);
+    assert_eq!(window.shown_tab(), "Vault");
+    assert_eq!(window.state(), SessionState::AwaitingHostKey);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn gives_the_terminal_the_keyboard_of_a_button_that_is_gone(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let mut window = Window::connected(&host, cx).await;
+    let second = Host::from(host.target());
+    let mut connect_from = |button, while_paused: fn(&mut Window)| {
+        let paused = host.pause();
+        window.sessions(|sessions, window, cx| sessions.open_another(&second, window, cx));
+        window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+        window.focus(button);
+        while_paused(&mut window);
+        assert_eq!(window.state(), SessionState::Connecting);
+        drop(paused);
+        window.wait_for_state(SessionState::Connected);
+        let palette_is_open = window.palette().is_some();
+        if palette_is_open {
+            assert_eq!(window.terminal_focused(), Some(false));
+            window.press("escape");
+        }
+        window.terminal_focused()
+    };
+    assert_eq!(connect_from("cancel-connecting", |_| {}), Some(true));
+    let with_palette = connect_from("cancel-connecting", |window| window.toggle_palette());
+    assert_eq!(with_palette, Some(true));
+    // This one stays.
+    assert_eq!(connect_from("toggle-side-panel", |_| {}), Some(false));
+}
+
 /// The keys that the user presses are meant for the palette.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
@@ -934,13 +985,7 @@ async fn leaves_the_keyboard_to_the_palette(cx: &mut TestAppContext) {
         exit_status: Some(0),
     });
     // By keyboard, so that the button has it, which is gone after that.
-    window.draw();
-    window.update(|window, cx| {
-        while window.find("reconnect").focused() != Some(true) {
-            window.focus_next(cx);
-            window.render_frame(cx);
-        }
-    });
+    window.focus("reconnect");
     window.press("enter");
     window.toggle_palette();
     window.wait_for_state(SessionState::Connected);

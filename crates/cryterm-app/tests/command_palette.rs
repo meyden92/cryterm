@@ -168,6 +168,29 @@ async fn opens_and_closes_with_the_same_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn keeps_the_keyboard_after_a_click_on_the_title_bar(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let start = host("title-bar", port).target;
+    let mut window = Window::open_with(Vec::new(), Some(start), cx).await;
+    window.toggle_palette();
+    window.click_tab(0);
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+    window.choose("no such thing");
+    assert_eq!(window.palette(), Some(Vec::new()));
+    window.toggle_palette();
+    assert_eq!(window.palette(), None);
+    assert_eq!(window.terminal_focused(), Some(true));
+
+    window.toggle_palette();
+    window.click_tab(0);
+    window.choose("snip");
+    assert_eq!(window.palette(), None);
+    assert_eq!(window.shown_area(), "Snippets");
+    window.toggle_palette();
+    assert!(window.palette().is_some());
+}
+
+#[gpui_kit::test]
 async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = vec![host("plus-atlas", port), host("plus-harbor", port)];

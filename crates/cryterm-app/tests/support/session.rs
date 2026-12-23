@@ -423,6 +423,17 @@ impl<'a> Window<'a> {
         self.label("host-key").is_some()
     }
 
+    /// Moves the keyboard to a button of the window.
+    pub fn focus(&mut self, id: &'static str) {
+        self.draw();
+        self.update(|window, cx| {
+            while window.find(id).focused() != Some(true) {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
+        });
+    }
+
     pub fn is_there(&mut self, id: &'static str) -> bool {
         self.draw();
         self.update(|window, _| window.try_find(id).is_some())
