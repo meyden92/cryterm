@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Action, App, AppContext, EntityId, KeyBinding, Keystroke, OperatingSystem, assets::IconName,
-    base::Root,
+    Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
+    assets::IconName, base::Root,
 };
 
 use crate::{AppWindow, HostId};
@@ -20,6 +20,8 @@ pub enum Command {
     ShowArea(usize),
     Connect(HostId),
     ShowSession(EntityId),
+    /// Ends the app, but asks before that if a Session is connected.
+    Quit,
 }
 
 impl Command {
@@ -110,10 +112,21 @@ pub const COMMANDS: &[CommandEntry] = &[
         }),
         is_offered: |window, cx| window.side_panel(cx).is_some(),
     },
+    CommandEntry {
+        command: Command::Quit,
+        title: "Quit CryTerm",
+        icon: IconName::Power,
+        shortcut: Some(Shortcut {
+            mac: "cmd-q",
+            other: "ctrl-shift-q",
+        }),
+        is_offered: |_, _| true,
+    },
 ];
 
-/// Binds the shortcuts and handles [`Run`]. Dialogs lie beside the content of
-/// the window, so a handler there would miss the commands given in one.
+/// Binds the shortcuts, fills the menu and handles [`Run`]. Dialogs lie beside
+/// the content of the window, so a handler there would miss the commands given in
+/// one.
 pub(crate) fn init(cx: &mut App) {
     let bindings = COMMANDS.iter().filter_map(|entry| {
         let keys = entry.shortcut.as_ref()?.keys(cx);
@@ -121,11 +134,25 @@ pub(crate) fn init(cx: &mut App) {
     });
     let bindings: Vec<_> = bindings.collect();
     cx.bind_keys(bindings);
+    // Shows the keys that are bound by now. Only macOS has this menu.
+    cx.set_menus(menus());
     cx.on_action(|Run(command), cx| {
         let command = *command;
         // The window is not free before the action has been dispatched.
         cx.defer(move |cx| run(command, cx));
     });
+}
+
+fn menus() -> [Menu; 2] {
+    let items = |quits: bool| {
+        let entries = COMMANDS.iter();
+        let entries = entries.filter(move |entry| (entry.command == Command::Quit) == quits);
+        entries.map(|entry| MenuItem::action(entry.title, Run(entry.command)))
+    };
+    [
+        Menu::new("CryTerm").items(items(true)),
+        Menu::new("Commands").items(items(false)),
+    ]
 }
 
 fn run(command: Command, cx: &mut App) {

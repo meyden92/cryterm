@@ -11,7 +11,7 @@ use cryterm_terminal::TerminalSize;
 use gpui_kit::{
     AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, InputEvent,
     KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo, PlatformTarget,
-    Role, ScrollDelta, TestAppContext, WindowHandle,
+    Role, ScrollDelta, TestAppContext, VisualTestContext, WindowHandle,
     base::Root,
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
@@ -469,6 +469,47 @@ impl<'a> Window<'a> {
             started.elapsed()
         });
         turns.collect()
+    }
+
+    /// Presses the button of the system that closes the window. The window has to
+    /// refuse and decide later, because Linux locks it meanwhile.
+    pub fn press_close_button(&mut self) {
+        let mut system = VisualTestContext::from_window(self.handle.into(), self.cx);
+        let before = self.dialogs();
+        assert!(!system.simulate_close());
+        assert!(self.is_open());
+        assert_eq!(self.dialogs(), before);
+        self.cx.run_until_parked();
+    }
+
+    /// Presses the shortcut that quits the app.
+    pub fn press_quit(&mut self) {
+        let os = self.update(|_, cx| cx.platform_info().os);
+        self.press(match os {
+            OperatingSystem::Mac => "cmd-q",
+            _ => "ctrl-shift-q",
+        });
+    }
+
+    /// Presses the shortcut that closes the shown tab.
+    pub fn press_close_tab(&mut self) {
+        let os = self.update(|_, cx| cx.platform_info().os);
+        self.press(match os {
+            OperatingSystem::Mac => "cmd-w",
+            _ => "ctrl-shift-w",
+        });
+    }
+
+    pub fn is_open(&mut self) -> bool {
+        !self.cx.windows().is_empty()
+    }
+
+    /// The titles of all questions that are open, one above the other.
+    pub fn dialogs(&mut self) -> Vec<String> {
+        let dialogs = self.elements(Role::AlertDialog).into_iter();
+        dialogs
+            .map(|dialog| dialog.label().unwrap().to_owned())
+            .collect()
     }
 
     /// Quits the app. The tabs are kept until then, so that no session ends

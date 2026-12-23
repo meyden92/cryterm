@@ -75,7 +75,7 @@ const RADII: [(&str, Pixels); 2] = [
 ];
 
 /// Those that GPUI Kit does not bring along by itself come first.
-const ICONS: [IconName; 11] = [
+const ICONS: [IconName; 12] = [
     IconName::Server,
     IconName::KeyRound,
     IconName::CodeXml,
@@ -83,6 +83,7 @@ const ICONS: [IconName; 11] = [
     IconName::Lock,
     IconName::LayoutGrid,
     IconName::List,
+    IconName::Power,
     IconName::Folder,
     IconName::Search,
     IconName::Settings,

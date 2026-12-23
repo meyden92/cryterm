@@ -11,6 +11,7 @@ assets::icon_assets!(
         LayoutGrid,
         List,
         Lock,
+        Power,
         Server
     ]
 );

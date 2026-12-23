@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
-        dialog::DialogId,
+        dialog::{DialogEntrance, DialogFooter, DialogId},
         kbd::Kbd,
         sidebar::{Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem},
         tab::{Tab, TabBar},
@@ -38,6 +38,8 @@ pub struct AppWindow {
     tabs_scroll: ScrollHandle,
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
+    /// The question whether to end all Sessions, while it is open.
+    close_question: Option<DialogId>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
@@ -60,6 +62,20 @@ impl AppWindow {
                 sessions.connect(&target.into(), window, cx);
             });
         }
+        let app_window = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let app_window = app_window.clone();
+            // Linux locks the window until this returns, and deferring would not
+            // wait for that.
+            window
+                .spawn(cx, async move |cx| {
+                    app_window.update_in(cx, |app_window, window, cx| {
+                        app_window.request_close(window, cx);
+                    })
+                })
+                .detach_and_log_err(cx);
+            false
+        });
         let area_views = AREAS.iter().map(|area| {
             let context = AreaContext {
                 hosts: hosts.clone(),
@@ -72,6 +88,7 @@ impl AppWindow {
             area_views: area_views.collect(),
             tabs_scroll: ScrollHandle::new(),
             palette: None,
+            close_question: None,
             revealed: None,
             side_panel_open: true,
             _focus_lost: cx.on_focus_lost(window, Self::focus_terminal),
@@ -103,6 +120,10 @@ impl AppWindow {
     }
 
     pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // It is about the whole window, so it has to be answered first.
+        if self.close_question.is_some() {
+            return;
+        }
         // Closing gives the keyboard back, which a command may pass on.
         let palette_was_open = self.close_palette(window, cx);
         match command {
@@ -163,8 +184,33 @@ impl AppWindow {
             Command::ShowSession(tab) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
+            Command::Quit => self.request_close(window, cx),
         }
         cx.notify();
+    }
+
+    /// Closes the window, with which the app ends. Asks before that if a Session
+    /// is connected.
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_question.is_some() {
+            return;
+        }
+        self.close_palette(window, cx);
+        if self.sessions.read(cx).live(cx).next().is_none() {
+            window.remove_window();
+            return;
+        }
+        // It may be minimized.
+        window.activate_window();
+        self.close_question = Some(ask_to_close(&self.sessions, window, cx));
+        cx.notify();
+    }
+
+    fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = self.close_question.take() {
+            self.close_dialog(question, window, cx);
+            cx.notify();
+        }
     }
 
     fn open_palette(
@@ -182,12 +228,16 @@ impl AppWindow {
         let Some(palette) = self.palette.take() else {
             return false;
         };
-        window.close_dialog_by_id(palette, cx);
+        self.close_dialog(palette, window, cx);
+        true
+    }
+
+    fn close_dialog(&self, dialog: DialogId, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_dialog_by_id(dialog, cx);
         // A question about a host key has waited until now.
         if let Some(tab) = self.sessions.read(cx).active().cloned() {
             tab.update(cx, |tab, cx| tab.review_question(window, cx));
         }
-        true
     }
 
     /// The Host that the window is about, if it has a Session.
@@ -288,6 +338,10 @@ impl AppWindow {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
         TitleBar::new()
+            // Otherwise the button that GPUI Kit draws on Linux asks nobody.
+            .on_close_window(cx.listener(|app_window, _, window, cx| {
+                app_window.request_close(window, cx);
+            }))
             .child(
                 div()
                     // Without a width of its own, many tabs would push the window
@@ -399,6 +453,7 @@ impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.sessions.read(cx).active().cloned();
         let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
+        let other_dialog = self.palette.is_some() || self.close_question.is_some();
         let content = match active {
             Some(tab) => tab.into_any_element(),
             None => self.vault(window, cx),
@@ -410,8 +465,8 @@ impl Render for AppWindow {
             .flex()
             .flex_col()
             // The question concerns one tab only, so the others stay in reach. A
-            // click there would go through the palette, though.
-            .child(match asking && self.palette.is_none() {
+            // click there would go through any other dialog, though.
+            .child(match asking && !other_dialog {
                 true => deferred(title_bar)
                     .with_priority(ABOVE_FIRST_DIALOG)
                     .into_any_element(),
@@ -426,6 +481,60 @@ impl Render for AppWindow {
                     .children(side_panel.filter(|_| self.side_panel_open)),
             )
     }
+}
+
+/// Opens the question whether to end all Sessions. Only `Close sessions` means yes.
+fn ask_to_close(
+    sessions: &Entity<Sessions>,
+    window: &mut Window,
+    cx: &mut Context<AppWindow>,
+) -> DialogId {
+    let sessions = sessions.clone();
+    let app_window = cx.weak_entity();
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let cancel = || {
+            let app_window = app_window.clone();
+            move |window: &mut Window, cx: &mut App| {
+                app_window
+                    .update(cx, |app_window, cx| app_window.keep_open(window, cx))
+                    .ok();
+            }
+        };
+        let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
+        let title = match sessions.read(cx).live(cx).count() {
+            1 => "Close 1 session?".to_owned(),
+            count => format!("Close {count} sessions?"),
+        };
+        alert
+            .title(title)
+            // An animated exit would go on above the next question.
+            .entrance(DialogEntrance::None)
+            // Enter without a focused button and Escape. The answer closes the
+            // dialog.
+            .on_ok(move |_, window, cx| {
+                confirm(window, cx);
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                escape(window, cx);
+                false
+            })
+            .footer(
+                DialogFooter::new()
+                    // The first button gets the focus.
+                    .child(
+                        Button::new("keep-sessions")
+                            .label("Cancel")
+                            .on_click(move |_, window, cx| cancel(window, cx)),
+                    )
+                    .child(
+                        Button::new("close-sessions")
+                            .primary()
+                            .label("Close sessions")
+                            .on_click(|_, window, _| window.remove_window()),
+                    ),
+            )
+    })
 }
 
 /// Tells the whole title of a tab, which may be too long for it.
