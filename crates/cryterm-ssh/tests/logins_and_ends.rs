@@ -3,9 +3,16 @@
 
 mod support;
 
-use std::{borrow::Cow, path::Path, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    path::Path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
-use cryterm_ssh::{EndReason, SessionEvent, SessionEvents, SessionHandle, load_private_key, open};
+use cryterm_ssh::{
+    EndReason, PrivateKey, SessionEvent, SessionEvents, SessionHandle, load_private_key, open,
+};
 use russh::{
     Channel, ChannelId, Pty, cipher,
     keys::{Algorithm, HashAlg},
@@ -17,6 +24,7 @@ use support::{generate_key, options};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    Login,
     Channel,
     Terminal,
     Shell,
@@ -51,6 +59,9 @@ impl server::Handler for Host {
         _user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        if self.refuses == Some(Step::Login) {
+            return Ok(Auth::reject());
+        }
         self.logins.send(key.algorithm.clone()).unwrap();
         Ok(Auth::Accept)
     }
@@ -97,6 +108,8 @@ struct Connection {
     events: SessionEvents,
     logins: mpsc::UnboundedReceiver<Algorithm>,
     host: AbortHandle,
+    /// Leads to the private key for as long as anybody has it.
+    key: Weak<PrivateKey>,
 }
 
 impl Connection {
@@ -120,12 +133,15 @@ impl Connection {
             // Fails when either side hangs up.
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut near).await;
         });
-        let (handle, events) = open(options(port, key), &Handle::current());
+        let options = options(port, key);
+        let key = Arc::downgrade(&options.key);
+        let (handle, events) = open(options, &Handle::current());
         Self {
             handle,
             events,
             logins,
             host: host.abort_handle(),
+            key,
         }
     }
 
@@ -214,6 +230,31 @@ async fn tells_when_the_host_opens_no_shell_after_the_login() {
             matches!(event, SessionEvent::Ended(EndReason::ShellRefused)),
             "{step:?}: {event:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn lets_go_of_the_private_key_as_soon_as_the_login_is_over() {
+    let key = generate_key("released", &["-t", "ed25519", "-N", ""]);
+    for refuses in [None, Some(Step::Login)] {
+        let name = format!("released-{refuses:?}");
+        let mut connection = Connection::open(&name, &key, refuses, Config::default()).await;
+        let event = connection.next().await;
+        let SessionEvent::HostKey(prompt) = event else {
+            panic!("expected the host key, got {event:?}");
+        };
+        assert!(connection.key.upgrade().is_some());
+        prompt.accept();
+        let event = connection.next().await;
+        let is_expected = match refuses {
+            None => matches!(event, SessionEvent::Connected),
+            Some(_) => matches!(
+                event,
+                SessionEvent::Ended(EndReason::AuthenticationRejected)
+            ),
+        };
+        assert!(is_expected, "{refuses:?}: {event:?}");
+        assert!(connection.key.upgrade().is_none(), "{refuses:?}");
     }
 }
 

@@ -10,7 +10,7 @@ use cryterm_vault::{
     Contents, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText, SshKey, Vault,
     VaultError, VaultStatus, status,
 };
-use gpui_kit::{Context, EventEmitter, Task};
+use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::background::BackgroundQueue;
@@ -130,9 +130,11 @@ impl VaultState {
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
+        let fill = fill_new_vault(cx);
         self.enqueue(
             move |vault| match Vault::create(&dir, &password, KdfCost::calibrate()) {
-                Ok((created, recovery_code)) => {
+                Ok((mut created, recovery_code)) => {
+                    fill(&mut created);
                     keep(&unconfirmed_code, &recovery_code, &created);
                     let contents = created.contents().clone();
                     *vault = Some(created);
@@ -439,6 +441,25 @@ impl VaultState {
 
 impl EventEmitter<VaultEvent> for VaultState {}
 
+/// Adds what development builds want a new Vault to start with.
+#[cfg(debug_assertions)]
+fn fill_new_vault(cx: &App) -> impl FnOnce(&mut Vault) + Send + use<> {
+    let examples = cx.try_global::<crate::example_hosts::ExampleHosts>();
+    let examples = examples.cloned();
+    move |vault| {
+        if let Some(examples) = examples
+            && let Err(error) = examples.add_to(vault)
+        {
+            tracing::error!("the example hosts are not saved: {error}");
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn fill_new_vault(_: &App) -> impl FnOnce(&mut Vault) + Send + use<> {
+    |_| {}
+}
+
 /// Keeps the code of this Vault until the user has confirmed it.
 fn keep(unconfirmed_code: &UnconfirmedCode, code: &RecoveryCode, vault: &Vault) {
     let code = SecretText::new(code.groups().concat());
@@ -466,7 +487,11 @@ fn note_entered_password(vault: &mut Vault) {
 }
 
 /// See [`VaultState::add_key`].
-fn add_key(vault: &mut Vault, name: String, key: &PrivateKey) -> Result<KeyId, VaultError> {
+pub(crate) fn add_key(
+    vault: &mut Vault,
+    name: String,
+    key: &PrivateKey,
+) -> Result<KeyId, VaultError> {
     let fingerprint = fingerprint(key);
     let mut keys = vault.contents().keys.iter();
     if let Some(known) = keys.find(|known| known.fingerprint == fingerprint) {

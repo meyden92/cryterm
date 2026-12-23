@@ -4,7 +4,7 @@ mod support;
 
 use std::{fs, time::Duration};
 
-use cryterm_app::{Host, LaunchTarget, SessionState};
+use cryterm_app::SessionState;
 use cryterm_ssh::EndReason;
 use cryterm_vault::{AutoLock, Contents, Password, Vault};
 use gpui_kit::{
@@ -15,6 +15,7 @@ use support::{
     session::{PASSWORD, Window, data_dir_with_vault, run_on},
     target,
     test_host::TestHost,
+    vault_host::VaultHost,
 };
 
 const WAYS_TO_END: [fn(&mut Window); 2] = [
@@ -23,12 +24,10 @@ const WAYS_TO_END: [fn(&mut Window); 2] = [
 ];
 
 /// The test host by another address, so that its key is not trusted yet.
-fn unknown_host(host: &TestHost) -> Host {
-    let target = LaunchTarget {
-        host: "localhost".to_owned(),
-        ..host.target()
-    };
-    target.into()
+fn unknown_host(host: &TestHost) -> VaultHost {
+    let mut target = host.target();
+    target.address = "localhost".to_owned();
+    target.named("localhost")
 }
 
 #[gpui_kit::test]
@@ -50,7 +49,7 @@ async fn closes_without_a_question_when_nothing_is_connected(cx: &mut TestAppCon
 async fn writes_the_changes_it_has_accepted_before_it_ends(cx: &mut TestAppContext) {
     for closes_first in [false, true] {
         let dir = data_dir_with_vault();
-        let mut window = Window::start(Vec::new(), None, dir.path(), cx).await;
+        let mut window = Window::start(dir.path(), cx).await;
         window.unlock();
         window.vault(|vault, cx| {
             for minutes in [3, 5, 7] {
@@ -100,8 +99,8 @@ async fn asks_once_before_it_ends_connected_sessions(cx: &mut TestAppContext) {
     }
 
     let (_listener, port) = silent_host();
-    let silent = Host::from(target("quit-uncounted", port));
-    let target = Host::from(host.target());
+    let silent = window.add(target("quit-uncounted", port)).await;
+    let target = window.add(host.target()).await;
     window.sessions(|sessions, window, cx| {
         sessions.open_another(&target, window, cx);
         sessions.open_another(&silent, window, cx);
@@ -126,7 +125,7 @@ async fn says_goodbye_in_every_session_after_the_confirmation(cx: &mut TestAppCo
     let host = TestHost::exclusive();
     let before = host.log().len();
     let mut window = Window::connected(&host, cx).await;
-    let target = Host::from(host.target());
+    let target = window.add(host.target()).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
@@ -144,7 +143,7 @@ async fn says_goodbye_in_every_session_after_the_confirmation(cx: &mut TestAppCo
 async fn keeps_everything_behind_the_question_out_of_reach(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    let second = unknown_host(&host);
+    let second = window.add(unknown_host(&host)).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&second, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::AwaitingHostKey);
@@ -179,7 +178,7 @@ async fn keeps_everything_behind_the_question_out_of_reach(cx: &mut TestAppConte
 async fn never_answers_a_question_about_a_host_key(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
-    let second = unknown_host(&host);
+    let second = window.add(unknown_host(&host)).await;
     // The other session cannot get any further before the question is open.
     let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
@@ -204,7 +203,7 @@ async fn never_answers_a_question_about_a_host_key(cx: &mut TestAppContext) {
 async fn stays_in_charge_after_a_click_on_the_title_bar(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
-    let second = unknown_host(&host);
+    let second = window.add(unknown_host(&host)).await;
     let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
     window.look_at(2);
@@ -252,7 +251,7 @@ async fn takes_the_place_of_the_command_palette(cx: &mut TestAppContext) {
 async fn counts_the_sessions_that_are_connected_now(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
-    let target = Host::from(host.target());
+    let target = window.add(host.target()).await;
     let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
     window.press_quit();
@@ -289,7 +288,7 @@ async fn trusts_no_host_when_the_last_session_ends(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
     let before = host.log().len();
-    let second = unknown_host(&host);
+    let second = window.add(unknown_host(&host)).await;
     let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
     window.press_quit();
@@ -313,7 +312,7 @@ async fn trusts_no_host_when_the_last_session_ends(cx: &mut TestAppContext) {
 async fn asks_about_quitting_before_the_host_key(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    let second = unknown_host(&host);
+    let second = window.add(unknown_host(&host)).await;
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::AwaitingHostKey);
@@ -374,7 +373,7 @@ async fn keeps_presses_on_the_title_bar_from_the_question_about_a_host_key(
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn closes_with_the_drawn_button_while_the_palette_is_open(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.draw_frame();
     window.draw();
     let button = window.update(|window, _| {
@@ -394,7 +393,7 @@ async fn closes_with_the_drawn_button_while_the_palette_is_open(cx: &mut TestApp
 #[gpui_kit::test]
 async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
     run_on(OperatingSystem::Mac, cx);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let menus = window.update(|window, cx| {
         let menus = cx.get_menus().unwrap().into_iter();
         let menus = menus.map(|menu| {
@@ -423,6 +422,7 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
         "Open command palette cmd-k",
         "New session",
         "Open another session",
+        "New host",
         "Close tab cmd-w",
         "Toggle side panel cmd-b",
         "Lock vault cmd-l",

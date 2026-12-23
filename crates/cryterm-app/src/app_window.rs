@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
-use cryterm_vault::{RecoveryCode, VaultError};
+use cryterm_vault::{Host, RecoveryCode, VaultError};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, Entity, EntityId, Focusable,
     Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString, Subscription,
@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SecretClipboard, SessionState,
-    Sessions, VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, Command, Hosts, Run, SecretClipboard, SessionState, Sessions, VaultEvent,
+    VaultPhase, VaultState,
     background::QUIT_LIMIT,
     command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
@@ -66,8 +66,6 @@ enum Screen {
 pub struct AppWindow {
     vault: Entity<VaultState>,
     screen: Screen,
-    /// Connected as soon as the Vault is open.
-    target: Option<LaunchTarget>,
     /// Which change of the Vault is lost, and why.
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
@@ -91,17 +89,11 @@ pub struct AppWindow {
 
 impl AppWindow {
     /// Shows what is needed to open the Vault in `data_dir`, and after that the
-    /// Hosts, or a Session with the target.
-    pub fn new(
-        hosts: Vec<Host>,
-        target: Option<LaunchTarget>,
-        data_dir: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let hosts = cx.new(|_| Hosts::new(hosts));
-        let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+    /// Hosts in it.
+    pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
+        let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
+        let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let app_window = app_window.clone();
@@ -145,7 +137,6 @@ impl AppWindow {
             sessions,
             vault,
             screen: Screen::Starting,
-            target,
             unsaved: None,
         }
     }
@@ -245,11 +236,6 @@ impl AppWindow {
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
-        if let Some(target) = self.target.take() {
-            self.sessions.update(cx, |sessions, cx| {
-                sessions.connect(&target.into(), window, cx);
-            });
-        }
         cx.notify();
     }
 
@@ -355,7 +341,7 @@ impl AppWindow {
                 let offer = command_palette::Offer {
                     groups: vec![
                         command_palette::sessions(self.sessions.read(cx), cx),
-                        command_palette::hosts(self.hosts.read(cx)),
+                        command_palette::hosts(self.hosts.read(cx), cx),
                         command_palette::areas(),
                         command_palette::commands(self, cx),
                     ],
@@ -367,11 +353,11 @@ impl AppWindow {
             Command::NewSession => {
                 let hosts = self.hosts.read(cx);
                 let offer = command_palette::Offer {
-                    groups: vec![command_palette::hosts(hosts)],
+                    groups: vec![command_palette::hosts(hosts, cx)],
                     placeholder: "Find a host",
-                    nothing_found: match hosts.list() {
-                        [] => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
-                        _ => "No host found".into(),
+                    nothing_found: match hosts.list(cx).next() {
+                        None => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
+                        Some(_) => "No host found".into(),
                     },
                 };
                 self.open_palette(offer, window, cx);
@@ -381,6 +367,10 @@ impl AppWindow {
                     self.sessions
                         .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
                 }
+            }
+            Command::NewHost => {
+                let area = self.show_hosts(window, cx);
+                area.update(cx, |area, cx| area.new_host(window, cx));
             }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
                 if let Some(tab) = sessions.active().map(Entity::entity_id) {
@@ -398,7 +388,14 @@ impl AppWindow {
                     .update(cx, |sessions, cx| sessions.show(None, window, cx));
             }
             Command::Connect(id) => {
-                if let Some(host) = self.hosts.read(cx).get(id).cloned() {
+                let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
+                    return;
+                };
+                if self.sessions.read(cx).obstacle(&host, cx).is_some() {
+                    // The side panel tells why.
+                    let area = self.show_hosts(window, cx);
+                    area.update(cx, |area, cx| area.select(id, window, cx));
+                } else {
                     self.sessions
                         .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                 }
@@ -500,11 +497,28 @@ impl AppWindow {
             .update(cx, |sessions, cx| sessions.review_question(window, cx));
     }
 
-    /// The Host that the window is about, if it has a Session.
+    /// The Host that the window is about, if it has a Session and can have another.
     pub(crate) fn host_with_session(&self, cx: &App) -> Option<Host> {
         let host = self.side_panel(cx)?.host(cx)?;
-        let sessions = self.sessions.read(cx);
-        sessions.has_session(host.id, cx).then_some(host)
+        let has_access = self.hosts.read(cx).access(&host, cx).is_ok();
+        let has_session = self.sessions.read(cx).has_session(host.id, cx);
+        (has_session && has_access).then_some(host)
+    }
+
+    /// Shows the Area "Hosts" with its side panel.
+    fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<HostsArea> {
+        let mut views = self.area_views.iter().enumerate();
+        let area = views.find_map(|(index, view)| {
+            let area = view.clone()?.downcast::<HostsArea>().ok()?;
+            Some((index, area))
+        });
+        let (index, area) = area.expect("there is an Area for Hosts");
+        self.area = index;
+        self.side_panel_open = true;
+        self.sessions
+            .update(cx, |sessions, cx| sessions.show(None, window, cx));
+        cx.notify();
+        area
     }
 
     fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
@@ -673,7 +687,7 @@ impl AppWindow {
             None => {
                 let area = self.area_views[self.area].clone()?;
                 match area.downcast::<HostsArea>() {
-                    Ok(hosts) => Subject::Host(hosts.read(cx).selected()),
+                    Ok(hosts) => Subject::Host(hosts),
                     Err(area) => Subject::Key(area.downcast::<KeysArea>().ok()?),
                 }
             }
@@ -942,7 +956,7 @@ fn state_mark(state: SessionState) -> AnyElement {
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
             .into_any_element(),
-        SessionState::Connecting | SessionState::Ended(_) => mark
+        SessionState::Connecting | SessionState::Ended(_) | SessionState::WithoutKey => mark
             .aria_label(state.label())
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))

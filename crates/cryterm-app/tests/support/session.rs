@@ -8,12 +8,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{
-    AppWindow, Host, LaunchTarget, SecretClipboard, SessionState, SessionTab, Sessions, VaultState,
-};
+use cryterm_app::{AppWindow, SecretClipboard, SessionState, SessionTab, Sessions, VaultState};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
-use cryterm_vault::{KdfCost, Password, Vault};
+use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, Keystroke,
@@ -26,7 +24,11 @@ use gpui_kit::{
 };
 use tempfile::TempDir;
 
-use super::{clipboard::TestClipboard, test_host::TestHost};
+use super::{
+    clipboard::TestClipboard,
+    test_host::TestHost,
+    vault_host::{self, VaultHost},
+};
 
 /// Opens every Vault that the tests create themselves.
 pub const PASSWORD: &str = "invented password of the tests";
@@ -50,25 +52,36 @@ pub struct Window<'a> {
 
 /// A folder with an empty Vault that costs as little as possible to unlock.
 pub fn data_dir_with_vault() -> TempDir {
+    data_dir_with_hosts(Vec::new())
+}
+
+/// The same with these Hosts and their keys in the Vault.
+pub fn data_dir_with_hosts(hosts: Vec<VaultHost>) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let password = Password::new(PASSWORD).unwrap();
-    Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+    let (mut vault, _) = Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+    let add = vault_host::add(hosts, |text| vault.seal(text));
+    vault.change(add).unwrap();
     dir
 }
 
 impl<'a> Window<'a> {
-    pub async fn open(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
-        Self::open_with(Vec::new(), Some(target), cx).await
+    /// Opens a window with this Host in its Vault and connects to it.
+    pub async fn open(host: VaultHost, cx: &'a mut TestAppContext) -> Self {
+        let mut window = Self::open_with(vec![host.clone()], cx).await;
+        window.sessions(|sessions, window, cx| {
+            sessions.set_timings(host.timings);
+            sessions.connect(&host, window, cx);
+        });
+        window.look_at_shown();
+        window.draw();
+        window
     }
 
-    /// Opens a window with an unlocked Vault of its own.
-    pub async fn open_with(
-        hosts: Vec<Host>,
-        target: Option<LaunchTarget>,
-        cx: &'a mut TestAppContext,
-    ) -> Self {
-        let data_dir = data_dir_with_vault();
-        let mut window = Self::start(hosts, target, data_dir.path(), cx).await;
+    /// Opens a window with an unlocked Vault of its own that contains these Hosts.
+    pub async fn open_with(hosts: Vec<VaultHost>, cx: &'a mut TestAppContext) -> Self {
+        let data_dir = data_dir_with_hosts(hosts);
+        let mut window = Self::start(data_dir.path(), cx).await;
         window._data_dir = Some(data_dir);
         window.unlock();
         window
@@ -76,12 +89,7 @@ impl<'a> Window<'a> {
 
     /// Opens a window that still has to open the Vault in this folder, or to
     /// create it there.
-    pub async fn start(
-        hosts: Vec<Host>,
-        target: Option<LaunchTarget>,
-        data_dir: &Path,
-        cx: &'a mut TestAppContext,
-    ) -> Self {
+    pub async fn start(data_dir: &Path, cx: &'a mut TestAppContext) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
         // Otherwise a random number of turns counts as the time limit for quitting.
@@ -92,7 +100,7 @@ impl<'a> Window<'a> {
             cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
         });
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(hosts, target, data_dir.to_owned(), cx))
+            .update(|cx| cryterm_app::open_main_window(data_dir.to_owned(), cx))
             .await
             .expect("open the main window");
         let mut window = Self {
@@ -267,7 +275,7 @@ impl<'a> Window<'a> {
         Self::connected_to(host.target(), cx).await
     }
 
-    pub async fn connected_to(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
+    pub async fn connected_to(target: VaultHost, cx: &'a mut TestAppContext) -> Self {
         let mut window = Self::open(target, cx).await;
         window.wait_for_state(SessionState::AwaitingHostKey);
         window.click("accept-host-key");
@@ -276,21 +284,53 @@ impl<'a> Window<'a> {
         window
     }
 
-    /// Does something with the sessions of the window.
+    /// Adds a Host to the open Vault and returns it as it is there. Its key is not
+    /// added a second time.
+    pub async fn add(&mut self, host: VaultHost) -> Host {
+        let VaultHost { mut host, key, .. } = host;
+        let id = self.vault(|vault, cx| vault.add_key(key.name, key.key, cx));
+        let HostLogin::Own(login) = &mut host.login else {
+            panic!("has no login of its own");
+        };
+        login.key = Some(id.await.unwrap());
+        let added = host.clone();
+        let change =
+            self.vault(|vault, cx| vault.change(|contents| contents.hosts.push(added), cx));
+        change.await.unwrap();
+        host
+    }
+
+    /// Does something with the sessions of the window, and waits until a new one
+    /// has its private key.
     pub fn sessions<R>(
         &mut self,
         action: impl FnOnce(&mut Sessions, &mut gpui_kit::Window, &mut Context<Sessions>) -> R,
     ) -> R {
-        self.app_window(|app_window, window, cx| {
+        let result = self.app_window(|app_window, window, cx| {
             let sessions = app_window.read(cx).sessions().clone();
             sessions.update(cx, |sessions, cx| action(sessions, window, cx))
-        })
+        });
+        self.cx.run_until_parked();
+        result
     }
 
-    /// When each Host was last used.
+    /// Connects to a Host and locks the Vault before anything in the background gets
+    /// its turn.
+    pub fn connect_and_lock(&mut self, host: &Host) {
+        self.app_window(|app_window, window, cx| {
+            let sessions = app_window.read(cx).sessions().clone();
+            sessions.update(cx, |sessions, cx| sessions.connect(host, window, cx));
+            let vault = app_window.read(cx).vault().clone();
+            vault.update(cx, |vault, cx| vault.lock(cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// When each Host was last used, once that is written.
     pub fn last_used(&mut self) -> Vec<Option<SystemTime>> {
+        self.cx.run_until_parked();
         self.app_window(|app_window, _, cx| {
-            let hosts = app_window.read(cx).hosts().read(cx).list().iter();
+            let hosts = app_window.read(cx).hosts().read(cx).list(cx);
             hosts.map(|host| host.last_used).collect()
         })
     }

@@ -5,13 +5,12 @@ mod support;
 
 use std::{fs, path::Path, time::Duration};
 
-use cryterm_app::Host;
 use cryterm_ssh::EndReason;
 use cryterm_vault::{AutoLock, Password, RecoveryCode, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
     network::silent_host,
-    session::{PASSWORD, Window, data_dir_with_vault},
+    session::{PASSWORD, Window, data_dir_with_hosts, data_dir_with_vault},
     target,
     test_host::TestHost,
 };
@@ -21,7 +20,7 @@ const WRONG_PASSWORD: &str = "This is not the master password.";
 const CODE_TITLE: &str = "Write down your recovery code";
 
 async fn start<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
-    Window::start(Vec::new(), None, dir, cx).await
+    Window::start(dir, cx).await
 }
 
 /// Types into the fields of a form one after the other and submits it.
@@ -185,8 +184,8 @@ async fn goes_back_to_unlocking(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn hides_an_unconfirmed_recovery_code_while_it_is_locked(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let host = Host::from(target("code-and-lock", port));
-    let mut window = Window::open_with(vec![host.clone()], None, cx).await;
+    let host = target("code-and-lock", port);
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
     window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
     window.look_at_shown();
     window.click_tab(0);
@@ -236,7 +235,7 @@ async fn shows_the_new_recovery_code_after_unlocking_if_it_has_locked_meanwhile(
 
 #[gpui_kit::test]
 async fn drops_an_unconfirmed_recovery_code_with_its_vault(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
     window.click("password-proof");
     fill_in(&mut window, &[PASSWORD, PASSWORD, PASSWORD]);
@@ -251,7 +250,7 @@ async fn drops_an_unconfirmed_recovery_code_with_its_vault(cx: &mut TestAppConte
 /// Otherwise the user would try the new password in vain.
 #[gpui_kit::test]
 async fn tells_on_the_lock_screen_that_the_password_has_not_changed(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.vault(|vault, cx| {
         let [current, new] =
             ["not the password", NEW_PASSWORD].map(|text| Password::new(text).unwrap());
@@ -272,7 +271,7 @@ async fn tells_on_the_lock_screen_that_the_password_has_not_changed(cx: &mut Tes
 /// The password may be written already, and only its code is missing.
 #[gpui_kit::test]
 async fn waits_for_a_new_password_before_it_asks_about_quitting(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let change = |window: &mut Window, current: &str| {
         window.vault(|vault, cx| {
             let [current, new] = [current, PASSWORD].map(|text| Password::new(text).unwrap());
@@ -299,7 +298,7 @@ async fn waits_for_a_new_password_before_it_asks_about_quitting(cx: &mut TestApp
 
 #[gpui_kit::test]
 async fn forgets_what_was_typed_into_the_settings_when_it_locks(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
     window.click("password-proof");
     fill_in(&mut window, &[PASSWORD, NEW_PASSWORD]);
@@ -322,7 +321,7 @@ async fn forgets_what_was_typed_into_the_settings_when_it_locks(cx: &mut TestApp
 
 #[gpui_kit::test]
 async fn copies_the_recovery_code(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
     window.click("password-proof");
     fill_in(&mut window, &[PASSWORD, NEW_PASSWORD, NEW_PASSWORD]);
@@ -336,7 +335,7 @@ async fn copies_the_recovery_code(cx: &mut TestAppContext) {
 /// The code would be lost.
 #[gpui_kit::test]
 async fn asks_before_quitting_while_it_shows_a_recovery_code(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
     window.click("password-proof");
     fill_in(&mut window, &[PASSWORD, NEW_PASSWORD, NEW_PASSWORD]);
@@ -355,7 +354,7 @@ async fn asks_before_quitting_while_it_shows_a_recovery_code(cx: &mut TestAppCon
 #[gpui_kit::test]
 async fn starts_over_only_after_it_was_confirmed(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let host = Host::from(target("start-over", port));
+    let host = target("start-over", port);
     let changes: [fn(&mut Vec<u8>); 3] = [
         |_| {},
         |damaged| damaged.truncate(100),
@@ -363,9 +362,9 @@ async fn starts_over_only_after_it_was_confirmed(cx: &mut TestAppContext) {
         |newer| newer[7] = 2,
     ];
     for change in changes {
-        let dir = data_dir_with_vault();
+        let dir = data_dir_with_hosts(vec![host.clone()]);
         let path = dir.path().join("vault.cryterm");
-        let mut window = Window::start(vec![host.clone()], None, dir.path(), cx).await;
+        let mut window = Window::start(dir.path(), cx).await;
         window.unlock();
         window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
         window.press_lock();

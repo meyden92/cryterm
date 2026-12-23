@@ -1,9 +1,10 @@
+use cryterm_vault::HostId;
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
-use crate::{AppWindow, HostId};
+use crate::AppWindow;
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,11 +14,14 @@ pub enum Command {
     NewSession,
     /// Opens another Session with the Host that the window is about.
     OpenAnotherSession,
+    /// Opens the form for a new Host.
+    NewHost,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
     ToggleSidePanel,
     /// Shows the Area with this index in [`AREAS`](crate::AREAS).
     ShowArea(usize),
+    /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.
@@ -93,6 +97,13 @@ pub const COMMANDS: &[CommandEntry] = &[
         icon: IconName::Copy,
         shortcut: None,
         is_offered: |window, cx| window.host_with_session(cx).is_some(),
+    },
+    CommandEntry {
+        command: Command::NewHost,
+        title: "New host",
+        icon: IconName::Server,
+        shortcut: None,
+        is_offered: |_, _| true,
     },
     CommandEntry {
         command: Command::CloseTab,

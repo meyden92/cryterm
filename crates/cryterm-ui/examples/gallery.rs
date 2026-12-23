@@ -353,9 +353,10 @@ impl Render for Gallery {
                                     EmptyState::new(
                                         "empty-state-with-icon",
                                         "No host selected",
-                                        "The same with an icon.",
+                                        "The same with an icon and an action.",
                                     )
-                                    .icon(IconName::Server),
+                                    .icon(IconName::Server)
+                                    .action(Button::new("empty-state-action").label("New host")),
                                 ),
                             ),
                     ),

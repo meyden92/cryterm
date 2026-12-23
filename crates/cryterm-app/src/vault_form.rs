@@ -73,9 +73,17 @@ pub(crate) fn typed_secret(field: &Entity<InputState>, cx: &App) -> SecretText {
 }
 
 pub(crate) fn problem(message: impl Into<SharedString>) -> impl IntoElement {
+    named_problem("vault-problem", message)
+}
+
+/// For a form that may show several at once.
+pub(crate) fn named_problem(
+    id: &'static str,
+    message: impl Into<SharedString>,
+) -> impl IntoElement {
     let message = message.into();
     div()
-        .id("vault-problem")
+        .id(id)
         .test_support()
         .role(Role::Alert)
         .aria_label(message.clone())

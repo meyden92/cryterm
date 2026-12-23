@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, ElementId, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
-    assets::IconName, component::Icon, div, prelude::*,
+    AnyElement, App, ElementId, IntoElement, RenderOnce, Role, SharedString, TestSupportExt,
+    Window, assets::IconName, component::Icon, div, prelude::*,
 };
 
 use crate::tokens;
@@ -12,6 +12,7 @@ pub struct EmptyState {
     title: SharedString,
     hint: SharedString,
     icon: Option<IconName>,
+    action: Option<AnyElement>,
 }
 
 impl EmptyState {
@@ -25,12 +26,19 @@ impl EmptyState {
             title: title.into(),
             hint: hint.into(),
             icon: None,
+            action: None,
         }
     }
 
     /// Shows an icon above the title. It has to be in [`crate::Assets`].
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Shows below the hint what the user can do about it.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
         self
     }
 }
@@ -56,5 +64,6 @@ impl RenderOnce for EmptyState {
             }))
             .child(div().text_size(tokens::FONT_SIZE_XL).child(self.title))
             .child(div().text_color(tokens::TEXT_MUTED).child(self.hint))
+            .children(self.action)
     }
 }

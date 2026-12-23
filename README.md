@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps SSH keys, but no hosts yet, and the keys are not used to log in so far. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts and SSH keys. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -34,22 +34,19 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 
-## Connect to a host
+## Hosts
 
-```sh
-cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
-```
+The area "Hosts" holds the hosts in the vault:
 
-| Argument | Meaning |
-| :-- | :-- |
-| `--host` | Host name or IP address |
-| `--port` | Port of the SSH server, `22` by default |
-| `--user` | User name on the host |
-| `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Delete** moves a host to the trash. Its open sessions go on.
 
-The app connects as soon as the vault is unlocked. Without arguments it only opens the vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+
+The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 
 ## SSH keys
 
@@ -101,7 +98,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Locking hides everything behind the lock screen and closes the command palette and dialogs. Connected sessions go on, those still connecting end.
+Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end.
 
 Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
@@ -129,7 +126,7 @@ In addition:
 
 | Command | Effect |
 | :-- | :-- |
-| `just run` | Starts the app without hosts |
+| `just run` | Starts the app with your own vault |
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
@@ -146,7 +143,9 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-As long as no hosts can be added, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+
+A vault that exists already stays as it is, and in a new one the examples are hosts like all others. To get them back, delete `.dev/data` and set up the vault again.
 
 Release builds do not contain the hosts and ignore the variable.
 

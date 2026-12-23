@@ -10,19 +10,20 @@ mod delete_key_dialog;
 pub mod example_hosts;
 mod first_click;
 mod form_dialog;
-mod host;
+mod host_form;
+mod hosts;
 mod hosts_area;
 mod key_details;
 mod key_import;
 mod keys_area;
 mod last_used;
-mod launch;
 mod lock_screen;
 pub mod logging;
 mod monitor_tile;
 mod name_form;
 mod new_password_form;
 mod passphrase_form;
+mod question;
 mod recovery_code_view;
 mod running_time;
 mod secret_clipboard;
@@ -36,8 +37,7 @@ mod vault_form;
 mod vault_state;
 
 pub use app_window::AppWindow;
-pub use host::{Host, Hosts};
-pub use launch::{LaunchError, LaunchTarget, USAGE};
+pub use hosts::{Hosts, host_element_id};
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
@@ -53,7 +53,6 @@ use gpui_kit::{
 use crate::{
     areas::{AREAS, AreaContext},
     command::{COMMANDS, Command, Run},
-    host::HostId,
     secret_clipboard::RealClipboard,
 };
 
@@ -75,14 +74,11 @@ pub fn init(cx: &mut App) {
 }
 
 /// Opens the main window with [`AppWindow`] as its content. Once the Vault in
-/// `data_dir` is open, it offers the Hosts and opens a Session with the target,
-/// which is not one of them.
+/// `data_dir` is open, it offers the Hosts in it.
 ///
 /// GPUI opens windows on a later turn of the event loop, so the result is a
 /// task. Dropping it while it is pending cancels the request.
 pub fn open_main_window(
-    hosts: Vec<Host>,
-    target: Option<LaunchTarget>,
     data_dir: PathBuf,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
@@ -99,7 +95,7 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
-        let app_window = cx.new(|cx| AppWindow::new(hosts, target, data_dir, window, cx));
+        let app_window = cx.new(|cx| AppWindow::new(data_dir, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
 }

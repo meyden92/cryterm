@@ -8,7 +8,7 @@ mod support;
 
 use std::{fs, path::Path, thread, time::Duration};
 
-use cryterm_app::{Host, LaunchTarget, SessionState};
+use cryterm_app::{SessionState, host_element_id};
 use cryterm_ssh::EndReason;
 use cryterm_vault::{AutoLock, KeyId, Password, SecretText, SshKey, Vault, VaultError};
 use gpui_kit::{
@@ -23,7 +23,7 @@ use support::{
 };
 
 async fn start<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
-    Window::start(Vec::new(), None, dir, cx).await
+    Window::start(dir, cx).await
 }
 
 #[gpui_kit::test]
@@ -234,34 +234,13 @@ async fn does_not_replace_a_vault_that_another_one_has_created(cx: &mut TestAppC
     window.unlock();
 }
 
-#[gpui_kit::test]
-async fn connects_to_the_start_target_only_after_unlocking(cx: &mut TestAppContext) {
-    let (listener, port) = silent_host();
-    listener.set_nonblocking(true).unwrap();
-    let dir = data_dir_with_vault();
-    let start = target("vault-target", port);
-    let mut window = Window::start(Vec::new(), Some(start), dir.path(), cx).await;
-    window.watch(Duration::from_millis(200));
-    assert!(listener.accept().is_err());
-    window.unlock();
-    assert_eq!(window.state(), SessionState::Connecting);
-    assert_eq!(window.terminal_focused(), Some(true));
-    // Once is enough.
-    window.press_lock();
-    window.unlock();
-    assert_eq!(window.titles(), ["Vault", "127.0.0.1"]);
-}
-
 /// The palette and dialogs lie beside the content of the window.
 #[gpui_kit::test]
 async fn shows_nothing_but_the_lock_screen(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let host = |name: &str| Host {
-        name: name.to_owned(),
-        ..target(name, port).into()
-    };
+    let host = |name: &str| target(name, port).named(name);
     let hosts = vec![host("hidden-atlas"), host("hidden-harbor")];
-    let mut window = Window::open_with(hosts.clone(), None, cx).await;
+    let mut window = Window::open_with(hosts.clone(), cx).await;
     let preparations: [fn(&mut Window); 4] = [
         |_| {},
         |window| window.toggle_palette(),
@@ -319,9 +298,9 @@ async fn lets_go_of_a_tab_that_is_being_moved(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn comes_back_as_it_was(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let host = Host::from(target("as-it-was", port));
-    let mut window = Window::open_with(vec![host.clone()], None, cx).await;
-    let card = gpui_kit::ElementId::from(host.id);
+    let host = target("as-it-was", port);
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
+    let card = host_element_id(host.id);
     window.update(|window, cx| window.click(card.clone(), cx));
     window.press_lock();
     window.unlock();
@@ -377,7 +356,7 @@ async fn ends_a_session_that_is_still_connecting(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn keeps_changes_in_their_order_even_if_it_locks_right_after(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let minutes = |window: &mut Window| {
         window.vault(|vault, _| match vault.contents()?.settings.auto_lock {
             AutoLock::AfterMinutes(minutes) => Some(minutes),
@@ -565,11 +544,10 @@ async fn neither_asks_nor_takes_input_for_late_news_of_a_session(cx: &mut TestAp
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     // By this address, the host is not trusted yet.
-    let second = Host::from(LaunchTarget {
-        host: "localhost".to_owned(),
-        ..host.target()
-    });
-    let known = Host::from(host.target());
+    let mut second = host.target();
+    second.address = "localhost".to_owned();
+    let second = window.add(second.named("localhost")).await;
+    let known = window.add(host.target()).await;
     for (host, late) in [
         (&second, SessionState::AwaitingHostKey),
         (&known, SessionState::Connected),

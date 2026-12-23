@@ -18,7 +18,7 @@ fn copy(window: &mut Window, secret: &str) {
 
 #[gpui_kit::test]
 async fn clears_a_secret_30_seconds_after_it_was_copied(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     copy(&mut window, "an older secret");
     window.advance_clock(Duration::from_secs(20));
@@ -32,7 +32,7 @@ async fn clears_a_secret_30_seconds_after_it_was_copied(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 async fn clears_a_secret_when_it_locks(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     copy(&mut window, SECRET);
     window.press_lock();
     assert_eq!(window.clipboard.text(), None);
@@ -42,7 +42,7 @@ async fn clears_a_secret_when_it_locks(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn clears_a_secret_when_it_quits(cx: &mut TestAppContext) {
     for closes_first in [false, true] {
-        let mut window = Window::open_with(Vec::new(), None, cx).await;
+        let mut window = Window::open_with(Vec::new(), cx).await;
         let clipboard = window.clipboard.clone();
         let secret = SecretText::new(SECRET.to_owned());
         window.update(|_, cx| {
@@ -59,7 +59,7 @@ async fn clears_a_secret_when_it_quits(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn leaves_alone_what_the_user_has_copied_since(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     let copied = || clipboard.text().as_deref() == Some("something else");
     copy(&mut window, SECRET);
@@ -81,7 +81,7 @@ async fn leaves_alone_what_the_user_has_copied_since(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn clears_a_secret_that_was_pasted_only_if_it_is_still_there(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     let clear_if = |window: &mut Window| {
         let pasted = SecretText::new("first line\nsecond line\n".to_owned());
@@ -98,7 +98,7 @@ async fn clears_a_secret_that_was_pasted_only_if_it_is_still_there(cx: &mut Test
 
 #[gpui_kit::test]
 async fn tells_when_the_clipboard_cannot_be_reached(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     clipboard.set_unreachable(true);
     copy(&mut window, SECRET);
@@ -128,7 +128,7 @@ async fn tells_when_the_clipboard_cannot_be_reached(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn leaves_no_secret_behind_when_copying_fails(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     clipboard.fail_after_copying();
     copy(&mut window, SECRET);
@@ -138,7 +138,7 @@ async fn leaves_no_secret_behind_when_copying_fails(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn gives_a_secret_no_more_time_when_the_next_copy_fails(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let clipboard = window.clipboard.clone();
     copy(&mut window, SECRET);
     window.advance_clock(Duration::from_secs(20));

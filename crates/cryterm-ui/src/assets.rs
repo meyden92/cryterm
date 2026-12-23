@@ -7,6 +7,7 @@ assets::icon_assets!(
     [
         ArrowLeftRight,
         CodeXml,
+        Ellipsis,
         KeyRound,
         LayoutGrid,
         List,

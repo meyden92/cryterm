@@ -31,7 +31,7 @@ const WRONG_PASSPHRASE: &str = "This is not the passphrase of this key.";
 
 /// Opens the unlocked window with the Area "Keys".
 async fn open(cx: &mut TestAppContext) -> Window<'_> {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Keys");
     window
 }
@@ -113,7 +113,7 @@ fn paste(window: &mut Window, text: &str) {
 #[gpui_kit::test]
 async fn makes_a_key_that_is_still_there_after_a_restart(cx: &mut TestAppContext) {
     let dir = data_dir_with_vault();
-    let mut window = Window::start(Vec::new(), None, dir.path(), cx).await;
+    let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
     window.click_area("Keys");
     assert_eq!(window.label("no-keys").as_deref(), Some("No keys yet"));
@@ -140,7 +140,7 @@ async fn makes_a_key_that_is_still_there_after_a_restart(cx: &mut TestAppContext
 
     window.close();
     cx.update(|cx| cx.clear_key_bindings());
-    let mut window = Window::start(Vec::new(), None, dir.path(), cx).await;
+    let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
     window.click_area("Keys");
     assert_eq!(names(&mut window), ["deploy"]);
@@ -546,7 +546,7 @@ async fn keeps_the_clipboard_if_a_pasted_key_cannot_be_saved(cx: &mut TestAppCon
     let files = tempfile::tempdir().unwrap();
     let text = fs::read_to_string(key_file(&files, "plain", "ed25519", "")).unwrap();
     let dir = data_dir_with_vault();
-    let mut window = Window::start(Vec::new(), None, dir.path(), cx).await;
+    let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
     window.click_area("Keys");
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();

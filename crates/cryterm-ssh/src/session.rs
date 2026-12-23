@@ -36,7 +36,9 @@ pub struct SessionOptions {
     pub host: String,
     pub port: u16,
     pub user: String,
-    pub key: PrivateKey,
+    /// Dropped as soon as the login is over. Behind a pointer, because moving a
+    /// key would leave copies in memory that nothing overwrites.
+    pub key: Arc<PrivateKey>,
     /// The key to insist on. Without one, the session asks.
     pub expected_host_key: Option<HostKey>,
     pub size: WindowSize,
@@ -364,7 +366,7 @@ async fn without_pauses<T>(
 async fn authenticate(
     connection: &mut Handle<Client>,
     user: String,
-    key: PrivateKey,
+    key: Arc<PrivateKey>,
 ) -> Result<bool, russh::Error> {
     // Only used for RSA. SHA-1, which an old Host may ask for, is left out.
     let mut hash = HashAlg::Sha512;
@@ -373,7 +375,7 @@ async fn authenticate(
     {
         hash = supported;
     }
-    let key = PrivateKeyWithHashAlg::new(Arc::new(key), Some(hash));
+    let key = PrivateKeyWithHashAlg::new(key, Some(hash));
     let result = connection.authenticate_publickey(user, key).await?;
     Ok(matches!(result, AuthResult::Success))
 }

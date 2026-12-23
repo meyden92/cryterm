@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use cryterm_ssh::{SessionOptions, SessionTimings, WindowSize, load_private_key};
@@ -46,7 +47,7 @@ pub fn options(port: u16, key: &Path) -> SessionOptions {
         host: "127.0.0.1".to_owned(),
         port,
         user: "test".to_owned(),
-        key: load_private_key(key).unwrap(),
+        key: Arc::new(load_private_key(key).unwrap()),
         expected_host_key: None,
         size: WindowSize {
             columns: 80,

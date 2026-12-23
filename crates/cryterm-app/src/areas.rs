@@ -33,7 +33,7 @@ pub const AREAS: &[Area] = &[
         name: "Hosts",
         icon: IconName::Server,
         purpose: "Here you will find all your hosts and connect to them.",
-        view: Some(|context, _, cx| cx.new(|_| HostsArea::new(context)).into()),
+        view: Some(|context, _, cx| cx.new(|cx| HostsArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {

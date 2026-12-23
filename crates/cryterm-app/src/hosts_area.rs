@@ -4,13 +4,15 @@ use cryterm_ui::{
     Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile, SectionHeading,
     TruncatedText, tokens,
 };
+use cryterm_vault::{Host, HostId};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    KeyboardButton, Pixels, Render, Role, TestSupportExt, Window,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, KeyboardButton, Pixels, Render, Role, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Disableable, ElementExt, Selectable,
-        button::{Button, ButtonGroup},
+        ElementExt, Selectable, Sizable,
+        button::{Button, ButtonGroup, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
     },
     div,
@@ -19,7 +21,14 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Host, HostId, command_palette, last_used::last_used, monitor_tile::monitor_tile,
+    AreaContext, Command, Run, VaultEvent, command_palette,
+    form_dialog::open_form,
+    host_form::{HostForm, HostFormEvent},
+    hosts::host_element_id,
+    last_used::last_used,
+    monitor_tile::monitor_tile,
+    name_form::NameForm,
+    question::{Question, ask},
 };
 
 /// The cards share the width evenly, but none gets narrower than this.
@@ -29,7 +38,7 @@ const TILE_MIN_WIDTH: Pixels = px(240.);
 
 /// What the empty Vault says.
 pub(crate) const NO_HOSTS: &str = "No hosts yet";
-pub(crate) const NO_HOSTS_HINT: &str = "Your hosts will come with the vault.";
+pub(crate) const NO_HOSTS_HINT: &str = "Add the first one to connect to it.";
 
 const LIST_COLUMNS: [ListColumn; 5] = [
     ListColumn {
@@ -67,6 +76,19 @@ pub struct HostsArea {
     selected: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
+    /// What the side panel shows instead of the selected Host.
+    form: Option<(Entity<HostForm>, Subscription)>,
+    /// The name of the Host that has just been moved to the Trash.
+    deleted: Option<String>,
+    deleting: Task<()>,
+    _vault_events: Subscription,
+}
+
+/// What comes after the form that is open now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Select(HostId),
+    NewHost,
 }
 
 /// How many cards and how many tiles fit beside each other.
@@ -84,25 +106,41 @@ struct Section {
 }
 
 impl HostsArea {
-    pub fn new(context: AreaContext) -> Self {
+    pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
+            _vault_events: cx.subscribe(&context.vault, |area, _, event, _| {
+                if *event == VaultEvent::Locked {
+                    area.form = None;
+                    area.deleted = None;
+                    area.deleting = Task::ready(());
+                }
+            }),
             context,
             view: HostsView::Cards,
             selected: None,
             focus: HashMap::new(),
             // Correct for the size in which the window opens.
             columns: Columns { cards: 4, tiles: 3 },
+            form: None,
+            deleted: None,
+            deleting: Task::ready(()),
         }
     }
 
-    pub fn selected(&self) -> Option<HostId> {
-        self.selected
+    /// `None` as well if the selected Host is in the Trash or gone.
+    pub(crate) fn selected_host<'a>(&self, cx: &'a App) -> Option<&'a Host> {
+        self.context.hosts.read(cx).get(self.selected?, cx)
+    }
+
+    /// The form for a Host while it is open.
+    pub(crate) fn form(&self) -> Option<&Entity<HostForm>> {
+        self.form.as_ref().map(|(form, _)| form)
     }
 
     /// All Hosts in the order in which they are shown.
     fn sections(&self, cx: &App) -> Vec<Section> {
         let mut sections: Vec<Section> = Vec::new();
-        for host in self.context.hosts.read(cx).list() {
+        for host in self.context.hosts.read(cx).list(cx) {
             let host = host.clone();
             match sections.iter_mut().find(|other| other.group == host.group) {
                 Some(section) => section.hosts.push(host),
@@ -119,9 +157,234 @@ impl HostsArea {
         sections
     }
 
-    fn select(&mut self, id: HostId, cx: &mut Context<Self>) {
-        self.selected = Some(id);
+    /// Shows the Host in the side panel, unless there is a form with changes that
+    /// the user wants to keep.
+    pub(crate) fn select(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(Next::Select(id), window, cx);
+    }
+
+    /// Opens the form for a new Host, with the same exception.
+    pub(crate) fn new_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(Next::NewHost, window, cx);
+    }
+
+    /// Opens the form for the selected Host.
+    pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(host) = self.selected_host(cx).cloned() {
+            self.open_form(Some(&host), window, cx);
+        }
+    }
+
+    /// Returns whether it is there already. Otherwise the user has to decide first
+    /// whether to discard the changes in the form.
+    fn go_to(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(form) = self.form() {
+            let form = form.read(cx);
+            if let Next::Select(id) = next
+                && form.host() == Some(id)
+            {
+                return true;
+            }
+            if form.has_changes(cx) {
+                self.ask_to_discard(next, window, cx);
+                return false;
+            }
+        }
+        self.discard_form(next, window, cx);
+        true
+    }
+
+    fn discard_form(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        self.form = None;
+        match next {
+            Next::Select(id) => self.selected = Some(id),
+            Next::NewHost => self.open_form(None, window, cx),
+        }
         cx.notify();
+    }
+
+    fn ask_to_discard(&self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let area = cx.weak_entity();
+        let discard = move |window: &mut Window, cx: &mut App| {
+            // The Area lives as long as the window.
+            let _ = area.update(cx, |area, cx| {
+                area.discard_form(next, window, cx);
+                if let Next::Select(id) = next {
+                    area.focus_host(id, window, cx);
+                }
+            });
+        };
+        let question = Question {
+            title: "Discard your changes?".into(),
+            description: "What you have typed about the host is not saved.".into(),
+            yes: "Discard",
+        };
+        ask(question, discard, self.context.sessions.clone(), window, cx);
+    }
+
+    fn open_form(&mut self, host: Option<&Host>, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| HostForm::new(self.context.clone(), host, window, cx));
+        let events = cx.subscribe_in(&form, window, Self::handle_form_event);
+        form.update(cx, |form, cx| form.focus(window, cx));
+        self.form = Some((form, events));
+        cx.notify();
+    }
+
+    fn handle_form_event(
+        &mut self,
+        form: &Entity<HostForm>,
+        event: &HostFormEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_focus = form.read(cx).has_focus(window, cx);
+        self.form = None;
+        if let HostFormEvent::Saved(id) = event {
+            self.selected = Some(*id);
+        }
+        let selected = self.selected_host(cx).map(|host| host.id);
+        if let Some(id) = selected
+            && had_focus
+        {
+            self.focus_host(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_host(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle(id, true, cx).focus(window, cx);
+    }
+
+    /// Moves the selected Host to the Trash and tells about it.
+    pub(crate) fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.selected_host(cx) else {
+            return;
+        };
+        let (id, name) = (host.id, host.name.clone());
+        let hosts = &self.context.hosts;
+        let deleted = hosts.update(cx, |hosts, cx| hosts.delete(id, cx));
+        self.deleting = cx.spawn(async move |area, cx| {
+            if deleted.await.is_ok() {
+                // Fails when the window is gone.
+                let _ = area.update(cx, |area, cx| {
+                    area.deleted = Some(name);
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {
+        let area = cx.weak_entity();
+        let title = format!("Rename “{group}”");
+        let form = cx.new(|cx| {
+            let from = group.clone();
+            let on_name = move |name, window: &mut Window, cx: &mut App| {
+                // The Area lives as long as the window.
+                let _ = area.update(cx, |area, cx| {
+                    area.rename_group(from.clone(), name, window, cx);
+                });
+            };
+            NameForm::new(group, on_name, window, cx).for_group()
+        });
+        let sessions = self.context.sessions.clone();
+        open_form(title, ("Rename", "Cancel"), form, sessions, window, cx);
+    }
+
+    /// Asks before two Groups become one.
+    fn rename_group(&self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        let hosts = self.context.hosts.clone();
+        let is_taken = hosts.read(cx).groups(cx).contains(&to);
+        let question = Question {
+            title: format!("Merge “{from}” into “{to}”?").into(),
+            description: "There is a group with this name already. This cannot be undone.".into(),
+            yes: "Merge",
+        };
+        let rename = move |_: &mut Window, cx: &mut App| {
+            let (from, to) = (from.clone(), to.clone());
+            hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
+        };
+        if !is_taken {
+            return rename(window, cx);
+        }
+        let sessions = self.context.sessions.clone();
+        // The form with the name closes first and gives the keyboard back.
+        window.defer(cx, move |window, cx| {
+            ask(question, rename, sessions, window, cx);
+        });
+    }
+
+    fn group_menu(
+        &self,
+        index: usize,
+        group: &str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let area = cx.weak_entity();
+        let hosts = self.context.hosts.clone();
+        let group = group.to_owned();
+        Button::new(("group-menu", index))
+            .ghost()
+            .xsmall()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("Group {group}"))
+            .dropdown_menu(move |menu, _, _| {
+                let rename = {
+                    let (area, group) = (area.clone(), group.clone());
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let (area, group) = (area.clone(), group.clone());
+                        // The menu closes first and gives the keyboard back.
+                        window.defer(cx, move |window, cx| {
+                            // The Area lives as long as the window.
+                            let _ = area.update(cx, |area, cx| {
+                                area.ask_for_group_name(group, window, cx);
+                            });
+                        });
+                    }
+                };
+                let dissolve = {
+                    let (hosts, group) = (hosts.clone(), group.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let group = group.clone();
+                        hosts.update(cx, |hosts, cx| hosts.dissolve_group(group, cx).detach());
+                    }
+                };
+                menu.item(PopupMenuItem::new("Rename").on_click(rename))
+                    .item(PopupMenuItem::new("Dissolve").on_click(dissolve))
+            })
+    }
+
+    /// Tells where the deleted Host is.
+    fn deleted_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let text = format!("“{}” is in the trash now.", self.deleted.as_ref()?);
+        let notice = div()
+            .id("deleted-notice")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(tokens::SPACE_M)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("text", text)),
+            )
+            .child(
+                Button::new("dismiss-deleted-notice")
+                    .small()
+                    .label("Dismiss")
+                    .on_click(cx.listener(|area, _, _, cx| {
+                        area.deleted = None;
+                        cx.notify();
+                    })),
+            );
+        Some(notice)
     }
 
     /// Moves the selection and the keyboard from the focused Host to the one
@@ -144,7 +407,10 @@ impl HostsArea {
             .iter()
             .flat_map(|section| section.hosts.chunks(columns))
             .collect();
-        let is_focused = |host: &Host| self.focus[&host.id].is_focused(window);
+        let is_focused = |host: &Host| {
+            let focus = self.focus.get(&host.id);
+            focus.is_some_and(|focus| focus.is_focused(window))
+        };
         let position = rows.iter().enumerate().find_map(|(row, hosts)| {
             let column = hosts.iter().position(is_focused)?;
             Some((row, column))
@@ -167,8 +433,9 @@ impl HostsArea {
             _ => return,
         };
         let id = rows[row][column.min(rows[row].len() - 1)].id;
-        self.select(id, cx);
-        self.focus[&id].focus(window, cx);
+        if self.go_to(Next::Select(id), window, cx) {
+            self.focus_host(id, window, cx);
+        }
         cx.stop_propagation();
     }
 
@@ -182,20 +449,20 @@ impl HostsArea {
     /// Selects the Host, or connects to it for a double click or Enter.
     fn choose(
         &mut self,
-        host: &Host,
+        id: HostId,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select(host.id, cx);
+        if !self.go_to(Next::Select(id), window, cx) {
+            return;
+        }
         let connects = match click {
             ClickEvent::Keyboard(click) => click.button == KeyboardButton::Enter,
             _ => click.click_count() == 2,
         };
         if connects {
-            self.context
-                .sessions
-                .update(cx, |sessions, cx| sessions.connect(host, window, cx));
+            window.dispatch_action(Box::new(Run(Command::Connect(id))), cx);
         }
     }
 
@@ -205,53 +472,64 @@ impl HostsArea {
     }
 
     fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
-        let focus = self.focus_handle(host.id, is_tab_stop, cx);
-        Card::new(host.id, host.name.clone(), &focus)
+        let id = host.id;
+        let focus = self.focus_handle(id, is_tab_stop, cx);
+        let hosts = self.context.hosts.read(cx);
+        Card::new(host_element_id(id), host.name.clone(), &focus)
             .selected(self.selected == Some(host.id))
             .child(name(&host, self.is_live(host.id, cx)))
             .child(
                 div()
                     .text_size(tokens::FONT_SIZE_S)
                     .text_color(tokens::TEXT_MUTED)
-                    .child(TruncatedText::new("address", host.target.user_at_host())),
+                    .child(TruncatedText::new("address", hosts.user_at_host(&host, cx))),
             )
             .on_click(cx.listener(move |area, click, window, cx| {
-                area.choose(&host, click, window, cx);
+                area.choose(id, click, window, cx);
             }))
     }
 
     fn row(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> ListRow {
-        let focus = self.focus_handle(host.id, is_tab_stop, cx);
+        let id = host.id;
+        let focus = self.focus_handle(id, is_tab_stop, cx);
+        let hosts = self.context.hosts.read(cx);
         let is_live = self.is_live(host.id, cx);
         let last_used = match is_live {
             true => "Live".to_owned(),
             false => last_used(host.last_used),
         };
-        ListRow::new(host.id, host.name.clone(), &focus, &LIST_COLUMNS)
-            .selected(self.selected == Some(host.id))
-            .child(name(&host, is_live))
-            .child(TruncatedText::new("address", host.target.host.clone()))
-            .child(TruncatedText::new("user", host.target.user.clone()))
-            .child(TruncatedText::new("key", host.key_name.clone()))
-            .child(
-                div()
-                    .when(is_live, |cell| cell.text_color(tokens::LIVE))
-                    .child(TruncatedText::new("last-used", last_used)),
-            )
-            .on_click(cx.listener(move |area, click, window, cx| {
-                area.choose(&host, click, window, cx);
-            }))
+        ListRow::new(
+            host_element_id(id),
+            host.name.clone(),
+            &focus,
+            &LIST_COLUMNS,
+        )
+        .selected(self.selected == Some(host.id))
+        .child(name(&host, is_live))
+        .child(TruncatedText::new("address", host.address.clone()))
+        .child(TruncatedText::new("user", hosts.user(&host, cx)))
+        .child(TruncatedText::new("key", hosts.key_name(&host, cx)))
+        .child(
+            div()
+                .when(is_live, |cell| cell.text_color(tokens::LIVE))
+                .child(TruncatedText::new("last-used", last_used)),
+        )
+        .on_click(cx.listener(move |area, click, window, cx| {
+            area.choose(id, click, window, cx);
+        }))
     }
 
     fn hosts(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sections = self.sections(cx);
         // Tab stops once, and the arrow keys lead to the others.
         let first = sections.first().map(|section| section.hosts[0].id);
-        let tab_stop = self.selected.or(first);
+        let tab_stop = self.selected_host(cx).map(|host| host.id).or(first);
         let sections: Vec<_> = sections
             .into_iter()
             .enumerate()
             .map(|(index, section)| {
+                let menu = section.group.as_deref();
+                let menu = menu.map(|group| self.group_menu(index, group, cx));
                 let title = section.group.unwrap_or_else(|| "No group".to_owned());
                 let hosts = section.hosts.into_iter();
                 let hosts = match self.view {
@@ -272,7 +550,14 @@ impl HostsArea {
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
-                    .child(SectionHeading::new(("group", index), title).nested())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(tokens::SPACE_XS)
+                            .child(SectionHeading::new(("group", index), title).nested())
+                            .children(menu),
+                    )
                     .child(hosts)
             })
             .collect();
@@ -352,6 +637,15 @@ impl HostsArea {
     }
 }
 
+fn new_host_button(id: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::Plus)
+        .label("New host")
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(Run(Command::NewHost)), cx);
+        })
+}
+
 /// The name of a Host, with a mark while a Session is connected.
 fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
     div()
@@ -378,9 +672,10 @@ impl Columns {
 
 impl Render for HostsArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hosts = if self.context.hosts.read(cx).list().is_empty() {
+        let hosts = if self.context.hosts.read(cx).list(cx).next().is_none() {
             EmptyState::new("no-hosts", NO_HOSTS, NO_HOSTS_HINT)
                 .icon(IconName::Server)
+                .action(new_host_button("new-first-host"))
                 .into_any_element()
         } else {
             div()
@@ -399,6 +694,7 @@ impl Render for HostsArea {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
+            .children(self.deleted_notice(cx))
             .children(self.live(cx))
             .child(
                 div()
@@ -435,15 +731,7 @@ impl Render for HostsArea {
                     .flex_shrink_0()
                     .gap(tokens::SPACE_M)
                     .child(self.view_switch(cx))
-                    .child(
-                        Button::new("new-host")
-                            .icon(IconName::Plus)
-                            .label("New host")
-                            .tooltip("Comes with the vault")
-                            // GPUI Kit makes it too dark to read when it is disabled.
-                            .text_color(tokens::TEXT_MUTED)
-                            .disabled(true),
-                    ),
+                    .child(new_host_button("new-host")),
             );
         div()
             .size_full()

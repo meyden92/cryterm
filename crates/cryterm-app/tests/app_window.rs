@@ -9,7 +9,7 @@ use support::session::Window;
 
 #[gpui_kit::test]
 async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     assert_eq!(window.tabs(), [("Vault".to_owned(), None)]);
     assert_eq!(window.shown_tab(), "Vault");
     assert_eq!(window.shown_area(), "Hosts");
@@ -19,14 +19,14 @@ async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) 
         assert_eq!(empty_state.label(), Some("No hosts yet"));
         assert_eq!(
             empty_state.description(),
-            Some("Your hosts will come with the vault.")
+            Some("Add the first one to connect to it.")
         );
     });
 }
 
 #[gpui_kit::test]
 async fn leads_to_every_area(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let upcoming = ["Snippets", "Files", "Forwarding"];
     let mut hints = HashSet::new();
     for area in upcoming {

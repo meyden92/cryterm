@@ -5,7 +5,7 @@ use std::{
     process::exit,
 };
 
-use cryterm_app::{Host, LaunchTarget, USAGE, logging};
+use cryterm_app::logging;
 use gpui_kit::{QuitMode, platform::application};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -18,11 +18,8 @@ fn main() {
     {
         tracing::warn!("other programs may be able to read the memory of CryTerm: {error}");
     }
-    let target = LaunchTarget::from_args(env::args_os().skip(1)).unwrap_or_else(|error| {
-        eprintln!("error: {error}\n\n{USAGE}");
-        exit(2);
-    });
-    let hosts = example_hosts();
+    #[cfg(debug_assertions)]
+    let example_hosts = example_hosts();
     let data_dir = data_dir();
 
     // macOS keeps an app running without windows by default.
@@ -31,7 +28,11 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_app::init(cx);
-            let window = cryterm_app::open_main_window(hosts, target, data_dir, cx);
+            #[cfg(debug_assertions)]
+            if let Some(example_hosts) = example_hosts {
+                cx.set_global(example_hosts);
+            }
+            let window = cryterm_app::open_main_window(data_dir, cx);
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => tracing::info!("main window opened"),
                 Err(error) => {
@@ -58,17 +59,14 @@ fn data_dir() -> PathBuf {
 
 /// The example Hosts, if the environment names a key file for them.
 #[cfg(debug_assertions)]
-fn example_hosts() -> Vec<Host> {
-    let Some(key_file) = env::var_os("CRYTERM_EXAMPLE_HOSTS") else {
-        return Vec::new();
-    };
-    cryterm_app::example_hosts::load(key_file.as_ref()).unwrap_or_else(|error| {
-        eprintln!("error: {error}");
-        exit(2);
-    })
-}
-
-#[cfg(not(debug_assertions))]
-fn example_hosts() -> Vec<Host> {
-    Vec::new()
+fn example_hosts() -> Option<cryterm_app::example_hosts::ExampleHosts> {
+    let key_file = PathBuf::from(env::var_os("CRYTERM_EXAMPLE_HOSTS")?);
+    match cryterm_app::example_hosts::ExampleHosts::load(&key_file) {
+        Ok(hosts) => Some(hosts),
+        Err(reason) => {
+            let key_file = key_file.display();
+            eprintln!("error: cannot use the key file {key_file}: {reason}");
+            exit(2);
+        }
+    }
 }
