@@ -12,7 +12,10 @@ use std::{
 
 use cryterm_app::{Host, SessionState, logging};
 use cryterm_ssh::EndReason;
-use gpui_kit::{ElementId, OperatingSystem, TestAppContext, px, test::TestWindowExt};
+use gpui_kit::{
+    Bounds, ElementId, Hsla, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
+    test::TestWindowExt,
+};
 use support::{
     generate_key,
     log::Log,
@@ -1007,4 +1010,393 @@ async fn finds_everything_while_two_sessions_flood_it(cx: &mut TestAppContext) {
     }
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_a_monitor_of_every_connected_session(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open(host.target(), cx).await;
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click_tab(0);
+    assert_eq!(window.tile_labels("live-sessions"), [""; 0]);
+    assert_eq!(window.label("live-heading"), None);
+
+    window.click_tab(1);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.click_tab(0);
+    let first = "127.0.0.1, Live for less than 1 min";
+    assert_eq!(window.tile_labels("live-sessions"), [first]);
+    assert_eq!(window.label("live-heading"), Some("Live".to_owned()));
+    assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
+
+    window.advance_clock(Duration::from_secs(120));
+    let atlas = Host {
+        name: "atlas".to_owned(),
+        ..host.target().into()
+    };
+    window.sessions(|sessions, window, cx| {
+        sessions.connect(&atlas, window, cx);
+        sessions.show(None, window, cx);
+    });
+    let first = "127.0.0.1, Live for 2 min";
+    window.look_at(2);
+    assert_eq!(window.state(), SessionState::Connecting);
+    assert_eq!(window.tile_labels("live-sessions"), [first]);
+    window.wait_for_state(SessionState::Connected);
+    let second = "atlas, Live for less than 1 min";
+    assert_eq!(window.tile_labels("live-sessions"), [first, second]);
+    window.sessions(|sessions, _, cx| sessions.reorder(1, 2, cx));
+    assert_eq!(window.tile_labels("live-sessions"), [second, first]);
+
+    window.look_at(2);
+    window.click_tab(2);
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    window.click_tab(0);
+    assert_eq!(window.tile_labels("live-sessions"), [second]);
+    window.close_tab(1);
+    assert_eq!(window.tile_labels("live-sessions"), [""; 0]);
+    assert_eq!(window.label("live-heading"), None);
+}
+
+/// Opens this many sessions with the test host, one after the other. Their tabs
+/// are named "atlas", "atlas 2" and so on. The last one is shown.
+async fn open_sessions<'a>(
+    count: usize,
+    host: &TestHost,
+    cx: &'a mut TestAppContext,
+) -> Window<'a> {
+    let atlas = Host {
+        name: "atlas".to_owned(),
+        ..host.target().into()
+    };
+    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
+    for position in 1..=count {
+        window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
+        window.look_at(position);
+        if position == 1 {
+            window.wait_for_state(SessionState::AwaitingHostKey);
+            window.click("accept-host-key");
+        }
+        window.wait_for_state(SessionState::Connected);
+        window.wait_for_prompt();
+    }
+    window
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_the_other_live_sessions_beside_a_terminal(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(1, &host, cx).await;
+    assert_eq!(window.label("also-live-heading"), None);
+    let atlas = window.sessions(|sessions, _, cx| {
+        let tab = sessions.active().unwrap();
+        tab.read(cx).host().clone()
+    });
+    for position in [2, 3] {
+        window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
+        window.look_at(position);
+        window.wait_for_state(SessionState::Connected);
+        window.wait_for_prompt();
+    }
+    let label = |name: &str| format!("{name}, Live for less than 1 min");
+    assert_eq!(
+        window.label("also-live-heading"),
+        Some("Also live".to_owned())
+    );
+    assert_eq!(
+        window.tile_labels("also-live"),
+        [label("atlas"), label("atlas 2")]
+    );
+
+    window.click_tile("also-live", 1);
+    assert_eq!(window.shown_tab(), "atlas 2");
+    assert_eq!(window.terminal_focused(), Some(true));
+    assert_eq!(
+        window.tile_labels("also-live"),
+        [label("atlas"), label("atlas 3")]
+    );
+
+    // Its own end changes nothing for the others.
+    window.look_at(2);
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    assert_eq!(
+        window.tile_labels("also-live"),
+        [label("atlas"), label("atlas 3")]
+    );
+    window.click_tab(1);
+    assert_eq!(window.tile_labels("also-live"), [label("atlas 3")]);
+
+    // The panel for a Host is not about a Session.
+    window.click_tab(0);
+    assert_eq!(window.tile_labels("also-live"), [""; 0]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leads_from_a_monitor_to_its_tab(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(2, &host, cx).await;
+    for view in ["show-cards", "show-list"] {
+        window.click_tab(0);
+        window.click(view);
+        window.click_tile("live-sessions", 1);
+        assert_eq!(window.shown_tab(), "atlas 2");
+        assert_eq!(window.terminal_focused(), Some(true));
+
+        window.click_tab(0);
+        window.wait_until("a tile has the keyboard", |window| {
+            window.press("tab");
+            window.tiles("live-sessions")[0].focused() == Some(true)
+        });
+        window.press("enter");
+        assert_eq!(window.shown_tab(), "atlas");
+        assert_eq!(window.terminal_focused(), Some(true));
+    }
+    // The key was not meant for the terminal.
+    window.look_at(1);
+    window.watch(Duration::from_millis(500));
+    assert_eq!(window.screen().matches("dev@test-host:~$").count(), 1);
+}
+
+/// The areas filled with this color in the current frame.
+fn filled(window: &mut Window, color: u32) -> Vec<Bounds<Pixels>> {
+    window.draw();
+    window.update(|window, _| {
+        let color = Hsla::from(rgb(color)).into();
+        let scale = window.scale_factor();
+        let quads = window.painted_quads().into_iter();
+        let filled = quads.filter(|quad| quad.background == color);
+        filled
+            .map(|quad| {
+                let bounds = quad.bounds.intersect(&quad.content_mask.bounds);
+                bounds.map(|length| px(length.as_f32() / scale))
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_a_full_screen_of_200_columns_as_a_monitor_without_resizing_it(
+    cx: &mut TestAppContext,
+) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(2, &host, cx).await;
+    window.click_tab(1);
+    window.look_at(1);
+    window.resize(2200., 900.);
+    window.wait_for_size_on_host();
+    let size = window.size();
+    assert!(size.columns > 200, "{size:?}");
+    // Tells every new size, so that not even a passing one goes unnoticed.
+    window.run_command(
+        "trap 'echo resized' WINCH; printf '\\033[?1049h\\033[48;2;1;2;3m\\033[2J\\033[H'; \
+         while :; do sleep 0.1; done",
+    );
+    let shown_in = |window: &mut Window, list: &'static str| {
+        // Longer than a monitor waits before it shows what is new.
+        window.watch(Duration::from_millis(500));
+        let tile = window.tiles(list)[0].bounds();
+        let areas = filled(window, 0x010203);
+        assert!(!areas.is_empty());
+        for area in areas {
+            assert_eq!(area.intersect(&tile), area, "not in {tile:?}");
+        }
+    };
+    window.watch(Duration::from_millis(500));
+    window.click_tab(0);
+    window.resize(1280., 800.);
+    shown_in(&mut window, "live-sessions");
+    window.click("show-list");
+    shown_in(&mut window, "live-sessions");
+    window.click_tab(2);
+    shown_in(&mut window, "also-live");
+    window.click_tab(0);
+    window.resize(2200., 900.);
+
+    window.look_at(1);
+    assert_eq!(window.size(), size);
+    assert!(!window.screen().contains("resized"));
+    window.click_tab(1);
+    window.press("ctrl-c");
+    window.run_command("printf '\\033[?1049l\\033[m'; clear; stty size");
+    let expected = format!("{} {}\n", size.rows, size.columns);
+    window.wait_until("the host tells its size", |window| {
+        window.screen().starts_with(&expected)
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_the_content_of_monitors_out_of_the_log_and_labels(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let writer = log.clone();
+    logging::subscriber("trace", move || writer.clone(), false).init();
+
+    let host = TestHost::shared();
+    let mut window = open_sessions(2, &host, cx).await;
+    window.run_command("clear; echo top-$((6 * 7))-secret; printf '\\033]0;top-secret\\007'");
+    window.wait_until("the output is there", |window| {
+        window.screen().contains("top-42-secret")
+    });
+    // Longer than a monitor waits before it shows what is new.
+    window.watch(Duration::from_millis(500));
+    let assert_hidden = |window: &mut Window, view: &str| {
+        let roles = [Role::ListBoxOption, Role::Label, Role::Image];
+        let elements = roles.map(|role| window.elements(role)).into_iter();
+        let labels: Vec<_> = elements
+            .flatten()
+            .map(|element| element.label().unwrap().to_owned())
+            .collect();
+        let tile = "atlas 2, Live for less than 1 min".to_owned();
+        assert!(labels.contains(&tile), "{view}: {labels:?}");
+        for label in labels {
+            assert!(!label.contains("secret"), "{view}: {label}");
+        }
+    };
+    window.click_tab(0);
+    assert_hidden(&mut window, "cards");
+    window.click("show-list");
+    assert_hidden(&mut window, "list");
+    window.click_tab(1);
+    assert_hidden(&mut window, "side panel");
+
+    window.look_at(1);
+    window.click("disconnect");
+    window.wait_for_end(EndReason::ClosedByUser);
+    let log = log.text();
+    assert!(log.contains("session ended"), "{log}");
+    assert!(!log.contains("secret"), "{log}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_the_monitors_of_live_sessions_in_the_palette(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(2, &host, cx).await;
+    window.run_command("exit");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    window.click_tab(1);
+    window.look_at(1);
+    window.run_command("printf '\\033[48;2;1;2;3m\\033[2J'; read; exit");
+    // Longer than a monitor waits before it shows what is new.
+    window.watch(Duration::from_millis(500));
+    // The palette is the only place with a monitor there.
+    window.click_tab(0);
+    window.click_area("Keys");
+    assert_eq!(filled(&mut window, 0x010203), []);
+
+    window.toggle_palette();
+    window.input("atlas");
+    let sessions = window.tiles("command-palette");
+    let sessions: Vec<_> = sessions
+        .iter()
+        .filter(|entry| {
+            entry
+                .label()
+                .is_some_and(|label| label.starts_with("atlas"))
+        })
+        .map(|entry| entry.bounds())
+        .collect();
+    // Two Sessions and the Host, all of them equally high.
+    assert_eq!(sessions.len(), 3);
+    let height = sessions[1].size.height;
+    assert!(sessions.iter().all(|entry| entry.size.height == height));
+    let areas = filled(&mut window, 0x010203);
+    assert!(!areas.is_empty());
+    for area in areas {
+        assert_eq!(area.intersect(&sessions[0]), area);
+    }
+
+    // The content goes with the Session, although the entry stays.
+    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.wait_for_end(EndReason::ClosedByUser);
+    assert_eq!(filled(&mut window, 0x010203), []);
+    assert_eq!(window.palette().map(|entries| entries.len()), Some(3));
+}
+
+/// All of them are shown as monitors, and two print as fast as they can.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn stays_usable_with_monitors_of_ten_sessions(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(10, &host, cx).await;
+    for position in 1..=10 {
+        window.look_at(position);
+        window.sessions(|sessions, window, cx| {
+            let tab = sessions.tabs()[position - 1].entity_id();
+            sessions.show(Some(tab), window, cx);
+        });
+        // The others have a full screen to draw.
+        window.run_command(if position <= 2 {
+            "yes"
+        } else {
+            "seq -s ' ' 5000"
+        });
+        window.wait_until("the output is on the screen", |window| {
+            let screen = window.screen();
+            screen.contains("\ny\ny\n") || screen.contains(" 5000\n")
+        });
+    }
+    let actions: [fn(&mut Window); 6] = [
+        |window| {
+            window.click_tab(0);
+            assert_eq!(window.tiles("live-sessions").len(), 10);
+        },
+        |window| {
+            window.click("show-list");
+            assert_eq!(window.tiles("live-sessions").len(), 10);
+        },
+        // A flooded one.
+        |window| {
+            window.click_tile("live-sessions", 0);
+            assert_eq!(window.shown_tab(), "atlas");
+            assert_eq!(window.tiles("also-live").len(), 9);
+        },
+        |window| {
+            window.toggle_palette();
+            assert!(window.palette().is_some());
+        },
+        |window| {
+            window.choose("atlas 10");
+            assert_eq!(window.shown_tab(), "atlas 10");
+        },
+        // An idle one.
+        |window| {
+            window.click_tile("also-live", 4);
+            assert_eq!(window.shown_tab(), "atlas 5");
+        },
+    ];
+    for (index, action) in actions.into_iter().enumerate() {
+        let started = Instant::now();
+        action(&mut window);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "{index} took {elapsed:?}");
+
+        let frames = (0..20).map(|_| {
+            window.watch(Duration::from_millis(5));
+            let started = Instant::now();
+            window.draw();
+            started.elapsed()
+        });
+        let mut frames: Vec<_> = frames.collect();
+        frames.sort();
+        let median = frames[frames.len() / 2];
+        assert!(
+            median < Duration::from_millis(100),
+            "a frame after {index} takes {median:?}"
+        );
+    }
 }

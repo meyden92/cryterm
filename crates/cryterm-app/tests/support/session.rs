@@ -118,13 +118,31 @@ impl<'a> Window<'a> {
         elements[0].label().unwrap().to_owned()
     }
 
-    fn elements(&mut self, role: Role) -> Vec<ElementSnapshot> {
+    pub fn elements(&mut self, role: Role) -> Vec<ElementSnapshot> {
         self.draw();
         self.update(|window, _| window.find_all_by_role(role))
     }
 
     pub fn titles(&mut self) -> Vec<String> {
         self.tabs().into_iter().map(|(title, _)| title).collect()
+    }
+
+    /// The tiles in this list, each with the picture of a session.
+    pub fn tiles(&mut self, list: &'static str) -> Vec<ElementSnapshot> {
+        let mut tiles = self.elements(Role::ListBoxOption);
+        tiles.retain(|tile| tile.path().contains(&list.into()));
+        tiles
+    }
+
+    pub fn tile_labels(&mut self, list: &'static str) -> Vec<String> {
+        let tiles = self.tiles(list).into_iter();
+        tiles.map(|tile| tile.label().unwrap().to_owned()).collect()
+    }
+
+    pub fn click_tile(&mut self, list: &'static str, position: usize) {
+        let id = self.tiles(list)[position].path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
     }
 
     /// Clicks the tab at this position. The Vault is the first one.

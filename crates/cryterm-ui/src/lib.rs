@@ -11,6 +11,7 @@ mod empty_state;
 mod fonts;
 mod list;
 mod live_dot;
+mod monitor_tile;
 mod section_heading;
 mod theme;
 pub mod tokens;
@@ -22,6 +23,7 @@ pub use detail_list::DetailList;
 pub use empty_state::EmptyState;
 pub use list::{ListColumn, ListHeader, ListRow};
 pub use live_dot::LiveDot;
+pub use monitor_tile::MonitorTile;
 pub use section_heading::SectionHeading;
 pub use truncated_text::TruncatedText;
 

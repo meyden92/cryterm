@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use cryterm_ui::{
-    Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, SectionHeading, TruncatedText,
-    tokens,
+    Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile, SectionHeading,
+    TruncatedText, tokens,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
@@ -18,10 +18,14 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AreaContext, Host, HostId, command_palette, last_used::last_used};
+use crate::{
+    AreaContext, Host, HostId, command_palette, last_used::last_used, monitor_tile::monitor_tile,
+};
 
 /// The cards share the width evenly, but none gets narrower than this.
 const CARD_MIN_WIDTH: Pixels = px(180.);
+/// The same for the tiles of the live Sessions.
+const TILE_MIN_WIDTH: Pixels = px(240.);
 
 const LIST_COLUMNS: [ListColumn; 5] = [
     ListColumn {
@@ -58,8 +62,14 @@ pub struct HostsArea {
     view: HostsView,
     selected: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
-    /// How many cards fit beside each other.
-    columns: usize,
+    columns: Columns,
+}
+
+/// How many cards and how many tiles fit beside each other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Columns {
+    cards: usize,
+    tiles: usize,
 }
 
 /// The Hosts that stand below the same heading.
@@ -77,7 +87,7 @@ impl HostsArea {
             selected: None,
             focus: HashMap::new(),
             // Correct for the size in which the window opens.
-            columns: 4,
+            columns: Columns { cards: 4, tiles: 3 },
         }
     }
 
@@ -122,7 +132,7 @@ impl HostsArea {
             return;
         }
         let columns = match self.view {
-            HostsView::Cards => self.columns,
+            HostsView::Cards => self.columns.cards,
             HostsView::List => 1,
         };
         let sections = self.sections(cx);
@@ -242,7 +252,7 @@ impl HostsArea {
                 let hosts = match self.view {
                     HostsView::Cards => div()
                         .grid()
-                        .grid_cols(self.columns as u16)
+                        .grid_cols(self.columns.cards as u16)
                         .gap(tokens::SPACE_M)
                         .children(hosts.map(|host| {
                             let is_tab_stop = tab_stop == Some(host.id);
@@ -261,8 +271,6 @@ impl HostsArea {
                     .child(hosts)
             })
             .collect();
-        let area = cx.weak_entity();
-        let columns = self.columns;
         div()
             .id("hosts")
             .role(Role::ListBox)
@@ -277,19 +285,38 @@ impl HostsArea {
                     .child(ListHeader::new(&LIST_COLUMNS))
             })
             .children(sections)
-            .on_prepaint(move |bounds, window, cx| {
-                let fitting = fitting_columns(bounds.size.width);
-                if fitting != columns {
-                    // While the window is drawn, nothing can ask for another frame.
-                    window.defer(cx, move |_, cx| {
-                        let _ = area.update(cx, |area, cx| {
-                            area.columns = fitting;
-                            cx.notify();
-                        });
-                    });
-                }
-            })
             .into_any_element()
+    }
+
+    /// The connected Sessions in the order of their tabs, if there are any.
+    fn live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let sessions = &self.context.sessions;
+        let tabs = sessions.read(cx).live(cx);
+        let tiles = tabs.filter_map(|tab| monitor_tile(tab, sessions, cx));
+        let tiles: Vec<_> = match self.view {
+            HostsView::Cards => tiles.collect(),
+            HostsView::List => tiles.map(MonitorTile::compact).collect(),
+        };
+        if tiles.is_empty() {
+            return None;
+        }
+        let zone = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(tokens::SPACE_L)
+            .child(SectionHeading::new("live-heading", "Live"))
+            .child(
+                div()
+                    .id("live-sessions")
+                    .role(Role::ListBox)
+                    .aria_label("Live")
+                    .grid()
+                    .grid_cols(self.columns.tiles as u16)
+                    .gap(tokens::SPACE_M)
+                    .children(tiles),
+            );
+        Some(zone)
     }
 
     fn view_switch(&self, cx: &mut Context<Self>) -> ButtonGroup {
@@ -325,14 +352,22 @@ fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
         .child(TruncatedText::new("name", host.name.clone()))
 }
 
-fn fitting_columns(width: Pixels) -> usize {
-    let columns = (width + tokens::SPACE_M) / (CARD_MIN_WIDTH + tokens::SPACE_M);
-    (columns as usize).max(1)
+impl Columns {
+    fn fitting(width: Pixels) -> Self {
+        let fitting = |min_width| {
+            let columns = (width + tokens::SPACE_M) / (min_width + tokens::SPACE_M);
+            (columns as usize).max(1)
+        };
+        Self {
+            cards: fitting(CARD_MIN_WIDTH),
+            tiles: fitting(TILE_MIN_WIDTH),
+        }
+    }
 }
 
 impl Render for HostsArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = if self.context.hosts.read(cx).list().is_empty() {
+        let hosts = if self.context.hosts.read(cx).list().is_empty() {
             EmptyState::new(
                 "no-hosts",
                 "No hosts yet",
@@ -342,16 +377,41 @@ impl Render for HostsArea {
             .into_any_element()
         } else {
             div()
-                .size_full()
-                .p(tokens::SPACE_XL)
                 .flex()
                 .flex_col()
                 .gap(tokens::SPACE_L)
                 .child(SectionHeading::new("all-hosts", "All hosts"))
                 .child(self.hosts(cx))
-                .overflow_y_scrollbar()
                 .into_any_element()
         };
+        let area = cx.weak_entity();
+        let columns = self.columns;
+        let content = div()
+            .size_full()
+            .p(tokens::SPACE_XL)
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_XL)
+            .children(self.live(cx))
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .flex_shrink_0()
+                    .child(hosts)
+                    .on_prepaint(move |bounds, window, cx| {
+                        let fitting = Columns::fitting(bounds.size.width);
+                        if fitting != columns {
+                            // While the window is drawn, nothing can ask for another frame.
+                            window.defer(cx, move |_, cx| {
+                                let _ = area.update(cx, |area, cx| {
+                                    area.columns = fitting;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    }),
+            )
+            .overflow_y_scrollbar();
         let head = div()
             .flex()
             .flex_shrink_0()
