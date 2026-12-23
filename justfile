@@ -5,29 +5,38 @@ database_url := "postgres://cryterm:development-only@127.0.0.1:55432/cryterm"
 run:
     cargo run --package cryterm-app
 
-# Start the local services, the Sync Server on 127.0.0.1:58080 and the app, whose new vault has example hosts
+# Start the local services, the Sync Server on 127.0.0.1:58080 with a sign-in service, and the app, whose new vault has example hosts
 dev: services
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if (: <"/dev/tcp/127.0.0.1/58080") 2>/dev/null; then
-        echo "error: port 58080, needed for the Sync Server, is already in use by another program" >&2
-        exit 1
-    fi
+    for port in 58080 58081; do
+        if (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+            echo "error: port $port, needed for the Sync Server or its sign-in service, is already in use by another program" >&2
+            exit 1
+        fi
+    done
     cargo build --package cryterm-sync-server
+    cargo build --package cryterm-sync-testing
     cargo build --package cryterm-app
 
-    # Nothing answers at the address of the sign-in service yet.
+    # Closing the app stops both as well.
+    pids=()
+    trap 'kill "${pids[@]}" 2>/dev/null; wait' EXIT
+    cargo run --quiet --package cryterm-sync-testing &
+    pids+=($!)
     DATABASE_URL={{ database_url }} CRYTERM_LISTEN_ADDR=127.0.0.1:58080 \
         CRYTERM_PUBLIC_URL=http://127.0.0.1:58080 CRYTERM_OIDC_ISSUER=http://127.0.0.1:58081 \
         CRYTERM_OIDC_CLIENT_ID=cryterm CRYTERM_OIDC_CLIENT_SECRET=development-only \
         cargo run --quiet --package cryterm-sync-server &
-    sync_server=$!
-    # Closing the app stops the Sync Server as well.
-    trap 'kill "$sync_server" 2>/dev/null; wait "$sync_server"' EXIT
-    until (: <"/dev/tcp/127.0.0.1/58080") 2>/dev/null; do
-        kill -0 "$sync_server" 2>/dev/null || exit 1
-        sleep 0.1
+    pids+=($!)
+    for port in 58080 58081; do
+        until (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+            for pid in "${pids[@]}"; do
+                kill -0 "$pid" 2>/dev/null || exit 1
+            done
+            sleep 0.1
+        done
     done
 
     CRYTERM_DATA_DIR=.dev/data CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app

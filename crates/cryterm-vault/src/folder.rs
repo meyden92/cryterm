@@ -33,7 +33,9 @@ pub fn create(dir: &Path) -> io::Result<()> {
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir)?;
+    log_unsynced(dir.parent().map_or(Ok(()), sync_folder));
+    Ok(())
 }
 
 /// Keeps every other CryTerm from opening the Vault for as long as the result

@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: the sync server knows users and devices, but nobody can sign in yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
 
 ## Download a test build
 
@@ -34,7 +34,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
 ## Hosts
 
@@ -60,7 +60,7 @@ The app reads a private key from the vault each time it connects and lets go of 
 - Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
 - The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
-- `ProxyJump`, `ProxyCommand`, `HostKeyAlias` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy or with a `HostKeyAlias` is not taken over.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
@@ -213,7 +213,7 @@ In addition:
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
@@ -245,7 +245,9 @@ The sync server is configured through environment variables:
 | `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
+
+Every release publishes an image for x64 and arm64:
 
 ```sh
 docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
