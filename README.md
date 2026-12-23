@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a terminal. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -29,7 +29,8 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
 | `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell |
-| `crates/cryterm-terminal` | The terminal: its state, and the view that draws it and turns keys into input |
+| `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
+| `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 
 ## Connect to a host
@@ -45,9 +46,24 @@ cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
 | `--user` | User name on the host |
 | `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
 
-Without arguments the app opens an empty view. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+Without arguments the app opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+
+## Keyboard shortcuts
+
+They work everywhere in the app, also in the terminal.
+
+| Command | macOS | Windows, Linux |
+| :-- | :-- | :-- |
+| Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
+| Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
+| Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
+| Quit | `⌘Q` | `Ctrl+Shift+Q` |
+
+The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+
+Quitting and closing the window ask first if sessions are connected. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly.
 
 ## Prerequisites
 
@@ -73,10 +89,11 @@ In addition:
 
 | Command | Effect |
 | :-- | :-- |
-| `just run` | Starts the app without a host |
-| `just echo` | Opens the terminal view without a connection and shows the bytes each key sends |
+| `just run` | Starts the app without hosts |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
+| `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app, connected to the test host. Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
@@ -86,6 +103,12 @@ In addition:
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
+
+### Example hosts
+
+As long as the vault is empty, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+
+Release builds do not contain the hosts and ignore the variable.
 
 ## Run the sync server
 
@@ -124,3 +147,5 @@ It starts without Postgres as well and recovers on its own once Postgres is back
 ## License
 
 [GPL-3.0-only](LICENSE)
+
+The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Every package contains both license texts.

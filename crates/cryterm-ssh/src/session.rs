@@ -142,6 +142,11 @@ impl SessionHandle {
         self.wishes.send_modify(|wishes| wishes.closed = true);
     }
 
+    /// Whether the session is over and the Host has been told.
+    pub fn is_ended(&self) -> bool {
+        self.input.is_closed()
+    }
+
     /// Resolves once the session is over and the Host has been told.
     pub fn ended(&self) -> impl Future<Output = ()> + use<> {
         let input = self.input.clone();
@@ -261,11 +266,6 @@ async fn connect(
 ) -> Result<Shell, EndReason> {
     let timings = options.timings;
     let (asking, asked) = watch::channel(false);
-    let client = Client {
-        trusted: options.expected_host_key,
-        events: events.clone(),
-        asking: asking.clone(),
-    };
     let connecting = async {
         let stream = TcpStream::connect((options.host.as_str(), options.port))
             .await
@@ -279,11 +279,18 @@ async fn connect(
         }
         let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
         let (transport, lease) = Transport::new(stream, write_timeout);
+        let client = Client {
+            trusted: options.expected_host_key,
+            events: events.clone(),
+            asking: asking.clone(),
+            connection: transport.connection(),
+        };
         let mut connection = client::connect_stream(Arc::new(config(timings)), transport, client)
             .await
             .map_err(|error| match error {
                 ClientError::HostKeyRejected => EndReason::HostKeyRejected,
                 ClientError::HostKeyChanged => EndReason::HostKeyChanged,
+                ClientError::HungUp => EndReason::ConnectionLost,
                 ClientError::Ssh(error) => {
                     tracing::warn!(%error, "cannot agree on a connection with the host");
                     match error {

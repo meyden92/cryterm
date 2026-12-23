@@ -1538,6 +1538,7 @@ dependencies = [
  "anyhow",
  "cryterm-ssh",
  "cryterm-terminal",
+ "cryterm-ui",
  "gpui-kit",
  "thiserror 2.0.21",
  "tokio",
@@ -1574,9 +1575,17 @@ name = "cryterm-terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "cryterm-ui",
  "gpui-kit",
  "tracing",
  "unicode-width",
+]
+
+[[package]]
+name = "cryterm-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]

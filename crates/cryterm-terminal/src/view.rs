@@ -11,7 +11,10 @@ use gpui_kit::{
 use crate::{
     Terminal, TerminalEvent, TerminalSize,
     element::TerminalElement,
-    keys::{Copy, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll, wheel_bytes},
+    keys::{
+        Copy, INPUT_KEY_CONTEXT, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll,
+        wheel_bytes,
+    },
     terminal::ScreenPosition,
 };
 
@@ -183,6 +186,8 @@ impl TerminalView {
 
     fn report_size(&mut self, cx: &mut Context<Self>) {
         self.pending_report = None;
+        // Observers have missed the change, which came while drawing.
+        cx.notify();
         let size = self.terminal.size();
         if size != self.reported_size {
             self.reported_size = size;
@@ -382,7 +387,11 @@ impl Render for TerminalView {
             .size_full()
             .cursor_text()
             .track_focus(&self.focus_handle)
-            .key_context(KEY_CONTEXT)
+            .key_context(if self.input_enabled {
+                INPUT_KEY_CONTEXT
+            } else {
+                KEY_CONTEXT
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))

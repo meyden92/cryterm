@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::LaunchTarget;
+use cryterm_app::{Host, LaunchTarget};
 use cryterm_ssh::{SessionTimings, load_private_key};
 
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
@@ -35,6 +35,13 @@ impl TestHost {
 
     pub fn target(&self) -> LaunchTarget {
         self.target_with_key(&self.key_path())
+    }
+
+    pub fn named(&self, name: &str) -> Host {
+        Host {
+            name: name.to_owned(),
+            ..self.target().into()
+        }
     }
 
     pub fn key_path(&self) -> PathBuf {
@@ -89,6 +96,11 @@ impl TestHost {
         in_container(&format!("ssh-keygen -q -t ed25519 -N '' -f {HOST_KEY}"));
         reload_host_key();
         replaced
+    }
+
+    /// Hangs up on everyone who is connected.
+    pub fn hang_up(&self) {
+        in_container("pkill 'sshd-(session|auth)'");
     }
 
     /// Stops everything on the test host until the result is dropped. Its

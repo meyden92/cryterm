@@ -1,9 +1,13 @@
 //! Shows the terminal view without a connection: a fixed output first, with
 //! enough lines to scroll through and to select from, then every input as the
-//! bytes it sends.
+//! bytes it sends. The monitor of the terminal is beside it.
 
-use cryterm_terminal::{TerminalView, TerminalViewEvent};
-use gpui_kit::{Focusable, QuitMode, WindowOptions, prelude::*};
+use cryterm_terminal::{Monitor, MonitorElement, TerminalView, TerminalViewEvent};
+use cryterm_ui::tokens;
+use gpui_kit::{
+    Context, Entity, Focusable, Hsla, IntoElement, QuitMode, Render, Window, WindowOptions, div,
+    prelude::*, px,
+};
 
 const DEMO: &str = concat!(
     "\x1b]2;CryTerm echo\x07",
@@ -32,11 +36,38 @@ fn history() -> String {
         .collect()
 }
 
+struct Echo {
+    terminal: Entity<TerminalView>,
+    monitor: Entity<Monitor>,
+}
+
+impl Render for Echo {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let monitor = div()
+            .h(px(160.))
+            .border_1()
+            .border_color(tokens::BORDER)
+            .child(MonitorElement::new(self.monitor.clone()));
+        div()
+            .size_full()
+            .flex()
+            .child(div().flex_1().h_full().child(self.terminal.clone()))
+            .child(
+                div()
+                    .w(tokens::SIDE_PANEL_WIDTH)
+                    .h_full()
+                    .p(tokens::SPACE_M)
+                    .bg(Hsla::from(tokens::BACKGROUND))
+                    .child(monitor),
+            )
+    }
+}
+
 fn main() {
     gpui_kit::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
-            gpui_kit::init(cx);
+            cryterm_ui::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 let view = cx.new(|cx| TerminalView::new(window, cx));
                 cx.subscribe(&view, |view, event: &TerminalViewEvent, cx| {
@@ -61,7 +92,11 @@ fn main() {
                     view.feed(DEMO.as_bytes(), cx);
                 });
                 window.focus(&view.focus_handle(cx), cx);
-                view
+                let monitor = cx.new(|cx| Monitor::new(&view, cx));
+                cx.new(|_| Echo {
+                    terminal: view,
+                    monitor,
+                })
             })
             .detach();
             cx.activate(true);

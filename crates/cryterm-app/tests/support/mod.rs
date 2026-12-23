@@ -11,6 +11,9 @@ use std::{
     process::Command,
 };
 
+use cryterm_app::LaunchTarget;
+use cryterm_ssh::{SessionTimings, load_private_key};
+
 /// A path without a file, for the one test that uses this name.
 pub fn unused_path(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -27,4 +30,15 @@ pub fn generate_key(name: &str, passphrase: &str) -> PathBuf {
         .expect("ssh-keygen runs");
     assert!(status.success());
     path
+}
+
+/// A port on this machine and a new key, for the one test that uses this name.
+pub fn target(name: &str, port: u16) -> LaunchTarget {
+    LaunchTarget {
+        host: "127.0.0.1".to_owned(),
+        port,
+        user: "dev".to_owned(),
+        key: load_private_key(&generate_key(name, "")).unwrap(),
+        timings: SessionTimings::default(),
+    }
 }

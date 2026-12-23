@@ -7,9 +7,12 @@ mod element;
 mod glyphs;
 mod keys;
 mod limits;
+mod monitor;
 mod terminal;
 mod view;
 
+pub use element::MonitorElement;
 pub use keys::{Copy, Paste};
+pub use monitor::Monitor;
 pub use terminal::{Terminal, TerminalEvent, TerminalSize};
 pub use view::{TerminalView, TerminalViewEvent};

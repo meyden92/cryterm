@@ -1,0 +1,38 @@
+//! What all views of CryTerm are made of: colors, sizes, fonts, icons and
+//! components.
+//!
+//! The crate knows neither SSH nor Hosts.
+
+mod assets;
+mod card;
+mod choice;
+mod detail_list;
+mod empty_state;
+mod fonts;
+mod list;
+mod live_dot;
+mod monitor_tile;
+mod section_heading;
+mod theme;
+pub mod tokens;
+mod truncated_text;
+
+pub use assets::Assets;
+pub use card::Card;
+pub use detail_list::DetailList;
+pub use empty_state::EmptyState;
+pub use list::{ListColumn, ListHeader, ListRow};
+pub use live_dot::LiveDot;
+pub use monitor_tile::MonitorTile;
+pub use section_heading::SectionHeading;
+pub use truncated_text::TruncatedText;
+
+use gpui_kit::App;
+
+/// Registers the GPUI Kit components and makes them look like CryTerm. Call it
+/// once, before opening a window.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    fonts::load(cx);
+    theme::apply(cx);
+}

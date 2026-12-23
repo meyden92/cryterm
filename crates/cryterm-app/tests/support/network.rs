@@ -42,6 +42,13 @@ impl Network {
     }
 }
 
+/// A port that accepts connections, but never says anything.
+pub fn silent_host() -> (TcpListener, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
 fn pass_on(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool) {
     let mut buffer = [0; 1024];
     while let Ok(length) = from.read(&mut buffer) {

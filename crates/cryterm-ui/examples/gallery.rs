@@ -1,0 +1,424 @@
+//! Shows every color, size and component and some of the icons to judge them by
+//! eye.
+
+use cryterm_ui::{
+    Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile,
+    SectionHeading, TruncatedText,
+    tokens::{self, Color},
+};
+use gpui_kit::{
+    Context, Div, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode, Render, Role,
+    Window, WindowOptions,
+    assets::IconName,
+    component::{
+        ActiveTheme, Icon, Sizable, WindowExt,
+        button::{Button, ButtonVariants},
+        dialog::DialogFooter,
+        scroll::ScrollableElement,
+    },
+    div,
+    prelude::*,
+    px,
+};
+
+const COLORS: [(&str, Color); 11] = [
+    ("BACKGROUND", tokens::BACKGROUND),
+    ("SURFACE", tokens::SURFACE),
+    ("RAISED", tokens::RAISED),
+    ("HOVER", tokens::HOVER),
+    ("BORDER", tokens::BORDER),
+    ("BORDER_STRONG", tokens::BORDER_STRONG),
+    ("TEXT", tokens::TEXT),
+    ("TEXT_MUTED", tokens::TEXT_MUTED),
+    ("DANGER", tokens::DANGER),
+    ("LIVE", tokens::LIVE),
+    ("TERMINAL_SELECTION", tokens::TERMINAL_SELECTION),
+];
+
+const ANSI_NAMES: [&str; 16] = [
+    "Black",
+    "Red",
+    "Green",
+    "Yellow",
+    "Blue",
+    "Magenta",
+    "Cyan",
+    "White",
+    "Bright black",
+    "Bright red",
+    "Bright green",
+    "Bright yellow",
+    "Bright blue",
+    "Bright magenta",
+    "Bright cyan",
+    "Bright white",
+];
+
+const FONT_SIZES: [(&str, Pixels); 5] = [
+    ("FONT_SIZE_S", tokens::FONT_SIZE_S),
+    ("FONT_SIZE_M", tokens::FONT_SIZE_M),
+    ("FONT_SIZE_L", tokens::FONT_SIZE_L),
+    ("FONT_SIZE_XL", tokens::FONT_SIZE_XL),
+    ("FONT_SIZE_TERMINAL", tokens::FONT_SIZE_TERMINAL),
+];
+
+const SPACES: [(&str, Pixels); 5] = [
+    ("SPACE_XS", tokens::SPACE_XS),
+    ("SPACE_S", tokens::SPACE_S),
+    ("SPACE_M", tokens::SPACE_M),
+    ("SPACE_L", tokens::SPACE_L),
+    ("SPACE_XL", tokens::SPACE_XL),
+];
+
+const RADII: [(&str, Pixels); 2] = [
+    ("RADIUS_S", tokens::RADIUS_S),
+    ("RADIUS_L", tokens::RADIUS_L),
+];
+
+/// Those that GPUI Kit does not bring along by itself come first.
+const ICONS: [IconName; 12] = [
+    IconName::Server,
+    IconName::KeyRound,
+    IconName::CodeXml,
+    IconName::ArrowLeftRight,
+    IconName::Lock,
+    IconName::LayoutGrid,
+    IconName::List,
+    IconName::Power,
+    IconName::Folder,
+    IconName::Search,
+    IconName::Settings,
+    IconName::Plus,
+];
+
+/// The names on the cards, in the rows and on the tiles. The second card and the
+/// second row are selected.
+const NAMES: [&str; 3] = [
+    "atlas",
+    "harbor",
+    "a-host-with-a-name-that-does-not-fit-on-its-card-or-in-its-row",
+];
+
+const LIST_COLUMNS: [ListColumn; 2] = [
+    ListColumn {
+        title: "Name",
+        share: 3.,
+    },
+    ListColumn {
+        title: "Address",
+        share: 2.,
+    },
+];
+
+struct Gallery {
+    card_focus: [FocusHandle; NAMES.len()],
+    row_focus: [FocusHandle; NAMES.len()],
+}
+
+fn section(title: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_M)
+        .child(div().text_size(tokens::FONT_SIZE_XL).child(title))
+}
+
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap(tokens::SPACE_L)
+}
+
+fn color(name: &'static str, color: Color) -> Div {
+    div()
+        .w(px(152.))
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_XS)
+        .text_size(tokens::FONT_SIZE_S)
+        .child(
+            div()
+                .h(px(36.))
+                .rounded(tokens::RADIUS_S)
+                .border_1()
+                .border_color(tokens::BORDER)
+                .bg(Hsla::from(color)),
+        )
+        .child(name)
+        .child(
+            div()
+                .text_color(tokens::TEXT_MUTED)
+                .child(format!("#{:06X}", color.to_hex())),
+        )
+}
+
+/// A frame like the views that components are placed in.
+fn frame() -> Div {
+    div()
+        .w(px(480.))
+        .p(tokens::SPACE_L)
+        .rounded(tokens::RADIUS_L)
+        .border_1()
+        .border_color(tokens::BORDER)
+        .bg(Hsla::from(tokens::SURFACE))
+}
+
+fn host_details(id: &'static str) -> DetailList {
+    DetailList::new(id)
+        .row("Address", "192.0.2.10")
+        .row("Port", "22")
+        .row(
+            "Fingerprint",
+            "SHA256:Il1O0oExampleExampleExampleExampleExample00",
+        )
+}
+
+fn card(index: usize, focus: &FocusHandle) -> Card {
+    let name = NAMES[index];
+    Card::new(("card", index), name, focus)
+        .selected(index == 1)
+        .child(TruncatedText::new("name", name))
+        .child(
+            div()
+                .text_size(tokens::FONT_SIZE_S)
+                .text_color(tokens::TEXT_MUTED)
+                .child(TruncatedText::new("address", "alice@192.0.2.10")),
+        )
+}
+
+fn list_row(index: usize, focus: &FocusHandle) -> ListRow {
+    let name = NAMES[index];
+    ListRow::new(("row", index), name, focus, &LIST_COLUMNS)
+        .selected(index == 1)
+        .child(TruncatedText::new("name", name))
+        .child(TruncatedText::new("address", "192.0.2.10"))
+}
+
+fn monitor_tile(id: &'static str, index: usize) -> MonitorTile {
+    let picture = div()
+        .size_full()
+        .bg(Hsla::from(tokens::SURFACE))
+        .text_color(tokens::TEXT_MUTED)
+        .child("Picture");
+    MonitorTile::new((id, index), NAMES[index], "Live for 2 h 14 min", picture)
+}
+
+fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title("Trust this host?")
+            .description("A question with details and two answers.")
+            .child(host_details("dialog-details").terminal_font())
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("dialog-cancel")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("dialog-confirm")
+                            .label("Trust and connect")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    });
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal_font = cx.theme().mono_font_family.clone();
+        let colors = COLORS.map(|(name, value)| color(name, value));
+        let ansi = ANSI_NAMES
+            .into_iter()
+            .zip(tokens::ANSI)
+            .map(|(name, value)| color(name, value));
+        let font_sizes = FONT_SIZES.map(|(name, size)| {
+            div()
+                .text_size(size)
+                .child(format!("{name}, {} px", f32::from(size)))
+        });
+        let weights = [
+            ("Regular", FontWeight::NORMAL),
+            ("Medium", FontWeight::MEDIUM),
+            ("Semibold", FontWeight::SEMIBOLD),
+        ]
+        .map(|(name, weight)| {
+            div()
+                .font_weight(weight)
+                .child(format!("Hanken Grotesk {name}"))
+        });
+        let terminal_text = || {
+            div()
+                .font_family(terminal_font.clone())
+                .text_size(tokens::FONT_SIZE_TERMINAL)
+        };
+        let spaces = SPACES.map(|(name, size)| {
+            row()
+                .child(div().size(size).bg(Hsla::from(tokens::TEXT_MUTED)))
+                .child(format!("{name}, {} px", f32::from(size)))
+        });
+        let radii = RADII.map(|(name, radius)| {
+            div()
+                .p(tokens::SPACE_M)
+                .rounded(radius)
+                .border_1()
+                .border_color(tokens::BORDER_STRONG)
+                .child(format!("{name}, {} px", f32::from(radius)))
+        });
+
+        let cards = self.card_focus.iter().enumerate();
+        let cards = cards.map(|(index, focus)| div().w(px(200.)).child(card(index, focus)));
+        let rows = self.row_focus.iter().enumerate();
+        let rows = rows.map(|(index, focus)| list_row(index, focus));
+
+        let tiles = (0..NAMES.len()).map(|index| monitor_tile("tile", index));
+        let compact = (0..NAMES.len()).map(|index| monitor_tile("compact-tile", index).compact());
+        let tiles = tiles
+            .chain(compact)
+            .map(|tile| div().w(px(240.)).child(tile));
+
+        div().size_full().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_XL)
+                .p(tokens::SPACE_XL)
+                .child(section("Colors").child(row().children(colors)))
+                .child(section("Terminal colors").child(row().children(ansi)))
+                .child(section("Font sizes").children(font_sizes))
+                .child(
+                    section("Fonts")
+                        .child(row().children(weights))
+                        .child(
+                            row()
+                                .child(terminal_text().child("JetBrains Mono"))
+                                .child(terminal_text().font_weight(FontWeight::BOLD).child("Bold"))
+                                .child(terminal_text().italic().child("Italic"))
+                                .child(
+                                    terminal_text()
+                                        .font_weight(FontWeight::BOLD)
+                                        .italic()
+                                        .child("Bold italic"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(tokens::TEXT_MUTED)
+                                .child("Muted text explains."),
+                        )
+                        .child(
+                            div()
+                                .text_color(tokens::DANGER)
+                                .child("An error stands out."),
+                        ),
+                )
+                .child(section("Spaces").children(spaces))
+                .child(section("Radii").child(row().children(radii)))
+                .child(
+                    section("Icons")
+                        .child(row().children(ICONS.map(|icon| Icon::new(icon).large()))),
+                )
+                .child(
+                    section("Buttons").child(
+                        row()
+                            .child(Button::new("default").label("Default"))
+                            .child(Button::new("primary").primary().label("Primary"))
+                            .child(Button::new("small").small().label("Small"))
+                            .child(
+                                Button::new("small-primary")
+                                    .small()
+                                    .primary()
+                                    .label("Small primary"),
+                            ),
+                    ),
+                )
+                .child(
+                    section("Dialog").child(
+                        row().child(
+                            Button::new("open-dialog")
+                                .label("Open dialog")
+                                .on_click(|_, window, cx| open_dialog(window, cx)),
+                        ),
+                    ),
+                )
+                .child(
+                    section("EmptyState").child(
+                        row()
+                            .child(frame().h(px(200.)).child(EmptyState::new(
+                                "empty-state",
+                                "No host selected",
+                                "A hint says what to do.",
+                            )))
+                            .child(
+                                frame().h(px(200.)).child(
+                                    EmptyState::new(
+                                        "empty-state-with-icon",
+                                        "No host selected",
+                                        "The same with an icon.",
+                                    )
+                                    .icon(IconName::Server),
+                                ),
+                            ),
+                    ),
+                )
+                .child(
+                    section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),
+                )
+                .child(
+                    section("DetailList").child(
+                        row()
+                            .child(frame().child(host_details("details")))
+                            .child(
+                                frame().child(
+                                    host_details("details-in-terminal-font").terminal_font(),
+                                ),
+                            )
+                            .child(frame().child(host_details("details-cut-off").truncated())),
+                    ),
+                )
+                .child(
+                    section("SectionHeading")
+                        .child(SectionHeading::new("heading", "All hosts"))
+                        .child(SectionHeading::new("nested-heading", "Homelab").nested()),
+                )
+                .child(
+                    section("Card")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(row().id("cards").role(Role::ListBox).children(cards)),
+                )
+                .child(
+                    section("ListHeader and ListRow")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(
+                            frame()
+                                .id("list")
+                                .role(Role::ListBox)
+                                .child(ListHeader::new(&LIST_COLUMNS))
+                                .children(rows),
+                        ),
+                )
+                .child(
+                    section("MonitorTile")
+                        .child("Point at one, or press Tab to give it the keyboard.")
+                        .child(row().id("tiles").role(Role::ListBox).children(tiles)),
+                )
+                .overflow_y_scrollbar(),
+        )
+    }
+}
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(Assets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(|cx| {
+            cryterm_ui::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| Gallery {
+                    card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                    row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                })
+            })
+            .detach();
+            cx.activate(true);
+        });
+}

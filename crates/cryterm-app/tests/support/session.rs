@@ -2,15 +2,19 @@
 
 use std::{
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{AppWindow, LaunchTarget, SessionState, SessionTab};
+use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, ClipboardItem, Entity, TestAppContext, WindowHandle, base::Root, px, size,
-    test::TestWindowExt,
+    App, AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
+    InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
+    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
+    base::Root,
+    point, px, size,
+    test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
 
 use super::test_host::TestHost;
@@ -20,31 +24,37 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-/// The main window with a session.
+/// The main window with a session, unless it was opened without one.
 pub struct Window<'a> {
     cx: &'a mut TestAppContext,
     pub handle: WindowHandle<Root>,
-    pub tab: Entity<SessionTab>,
+    /// The tab that the driver looks at, whether it is shown or not.
+    pub tab: Option<Entity<SessionTab>>,
 }
 
 impl<'a> Window<'a> {
     pub async fn open(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
+        Self::open_with(Vec::new(), Some(target), cx).await
+    }
+
+    pub async fn open_with(
+        hosts: Vec<Host>,
+        target: Option<LaunchTarget>,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
         cx.update(cryterm_app::init);
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(Some(target), cx))
+            .update(|cx| cryterm_app::open_main_window(hosts, target, cx))
             .await
             .expect("open the main window");
-        let tab = handle
-            .update(cx, |root, _, cx| {
-                let app_window = root.view().clone().downcast::<AppWindow>();
-                let app_window = app_window.expect("the content is an AppWindow");
-                app_window.read(cx).session_tab().cloned()
-            })
-            .expect("the main window is open")
-            .expect("a session tab");
-        let mut window = Self { cx, handle, tab };
+        let mut window = Self {
+            cx,
+            handle,
+            tab: None,
+        };
+        window.look_at_shown();
         window.draw();
         window
     }
@@ -63,10 +73,207 @@ impl<'a> Window<'a> {
         window
     }
 
+    /// Does something with the sessions of the window.
+    pub fn sessions<R>(
+        &mut self,
+        action: impl FnOnce(&mut Sessions, &mut gpui_kit::Window, &mut Context<Sessions>) -> R,
+    ) -> R {
+        self.app_window(|app_window, window, cx| {
+            let sessions = app_window.read(cx).sessions().clone();
+            sessions.update(cx, |sessions, cx| action(sessions, window, cx))
+        })
+    }
+
+    /// When each Host was last used.
+    pub fn last_used(&mut self) -> Vec<Option<SystemTime>> {
+        self.app_window(|app_window, _, cx| {
+            let hosts = app_window.read(cx).hosts().read(cx).list().iter();
+            hosts.map(|host| host.last_used).collect()
+        })
+    }
+
+    fn app_window<R>(
+        &mut self,
+        action: impl FnOnce(Entity<AppWindow>, &mut gpui_kit::Window, &mut App) -> R,
+    ) -> R {
+        self.handle
+            .update(self.cx, |root, window, cx| {
+                let app_window = root.view().clone().downcast::<AppWindow>();
+                action(app_window.expect("the content is an AppWindow"), window, cx)
+            })
+            .expect("the main window is open")
+    }
+
+    /// The name of every tab in order, with the state of its session.
+    pub fn tabs(&mut self) -> Vec<(String, Option<String>)> {
+        let marks = self.elements(Role::Image);
+        let label = |element: &ElementSnapshot| element.label().unwrap().to_owned();
+        let tabs = self.elements(Role::Tab).into_iter().map(|tab| {
+            let mark = marks
+                .iter()
+                .find(|mark| mark.path().starts_with(tab.path()));
+            (label(&tab), mark.map(label))
+        });
+        tabs.collect()
+    }
+
+    pub fn shown_tab(&mut self) -> String {
+        self.selected(Role::Tab)
+    }
+
+    pub fn shown_area(&mut self) -> String {
+        self.selected(Role::TreeItem)
+    }
+
+    /// The label of the only selected element with this role.
+    #[track_caller]
+    fn selected(&mut self, role: Role) -> String {
+        let mut elements = self.elements(role);
+        elements.retain(|element| element.selected() == Some(true));
+        assert_eq!(elements.len(), 1, "selected: {elements:?}");
+        elements[0].label().unwrap().to_owned()
+    }
+
+    pub fn elements(&mut self, role: Role) -> Vec<ElementSnapshot> {
+        self.draw();
+        self.update(|window, _| window.find_all_by_role(role))
+    }
+
+    pub fn titles(&mut self) -> Vec<String> {
+        self.tabs().into_iter().map(|(title, _)| title).collect()
+    }
+
+    /// The tiles in this list, each with the picture of a session.
+    pub fn tiles(&mut self, list: &'static str) -> Vec<ElementSnapshot> {
+        let mut tiles = self.elements(Role::ListBoxOption);
+        tiles.retain(|tile| tile.path().contains(&list.into()));
+        tiles
+    }
+
+    pub fn tile_labels(&mut self, list: &'static str) -> Vec<String> {
+        let tiles = self.tiles(list).into_iter();
+        tiles.map(|tile| tile.label().unwrap().to_owned()).collect()
+    }
+
+    pub fn click_tile(&mut self, list: &'static str, position: usize) {
+        let id = self.tiles(list)[position].path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn double_click_tile(&mut self, list: &'static str, position: usize) {
+        let id = self.tiles(list)[position].path().last().unwrap().clone();
+        self.update(|window, cx| window.double_click(id, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks the tab at this position. The Vault is the first one.
+    pub fn click_tab(&mut self, position: usize) {
+        self.click_tab_with(position, MouseButton::Left);
+    }
+
+    pub fn middle_click_tab(&mut self, position: usize) {
+        self.click_tab_with(position, MouseButton::Middle);
+    }
+
+    fn click_tab_with(&mut self, position: usize, button: MouseButton) {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, cx| {
+            let options = ClickOptions::new().with_button(button);
+            window.within(bar).click_with_options(tab, options, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks the button that closes the tab.
+    pub fn close_tab(&mut self, position: usize) {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, cx| window.within(bar).within(tab).click("close", cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Drops one tab on the far half of another.
+    pub fn drag_tab(&mut self, from: usize, to: usize) {
+        let from = self.tab_bounds(from).center();
+        let to = self.tab_bounds(to);
+        let to = point(to.right() - px(4.), to.center().y);
+        self.update(|window, cx| window.drag(from, to, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Scrolls sideways over the tab at this position.
+    pub fn scroll_tabs(&mut self, position: usize, distance: f32) {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        let delta = ScrollDelta::Pixels(point(px(distance), px(0.)));
+        self.update(|window, cx| window.within(bar).scroll(tab, delta, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// What appears when the pointer rests on the tab, all of it in the window.
+    pub fn tooltip_of_tab(&mut self, position: usize) -> Option<String> {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, cx| window.within(bar).hover(tab, cx));
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.draw();
+        self.update(|window, _| {
+            let title = window.try_find("tab-title")?;
+            assert!(title.bounds().right() <= window.viewport_size().width);
+            Some(title.label()?.to_owned())
+        })
+    }
+
+    /// Whether the whole tab is in the window and not hidden by the Vault.
+    pub fn tab_fits(&mut self, position: usize) -> bool {
+        let vault = self.tab_bounds(0);
+        let tab = self.tab_bounds(position);
+        let width = self.update(|window, _| window.viewport_size().width);
+        let start = if position == 0 { px(0.) } else { vault.right() };
+        tab.left() >= start && tab.right() <= width
+    }
+
+    fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
+        let (bar, tab) = tab_ids(position);
+        self.draw();
+        self.update(|window, _| window.within(bar).find(tab).bounds())
+    }
+
+    /// Makes the driver look at the tab at this position, without showing it.
+    pub fn look_at(&mut self, position: usize) {
+        self.tab = self.sessions(|sessions, _, _| sessions.tabs().get(position - 1).cloned());
+    }
+
+    /// Makes the driver look at the tab that is shown.
+    pub fn look_at_shown(&mut self) {
+        self.tab = self.sessions(|sessions, _, _| sessions.active().cloned());
+    }
+
+    pub fn click_area(&mut self, name: &str) {
+        self.draw();
+        self.update(|window, cx| {
+            let item = window.find_by_label(name);
+            let [.., row, _] = item.path() else {
+                panic!("{name} is not in a row");
+            };
+            window.click(row.clone(), cx);
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Lets everything go on for some time.
     pub fn watch(&mut self, duration: Duration) {
         let started = Instant::now();
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
+    }
+
+    /// Lets time pass for GPUI, but not for the network.
+    pub fn advance_clock(&mut self, duration: Duration) {
+        self.cx.executor().advance_clock(duration);
+        self.cx.run_until_parked();
     }
 
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
@@ -110,17 +317,22 @@ impl<'a> Window<'a> {
         self.wait_for_state(SessionState::Ended(reason));
     }
 
+    #[track_caller]
+    fn tab(&self) -> Entity<SessionTab> {
+        self.tab.clone().expect("a session tab")
+    }
+
     pub fn state(&mut self) -> SessionState {
-        self.tab.read_with(self.cx, |tab, _| tab.state())
+        self.tab().read_with(self.cx, |tab, _| tab.state())
     }
 
     pub fn screen(&mut self) -> String {
-        self.tab
+        self.tab()
             .read_with(self.cx, |tab, cx| tab.terminal().read(cx).screen_text())
     }
 
     pub fn size(&mut self) -> TerminalSize {
-        self.tab
+        self.tab()
             .read_with(self.cx, |tab, cx| tab.terminal().read(cx).size())
     }
 
@@ -162,10 +374,80 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Presses the shortcut with this letter, whose modifiers depend on the system.
+    fn press_shortcut(&mut self, letter: &str) {
+        let modifiers = match self.update(|_, cx| cx.platform_info().os) {
+            OperatingSystem::Mac => "cmd",
+            _ => "ctrl-shift",
+        };
+        self.press(&format!("{modifiers}-{letter}"));
+    }
+
+    /// Pretends to be on another system. The shortcuts stay as they were bound.
+    pub fn run_on(&mut self, os: OperatingSystem) {
+        run_on(os, self.cx);
+    }
+
+    /// Presses a key like Windows, which types the character of AltGr itself
+    /// if the app leaves the key alone.
+    pub fn press_altgr_on_windows(&mut self, key: &'static str, character: &str) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: true,
+        };
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        self.update(|window, cx| {
+            let result = window.dispatch_event(event.to_platform_input(), cx);
+            assert!(result.propagate, "{key} is a shortcut");
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(character, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Presses the shortcut of the Command Palette.
+    pub fn toggle_palette(&mut self) {
+        self.press_shortcut("k");
+    }
+
+    /// The entries that the Command Palette shows, or `None` when it is closed.
+    pub fn palette(&mut self) -> Option<Vec<String>> {
+        let mut entries = self.elements(Role::ListBoxOption);
+        let palette = self.update(|window, _| window.try_find("command-palette"))?;
+        entries.retain(|entry| entry.path().starts_with(palette.path()));
+        let entries = entries.iter().filter_map(|entry| entry.label());
+        Some(entries.map(str::to_owned).collect())
+    }
+
+    /// Whether the open Command Palette has an entry with this title.
+    pub fn offers(&mut self, title: &str) -> bool {
+        // Entries further down are only there once they are searched for.
+        self.input(title);
+        let entries = self.palette().expect("the palette is open");
+        for _ in title.chars() {
+            self.press("backspace");
+        }
+        entries.iter().any(|entry| entry == title)
+    }
+
+    /// Searches in the open Command Palette and runs the first result.
+    pub fn choose(&mut self, text: &str) {
+        self.input(text);
+        self.press("enter");
+    }
+
+    pub fn input(&mut self, text: &str) {
+        self.draw();
+        self.update(|window, cx| window.input(text, cx));
+    }
+
     /// Types a command and presses Enter.
     pub fn run_command(&mut self, command: &str) {
-        self.draw();
-        self.update(|window, cx| window.input(command, cx));
+        self.input(command);
         self.press("enter");
     }
 
@@ -179,11 +461,28 @@ impl<'a> Window<'a> {
 
     pub fn paste(&mut self, text: String) {
         self.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-        self.press(if cfg!(target_os = "macos") {
-            "cmd-v"
-        } else {
-            "ctrl-shift-v"
+        self.press_shortcut("v");
+    }
+
+    /// Whether the window shows the question about a host key.
+    pub fn asks_for_host_key(&mut self) -> bool {
+        self.label("host-key").is_some()
+    }
+
+    /// Moves the keyboard to a button of the window.
+    pub fn focus(&mut self, id: &'static str) {
+        self.draw();
+        self.update(|window, cx| {
+            while window.find(id).focused() != Some(true) {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
         });
+    }
+
+    pub fn is_there(&mut self, id: &'static str) -> bool {
+        self.draw();
+        self.update(|window, _| window.try_find(id).is_some())
     }
 
     /// The label of an element for assistive technologies, if it is there.
@@ -193,6 +492,87 @@ impl<'a> Window<'a> {
             let element = window.try_find(id)?;
             Some(element.label()?.to_owned())
         })
+    }
+
+    /// Whether the terminal has the keyboard, or `None` when none is shown.
+    pub fn terminal_focused(&mut self) -> Option<bool> {
+        self.draw();
+        self.update(|window, _| window.try_find("terminal")?.focused())
+    }
+
+    pub fn navigation_focused(&mut self) -> bool {
+        let menus = self.elements(Role::Tree);
+        menus.iter().any(|menu| menu.focused() == Some(true))
+    }
+
+    /// How long GPUI is busy each time that something has arrived.
+    pub fn time_turns(&mut self, count: usize) -> Vec<Duration> {
+        let turns = (0..count).map(|_| {
+            thread::sleep(POLL_INTERVAL);
+            let started = Instant::now();
+            self.cx.executor().advance_clock(POLL_INTERVAL);
+            self.cx.run_until_parked();
+            started.elapsed()
+        });
+        turns.collect()
+    }
+
+    /// Presses the button of the system that closes the window. The window has to
+    /// refuse and decide later, because Linux locks it meanwhile.
+    pub fn press_close_button(&mut self) {
+        let mut system = VisualTestContext::from_window(self.handle.into(), self.cx);
+        let before = self.dialogs();
+        assert!(!system.simulate_close());
+        assert!(self.is_open());
+        assert_eq!(self.dialogs(), before);
+        self.cx.run_until_parked();
+    }
+
+    /// Presses the shortcut that quits the app.
+    pub fn press_quit(&mut self) {
+        self.press_shortcut("q");
+    }
+
+    /// Presses the shortcut that closes the shown tab.
+    pub fn press_close_tab(&mut self) {
+        self.press_shortcut("w");
+    }
+
+    /// The user goes to another app.
+    pub fn deactivate(&mut self) {
+        VisualTestContext::from_window(self.handle.into(), self.cx).deactivate_window();
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.update(|window, _| window.is_window_active())
+    }
+
+    /// Leaves the frame of the window and its buttons to the app, like most
+    /// desktops on Linux.
+    pub fn draw_frame(&mut self) {
+        let tiling = Tiling::default();
+        self.cx
+            .simulate_window_decorations_change(self.handle.into(), Decorations::Client { tiling });
+        self.cx.run_until_parked();
+    }
+
+    pub fn is_open(&mut self) -> bool {
+        !self.cx.windows().is_empty()
+    }
+
+    /// The titles of all questions that are open, one above the other.
+    pub fn dialogs(&mut self) -> Vec<String> {
+        let dialogs = self.elements(Role::AlertDialog).into_iter();
+        dialogs
+            .map(|dialog| dialog.label().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Quits the app. The tabs are kept until then, so that no session ends
+    /// because its tab is gone.
+    pub fn quit(mut self) {
+        let _tabs = self.sessions(|sessions, _, _| sessions.tabs().to_vec());
+        self.cx.quit();
     }
 
     /// Closes the window, and with it everything in it.
@@ -212,4 +592,20 @@ impl<'a> Window<'a> {
             .update_window(self.handle.into(), |_, window, cx| update(window, cx))
             .expect("the main window is open")
     }
+}
+
+/// The bar with the tab at this position, and the tab in it. The Vault has a bar
+/// of its own.
+fn tab_ids(position: usize) -> (&'static str, usize) {
+    match position.checked_sub(1) {
+        None => ("vault-tab", 0),
+        Some(index) => ("window-tabs", index),
+    }
+}
+
+pub fn run_on(os: OperatingSystem, cx: &mut TestAppContext) {
+    cx.set_platform_info(PlatformInfo {
+        os,
+        target: PlatformTarget::Native,
+    });
 }

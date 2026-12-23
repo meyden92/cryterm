@@ -1,4 +1,5 @@
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+use cryterm_ui::tokens;
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
@@ -8,12 +9,13 @@ use gpui_kit::{
 };
 
 use crate::{
-    TerminalView,
+    Monitor, TerminalView,
     glyphs::{self, Shape},
-    terminal::{CellStyle, ScreenCell, Terminal},
+    terminal::{CellStyle, Cursor, ScreenCell, Terminal, TerminalSize},
 };
 
-const FONT_SIZE: Pixels = px(14.);
+/// The font size of the terminal itself.
+const FONT_SIZE: Pixels = tokens::FONT_SIZE_TERMINAL;
 
 /// How thick cursors that do not fill their cell are.
 const CURSOR_THICKNESS: Pixels = px(2.);
@@ -68,6 +70,14 @@ fn cell_size(font: &Font, window: &Window) -> Size<Pixels> {
     )
 }
 
+fn fill_parent(window: &mut Window, cx: &mut App) -> LayoutId {
+    let style = Style {
+        size: size(relative(1.).into(), relative(1.).into()),
+        ..Style::default()
+    };
+    window.request_layout(style, None, cx)
+}
+
 /// Neighboring cells of a line that look the same.
 struct Run {
     line: usize,
@@ -117,7 +127,7 @@ impl Run {
         let content = if !cell.zero_width.is_empty() {
             Content::Character(
                 std::iter::once(&cell.character)
-                    .chain(cell.zero_width)
+                    .chain(&cell.zero_width)
                     .collect(),
             )
         } else if cell.character.is_ascii() {
@@ -147,9 +157,34 @@ struct Painter {
     origin: Point<Pixels>,
     cell: Size<Pixels>,
     font: Font,
+    font_size: Pixels,
 }
 
 impl Painter {
+    /// Scales a terminal of `size` so that it just fits into `area`. Its cells
+    /// need not be whole pixels then.
+    fn fitting(size: TerminalSize, area: Bounds<Pixels>, font: Font, window: &Window) -> Self {
+        let cell = cell_size(&font, window);
+        let width = area.size.width / (cell.width * f32::from(size.columns));
+        let height = area.size.height / (cell.height * f32::from(size.rows));
+        let scale = width.min(height);
+        // Every font size has its own glyphs in the cache, so there are only
+        // steps, and the text must not outgrow its cells.
+        let half_pixels = (f32::from(FONT_SIZE) * scale * 2.).floor().max(1.);
+        Self {
+            origin: area.origin,
+            cell: cell.map(|length| length * scale),
+            font,
+            font_size: px(half_pixels / 2.),
+        }
+    }
+
+    /// The thickness of a stroke that is `thickness` at the full font size, but
+    /// at least one pixel of the screen.
+    fn stroke(&self, thickness: Pixels, window: &Window) -> Pixels {
+        (thickness * (self.font_size / FONT_SIZE)).max(px(1. / window.scale_factor()))
+    }
+
     fn cells(&self, line: usize, column: usize, columns: usize) -> Bounds<Pixels> {
         let offset = point(
             self.cell.width * column as f32,
@@ -160,18 +195,27 @@ impl Painter {
     }
 
     /// The visible cells as runs. A filled cursor sets the colors of its cell.
-    fn runs(&self, terminal: &Terminal, filled_cursor: bool, window: &Window) -> Vec<Run> {
+    fn runs(
+        &self,
+        cells: impl Iterator<Item = ScreenCell>,
+        filled_cursor: Option<Cursor>,
+        background: Rgb,
+        window: &Window,
+    ) -> Vec<Run> {
         let scale = window.scale_factor();
-        let pixels = |length: Pixels| (f32::from(length) * scale).round() as i32;
-        let (width, height) = (pixels(self.cell.width), pixels(self.cell.height));
-        let cursor = terminal.cursor().filter(|_| filled_cursor);
+        // Rounds like `Window::paint_quad`, so that drawn characters meet even
+        // when their cells are not whole pixels.
+        let pixel = |position: Pixels| (f32::from(position) * scale - 0.5).ceil() as i32;
         let mut runs: Vec<Run> = Vec::new();
-        for mut cell in terminal.cells() {
-            if let Some(cursor) = cursor
+        for mut cell in cells {
+            let bounds = self.cells(cell.line, cell.column, 1);
+            let width = pixel(bounds.right()) - pixel(bounds.left());
+            let height = pixel(bounds.bottom()) - pixel(bounds.top());
+            if let Some(cursor) = filled_cursor
                 && (cursor.position.line, cursor.position.column) == (cell.line, cell.column)
             {
                 cell.style.background = Some(cursor.color);
-                cell.style.foreground = terminal.background();
+                cell.style.foreground = background;
             }
             match runs.last_mut() {
                 Some(run) if run.continues_with(&cell) => run.push(&cell, width, height),
@@ -183,6 +227,26 @@ impl Painter {
             }
         }
         runs
+    }
+
+    fn paint_runs(
+        &self,
+        runs: &[Run],
+        area: Bounds<Pixels>,
+        background: Rgb,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.paint_quad(fill(area, hsla(background)));
+        for run in runs {
+            if let Some(background) = run.style.background {
+                let cells = self.cells(run.line, run.column, run.columns);
+                window.paint_quad(fill(cells, hsla(background)));
+            }
+        }
+        for run in runs {
+            self.paint_run(run, window, cx);
+        }
     }
 
     fn paint_run(&self, run: &Run, window: &mut Window, cx: &mut App) {
@@ -209,19 +273,20 @@ impl Painter {
     fn paint_lines(&self, run: &Run, window: &mut Window) {
         let bounds = self.cells(run.line, run.column, run.columns);
         let font_id = window.text_system().resolve_font(&self.font);
-        let ascent = window.text_system().ascent(font_id, FONT_SIZE);
+        let ascent = window.text_system().ascent(font_id, self.font_size);
+        let thickness = self.stroke(px(1.), window);
         if let Some(color) = run.style.underline {
             let style = UnderlineStyle {
-                thickness: px(1.),
+                thickness,
                 color: Some(hsla(color)),
                 wavy: run.style.wavy_underline,
             };
-            let below_text = point(px(0.), ascent + px(1.));
+            let below_text = point(px(0.), ascent + thickness);
             window.paint_underline(bounds.origin + below_text, bounds.size.width, &style);
         }
         if run.style.strikethrough {
             let style = StrikethroughStyle {
-                thickness: px(1.),
+                thickness,
                 color: Some(hsla(run.style.foreground)),
             };
             let through_text = point(px(0.), ascent * 0.7);
@@ -253,7 +318,7 @@ impl Painter {
         };
         window
             .text_system()
-            .shape_line(text.to_owned().into(), FONT_SIZE, &[run], cell_width)
+            .shape_line(text.to_owned().into(), self.font_size, &[run], cell_width)
     }
 
     fn paint_text(
@@ -269,13 +334,11 @@ impl Painter {
         }
     }
 
-    fn paint_cursor(&self, terminal: &Terminal, focused: bool, window: &mut Window) {
-        let Some(cursor) = terminal.cursor() else {
-            return;
-        };
+    fn paint_cursor(&self, cursor: Cursor, focused: bool, window: &mut Window) {
         let position = cursor.position;
         let cell = self.cells(position.line, position.column, position.columns);
         let color = hsla(cursor.color);
+        let thickness = self.stroke(CURSOR_THICKNESS, window);
         match cursor.shape {
             // The cell itself is filled.
             CursorShape::Block if focused => {}
@@ -283,12 +346,12 @@ impl Painter {
                 window.paint_quad(outline(cell, color, BorderStyle::Solid));
             }
             CursorShape::Underline => {
-                let top = point(cell.left(), cell.bottom() - CURSOR_THICKNESS);
-                let size = size(cell.size.width, CURSOR_THICKNESS);
+                let top = point(cell.left(), cell.bottom() - thickness);
+                let size = size(cell.size.width, thickness);
                 window.paint_quad(fill(Bounds::new(top, size), color));
             }
             CursorShape::Beam => {
-                let size = size(CURSOR_THICKNESS, cell.size.height);
+                let size = size(thickness, cell.size.height);
                 window.paint_quad(fill(Bounds::new(cell.origin, size), color));
             }
             CursorShape::Hidden => {}
@@ -388,11 +451,7 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let style = Style {
-            size: size(relative(1.).into(), relative(1.).into()),
-            ..Style::default()
-        };
-        (window.request_layout(style, None, cx), ())
+        (fill_parent(window, cx), ())
     }
 
     fn prepaint(
@@ -431,30 +490,98 @@ impl Element for TerminalElement {
             origin: bounds.origin.map(snap),
             cell: cell_size(&font, window),
             font,
+            font_size: FONT_SIZE,
         };
         self.view.clone().update(cx, |view, cx| {
             let terminal = view.terminal();
             let marked_text = view.marked_text();
-            let filled_cursor = focused
-                && marked_text.is_none()
-                && terminal
-                    .cursor()
-                    .is_some_and(|cursor| cursor.shape == CursorShape::Block);
-            let runs = painter.runs(terminal, filled_cursor, window);
+            let cursor = terminal.cursor();
+            let background = terminal.background();
+            let filled_cursor = cursor.filter(|cursor| {
+                focused && marked_text.is_none() && cursor.shape == CursorShape::Block
+            });
+            let runs = painter.runs(terminal.cells(), filled_cursor, background, window);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                window.paint_quad(fill(bounds, hsla(terminal.background())));
-                for run in &runs {
-                    if let Some(background) = run.style.background {
-                        let cells = painter.cells(run.line, run.column, run.columns);
-                        window.paint_quad(fill(cells, hsla(background)));
-                    }
+                painter.paint_runs(&runs, bounds, background, window, cx);
+                if let Some(text) = marked_text {
+                    painter.paint_marked_text(text, terminal, bounds, window, cx);
+                } else if let Some(cursor) = cursor {
+                    painter.paint_cursor(cursor, focused, window);
                 }
-                for run in &runs {
-                    painter.paint_run(run, window, cx);
-                }
-                match marked_text {
-                    Some(text) => painter.paint_marked_text(text, terminal, bounds, window, cx),
-                    None => painter.paint_cursor(terminal, focused, window),
+            });
+        });
+    }
+}
+
+/// Draws a [`Monitor`] as large as fits into the area it gets, which it fills.
+///
+/// It takes no input, and one monitor may be drawn at several places.
+pub struct MonitorElement {
+    monitor: Entity<Monitor>,
+}
+
+impl MonitorElement {
+    pub fn new(monitor: Entity<Monitor>) -> Self {
+        Self { monitor }
+    }
+}
+
+impl Element for MonitorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (fill_parent(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let font = terminal_font(cx);
+        self.monitor.clone().update(cx, |monitor, cx| {
+            let picture = monitor.picture();
+            let painter = Painter::fitting(picture.size, bounds, font, window);
+            let filled_cursor = picture
+                .cursor
+                .filter(|cursor| cursor.shape == CursorShape::Block);
+            let cells = picture.cells.iter().cloned();
+            let runs = painter.runs(cells, filled_cursor, picture.background, window);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                painter.paint_runs(&runs, bounds, picture.background, window, cx);
+                if let Some(cursor) = picture.cursor {
+                    painter.paint_cursor(cursor, true, window);
                 }
             });
         });
