@@ -17,7 +17,10 @@ dev: services
     cargo build --package cryterm-sync-server
     cargo build --package cryterm-app
 
+    # Nothing answers at the address of the sign-in service yet.
     DATABASE_URL={{ database_url }} CRYTERM_LISTEN_ADDR=127.0.0.1:58080 \
+        CRYTERM_PUBLIC_URL=http://127.0.0.1:58080 CRYTERM_OIDC_ISSUER=http://127.0.0.1:58081 \
+        CRYTERM_OIDC_CLIENT_ID=cryterm CRYTERM_OIDC_CLIENT_SECRET=development-only \
         cargo run --quiet --package cryterm-sync-server &
     sync_server=$!
     # Closing the app stops the Sync Server as well.
