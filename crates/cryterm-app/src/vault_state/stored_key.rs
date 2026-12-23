@@ -42,8 +42,16 @@ enum Entry {
     Current(VaultId),
     /// It may have a key of this Vault.
     Unknown(VaultId),
-    /// The same, and it does not have to answer yet.
-    Deleting(VaultId),
+}
+
+/// A deletion that the store has not answered yet.
+struct Deletion {
+    id: VaultId,
+    /// What a failure would mean.
+    problem: KeyProblem,
+    /// The user has been told already.
+    is_overdue: bool,
+    _answer: Task<()>,
 }
 
 pub(super) struct StoredKey {
@@ -52,13 +60,19 @@ pub(super) struct StoredKey {
     /// Whether the key of the open Vault belongs into the store. The setting
     /// follows as soon as it is there.
     is_wanted: bool,
-    /// From the question for the key until the Vault is open with it. Without
-    /// this, whatever comes of it counts no more.
+    /// Waits for the key that the store may have. Without this, the answer counts no
+    /// more.
     opening: Option<Task<()>>,
-    /// Waits for the answer to the last change of the store. Earlier ones count
-    /// no more.
-    changing: Option<Task<()>>,
-    problem: Option<KeyProblem>,
+    /// Waits until the store has taken the key. Without this, the answer counts no
+    /// more.
+    storing: Option<Task<()>>,
+    /// Not once the same key has been stored again.
+    deletion: Option<Deletion>,
+    /// Counts what the user has chosen, so that only the last choice is followed.
+    choices: usize,
+    is_not_stored: bool,
+    /// The key that may still be in the store, although it must not.
+    left_behind: Option<(VaultId, KeyProblem)>,
 }
 
 impl StoredKey {
@@ -87,8 +101,11 @@ impl StoredKey {
             entry: Entry::None,
             is_wanted: false,
             opening: None,
-            changing: None,
-            problem: None,
+            storing: None,
+            deletion: None,
+            choices: 0,
+            is_not_stored: false,
+            left_behind: None,
         }
     }
 }
@@ -111,15 +128,27 @@ impl VaultState {
 
     /// Whether the outcome of a deletion has to be waited for before quitting.
     pub(crate) fn is_deleting_key(&self) -> bool {
-        matches!(self.stored_key.entry, Entry::Deleting(_))
+        let deletion = self.stored_key.deletion.as_ref();
+        deletion.is_some_and(|deletion| !deletion.is_overdue)
     }
 
-    pub(crate) fn key_problem(&self) -> Option<KeyProblem> {
-        self.stored_key.problem
+    /// Tells about the deletion at once, because nobody waits for it any longer.
+    pub(crate) fn stop_waiting_for_deletion(&mut self, cx: &mut Context<Self>) {
+        self.finish_deleting(Err(KeyStoreError::NoAnswer), cx);
     }
 
-    pub(crate) fn dismiss_key_problem(&mut self, cx: &mut Context<Self>) {
-        self.stored_key.problem = None;
+    pub(crate) fn key_problems(&self) -> impl Iterator<Item = KeyProblem> + use<> {
+        let not_stored = self
+            .stored_key
+            .is_not_stored
+            .then_some(KeyProblem::NotStored);
+        let left_behind = self.stored_key.left_behind.map(|(_, problem)| problem);
+        not_stored.into_iter().chain(left_behind)
+    }
+
+    pub(crate) fn dismiss_key_problems(&mut self, cx: &mut Context<Self>) {
+        self.stored_key.is_not_stored = false;
+        self.stored_key.left_behind = None;
         cx.notify();
     }
 
@@ -129,6 +158,7 @@ impl VaultState {
         if self.contents().is_none() {
             return;
         }
+        self.stored_key.choices += 1;
         self.stored_key.is_wanted = true;
         self.store_key(cx);
         cx.notify();
@@ -141,6 +171,7 @@ impl VaultState {
         auto_lock: AutoLock,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        self.stored_key.choices += 1;
         self.stored_key.is_wanted = false;
         self.save_auto_lock(auto_lock, cx)
     }
@@ -150,10 +181,14 @@ impl VaultState {
         auto_lock: AutoLock,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let choice = self.stored_key.choices;
         self.write(
             move |vault| vault.change(|contents| contents.settings.auto_lock = auto_lock),
-            |state, event, cx| {
-                state.follow_auto_lock(cx);
+            move |state, event, cx| {
+                // What the user has chosen since then is still on its way.
+                if state.stored_key.choices == choice {
+                    state.follow_auto_lock(cx);
+                }
                 cx.emit(event);
             },
             cx,
@@ -180,14 +215,15 @@ impl VaultState {
         }
     }
 
-    /// The key of the Vault has been replaced, or the Vault is gone. This is the
-    /// only place that takes back what was kept to open it with that key.
+    /// The key of the Vault has been replaced, or the locked Vault is about to go.
+    /// This is the only place that takes back what was kept to open it with that key.
     pub(super) fn discard_former_key(&mut self, cx: &mut Context<Self>) {
-        let is_wanted = self.stored_key.is_wanted && self.contents().is_some();
-        self.delete_key(KeyProblem::LeftBehind, cx);
-        if is_wanted {
-            self.stored_key.is_wanted = true;
+        if self.stored_key.is_wanted && self.contents().is_some() {
+            // The new key takes the place of the old one. If the store refuses it,
+            // the old one is deleted.
             self.store_key(cx);
+        } else {
+            self.delete_key(KeyProblem::LeftBehind, cx);
         }
     }
 
@@ -231,7 +267,7 @@ impl VaultState {
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
-        let opened = self.enqueue(
+        self.enqueue(
             move |vault| {
                 let opened = match Vault::unlock_with_key(&dir, &key) {
                     Ok(opened) => opened,
@@ -246,29 +282,20 @@ impl VaultState {
                 let code = reveal(&unconfirmed_code, opened);
                 Ok(Some((opened.contents().clone(), code)))
             },
-            move |state, result, cx| {
-                if state.stored_key.opening.take().is_none() {
-                    // The user has locked meanwhile.
+            move |state, result, cx| match result {
+                Ok(Some((contents, code))) => {
+                    state.stored_key.entry = Entry::Current(id);
+                    state.open(contents, code, cx);
+                }
+                Ok(None) => {
                     state.set_phase(VaultPhase::Locked(None), cx);
-                    return state
-                        .enqueue(|vault| *vault = None, |_, (), _| (), cx)
-                        .detach();
+                    state.delete_key(KeyProblem::LeftBehind, cx);
                 }
-                match result {
-                    Ok(Some((contents, code))) => {
-                        state.stored_key.entry = Entry::Current(id);
-                        state.open(contents, code, cx);
-                    }
-                    Ok(None) => {
-                        state.set_phase(VaultPhase::Locked(None), cx);
-                        state.delete_key(KeyProblem::LeftBehind, cx);
-                    }
-                    Err(error) => state.set_phase(VaultPhase::Locked(Some(error)), cx),
-                }
+                Err(error) => state.set_phase(VaultPhase::Locked(Some(error)), cx),
             },
             cx,
-        );
-        self.stored_key.opening = Some(opened);
+        )
+        .detach();
     }
 
     /// Stores the key that the open Vault has now, if that is still wanted then.
@@ -285,11 +312,15 @@ impl VaultState {
                 return;
             };
             state.stored_key.entry = Entry::Unknown(id);
-            state.stored_key.problem = None;
+            state.stored_key.is_not_stored = false;
+            let _ = state
+                .stored_key
+                .deletion
+                .take_if(|deletion| deletion.id == id);
             let answer = move |state: &mut Self, result, cx: &mut Context<_>| {
                 state.finish_storing(id, result, cx);
             };
-            state.stored_key.changing = Some(Self::wait(stored, ANSWER_LIMIT, answer, cx));
+            state.stored_key.storing = Some(Self::wait(stored, ANSWER_LIMIT, answer, cx));
         };
         self.enqueue(read_key, store, cx).detach();
     }
@@ -307,20 +338,22 @@ impl VaultState {
         match result {
             Ok(()) => {
                 self.stored_key.entry = Entry::Current(id);
-                self.stored_key.problem = None;
+                self.stored_key.is_not_stored = false;
+                self.forget_left_behind(id);
                 if !self.is_kept_open() {
                     self.save_auto_lock(AutoLock::Never, cx).detach();
                 }
             }
             Err(error) => {
-                if !self.is_kept_open() {
-                    // Without an answer, the key may get there later.
-                    if error != KeyStoreError::NoAnswer {
-                        self.stored_key.entry = Entry::None;
-                    }
+                let is_kept_open = self.is_kept_open();
+                // Then a late answer still counts.
+                if !is_kept_open || error != KeyStoreError::NoAnswer {
+                    // An older key may be there, or this one may get there later.
                     self.delete_key(KeyProblem::LeftBehind, cx);
+                    self.stored_key.is_wanted = is_kept_open;
                 }
-                self.stored_key.problem = Some(KeyProblem::NotStored);
+                self.stored_key.is_not_stored = true;
+                cx.emit(VaultEvent::KeyNotStored);
             }
         }
         cx.notify();
@@ -331,34 +364,64 @@ impl VaultState {
     fn delete_key(&mut self, problem: KeyProblem, cx: &mut Context<Self>) {
         self.stored_key.is_wanted = false;
         self.stored_key.opening = None;
-        let id = match self.stored_key.entry {
-            Entry::None => return,
-            Entry::Current(id) | Entry::Unknown(id) | Entry::Deleting(id) => id,
+        self.stored_key.storing = None;
+        let (Entry::Current(id) | Entry::Unknown(id)) = self.stored_key.entry else {
+            return;
         };
+        cx.notify();
+        if let Some(deletion) = &mut self.stored_key.deletion
+            && deletion.id == id
+        {
+            // Asking again would only start the wait anew.
+            deletion.problem = problem;
+            if deletion.is_overdue {
+                self.stored_key.left_behind = Some((id, problem));
+            }
+            return;
+        }
         let Some(deleted) = StoredKeys::delete(id, cx) else {
             return;
         };
-        self.stored_key.entry = Entry::Deleting(id);
-        let answer = move |state: &mut Self, result, cx: &mut Context<Self>| {
-            match result {
-                Ok(()) => {
-                    state.stored_key.entry = Entry::None;
-                    let _ = state
-                        .stored_key
-                        .problem
-                        .take_if(|problem| *problem != KeyProblem::NotStored);
-                }
-                Err(error) => {
-                    tracing::error!("the key is not deleted: {error}");
-                    state.stored_key.entry = Entry::Unknown(id);
-                    state.stored_key.problem = Some(problem);
-                    cx.emit(VaultEvent::KeyNotDeleted);
-                }
-            }
-            cx.notify();
+        self.stored_key.entry = Entry::Unknown(id);
+        self.stored_key.deletion = Some(Deletion {
+            id,
+            problem,
+            is_overdue: false,
+            _answer: Self::wait(deleted, QUIT_LIMIT, Self::finish_deleting, cx),
+        });
+    }
+
+    fn finish_deleting(&mut self, result: Result<(), KeyStoreError>, cx: &mut Context<Self>) {
+        let Some(deletion) = &mut self.stored_key.deletion else {
+            return;
         };
-        self.stored_key.changing = Some(Self::wait(deleted, QUIT_LIMIT, answer, cx));
+        let (id, problem) = (deletion.id, deletion.problem);
+        match result {
+            // It has not had one since CryTerm has started, so there is no key.
+            Ok(()) | Err(KeyStoreError::Missing) => {
+                self.stored_key.deletion = None;
+                if self.stored_key.entry == Entry::Unknown(id) {
+                    self.stored_key.entry = Entry::None;
+                }
+                self.forget_left_behind(id);
+            }
+            Err(KeyStoreError::NoAnswer) if deletion.is_overdue => return,
+            Err(error) => {
+                tracing::error!("the key is not deleted: {error}");
+                match error {
+                    KeyStoreError::NoAnswer => deletion.is_overdue = true,
+                    _ => self.stored_key.deletion = None,
+                }
+                self.stored_key.left_behind = Some((id, problem));
+                cx.emit(VaultEvent::KeyNotDeleted);
+            }
+        }
         cx.notify();
+    }
+
+    /// The store has no key of this Vault any more that must not be there.
+    fn forget_left_behind(&mut self, id: VaultId) {
+        let _ = self.stored_key.left_behind.take_if(|(left, _)| *left == id);
     }
 
     /// Passes the answer on. If it takes longer than `limit`, that is passed on

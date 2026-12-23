@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    VaultEvent, VaultState,
+    VaultEvent, VaultPhase, VaultState,
     backup_texts::why_not_opened,
     vault_form::{password_field, problem, progress, typed_new_password, typed_secret},
     vault_state::explain,
@@ -181,7 +181,9 @@ impl NewPasswordForm {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setting.is_some() {
+        // The key in the credential store may be opening the Vault just now.
+        let is_busy = matches!(self.vault.read(cx).phase(), VaultPhase::Busy);
+        if self.setting.is_some() || is_busy {
             return;
         }
         let typed = match self.typed(cx) {
