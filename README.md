@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. The recovery code cannot be used yet, and the vault stays empty: hosts and keys cannot be added. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. The vault stays empty for now: hosts and keys cannot be added. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -65,7 +65,17 @@ On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside 
 
 Development builds use the folder in the environment variable `CRYTERM_DATA_DIR` instead, if it is set. `just dev` sets it to `.dev/data`, which Git ignores, so that your own vault stays untouched. `just run` does not. Release builds ignore the variable.
 
-The app shows the recovery code only once, during the setup. The master password or the recovery code opens the file. If both are lost, nobody can read it any more. The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
+The master password or the recovery code opens the file. If both are lost, nobody can read it any more.
+
+- **Change the master password** under Settings > Master password. This needs the current one.
+- **Forgot your password?** on the lock screen sets a new master password with the recovery code.
+- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged.
+
+With every new master password there is a new recovery code, and the old one stops working. The app shows it only once.
+
+"Copy" puts the recovery code in the clipboard and asks clipboard histories to leave it out. The app takes it away again after 30 seconds, when the vault locks and when the app quits, unless something else has been copied since.
+
+The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
 
 ## Keyboard shortcuts
 
@@ -83,7 +93,7 @@ The command palette finds hosts, open sessions, areas and commands. `Ctrl` witho
 
 Locking hides everything behind the lock screen and closes the command palette and dialogs. Connected sessions go on, those still connecting end.
 
-Quitting and closing the window ask first if sessions are connected. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly.
+Quitting and closing the window ask first if sessions are connected or a recovery code is shown. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Prerequisites
 

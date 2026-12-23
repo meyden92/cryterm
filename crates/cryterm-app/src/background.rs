@@ -1,0 +1,110 @@
+//! Work that blocks and therefore stays away from the user interface.
+
+use std::time::Duration;
+
+use gpui_kit::{App, Global};
+use tokio::sync::{mpsc, watch};
+
+/// How long quitting waits for the work it finds. A change of the Master
+/// Password takes about a second.
+const QUIT_LIMIT: Duration = Duration::from_secs(5);
+
+type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
+
+/// Runs jobs one after the other in the order of the calls. The jobs it has
+/// accepted run even if it is dropped, and quitting waits for them.
+pub(crate) struct BackgroundQueue<S> {
+    jobs: mpsc::UnboundedSender<Job<S>>,
+}
+
+impl<S: Send + 'static> BackgroundQueue<S> {
+    /// Every job gets the state.
+    pub fn new(mut state: S, cx: &App) -> Self {
+        let (jobs, mut waiting) = mpsc::unbounded_channel::<Job<S>>();
+        cx.background_executor()
+            .spawn(async move {
+                while let Some(job) = waiting.recv().await {
+                    job(&mut state);
+                }
+            })
+            .detach();
+        Self { jobs }
+    }
+
+    pub fn push(&self, job: impl FnOnce(&mut S) + Send + 'static, cx: &mut App) {
+        let unfinished = Unfinished::new(cx);
+        let job: Job<S> = Box::new(move |state| {
+            job(state);
+            drop(unfinished);
+        });
+        // The receiver exists for as long as this queue.
+        let _ = self.jobs.send(job);
+    }
+}
+
+/// Counts the jobs of all queues that are not finished.
+#[derive(Default)]
+struct UnfinishedJobs(watch::Sender<usize>);
+
+impl Global for UnfinishedJobs {}
+
+/// Counts as one job until it is dropped.
+struct Unfinished(watch::Sender<usize>);
+
+impl Unfinished {
+    fn new(cx: &mut App) -> Self {
+        let count = cx.default_global::<UnfinishedJobs>().0.clone();
+        count.send_modify(|count| *count += 1);
+        Self(count)
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+/// Blocks until all accepted jobs are finished, but not forever if one hangs.
+/// Only for quitting: GPUI itself waits just for a fraction of a second then.
+pub(crate) fn finish_before_quitting(cx: &mut App) {
+    finish_within(QUIT_LIMIT, cx);
+}
+
+fn finish_within(limit: Duration, cx: &mut App) {
+    let mut count = cx.default_global::<UnfinishedJobs>().0.subscribe();
+    let finished = async move {
+        // The sender is in the App.
+        let _ = count.wait_for(|count| *count == 0).await;
+    };
+    let result = cx
+        .foreground_executor()
+        .block_with_timeout(limit, finished)
+        .map_err(drop);
+    if result.is_err() {
+        tracing::error!("quitting without the changes that are still being written");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    /// A job that hangs would also hang the only thread that GPUI's tests have,
+    /// so this is as far as a test of the whole window gets.
+    #[gpui_kit::test]
+    fn gives_up_on_a_job_that_hangs(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.executor().set_block_on_ticks(100_000..=100_000);
+        let started = Instant::now();
+        cx.update(|cx| {
+            let _hanging = Unfinished::new(cx);
+            finish_within(Duration::from_millis(50), cx);
+        });
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+}

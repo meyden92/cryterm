@@ -1,8 +1,8 @@
 use cryterm_ui::tokens;
 use cryterm_vault::{RecoveryCode, SecretText};
 use gpui_kit::{
-    Context, Entity, EventEmitter, Hsla, IntoElement, Render, Role, Subscription, TestSupportExt,
-    Window,
+    App, BorrowAppContext, Context, Entity, EventEmitter, Hsla, IntoElement, Render, Role,
+    Subscription, TestSupportExt, Window,
     component::{
         ActiveTheme,
         button::{Button, ButtonVariants},
@@ -12,7 +12,10 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::vault_form::{hint, problem, typed_secret, vault_form};
+use crate::{
+    SecretClipboard,
+    vault_form::{hint, problem, typed_secret, vault_form},
+};
 
 /// The user has written the Recovery Code down.
 pub(crate) struct Confirmed;
@@ -45,6 +48,17 @@ impl RecoveryCodeView {
             typed,
             is_wrong: false,
         }
+    }
+
+    /// Gives the field the keyboard.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed.update(cx, |typed, cx| typed.focus(window, cx));
+    }
+
+    /// As it is shown. Spaces do not matter when it is typed or pasted.
+    fn copy(&self, cx: &mut App) {
+        let code = SecretText::new(self.recovery_code.groups().join(" "));
+        cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.copy(code, cx));
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,6 +109,22 @@ impl Render for RecoveryCodeView {
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_size(tokens::FONT_SIZE_XL)
                     .children(groups.map(|group| div().text_center().child(group.to_owned()))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_M)
+                    .child(
+                        Button::new("copy-recovery-code")
+                            .label("Copy")
+                            .on_click(cx.listener(|view, _, _, cx| view.copy(cx))),
+                    )
+                    .child(
+                        div()
+                            .text_color(tokens::TEXT_MUTED)
+                            .child("CryTerm clears the clipboard after 30 seconds."),
+                    ),
             )
             .child(
                 div()

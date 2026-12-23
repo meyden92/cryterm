@@ -1,6 +1,6 @@
 use cryterm_vault::{Password, VaultError};
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, Subscription, TestSupportExt, Window,
+    Context, Div, Entity, IntoElement, Render, Subscription, TestSupportExt, Window,
     component::{
         Disableable,
         button::{Button, ButtonVariants},
@@ -12,13 +12,23 @@ use gpui_kit::{
 
 use crate::{
     VaultPhase, VaultState,
-    vault_form::{password_field, problem, progress, typed_secret, vault_form},
+    new_password_form::{NewPasswordForm, Proof},
+    start_over_form::StartOverForm,
+    vault_form::{hint, password_field, problem, progress, typed_secret, vault_form},
     vault_state::explain,
 };
+
+/// What the lock screen offers.
+enum Form {
+    Unlock,
+    ResetPassword(Entity<NewPasswordForm>),
+    StartOver(Entity<StartOverForm>),
+}
 
 /// All that the window shows while the Vault is locked.
 pub(crate) struct LockScreen {
     vault: Entity<VaultState>,
+    form: Form,
     password: Entity<InputState>,
     /// What was entered last cannot be a Master Password.
     too_short: bool,
@@ -42,15 +52,39 @@ impl LockScreen {
                 }),
             ],
             vault,
+            form: Form::Unlock,
             password,
             too_short: false,
         }
     }
 
-    /// Gives the password field the keyboard.
+    /// Gives the first field of the form the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.password
-            .update(cx, |password, cx| password.focus(window, cx));
+        match &self.form {
+            Form::Unlock => self
+                .password
+                .update(cx, |password, cx| password.focus(window, cx)),
+            Form::ResetPassword(form) => form.update(cx, |form, cx| form.focus(window, cx)),
+            Form::StartOver(form) => form.update(cx, |form, cx| form.focus(window, cx)),
+        }
+    }
+
+    fn show(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        self.form = form;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn show_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vault = self.vault.clone();
+        let form = cx.new(|cx| NewPasswordForm::new(vault, Proof::RecoveryCode, window, cx));
+        self.show(Form::ResetPassword(form), window, cx);
+    }
+
+    fn show_start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vault = self.vault.clone();
+        let form = cx.new(|cx| StartOverForm::new(vault, window, cx));
+        self.show(Form::StartOver(form), window, cx);
     }
 
     fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,15 +111,15 @@ impl LockScreen {
     }
 }
 
-impl Render for LockScreen {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl LockScreen {
+    fn unlock_form(&self, cx: &mut Context<Self>) -> Div {
         let is_busy = self.is_busy(cx);
         let error = match self.vault.read(cx).phase() {
             _ if self.too_short => Some(VaultError::WrongSecret),
             VaultPhase::Locked(error) => *error,
             _ => None,
         };
-        let form = vault_form("CryTerm is locked")
+        vault_form("CryTerm is locked")
             .child(password_field(
                 "Master password",
                 &self.password,
@@ -100,7 +134,61 @@ impl Render for LockScreen {
                     .on_click(cx.listener(|screen, _, window, cx| screen.unlock(window, cx))),
             )
             .children(error.map(|error| problem(explain(error))))
-            .when(is_busy, |form| form.child(progress("Unlocking…")));
+            .when(is_busy, |form| form.child(progress("Unlocking…")))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        Button::new("forgot-password")
+                            .link()
+                            .label("Forgot your password?")
+                            .disabled(is_busy)
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                screen.show_reset(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("start-over")
+                            .link()
+                            .label("Start over")
+                            .disabled(is_busy)
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                screen.show_start_over(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn back_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("back-to-unlocking")
+            .label("Back")
+            .disabled(self.is_busy(cx))
+            .on_click(cx.listener(|screen, _, window, cx| {
+                screen.show(Form::Unlock, window, cx);
+            }))
+    }
+}
+
+impl Render for LockScreen {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let form = match &self.form {
+            Form::Unlock => self.unlock_form(cx),
+            Form::ResetPassword(form) => vault_form("Reset your master password")
+                .child(hint(
+                    "Choose a new master password with at least 12 characters. You also get a \
+                     new recovery code, and this one stops working.",
+                ))
+                .child(form.clone())
+                .child(self.back_button(cx)),
+            Form::StartOver(form) => vault_form("Start over")
+                .child(hint(
+                    "This deletes the vault with all hosts, keys and passwords in it for good, \
+                     and ends all sessions. After that you create a new vault.",
+                ))
+                .child(form.clone())
+                .child(self.back_button(cx)),
+        };
         div()
             .id("lock-screen")
             .test_support()

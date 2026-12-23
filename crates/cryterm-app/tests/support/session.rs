@@ -6,21 +6,24 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions, VaultState};
+use cryterm_app::{
+    AppWindow, Host, LaunchTarget, SecretClipboard, SessionState, SessionTab, Sessions, VaultState,
+};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use cryterm_vault::{KdfCost, Password, Vault};
 use gpui_kit::{
-    App, AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
-    InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
-    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
+    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
+    ElementInputHandler, Entity, InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem,
+    Pixels, PlatformInfo, PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling,
+    VisualTestContext, WindowHandle,
     base::Root,
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
 use tempfile::TempDir;
 
-use super::test_host::TestHost;
+use super::{clipboard::TestClipboard, test_host::TestHost};
 
 /// Opens every Vault that the tests create themselves.
 pub const PASSWORD: &str = "invented password of the tests";
@@ -36,6 +39,8 @@ pub struct Window<'a> {
     pub handle: WindowHandle<Root>,
     /// The tab that the driver looks at, whether it is shown or not.
     pub tab: Option<Entity<SessionTab>>,
+    /// Takes the place of the real one for secrets.
+    pub clipboard: TestClipboard,
     /// The folder of the Vault, unless it belongs to the test.
     _data_dir: Option<TempDir>,
 }
@@ -76,7 +81,13 @@ impl<'a> Window<'a> {
     ) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
-        cx.update(cryterm_app::init);
+        // Otherwise a random number of turns counts as the time limit for quitting.
+        cx.executor().set_block_on_ticks(100_000..=100_000);
+        let clipboard = TestClipboard::default();
+        cx.update(|cx| {
+            cryterm_app::init(cx);
+            cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
+        });
         let handle = cx
             .update(|cx| cryterm_app::open_main_window(hosts, target, data_dir.to_owned(), cx))
             .await
@@ -85,6 +96,7 @@ impl<'a> Window<'a> {
             cx,
             handle,
             tab: None,
+            clipboard,
             _data_dir: None,
         };
         window.cx.run_until_parked();
@@ -179,6 +191,16 @@ impl<'a> Window<'a> {
             let vault = app_window.read(cx).vault().clone();
             vault.update(cx, action)
         })
+    }
+
+    /// Does something with the clipboard for secrets, and waits for it.
+    pub fn secret_clipboard<R>(
+        &mut self,
+        action: impl FnOnce(&mut SecretClipboard, &mut App) -> R,
+    ) -> R {
+        let result = self.cx.update(|cx| cx.update_global(action));
+        self.cx.run_until_parked();
+        result
     }
 
     /// Opens a session, accepts the host key and waits for the shell.
@@ -702,12 +724,21 @@ impl<'a> Window<'a> {
         self.cx.quit();
     }
 
+    /// The window is gone before anything in the background gets its turn, and
+    /// the app ends with it.
+    pub fn close_and_quit(mut self) {
+        self.tab = None;
+        self.update(|window, _| window.remove_window());
+        self.cx.quit();
+    }
+
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
         let Self {
             cx,
             handle,
             tab,
+            clipboard: _,
             _data_dir,
         } = self;
         drop(tab);

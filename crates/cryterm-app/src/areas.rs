@@ -1,6 +1,6 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Hosts, Sessions, VaultState, hosts_area::HostsArea};
+use crate::{Hosts, Sessions, VaultState, hosts_area::HostsArea, settings_area::SettingsArea};
 
 /// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
 /// side panel.
@@ -8,7 +8,6 @@ use crate::{Hosts, Sessions, VaultState, hosts_area::HostsArea};
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub sessions: Entity<Sessions>,
-    #[expect(dead_code, reason = "no Area shows anything of the Vault yet")]
     pub vault: Entity<VaultState>,
 }
 
@@ -66,7 +65,9 @@ pub const AREAS: &[Area] = &[
         name: "Settings",
         icon: IconName::Settings,
         purpose: "Here you will adapt CryTerm to the way you work.",
-        view: None,
+        view: Some(|context, window, cx| {
+            cx.new(|cx| SettingsArea::new(&context, window, cx)).into()
+        }),
         at_bottom: true,
     },
 ];

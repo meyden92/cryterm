@@ -1,4 +1,4 @@
-//! What the setup and the lock screen are made of.
+//! What the forms about the Vault are made of.
 
 use cryterm_ui::tokens;
 use cryterm_vault::SecretText;
@@ -15,7 +15,7 @@ use gpui_kit::{
     px,
 };
 
-const WIDTH: Pixels = px(380.);
+pub(crate) const WIDTH: Pixels = px(380.);
 
 /// A column in the middle of its flex container, for the parts of the form.
 pub(crate) fn vault_form(title: &'static str) -> Div {

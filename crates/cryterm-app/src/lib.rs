@@ -2,6 +2,7 @@
 
 mod app_window;
 mod areas;
+mod background;
 mod command;
 mod command_palette;
 #[cfg(debug_assertions)]
@@ -14,18 +15,23 @@ mod launch;
 mod lock_screen;
 pub mod logging;
 mod monitor_tile;
+mod new_password_form;
 mod recovery_code_view;
 mod running_time;
+mod secret_clipboard;
 mod session_tab;
 mod sessions;
+mod settings_area;
 mod setup;
 mod side_panel;
+mod start_over_form;
 mod vault_form;
 mod vault_state;
 
 pub use app_window::AppWindow;
 pub use host::{Host, Hosts};
 pub use launch::{LaunchError, LaunchTarget, USAGE};
+pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
@@ -33,23 +39,32 @@ pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions, base::Root, component::TitleBar, px, size,
+    App, AppContext, BorrowAppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, base::Root, component::TitleBar, px, size,
 };
 
 use crate::{
     areas::{AREAS, AreaContext},
     command::{COMMANDS, Command, Run},
     host::HostId,
+    secret_clipboard::RealClipboard,
 };
 
-/// Prepares the user interface and the commands, and ends all sessions when the
-/// app quits. Call it once, before opening a window.
+/// Prepares the user interface and the commands. When the app quits, all sessions
+/// end, and what is still being written is finished. Call it once, before opening
+/// a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
     command::init(cx);
-    // GPUI waits for this only for a fraction of a second.
-    cx.on_app_quit(session_tab::end_all).detach();
+    cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
+    cx.on_app_quit(|cx| {
+        // GPUI waits for this only for a fraction of a second.
+        let ended = session_tab::end_all(cx);
+        cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
+        background::finish_before_quitting(cx);
+        ended
+    })
+    .detach();
 }
 
 /// Opens the main window with [`AppWindow`] as its content. Once the Vault in

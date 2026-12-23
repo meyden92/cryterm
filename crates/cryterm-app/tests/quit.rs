@@ -2,16 +2,17 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{fs, time::Duration};
 
 use cryterm_app::{Host, LaunchTarget, SessionState};
 use cryterm_ssh::EndReason;
+use cryterm_vault::{AutoLock, Contents, Password, Vault};
 use gpui_kit::{
     KeyBinding, OperatingSystem, OwnedMenuItem, TestAppContext, point, px, test::TestWindowExt,
 };
 use support::{
     network::silent_host,
-    session::{Window, run_on},
+    session::{PASSWORD, Window, data_dir_with_vault, run_on},
     target,
     test_host::TestHost,
 };
@@ -40,6 +41,38 @@ async fn closes_without_a_question_when_nothing_is_connected(cx: &mut TestAppCon
         end(&mut window);
         assert!(!window.is_open());
         cx.update(|cx| cx.clear_key_bindings());
+    }
+}
+
+/// The system may end the app while the window is open, or the window is gone
+/// first.
+#[gpui_kit::test]
+async fn writes_the_changes_it_has_accepted_before_it_ends(cx: &mut TestAppContext) {
+    for closes_first in [false, true] {
+        let dir = data_dir_with_vault();
+        let mut window = Window::start(Vec::new(), None, dir.path(), cx).await;
+        window.unlock();
+        window.vault(|vault, cx| {
+            for minutes in [3, 5, 7] {
+                let change = move |contents: &mut Contents| {
+                    contents.settings.auto_lock = AutoLock::AfterMinutes(minutes);
+                };
+                drop(vault.change(change, cx));
+            }
+        });
+        match closes_first {
+            false => window.quit(),
+            true => window.close_and_quit(),
+        }
+        // What the file is like when the process is gone.
+        let left = tempfile::tempdir().unwrap();
+        let file = "vault.cryterm";
+        fs::copy(dir.path().join(file), left.path().join(file)).unwrap();
+        cx.update(|cx| cx.clear_key_bindings());
+        let password = Password::new(PASSWORD).unwrap();
+        let vault = Vault::unlock(left.path(), &password).unwrap();
+        let written = vault.contents().settings.auto_lock;
+        assert_eq!(written, AutoLock::AfterMinutes(7));
     }
 }
 

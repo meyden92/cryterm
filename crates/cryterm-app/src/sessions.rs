@@ -105,6 +105,23 @@ impl Sessions {
         self.tabs.remove(index).read(cx).disconnect();
     }
 
+    /// Ends all Sessions without asking and removes their tabs.
+    pub(crate) fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(None, window, cx);
+        self.history.clear();
+        for tab in self.tabs.drain(..) {
+            tab.read(cx).disconnect();
+        }
+    }
+
+    /// Takes the shown tab from the screen until [`Self::unlock`]. All Sessions go
+    /// on.
+    pub(crate) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = self.active() {
+            shown.update(cx, |shown, cx| shown.set_shown(false, window, cx));
+        }
+    }
+
     /// Leaves only connected Sessions, and no terminal that takes input. The tabs
     /// stay, and so does which one is shown.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -113,7 +130,7 @@ impl Sessions {
         }
     }
 
-    /// Undoes [`Self::lock`] and gives the shown terminal the keyboard.
+    /// Undoes [`Self::lock`] or [`Self::hide`] and gives the shown terminal the keyboard.
     pub(crate) fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             tab.update(cx, |tab, cx| tab.unlock(cx));

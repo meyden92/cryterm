@@ -1,18 +1,19 @@
 use std::{
     future,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use cryterm_vault::{
     Contents, KdfCost, KeyId, Password, RecoveryCode, SecretText, Vault, VaultError, VaultStatus,
     status,
 };
-use gpui_kit::{Context, EventEmitter, Task, prelude::*};
+use gpui_kit::{Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
 
-/// Something to do with the Vault away from the user interface. What it returns
-/// tells the state about the result.
-type Job = Box<dyn FnOnce(&mut Option<Vault>) -> Finish + Send>;
+use crate::background::BackgroundQueue;
+
+/// Tells the state about the result of a job.
 type Finish = Box<dyn FnOnce(&mut VaultState, &mut Context<VaultState>) + Send>;
 
 pub enum VaultPhase {
@@ -42,23 +43,19 @@ pub enum VaultEvent {
 pub struct VaultState {
     dir: PathBuf,
     phase: VaultPhase,
-    jobs: mpsc::UnboundedSender<Job>,
+    /// Until the window takes it to show it.
+    new_recovery_code: Option<RecoveryCode>,
+    jobs: BackgroundQueue<Option<Vault>>,
+    finished: mpsc::UnboundedSender<Finish>,
 }
 
 impl VaultState {
     /// Finds out whether there is a Vault in this folder.
     pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
-        let (jobs, mut waiting) = mpsc::unbounded_channel::<Job>();
+        let (finished, mut waiting) = mpsc::unbounded_channel::<Finish>();
         cx.spawn(async move |state, cx| {
-            let mut vault = None;
-            while let Some(job) = waiting.recv().await {
-                let done = cx.background_spawn(async move {
-                    let finish = job(&mut vault);
-                    (vault, finish)
-                });
-                let finish;
-                (vault, finish) = done.await;
-                // The state may be gone, but the jobs it has accepted still count.
+            while let Some(finish) = waiting.recv().await {
+                // The state may be gone.
                 let _ = state.update(cx, finish);
             }
         })
@@ -66,7 +63,9 @@ impl VaultState {
         let state = Self {
             dir: dir.clone(),
             phase: VaultPhase::Busy,
-            jobs,
+            new_recovery_code: None,
+            jobs: BackgroundQueue::new(None, cx),
+            finished,
         };
         state
             .enqueue(move |_| closed_phase(&dir), Self::set_phase, cx)
@@ -84,6 +83,12 @@ impl VaultState {
             VaultPhase::Open(contents) => Some(contents),
             _ => None,
         }
+    }
+
+    /// The code that belongs to a new Master Password. Nobody but the caller can
+    /// still show it.
+    pub(crate) fn take_new_recovery_code(&mut self) -> Option<RecoveryCode> {
+        self.new_recovery_code.take()
     }
 
     /// Creates the Vault and leaves it open.
@@ -125,6 +130,7 @@ impl VaultState {
         self.enqueue(
             move |vault| {
                 let opened = vault.insert(Vault::unlock(&dir, &password)?);
+                note_entered_password(opened);
                 Ok(opened.contents().clone())
             },
             |state, result, cx| match result {
@@ -137,6 +143,102 @@ impl VaultState {
                     state.set_phase(VaultPhase::Locked(Some(error)), cx);
                     Err(error)
                 }
+            },
+            cx,
+        )
+    }
+
+    /// Opens the locked Vault by giving it a new Master Password. The window shows
+    /// the new Recovery Code before anything else.
+    pub fn reset_password(
+        &mut self,
+        recovery_code: RecoveryCode,
+        new_password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.set_phase(VaultPhase::Busy, cx);
+        let dir = self.dir.clone();
+        self.enqueue(
+            move |vault| {
+                let (opened, new_code) =
+                    Vault::reset_password(&dir, &recovery_code, &new_password)?;
+                let opened = vault.insert(opened);
+                note_entered_password(opened);
+                Ok((opened.contents().clone(), new_code))
+            },
+            |state, result, cx| match result {
+                Ok((contents, new_code)) => {
+                    state.new_recovery_code = Some(new_code);
+                    state.set_phase(VaultPhase::Open(contents), cx);
+                    cx.emit(VaultEvent::Opened);
+                    Ok(())
+                }
+                Err(error) => {
+                    // A wrong code says nothing about the Vault.
+                    let reason = Some(error).filter(|error| *error != VaultError::WrongSecret);
+                    state.set_phase(VaultPhase::Locked(reason), cx);
+                    Err(error)
+                }
+            },
+            cx,
+        )
+    }
+
+    /// Changes the Master Password of the open Vault. The window shows the new
+    /// Recovery Code before anything else, also if the Vault is locked by then.
+    /// `WrongSecret` if the current password is not right, `Missing` unless the
+    /// Vault is open.
+    pub fn change_password(
+        &mut self,
+        current: Password,
+        new_password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        if self.contents().is_none() {
+            return Task::ready(Err(VaultError::Missing));
+        }
+        self.enqueue(
+            move |vault| {
+                let vault = vault.as_mut().ok_or(VaultError::Missing)?;
+                if !vault.verify_password(&current)? {
+                    return Err(VaultError::WrongSecret);
+                }
+                let new_code = vault.change_password(&new_password)?;
+                note_entered_password(vault);
+                Ok((vault.contents().clone(), new_code))
+            },
+            |state, result, cx| {
+                let (contents, new_code) = result?;
+                state.new_recovery_code = Some(new_code);
+                // It may have been locked since the call.
+                if state.contents().is_some() {
+                    state.set_phase(VaultPhase::Open(contents), cx);
+                    cx.emit(VaultEvent::Changed);
+                }
+                cx.notify();
+                Ok(())
+            },
+            cx,
+        )
+    }
+
+    /// Deletes the locked Vault, also one that cannot be opened.
+    pub fn start_over(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        self.set_phase(VaultPhase::Busy, cx);
+        let dir = self.dir.clone();
+        self.enqueue(
+            move |_| match cryterm_vault::delete(&dir) {
+                // The folder is gone as well.
+                Err(VaultError::Missing) => Ok(()),
+                result => result,
+            },
+            |state, result, cx| {
+                let phase = match result {
+                    Ok(()) => VaultPhase::Missing,
+                    Err(error) => VaultPhase::Locked(Some(error)),
+                };
+                state.set_phase(phase, cx);
+                result
             },
             cx,
         )
@@ -166,7 +268,10 @@ impl VaultState {
         self.enqueue(
             |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
-                vault.change(change)?;
+                // When the app quits, nobody is left to be told.
+                vault.change(change).inspect_err(|error| {
+                    tracing::error!("a change of the vault is not saved: {error}");
+                })?;
                 Ok(vault.contents().clone())
             },
             |state, result, cx| match result {
@@ -219,15 +324,16 @@ impl VaultState {
         cx: &mut Context<Self>,
     ) -> Task<R> {
         let (answer, answered) = oneshot::channel();
-        let job: Job = Box::new(move |vault| {
+        let finished = self.finished.clone();
+        let job = move |vault: &mut Option<Vault>| {
             let result = job(vault);
-            Box::new(move |state, cx| {
+            // Fails when the state is gone.
+            let _ = finished.send(Box::new(move |state, cx| {
                 // Nobody has to wait for the answer.
                 let _ = answer.send(finish(state, result, cx));
-            })
-        });
-        // The receiver exists for as long as this state.
-        let _ = self.jobs.send(job);
+            }));
+        };
+        self.jobs.push(job, cx);
         cx.foreground_executor().spawn(async move {
             match answered.await {
                 Ok(result) => result,
@@ -239,6 +345,15 @@ impl VaultState {
 }
 
 impl EventEmitter<VaultEvent> for VaultState {}
+
+/// Notes that the user has just entered the Master Password. If that cannot be
+/// written, the Vault is open all the same.
+fn note_entered_password(vault: &mut Vault) {
+    let now = SystemTime::now();
+    if let Err(error) = vault.change(|contents| contents.settings.password_entered_at = now) {
+        tracing::warn!("the time at which the master password was entered is not saved: {error}");
+    }
+}
 
 /// How things stand before anybody has entered a password.
 fn closed_phase(dir: &Path) -> VaultPhase {

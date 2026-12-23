@@ -10,6 +10,7 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow = "1"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }

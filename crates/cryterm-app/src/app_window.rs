@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
-use cryterm_vault::VaultError;
+use cryterm_vault::{RecoveryCode, VaultError};
 use gpui_kit::{
-    AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Focusable, Hsla, IntoElement,
-    MouseDownEvent, Render, Role, ScrollHandle, Subscription, TestSupportExt, Window,
+    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, Entity, EntityId, Focusable,
+    Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString, Subscription,
+    TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -19,10 +20,12 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
-    VaultEvent, VaultPhase, VaultState, command_palette,
+    AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SecretClipboard, SessionState,
+    Sessions, VaultEvent, VaultPhase, VaultState, command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     lock_screen::LockScreen,
+    recovery_code_view::{Confirmed, RecoveryCodeView},
+    secret_clipboard::ClipboardProblem,
     setup::{Setup, SetupFinished},
     side_panel::{SidePanel, Subject},
     vault_state::explain,
@@ -50,6 +53,12 @@ enum Screen {
         _finished: Subscription,
     },
     Locked(Entity<LockScreen>),
+    /// The one that belongs to a new Master Password. It stays until the user has
+    /// written it down, also if the Vault locks.
+    NewRecoveryCode {
+        view: Entity<RecoveryCodeView>,
+        _confirmed: Subscription,
+    },
     Open,
 }
 
@@ -75,7 +84,7 @@ pub struct AppWindow {
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl AppWindow {
@@ -127,6 +136,7 @@ impl AppWindow {
                     app_window.follow_vault(window, cx);
                 }),
                 cx.subscribe(&vault, Self::handle_vault_event),
+                cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
             ],
             hosts,
             sessions,
@@ -139,9 +149,21 @@ impl AppWindow {
 
     /// Changes to the screen that belongs to the state of the Vault.
     fn follow_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new_code = self
+            .vault
+            .update(cx, |vault, _| vault.take_new_recovery_code());
+        if let Some(new_code) = new_code {
+            return self.show_recovery_code(new_code, window, cx);
+        }
         match (self.vault.read(cx).phase(), &self.screen) {
             (VaultPhase::Busy, _) => {}
             (VaultPhase::Missing, Screen::Starting) => self.show_setup(window, cx),
+            // The user has started over.
+            (VaultPhase::Missing, Screen::Locked(_)) => {
+                self.sessions
+                    .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                self.show_setup(window, cx);
+            }
             (VaultPhase::Missing, _) => {}
             // Another CryTerm has created the Vault meanwhile.
             (VaultPhase::Locked(_), Screen::Setup { setup, .. })
@@ -150,7 +172,7 @@ impl AppWindow {
                 self.show_lock_screen(window, cx);
             }
             // It goes on until the user has written the Recovery Code down.
-            (_, Screen::Setup { .. }) => {}
+            (_, Screen::Setup { .. } | Screen::NewRecoveryCode { .. }) => {}
             (VaultPhase::Locked(_), Screen::Locked(_)) => {}
             (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
             (VaultPhase::Open(_), Screen::Open) => {}
@@ -175,12 +197,38 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn show_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_recovery_code(
+        &mut self,
+        code: RecoveryCode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_dialogs(window, cx);
+        self.sessions
+            .update(cx, |sessions, cx| sessions.hide(window, cx));
+        let view = cx.new(|cx| RecoveryCodeView::new(code, window, cx));
+        let confirmed =
+            cx.subscribe_in(&view, window, |app_window, _, _: &Confirmed, window, cx| {
+                app_window.screen = Screen::Starting;
+                app_window.follow_vault(window, cx);
+            });
+        self.screen = Screen::NewRecoveryCode {
+            view,
+            _confirmed: confirmed,
+        };
+        cx.notify();
+    }
+
+    /// They are drawn beside the content of the window. One with an animated exit
+    /// would stay a moment longer, so none may have it.
+    fn close_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.close_question = None;
-        // They are drawn beside the content of the window. One with an animated
-        // exit would stay a moment longer, so none may have it.
         window.close_all_dialogs(cx);
+    }
+
+    fn show_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialogs(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         let lock_screen = cx.new(|cx| LockScreen::new(self.vault.clone(), window, cx));
@@ -217,7 +265,10 @@ impl AppWindow {
         self.unsaved = match event {
             VaultEvent::ChangeFailed(error) => Some(*error),
             VaultEvent::Changed => None,
-            VaultEvent::Opened | VaultEvent::Locked => return,
+            VaultEvent::Opened => return,
+            VaultEvent::Locked => {
+                return cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
+            }
         };
         cx.notify();
     }
@@ -233,6 +284,9 @@ impl AppWindow {
         let shown_tab = match &self.screen {
             Screen::Locked(lock_screen) => {
                 return lock_screen.update(cx, |screen, cx| screen.focus(window, cx));
+            }
+            Screen::NewRecoveryCode { view, .. } => {
+                return view.update(cx, |view, cx| view.focus(window, cx));
             }
             Screen::Starting | Screen::Setup { .. } => None,
             Screen::Open => self.sessions.read(cx).active(),
@@ -337,14 +391,24 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Whether it shows a Recovery Code that the user has not confirmed yet.
+    fn shows_recovery_code(&self, cx: &App) -> bool {
+        match &self.screen {
+            Screen::Setup { setup, .. } => setup.read(cx).shows_recovery_code(),
+            Screen::NewRecoveryCode { .. } => true,
+            Screen::Starting | Screen::Locked(_) | Screen::Open => false,
+        }
+    }
+
     /// Closes the window, with which the app ends. Asks before that if a Session
-    /// is connected.
+    /// is connected, or if a Recovery Code would be lost.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_question.is_some() {
             return;
         }
         self.close_palette(window, cx);
-        if self.sessions.read(cx).live(cx).next().is_none() {
+        let shows_code = self.shows_recovery_code(cx);
+        if self.sessions.read(cx).live(cx).next().is_none() && !shows_code {
             window.remove_window();
             return;
         }
@@ -362,14 +426,17 @@ impl AppWindow {
                 let host_key_waits = sessions
                     .active()
                     .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
-                if sessions.live(cx).next().is_none() && !host_key_waits {
+                if sessions.live(cx).next().is_none()
+                    && !host_key_waits
+                    && !app_window.shows_recovery_code(cx)
+                {
                     app_window.keep_open(window, cx);
                 }
             })
         });
         self.close_question = Some(CloseQuestion {
             _changes: changes.collect(),
-            dialog: ask_to_close(&self.sessions, window, cx),
+            dialog: ask_to_close(&self.sessions, shows_code, window, cx),
         });
         cx.notify();
     }
@@ -627,12 +694,20 @@ impl Render for AppWindow {
             Screen::Starting => None,
             Screen::Setup { setup, .. } => Some(setup.clone().into_any_element()),
             Screen::Locked(lock_screen) => Some(lock_screen.clone().into_any_element()),
+            Screen::NewRecoveryCode { view, .. } => Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .child(view.clone())
+                    .into_any_element(),
+            ),
         };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(Self::empty_title_bar(cx))
+            .children(clipboard_notice(cx))
             .child(div().flex_1().min_h_0().children(screen))
             .into_any_element()
     }
@@ -670,6 +745,7 @@ impl AppWindow {
                 this.child(above_dialogs(title_bar.id("window-buttons")))
             })
             .children(self.unsaved.map(|error| unsaved_notice(error, cx)))
+            .children(clipboard_notice(cx))
             .child(
                 div()
                     .flex_1()
@@ -682,16 +758,45 @@ impl AppWindow {
     }
 }
 
-/// Tells that a change of the Vault is lost. It takes the keyboard from nobody,
-/// because the change may have come from something in the background.
+/// Tells that a change of the Vault is lost.
 fn unsaved_notice(error: VaultError, cx: &Context<AppWindow>) -> impl IntoElement {
     let reason = match error {
         VaultError::WrongSecret => "It belongs to a former master password.".to_owned(),
         error => explain(error),
     };
-    let message = format!("The last change is not saved. {reason}");
+    notice(
+        "unsaved-notice",
+        format!("The last change is not saved. {reason}"),
+        Button::new("dismiss-unsaved-notice").on_click(cx.listener(|app_window, _, _, cx| {
+            app_window.unsaved = None;
+            cx.notify();
+        })),
+    )
+}
+
+/// Tells that a secret was not copied, or may still be in the clipboard.
+fn clipboard_notice(cx: &App) -> Option<impl IntoElement> {
+    let message = match cx.global::<SecretClipboard>().problem()? {
+        ClipboardProblem::NotCopied => "Nothing was copied. The clipboard cannot be reached.",
+        ClipboardProblem::NotCleared => {
+            "A secret may still be in the clipboard, which cannot be reached. \
+             Copy something else to replace it."
+        }
+    };
+    let dismiss = Button::new("dismiss-clipboard-notice").on_click(|_, _, cx| {
+        cx.update_global::<SecretClipboard, _>(|clipboard, _| {
+            clipboard.dismiss_problem();
+        })
+    });
+    Some(notice("clipboard-notice", message, dismiss))
+}
+
+/// A bar at the top of the window. It takes the keyboard from nobody, because the
+/// reason for it may lie in the background.
+fn notice(id: &'static str, message: impl Into<SharedString>, dismiss: Button) -> impl IntoElement {
+    let message = message.into();
     div()
-        .id("unsaved-notice")
+        .id(id)
         .test_support()
         .role(Role::Alert)
         .aria_label(message.clone())
@@ -709,15 +814,7 @@ fn unsaved_notice(error: VaultError, cx: &Context<AppWindow>) -> impl IntoElemen
                 .text_color(tokens::DANGER)
                 .child(message),
         )
-        .child(
-            Button::new("dismiss-unsaved-notice")
-                .small()
-                .label("Dismiss")
-                .on_click(cx.listener(|app_window, _, _, cx| {
-                    app_window.unsaved = None;
-                    cx.notify();
-                })),
-        )
+        .child(dismiss.small().label("Dismiss"))
 }
 
 /// Draws a title bar above the dialogs. Nothing below it gets a press, or else
@@ -729,6 +826,7 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
 /// Opens the question whether to end all Sessions. Only its main button means yes.
 fn ask_to_close(
     sessions: &Entity<Sessions>,
+    shows_code: bool,
     window: &mut Window,
     cx: &mut Context<AppWindow>,
 ) -> DialogId {
@@ -751,6 +849,12 @@ fn ask_to_close(
         };
         alert
             .title(title)
+            .when(shows_code, |alert| {
+                alert.description(
+                    "CryTerm cannot show the recovery code again. Make sure that you have \
+                     written it down.",
+                )
+            })
             // An animated exit would go on above the next question.
             .entrance(DialogEntrance::None)
             // Enter without a focused button and Escape. The answer closes the
