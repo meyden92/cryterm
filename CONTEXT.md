@@ -5,12 +5,24 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts** and SSH keys. There is exactly one per user. The **Master Password** opens it, and so do the **Recovery Code** and **Quick Unlock**.
+The user's encrypted collection of **Hosts**, **Identities** and SSH keys. There is exactly one per user. The **Master Password** opens it, and so do the **Recovery Code** and **Quick Unlock**.
 _Avoid_: Account, keychain, store
 
 **Host**:
 A remote machine the user connects to over SSH, together with what is needed to connect to it.
 _Avoid_: Server, connection, machine
+
+**Identity**:
+A named set of login details, made up of a user name with a password, an SSH key or both, that several **Hosts** can share. A **Host** uses one Identity or has login details of its own.
+_Avoid_: Credential, account, profile
+
+**Agent Key**:
+An SSH key whose private part stays in an SSH agent outside CryTerm, such as the one of the operating system or of 1Password. The **Vault** knows only its public part.
+_Avoid_: External key, system key, 1Password key
+
+**Agent Forwarding**:
+Letting a **Host** ask for signatures with chosen SSH keys of the user during a **Session**, without ever getting the keys. It is off unless the user turns it on for that **Host**.
+_Avoid_: Forwarding, key forwarding
 
 **Group**:
 A name under which the user gathers **Hosts** that belong together. A **Host** is in one Group or in none, and Groups do not contain each other.
@@ -37,7 +49,7 @@ The encrypted copy of the **Vault** kept on a device, so that it can be opened w
 _Avoid_: Cache, offline mode
 
 **Trash**:
-The part of the **Vault** that keeps deleted **Hosts** and SSH keys for 30 days, so that the user can restore them.
+The part of the **Vault** that keeps deleted **Hosts**, **Identities** and SSH keys for 30 days, so that the user can restore them.
 _Avoid_: Bin, archive, deleted items
 
 **Backup**:
