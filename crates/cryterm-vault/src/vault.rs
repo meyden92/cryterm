@@ -400,13 +400,14 @@ mod tests {
             last_used: None,
             deleted_at: None,
         });
-        folder::write(dir.path(), &synced_header(), &key, &contents).unwrap();
-        let protection = synced_header().protection();
+        let header = synced_header(None);
+        folder::write(dir.path(), &header, &key, &contents).unwrap();
+        let protection = header.protection();
         let Protection::SignIn { device, .. } = protection else {
             panic!("a synced vault is opened by signing in");
         };
         let present = VaultStatus::Present {
-            id: synced_header().vault_id,
+            id: header.vault_id,
             protection,
         };
         assert_eq!(status(dir.path()), Ok(present));
