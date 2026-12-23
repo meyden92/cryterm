@@ -264,6 +264,9 @@ pub(crate) fn explain(error: VaultError) -> String {
             "A newer version of CryTerm has written this vault. Update CryTerm to open it."
                 .to_owned()
         }
+        VaultError::WrongKind => {
+            "The vault file is a backup. CryTerm leaves it as it is.".to_owned()
+        }
         VaultError::Unreadable(reason) => format!("The vault cannot be read: {reason}."),
         VaultError::NotWritten(reason) => format!("The vault cannot be written: {reason}."),
     }
