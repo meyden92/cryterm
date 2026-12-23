@@ -148,7 +148,7 @@ sync.example.org {
 }
 ```
 
-If Caddy itself runs in Docker, `127.0.0.1` is its own container. Put both into one network then, and use `sync-server:8080`.
+If Caddy itself runs in Docker, `127.0.0.1` is its own container. Put both into one network then, and use `sync-server:8080`. Keep the network `default` as well, as in the example for Traefik.
 
 ### Traefik
 
@@ -192,7 +192,7 @@ networks:
 
 Create a resource of the type Docker Compose with the file from step 2, without `name` and `ports`. Coolify asks for the variables. Give the service `sync-server` the domain `https://sync.example.org:8080`: the port tells Coolify where the service listens, and is not part of the public address. The proxy of Coolify is Traefik, so its time limit applies here as well.
 
-There is no folder with `compose.yaml` for the commands below. To update, change `CRYTERM_VERSION` in Coolify and deploy again. To back up and restore, stop and start the service in Coolify, and run the other commands on its machine with `docker exec --interactive <container>` instead of `docker compose exec -T postgres`. `docker ps` shows the name of the Postgres container.
+There is no folder with `compose.yaml` for the commands below. To update, change `CRYTERM_VERSION` in Coolify and deploy again. To back up and restore, use the machine of Coolify, where `docker ps` shows the names of the containers: run `docker exec --interactive <Postgres container>` instead of `docker compose exec -T postgres`. To restore, first stop only the sync server with `docker stop <sync server container>`, and start it afterwards with `docker start`. Postgres has to keep running. To go back to an older version, deploy that version after restoring instead of using `docker start`.
 
 ### Limit sign-ins from the internet
 
@@ -228,10 +228,10 @@ This saves the database of the sync server. It is not the backup that users make
 ```sh
 umask 077
 docker compose exec -T postgres \
-    pg_dump --username=cryterm --format=custom cryterm > "cryterm-sync-$(date +%F).dump"
+    pg_dump --username=cryterm --format=custom cryterm > "cryterm-sync-$(date +%F-%H%M).dump"
 ```
 
-The sync server can keep running. The backup contains the vaults only encrypted: without a device or a recovery code nobody can read them. It also contains who has which devices, refresh tokens of the sign-in service and the unlock secrets of the devices. Keep it as safe as the server, and on another machine. Let your own platform run the commands on a schedule, such as cron.
+The sync server can keep running. The backup contains the vaults only encrypted: without a device or a recovery code nobody can read them. It also contains who has which devices, refresh tokens of the sign-in service and the unlock secrets of the devices. Keep it as safe as the server, and on another machine. To run the commands on a schedule, such as with cron, put them into a script that first changes to this folder. In a crontab itself, `%` has a special meaning.
 
 Keep a copy of `.env` in a safe place as well. A new machine needs it, and Pocket ID does not show the client secret again.
 
@@ -243,7 +243,7 @@ This replaces the whole database. It also works with an empty Postgres, such as 
 docker compose stop sync-server
 docker compose exec -T postgres \
     pg_restore --username=cryterm --dbname=postgres --clean --if-exists --create \
-    --exit-on-error < cryterm-sync-2026-12-24.dump
+    --exit-on-error < cryterm-sync-2026-12-24-0300.dump
 docker compose up --detach --wait
 ```
 
