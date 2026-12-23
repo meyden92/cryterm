@@ -17,7 +17,8 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run,
     hosts::{DEFAULT_PORT, blank_host},
-    login_form::{LoginChange, LoginForm},
+    login_form::LoginForm,
+    login_owner::LoginOwner,
     panel_form::{labelled, panel_form},
     vault_form::named_problem,
 };
@@ -106,11 +107,12 @@ impl HostForm {
             })
         });
         let own_login = host.and_then(|host| match &host.login {
-            HostLogin::Own(login) => Some(login),
+            HostLogin::Own(login) => Some((LoginOwner::Host(host.id), login)),
             HostLogin::Identity(_) => None,
         });
-        let vault = context.vault.clone();
-        let own_login = cx.new(|cx| LoginForm::new(vault, "host-user", own_login, window, cx));
+        let form_context = context.clone();
+        let own_login =
+            cx.new(|cx| LoginForm::new(form_context, "host-user", own_login, window, cx));
         Self {
             context,
             host: host.map(|host| host.id),
@@ -220,16 +222,19 @@ impl HostForm {
         let (id, saved) = match self.host {
             Some(id) => {
                 let original = self.original.clone();
-                let update = move |host: &mut Host| fields.apply(&original, port, own_login, host);
+                let update = move |host: &mut Host| fields.apply(&original, port, host);
                 (
                     id,
-                    hosts.update(cx, |hosts, cx| hosts.update(id, update, cx)),
+                    hosts.update(cx, |hosts, cx| hosts.update(id, update, own_login, cx)),
                 )
             }
             None => {
                 let mut host = blank_host();
-                fields.apply(&Fields::default(), port, own_login, &mut host);
-                (host.id, hosts.update(cx, |hosts, cx| hosts.add(host, cx)))
+                fields.apply(&Fields::default(), port, &mut host);
+                (
+                    host.id,
+                    hosts.update(cx, |hosts, cx| hosts.add(host, own_login, cx)),
+                )
             }
         };
         let saving = cx.spawn(async move |form, cx| {
@@ -364,7 +369,7 @@ impl Fields {
 
     /// Changes only what differs from `original`. The Host may have changed
     /// elsewhere meanwhile, for example because its Group has a new name.
-    fn apply(self, original: &Self, port: u16, own_login: LoginChange, host: &mut Host) {
+    fn apply(self, original: &Self, port: u16, host: &mut Host) {
         let has_other_name = self.name != original.name;
         let follows_address = self.name.is_empty() && host.name == host.address;
         if self.address != original.address {
@@ -386,19 +391,14 @@ impl Fields {
             (true, Some(id)) if !original.uses_identity || original.identity != Some(id) => {
                 host.login = HostLogin::Identity(id);
             }
-            (true, _) => {}
-            (false, _) => {
-                if original.uses_identity {
-                    host.login = HostLogin::Own(Login {
-                        user: String::new(),
-                        key: None,
-                        password: None,
-                    });
-                }
-                if let HostLogin::Own(login) = &mut host.login {
-                    own_login.apply(login);
-                }
+            (false, _) if original.uses_identity => {
+                host.login = HostLogin::Own(Login {
+                    user: String::new(),
+                    key: None,
+                    password: None,
+                });
             }
+            _ => {}
         }
     }
 }

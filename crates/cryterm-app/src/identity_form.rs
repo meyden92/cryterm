@@ -14,6 +14,7 @@ use gpui_kit::{
 use crate::{
     AreaContext,
     login_form::LoginForm,
+    login_owner::LoginOwner,
     panel_form::{labelled, panel_form},
     vault_form::named_problem,
 };
@@ -55,9 +56,12 @@ impl IdentityForm {
                 .placeholder("Such as “work” or “admin”")
                 .default_value(original_name.clone())
         });
-        let login = identity.map(|identity| &identity.login);
-        let vault = context.vault.clone();
-        let login = cx.new(|cx| LoginForm::new(vault, "identity-user", login, window, cx));
+        let login = identity.map(|identity| {
+            let owner = LoginOwner::Identity(identity.id);
+            (owner, &identity.login)
+        });
+        let form_context = context.clone();
+        let login = cx.new(|cx| LoginForm::new(form_context, "identity-user", login, window, cx));
         Self {
             _enter: [
                 cx.subscribe_in(&name, window, |form, _, event, window, cx| {
@@ -137,13 +141,12 @@ impl IdentityForm {
                     if has_other_name {
                         identity.name = name;
                     }
-                    login.apply(&mut identity.login);
                 };
-                (id, identities.update(id, update, cx))
+                (id, identities.update(id, update, login, cx))
             }
             None => {
                 let id = IdentityId::random();
-                let mut identity = Identity {
+                let identity = Identity {
                     id,
                     name,
                     login: Login {
@@ -153,8 +156,7 @@ impl IdentityForm {
                     },
                     deleted_at: None,
                 };
-                login.apply(&mut identity.login);
-                (id, identities.add(identity, cx))
+                (id, identities.add(identity, login, cx))
             }
         });
         self.set_saving(

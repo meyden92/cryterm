@@ -368,13 +368,12 @@ impl AppWindow {
             return;
         }
         // What the command shows would get the keyboard behind an open form.
-        let asks_for_host_key = self
+        let tab_asks = self
             .sessions
             .read(cx)
             .active()
             .is_some_and(|tab| tab.read(cx).is_asking());
-        let form_is_open =
-            window.has_active_dialog(cx) && self.palette.is_none() && !asks_for_host_key;
+        let form_is_open = window.has_active_dialog(cx) && self.palette.is_none() && !tab_asks;
         if form_is_open && command != Command::Quit {
             return;
         }
@@ -527,15 +526,15 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Takes the question back when there is nothing left to ask. But a question
-    /// about a host key would get the keys meant for this one.
+    /// Takes the question back when there is nothing left to ask. But the question
+    /// of a tab would get the keys meant for this one.
     fn review_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host_key_waits = self
+        let tab_waits = self
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
-        if !host_key_waits && !self.has_reason_to_ask(cx) {
+            .is_some_and(|tab| tab.read(cx).state().needs_answer());
+        if !tab_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
     }
@@ -1121,7 +1120,7 @@ fn state_mark(state: SessionState) -> AnyElement {
         .rounded_full();
     match state {
         SessionState::Connected => LiveDot::new("state").into_any_element(),
-        SessionState::AwaitingHostKey => mark
+        SessionState::AwaitingHostKey | SessionState::AwaitingLogin => mark
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
             .into_any_element(),

@@ -1,11 +1,14 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
 use cryterm_vault::{
-    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, VaultError,
+    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, Vault, VaultError,
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
-use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
+use crate::{
+    KnownHosts, VaultState, hosts_area::HostsArea, identities::hosts_with_identity,
+    login_dialog::SavePlace, login_form::LoginChange, login_owner::LoginOwner,
+};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
 
@@ -20,8 +23,8 @@ pub struct Hosts {
 /// Why nobody can log in to a Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum NoAccess {
-    #[error("This host has no key to log in with.")]
-    NoKey,
+    #[error("This host has no user to log in as.")]
+    NoUser,
     #[error("The key of this host is in the trash.")]
     KeyInTrash,
     #[error("The identity of this host is in the trash.")]
@@ -98,12 +101,14 @@ impl Hosts {
         let login = self
             .login(self.current(host, cx), cx)
             .ok_or(NoAccess::IdentityInTrash)?;
-        let key = login.key.ok_or(NoAccess::NoKey)?;
         let mut keys = self.contents(cx).into_iter().flat_map(|c| &c.keys);
-        match keys.find(|other| other.id == key) {
-            None => Err(NoAccess::NoKey),
-            Some(key) if key.deleted_at.is_some() => Err(NoAccess::KeyInTrash),
-            Some(_) => Ok(login),
+        let key = keys.find(|key| Some(key.id) == login.key);
+        if login.user.is_empty() {
+            Err(NoAccess::NoUser)
+        } else if key.is_some_and(|key| key.deleted_at.is_some()) {
+            Err(NoAccess::KeyInTrash)
+        } else {
+            Ok(login)
         }
     }
 
@@ -125,22 +130,91 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.unseal(secret, cx))
     }
 
-    pub fn add(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.change(|contents| contents.hosts.push(host), cx)
+    /// `own_login` only counts if the Host has a login of its own.
+    pub(crate) fn add(
+        &self,
+        mut host: Host,
+        own_login: LoginChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let add = |vault: &mut Vault| {
+            own_login.seal(vault).apply_to_own(&mut host);
+            vault.change(|contents| contents.hosts.push(host))
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
-    pub fn update(
+    /// The same for one that is there. `update` comes first.
+    pub(crate) fn update(
         &self,
         id: HostId,
         update: impl FnOnce(&mut Host) + Send + 'static,
+        own_login: LoginChange,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change(update_host(id, update), cx)
+        let update = move |vault: &mut Vault| {
+            let own_login = own_login.seal(vault);
+            vault.change(update_host(id, |host| {
+                update(host);
+                own_login.apply_to_own(host);
+            }))
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(update, cx))
+    }
+
+    /// Where the password of this user can be saved. `None` if the Host, which the
+    /// caller has kept for a while, takes its login from elsewhere by now or has
+    /// another user, or if one of them is in the Trash.
+    pub(crate) fn save_place(&self, host: &Host, user: &str, cx: &App) -> Option<SavePlace> {
+        let contents = self.contents(cx)?;
+        let owner = LoginOwner::of(host);
+        if !uses_login(contents, host.id, owner, user) {
+            return None;
+        }
+        match owner {
+            LoginOwner::Host(_) => Some(SavePlace::Host),
+            LoginOwner::Identity(id) => {
+                let mut identities = contents.identities.iter();
+                let identity = identities.find(|identity| identity.id == id)?;
+                let hosts = hosts_with_identity(contents, id).count();
+                Some(SavePlace::Identity(identity.name.clone(), hosts))
+            }
+        }
+    }
+
+    /// Saves the password with which this user has logged in to the Host, but only
+    /// where [`Self::save_place`] allows it.
+    pub(crate) fn save_password(
+        &self,
+        host: &Host,
+        user: String,
+        password: SecretText,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        // Nobody has to hear of a change that is none.
+        if self.save_place(host, &user, cx).is_none() {
+            return Task::ready(Ok(()));
+        }
+        let (host, owner) = (host.id, LoginOwner::of(host));
+        let save = move |vault: &mut Vault| {
+            // Another change may have come before.
+            if !uses_login(vault.contents(), host, owner, &user) {
+                return Ok(());
+            }
+            let password = vault.seal(&password);
+            vault.change(|contents| {
+                if let Some(login) = owner.login_mut(contents) {
+                    login.password = Some(password);
+                }
+            })
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(save, cx))
     }
 
     /// Moves the Host to the Trash. Its Sessions go on.
     pub fn delete(&self, id: HostId, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.update(id, |host| host.deleted_at = Some(SystemTime::now()), cx)
+        let delete = |host: &mut Host| host.deleted_at = Some(SystemTime::now());
+        self.change(update_host(id, delete), cx)
     }
 
     /// Joins the Group with the one that has the new name already, if there is
@@ -204,6 +278,17 @@ impl Hosts {
     fn contents<'a>(&self, cx: &'a App) -> Option<&'a Contents> {
         self.vault.read(cx).contents()
     }
+}
+
+/// Whether the Host takes its login from there, for this user. Not if one of them
+/// is in the Trash.
+fn uses_login(contents: &Contents, host: HostId, owner: LoginOwner, user: &str) -> bool {
+    let mut hosts = contents.hosts.iter();
+    let host = hosts.find(|other| other.id == host && other.deleted_at.is_none());
+    host.is_some_and(|host| {
+        let login = contents.login(host);
+        LoginOwner::of(host) == owner && login.is_some_and(|login| login.user == user)
+    })
 }
 
 fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {

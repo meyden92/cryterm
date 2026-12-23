@@ -758,19 +758,19 @@ fn trash_key(window: &mut Window, id: KeyId, deleted_at: Option<SystemTime>) {
 }
 
 #[gpui_kit::test]
-async fn tells_why_it_cannot_connect_without_a_key(cx: &mut TestAppContext) {
+async fn tells_why_it_cannot_connect(cx: &mut TestAppContext) {
     let (listener, port) = silent_host();
     let key = key("no-key");
     let mut atlas = host("atlas", None, &key);
     atlas.address = "127.0.0.1".to_owned();
     atlas.port = port;
-    let mut keyless = host("keyless", None, &key);
-    keyless.login = HostLogin::Own(Login {
-        user: "alice".to_owned(),
+    let mut userless = host("userless", None, &key);
+    userless.login = HostLogin::Own(Login {
+        user: String::new(),
         key: None,
         password: None,
     });
-    let mut window = Window::open_with(vec![atlas, keyless], cx).await;
+    let mut window = Window::open_with(vec![atlas, userless], cx).await;
     trash_key(&mut window, key.id, Some(SystemTime::now()));
     window.click("toggle-side-panel");
     let connect: [fn(&mut Window, &str); 2] = [
@@ -789,7 +789,7 @@ async fn tells_why_it_cannot_connect_without_a_key(cx: &mut TestAppContext) {
     for connect in connect {
         for (name, reason) in [
             ("atlas", in_trash),
-            ("keyless", "This host has no key to log in with."),
+            ("userless", "This host has no user to log in as."),
         ] {
             connect(&mut window, name);
             assert_eq!(window.titles(), ["Vault"]);

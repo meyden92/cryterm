@@ -40,7 +40,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 
 The area "Hosts" holds the hosts in the vault:
 
-- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user and, to connect, one of the [SSH keys](#ssh-keys) in the vault, or an [identity](#identities). Without a name it is called by its address. Enter saves, Escape gives up.
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user with one of the [SSH keys](#ssh-keys) in the vault, a [password](#passwords), both or neither, or an [identity](#identities). Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
@@ -66,11 +66,21 @@ Everything is written to the vault at once. If the vault locks before that, noth
 
 ## Identities
 
-An identity is a login with a name, made of a user and an SSH key, that several hosts can share. If the user or the key changes, you change it in one place. The area "Keys" shows the identities above the keys:
+An identity is a login with a name, made of a user, an SSH key and a password, that several hosts can share. If one of them changes, you change it in one place. The area "Keys" shows the identities above the keys:
 
 - **New identity** and **Edit** open a form in the side panel, which works like the one for a host. A change counts for all hosts of the identity from their next connection on, and open sessions go on as they are.
 - To use one, choose "Identity" instead of "Own login" in the form of a host. The side panel shows the identity of the host, "Show identity" leads to it, and there you see all hosts that use it.
 - **Delete** names these hosts and moves the identity to the [trash](#trash). You cannot connect to them until you restore it or give them another login.
+
+## Passwords
+
+A password can be saved in the vault, in the form of a host or of an identity. The form never shows it again, only that it is saved: "Replace" and "Remove" change it, and "Copy" copies it once you confirm it. The clipboard is cleared as after copying a [private key](#ssh-keys).
+
+- The app tries the key first, then the saved password. If the host still wants one, the tab asks and says why. "Save password" saves what you type once the host has accepted it, in the host or in its identity, unless that login has changed meanwhile.
+- If the host asks something itself, such as a one-time code, the tab shows its text in a frame. Answers to such questions are never saved.
+- A tab in the background only gets a mark until you go there. Switching tabs answers nothing, but discards what you have typed.
+
+The app sends nothing of this before you have confirmed the host key.
 
 ## SSH keys
 
@@ -88,7 +98,7 @@ Importing changes no files. Once a pasted key is saved, the app takes it out of 
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
 
-- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
 - **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
@@ -198,7 +208,7 @@ In addition:
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
-`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
+`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, and the user `guest` only with the password `development-only`.
 
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 

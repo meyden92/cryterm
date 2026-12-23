@@ -1,9 +1,9 @@
 use std::time::SystemTime;
 
-use cryterm_vault::{Contents, HostId, HostLogin, Identity, IdentityId, VaultError};
+use cryterm_vault::{Contents, Host, HostId, HostLogin, Identity, IdentityId, Vault, VaultError};
 use gpui_kit::{App, Context, Entity, Subscription, Task, WeakEntity};
 
-use crate::{VaultState, keys_area::KeysArea};
+use crate::{VaultState, keys_area::KeysArea, login_form::LoginChange};
 
 /// All Identities in the open Vault that the user can choose from, which leaves
 /// out those in the Trash. The window tells if a change cannot be written.
@@ -55,49 +55,71 @@ impl Identities {
 
     /// The Hosts that use it, without those in the Trash.
     pub fn hosts(&self, id: IdentityId, cx: &App) -> Vec<HostId> {
-        let contents = self.contents(cx).into_iter();
-        contents
-            .flat_map(|contents| &contents.hosts)
-            .filter(|host| host.deleted_at.is_none() && host.login == HostLogin::Identity(id))
-            .map(|host| host.id)
-            .collect()
+        let hosts = self.contents(cx).into_iter();
+        let hosts = hosts.flat_map(|contents| hosts_with_identity(contents, id));
+        hosts.map(|host| host.id).collect()
     }
 
-    pub fn add(&self, identity: Identity, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.change(|contents| contents.identities.push(identity), cx)
+    pub(crate) fn add(
+        &self,
+        mut identity: Identity,
+        login: LoginChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let add = |vault: &mut Vault| {
+            login.seal(vault).apply(&mut identity.login);
+            vault.change(|contents| contents.identities.push(identity))
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
-    pub fn update(
+    pub(crate) fn update(
         &self,
         id: IdentityId,
         update: impl FnOnce(&mut Identity) + Send + 'static,
+        login: LoginChange,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        let change = move |contents: &mut Contents| {
-            let mut identities = contents.identities.iter_mut();
-            if let Some(identity) = identities.find(|identity| identity.id == id) {
+        let update = move |vault: &mut Vault| {
+            let login = login.seal(vault);
+            vault.change(update_identity(id, |identity| {
                 update(identity);
-            }
+                login.apply(&mut identity.login);
+            }))
         };
-        self.change(change, cx)
+        self.vault.update(cx, |vault, cx| vault.edit(update, cx))
     }
 
     /// Moves it to the Trash. The Hosts keep it, but nobody can log in to them
     /// until it is restored.
     pub fn delete(&self, id: IdentityId, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        let now = SystemTime::now();
-        self.update(id, move |identity| identity.deleted_at = Some(now), cx)
-    }
-
-    fn change(
-        &self,
-        change: impl FnOnce(&mut Contents) + Send + 'static,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), VaultError>> {
+        let delete = |identity: &mut Identity| identity.deleted_at = Some(SystemTime::now());
+        let change = update_identity(id, delete);
         self.vault.update(cx, |vault, cx| vault.change(change, cx))
     }
 
     fn contents<'a>(&self, cx: &'a App) -> Option<&'a Contents> {
         self.vault.read(cx).contents()
+    }
+}
+
+/// The Hosts that use the Identity, without those in the Trash.
+pub(crate) fn hosts_with_identity(
+    contents: &Contents,
+    id: IdentityId,
+) -> impl Iterator<Item = &Host> {
+    let hosts = contents.hosts.iter();
+    hosts.filter(move |host| host.deleted_at.is_none() && host.login == HostLogin::Identity(id))
+}
+
+fn update_identity(
+    id: IdentityId,
+    update: impl FnOnce(&mut Identity),
+) -> impl FnOnce(&mut Contents) {
+    move |contents| {
+        let mut identities = contents.identities.iter_mut();
+        if let Some(identity) = identities.find(|identity| identity.id == id) {
+            update(identity);
+        }
     }
 }

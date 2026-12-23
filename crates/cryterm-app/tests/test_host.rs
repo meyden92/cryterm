@@ -22,7 +22,7 @@ use support::{
     log::Log,
     network::Network,
     session::{Window, run_on},
-    test_host::TestHost,
+    test_host::{GUEST_PASSWORD, TestHost},
 };
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -149,7 +149,7 @@ async fn tells_when_the_host_rejects_the_key(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.click("accept-host-key");
     window.wait_for_end(EndReason::AuthenticationRejected);
-    let notice = "The host rejected the login as dev with this key.".to_owned();
+    let notice = "The host rejected the login as dev.".to_owned();
     assert_eq!(window.label("session-notice"), Some(notice));
 }
 
@@ -224,6 +224,42 @@ async fn tells_a_new_session_the_size_after_the_notice_is_gone(cx: &mut TestAppC
     window.wait_for_state(SessionState::Connected);
     window.wait_for_prompt();
     window.wait_for_size_on_host();
+}
+
+/// A Host with nothing but a user, over a wrong password to a saved one.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_for_the_password_until_it_is_saved(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let guest = host.guest();
+    let mut window = Window::open(guest.clone(), cx).await;
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::AwaitingLogin);
+    window.input("wrong");
+    window.press("enter");
+    window.wait_until("the host rejects it", |window| {
+        window.label("password-reason").as_deref()
+            == Some("The host has rejected the password. Try again.")
+    });
+    window.click("save-password");
+    window.focus("login-password");
+    window.input(GUEST_PASSWORD);
+    window.press("enter");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+
+    window.sessions(|sessions, window, cx| sessions.open_another(&guest, window, cx));
+    window.look_at_shown();
+    window.wait_until("the session goes on", |window| {
+        window.state() != SessionState::Connecting
+    });
+    assert_eq!(window.state(), SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("whoami");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\nguest\n")
+    });
 }
 
 #[gpui_kit::test]

@@ -1,5 +1,5 @@
 HostKey /etc/ssh/ssh_host_ed25519_key
-AllowUsers dev
+AllowUsers dev guest
 AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -11,3 +11,9 @@ SetEnv LANG=C.UTF-8
 LogLevel VERBOSE
 # The tests get refused on purpose, which must not lock out the next one.
 PerSourcePenalties no
+
+# Has no key.
+Match User guest
+    AuthenticationMethods password
+    PasswordAuthentication yes
+    PubkeyAuthentication no

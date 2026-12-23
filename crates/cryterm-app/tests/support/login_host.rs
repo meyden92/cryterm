@@ -1,0 +1,210 @@
+//! russh's own server on this machine, which takes a password or asks questions
+//! and writes down what it gets. It needs no Docker, but has no shell either.
+
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use cryterm_ssh::load_private_key;
+use cryterm_vault::{HostLogin, Login};
+use russh::{
+    Channel, ChannelId, MethodKind, Pty,
+    server::{self, Auth, ChannelOpenHandle, Config, Msg, Response, Session},
+};
+use tokio::{net::TcpListener, runtime::Runtime, sync::watch};
+
+use super::{
+    generate_key,
+    vault_host::{VaultHost, VaultKey},
+};
+
+/// What the Host asks for after the password.
+pub const CODE_PROMPT: &str = "Verification code:";
+pub const NAME_PROMPT: &str = "Your name:";
+pub const INSTRUCTIONS: &str = "Your password expires soon.";
+
+/// Runs until it is dropped.
+pub struct LoginHost {
+    port: u16,
+    /// The key of the Vault that the Host does not take.
+    key: VaultKey,
+    received: Arc<Mutex<Vec<String>>>,
+    /// Every new value ends the connections of the moment.
+    hang_up: watch::Sender<()>,
+    /// The Host lives in it.
+    _runtime: Runtime,
+}
+
+#[derive(Clone)]
+struct Handler {
+    password: &'static str,
+    /// Also has to be right, if there is one.
+    code: Option<&'static str>,
+    received: Arc<Mutex<Vec<String>>>,
+}
+
+impl LoginHost {
+    /// Takes every user with this password. For the one test that uses this name.
+    pub fn new(name: &str, password: &'static str) -> Self {
+        Self::start(name, password, None)
+    }
+
+    /// Asks for a code and a name after the password.
+    pub fn with_code(name: &str, password: &'static str, code: &'static str) -> Self {
+        Self::start(name, password, Some(code))
+    }
+
+    fn start(name: &str, password: &'static str, code: Option<&'static str>) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host_key = load_private_key(&generate_key(&format!("{name}-host"), "")).unwrap();
+        let config = Arc::new(Config {
+            keys: vec![host_key],
+            auth_rejection_time: Duration::ZERO,
+            max_auth_attempts: 100,
+            ..Config::default()
+        });
+        let received = Arc::default();
+        let handler = Handler {
+            password,
+            code,
+            received: Arc::clone(&received),
+        };
+        let hang_up = watch::Sender::new(());
+        let sender = hang_up.clone();
+        runtime.spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (mut near, far) = tokio::io::duplex(1024);
+                tokio::spawn(server::run_stream(config.clone(), far, handler.clone()));
+                let mut hang_up = sender.subscribe();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        // Fails when either side is gone.
+                        _ = tokio::io::copy_bidirectional(&mut stream, &mut near) => {}
+                        _ = hang_up.changed() => {}
+                    }
+                });
+            }
+        });
+        Self {
+            port,
+            key: VaultKey::generate(&format!("{name}-key")),
+            received,
+            hang_up,
+            _runtime: runtime,
+        }
+    }
+
+    /// A Host of the Vault that logs in here as `alice` and has neither a key nor a
+    /// password.
+    pub fn target(&self, name: &str) -> VaultHost {
+        let mut host = VaultHost::new("127.0.0.1", self.port, "", self.key.clone()).named(name);
+        host.login = HostLogin::Own(Login {
+            user: "alice".to_owned(),
+            key: None,
+            password: None,
+        });
+        host
+    }
+
+    /// Every password with its user, and every answer.
+    pub fn received(&self) -> Vec<String> {
+        self.received.lock().unwrap().clone()
+    }
+
+    /// Ends every connection.
+    pub fn hang_up(&self) {
+        self.hang_up.send_replace(());
+    }
+}
+
+fn rejects(method: MethodKind, partial_success: bool) -> Auth {
+    Auth::Reject {
+        proceed_with_methods: Some([method].as_slice().into()),
+        partial_success,
+    }
+}
+
+impl server::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        Ok(rejects(MethodKind::Password, false))
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let mut received = self.received.lock().unwrap();
+        received.push(format!("{user}:{password}"));
+        Ok(match (password == self.password, self.code) {
+            (true, None) => Auth::Accept,
+            (true, Some(_)) => rejects(MethodKind::KeyboardInteractive, true),
+            (false, _) => rejects(MethodKind::Password, false),
+        })
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        if let Some(answers) = response {
+            let answers = answers.map(|it| String::from_utf8(it.to_vec()).unwrap());
+            let answers: Vec<_> = answers.collect();
+            let is_right = answers.first().map(String::as_str) == self.code;
+            self.received.lock().unwrap().extend(answers);
+            if is_right {
+                return Ok(Auth::Accept);
+            }
+        }
+        Ok(Auth::Partial {
+            name: "Two steps".into(),
+            instructions: INSTRUCTIONS.into(),
+            prompts: vec![
+                (Cow::Borrowed(CODE_PROMPT), false),
+                (Cow::Borrowed(NAME_PROMPT), true),
+            ]
+            .into(),
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _columns: u32,
+        _rows: u32,
+        _pixel_width: u32,
+        _pixel_height: u32,
+        _modes: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)
+    }
+}
