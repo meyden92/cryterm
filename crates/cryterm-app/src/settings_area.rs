@@ -6,6 +6,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext,
+    lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
     vault_form::{WIDTH, hint},
 };
@@ -20,16 +21,27 @@ struct Section {
 }
 
 /// All sections in their order.
-const SECTIONS: &[Section] = &[Section {
-    title: "Master password",
-    hint: "With a new master password you also get a new recovery code, and the old one stops \
-           working. Backups keep the password they were made with.",
-    view: |context, window, cx| {
-        let vault = context.vault.clone();
-        cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
-            .into()
+const SECTIONS: &[Section] = &[
+    Section {
+        title: "Lock the vault",
+        hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \
+               on.",
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| LockSettings::new(vault, window, cx)).into()
+        },
     },
-}];
+    Section {
+        title: "Master password",
+        hint: "With a new master password you also get a new recovery code, and the old one stops \
+               working. Backups keep the password they were made with.",
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
+                .into()
+        },
+    },
+];
 
 /// The Area with the settings of the app.
 pub struct SettingsArea {

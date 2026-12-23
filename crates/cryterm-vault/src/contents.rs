@@ -183,7 +183,7 @@ impl Settings {
     /// What a Vault starts with whose Master Password was just typed.
     pub(crate) fn new() -> Self {
         Self {
-            auto_lock: AutoLock::AfterMinutes(10),
+            auto_lock: AutoLock::AfterMinutes(AutoLock::DEFAULT_MINUTES),
             password_entered_at: SystemTime::now(),
         }
     }
@@ -195,6 +195,11 @@ pub enum AutoLock {
     AfterMinutes(u8),
     WhenQuitting,
     Never,
+}
+
+impl AutoLock {
+    /// What a new Vault starts with.
+    pub const DEFAULT_MINUTES: u8 = 10;
 }
 
 hide_in_debug!(Host, Login, Identity, SshKey, KnownHost);

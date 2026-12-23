@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, Command, Hosts, Run, SecretClipboard, SessionState, Sessions, VaultEvent,
-    VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Run, SecretClipboard, SessionState, Sessions,
+    VaultEvent, VaultPhase, VaultState,
     background::QUIT_LIMIT,
     closed_dialogs::look_for_dialogs,
     command_palette,
@@ -67,6 +67,7 @@ enum Screen {
 /// The content of CryTerm's main window.
 pub struct AppWindow {
     vault: Entity<VaultState>,
+    auto_locker: Entity<AutoLocker>,
     screen: Screen,
     /// Which change of the Vault is lost, and why.
     unsaved: Option<String>,
@@ -137,6 +138,7 @@ impl AppWindow {
             ],
             hosts,
             sessions,
+            auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
             screen: Screen::Starting,
             unsaved: None,
@@ -310,6 +312,10 @@ impl AppWindow {
 
     pub fn vault(&self) -> &Entity<VaultState> {
         &self.vault
+    }
+
+    pub fn auto_locker(&self) -> &Entity<AutoLocker> {
+        &self.auto_locker
     }
 
     pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -758,6 +764,15 @@ impl AppWindow {
 
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(AutoLocker::mouse_listener(&self.auto_locker))
+            .child(self.content(window, cx))
+    }
+}
+
+impl AppWindow {
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         look_for_dialogs(window, cx);
         let screen = match &self.screen {
             Screen::Open => return self.app(window, cx),
@@ -782,9 +797,7 @@ impl Render for AppWindow {
             .child(div().flex_1().min_h_0().children(screen))
             .into_any_element()
     }
-}
 
-impl AppWindow {
     /// What the window shows while the Vault is open.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.sessions.read(cx).active().cloned();

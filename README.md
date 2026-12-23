@@ -102,6 +102,8 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
+The vault also locks by itself after 10 minutes without a key press or a movement of the mouse in CryTerm, and when the computer goes to sleep. What a host writes does not count. Settings > Lock the vault sets another time, from 1 to 60 minutes, or leaves the vault open until CryTerm quits, also while the computer sleeps. After every start it is locked.
+
 Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end.
 
 Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.

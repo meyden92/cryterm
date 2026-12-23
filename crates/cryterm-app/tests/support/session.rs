@@ -8,7 +8,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{AppWindow, SecretClipboard, SessionState, SessionTab, Sessions, VaultState};
+use cryterm_app::{
+    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, VaultState,
+};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
@@ -16,7 +18,8 @@ use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
-    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
+    PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling, VisualTestContext,
+    WindowHandle,
     base::Root,
     component::WindowExt,
     point, px, size,
@@ -197,6 +200,41 @@ impl<'a> Window<'a> {
         }
     }
 
+    /// Moves the pointer to this distance from the left, without a button.
+    pub fn move_mouse(&mut self, left: f32) {
+        self.dispatch(MouseMoveEvent {
+            position: point(px(left), px(300.)),
+            ..Default::default()
+        });
+    }
+
+    /// Turns the wheel where the pointer is.
+    pub fn turn_wheel(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(10.))),
+            ..Default::default()
+        });
+    }
+
+    /// Presses the mouse button where the pointer is.
+    pub fn press_mouse(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
+    fn dispatch(&mut self, event: impl InputEvent) {
+        self.draw();
+        self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));
+        self.cx.run_until_parked();
+    }
+
     /// Whether something hangs on the pointer. GPUI draws it above everything
     /// else, but no element of the test shows it.
     pub fn is_dragging(&mut self) -> bool {
@@ -269,6 +307,17 @@ impl<'a> Window<'a> {
         self.app_window(|app_window, _, cx| {
             let vault = app_window.read(cx).vault().clone();
             vault.update(cx, action)
+        })
+    }
+
+    /// Does something with what locks the Vault of the window by itself.
+    pub fn auto_locker<R>(
+        &mut self,
+        action: impl FnOnce(&mut AutoLocker, &mut Context<AutoLocker>) -> R,
+    ) -> R {
+        self.app_window(|app_window, _, cx| {
+            let locker = app_window.read(cx).auto_locker().clone();
+            locker.update(cx, action)
         })
     }
 
@@ -529,6 +578,16 @@ impl<'a> Window<'a> {
     pub fn advance_clock(&mut self, duration: Duration) {
         self.cx.executor().advance_clock(duration);
         self.cx.run_until_parked();
+    }
+
+    /// Lets time pass for GPUI until the first timer after it is up. That one has
+    /// not had its turn yet.
+    pub fn advance_clock_unnoticed(&mut self, duration: Duration) {
+        let executor = self.cx.executor();
+        let end = executor.now() + duration;
+        while self.cx.dispatcher.advance_clock_to_next_timer() && executor.now() < end {
+            self.cx.run_until_parked();
+        }
     }
 
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows

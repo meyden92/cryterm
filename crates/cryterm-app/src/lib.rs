@@ -2,6 +2,7 @@
 
 mod app_window;
 mod areas;
+mod auto_locker;
 mod background;
 mod closed_dialogs;
 mod command;
@@ -21,6 +22,7 @@ mod keys_area;
 mod known_hosts;
 mod last_used;
 mod lock_screen;
+mod lock_settings;
 pub mod logging;
 mod monitor_tile;
 mod name_form;
@@ -41,6 +43,7 @@ mod vault_form;
 mod vault_state;
 
 pub use app_window::AppWindow;
+pub use auto_locker::AutoLocker;
 pub use hosts::{Hosts, host_element_id};
 pub use known_hosts::KnownHosts;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
