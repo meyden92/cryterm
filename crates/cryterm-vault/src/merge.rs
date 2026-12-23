@@ -87,6 +87,13 @@ impl Shared {
             device: Some(device),
             used_here: newly_used(base, own),
             used_there: newly_used(base, server),
+            newly_disputed: own
+                .conflicts
+                .iter()
+                .chain(&server.conflicts)
+                .filter(|conflict| base.conflicts.iter().all(|known| known.id != conflict.id))
+                .map(Past::entry)
+                .collect(),
             history: &server.history,
             kept: HashSet::new(),
             purged: Vec::new(),
@@ -348,6 +355,9 @@ struct Merge<'a> {
     /// What only came into use on this device, and on the Sync Server.
     used_here: HashSet<EntryId>,
     used_there: HashSet<EntryId>,
+    /// Entries with a Conflict that is not in the common state. It can hold what a
+    /// third device has entered.
+    newly_disputed: HashSet<EntryId>,
     /// The changes that the Sync Server has.
     history: &'a [Change],
     /// Entries that one side has deleted for good, but not the other.
@@ -402,7 +412,8 @@ impl Merge<'_> {
         deleted_by: Option<DeviceId>,
     ) -> bool {
         let is_in_use = other.deleted_at().is_none();
-        if !(is_newly_used || is_in_use && self.is_changed(base, other)) {
+        let is_disputed = self.newly_disputed.contains(&other.id());
+        if !(is_newly_used || is_in_use && (is_disputed || self.is_changed(base, other))) {
             return false;
         }
         self.kept.insert(other.id());
@@ -699,6 +710,7 @@ impl Contents {
             device: None,
             used_here: HashSet::new(),
             used_there: HashSet::new(),
+            newly_disputed: HashSet::new(),
             history: &[],
             kept: HashSet::new(),
             purged: Vec::new(),

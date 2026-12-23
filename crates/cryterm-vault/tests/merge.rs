@@ -447,6 +447,31 @@ fn what_stays_refers_to_nothing_that_is_gone() {
     }
 }
 
+/// A third device has typed the value of the Conflict. The device that deletes the
+/// Host for good has never seen it.
+#[test]
+fn a_purged_host_stays_with_a_new_conflict() {
+    let (_dir, vault, base) = setup();
+    let host = base.hosts[0].id;
+    let purged = changed(&base, |contents| contents.purge_host(host));
+    let disputed = changed(&base, |contents| {
+        contents.conflicts.push(a_conflict(host, 2200));
+    });
+    for (one, other) in [(&purged, &disputed), (&disputed, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        let port = EntryValue::Host(host, HostValue::Port(2200));
+        assert!(merged.hosts.iter().any(|left| left.id == host));
+        assert!(others(&merged).contains(&port));
+    }
+
+    // Whoever has seen it may delete it.
+    let purged = changed(&disputed, |contents| contents.purge_host(host));
+    for (one, other) in [(&purged, &disputed), (&disputed, &purged)] {
+        let merged = merge(&vault, &disputed, one, other);
+        assert!(merged.hosts.iter().all(|left| left.id != host));
+    }
+}
+
 fn a_change(entry: HostId, port: u16) -> Change {
     Change {
         id: ChangeId::random(),
@@ -535,7 +560,6 @@ fn an_entry_that_stays_keeps_its_past() {
         contents.hosts[0].name.push('x');
         // Was changed, and changed back.
         contents.history.push(a_change(other, 2));
-        contents.conflicts.push(a_conflict(other, 2));
     });
     for (one, other) in [(&purged, &renamed), (&renamed, &purged)] {
         let merged = merge(&vault, &base, one, other);
@@ -1009,7 +1033,23 @@ impl Synced {
     }
 }
 
-#[derive(PartialEq)]
+fn deletion(shared: &Shared, entry: EntryId) -> Option<Option<SystemTime>> {
+    let (hosts, identities, keys) = (&shared.hosts, &shared.identities, &shared.keys);
+    match entry {
+        EntryId::Host(id) => hosts.iter().find(|e| e.id == id).map(|e| e.deleted_at),
+        EntryId::Identity(id) => identities.iter().find(|e| e.id == id).map(|e| e.deleted_at),
+        EntryId::Key(id) => keys.iter().find(|e| e.id == id).map(|e| e.deleted_at),
+    }
+}
+
+fn exists(shared: &Shared, entry: EntryId) -> bool {
+    deletion(shared, entry).is_some()
+}
+
+fn is_in_trash(shared: &Shared, entry: EntryId) -> bool {
+    deletion(shared, entry).flatten().is_some()
+}
+
 enum Typed {
     Yes,
     No,
@@ -1039,26 +1079,40 @@ fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
             }
         });
         let mut server = start.clone();
-        // On which device, about which entry, and what.
-        let mut typed: Vec<(usize, EntryId, String)> = Vec::new();
+        // About which entry, and what.
+        let mut typed: Vec<(EntryId, String)> = Vec::new();
+        let mut sync = |device: &mut Synced, typed: &mut Vec<(EntryId, String)>| {
+            let before = [device.vault.contents().shared(), server.clone()];
+            device.sync(&mut server);
+            // One side had it in the Trash, the other one has deleted it for good.
+            // A third one may still keep it.
+            typed.retain(|(about, text)| {
+                exists(&server, *about)
+                    || !before.iter().any(|side| {
+                        is_in_trash(side, *about)
+                            && serde_json::to_string(side).unwrap().contains(text)
+                    })
+            });
+        };
         for step in 0..30 {
             let index = random.below(3);
             if random.below(4) == 0 {
-                devices[index].sync(&mut server);
+                sync(&mut devices[index], &mut typed);
                 continue;
             }
             let text = format!("typed-{step}.");
+            let known = serde_json::to_string(&devices[index].vault.contents().shared()).unwrap();
             match devices[index].step(&mut random, &text) {
-                (Some(entry), Typed::Yes) => typed.push((index, entry, text)),
+                (Some(entry), Typed::Yes) => typed.push((entry, text)),
                 (Some(entry), Typed::Purged) => {
-                    typed.retain(|(on, about, _)| (*on, *about) != (index, entry));
+                    typed.retain(|(about, text)| *about != entry || !known.contains(text));
                 }
                 _ => {}
             }
         }
         for _ in 0..2 {
             for device in &mut devices {
-                device.sync(&mut server);
+                sync(device, &mut typed);
             }
         }
         for device in &devices {
@@ -1066,15 +1120,10 @@ fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
         }
         let json = serde_json::to_string(&server).unwrap();
         let contents = devices[0].vault.contents();
-        for (_, entry, text) in typed {
-            let exists = match entry {
-                EntryId::Host(id) => contents.hosts.iter().any(|host| host.id == id),
-                EntryId::Identity(id) => contents.identities.iter().any(|i| i.id == id),
-                EntryId::Key(id) => contents.keys.iter().any(|key| key.id == id),
-            };
+        for (entry, text) in typed {
             let is_history_full = contents.history_of(entry).count() == CHANGES_PER_ENTRY;
             assert!(
-                !exists || is_history_full || json.contains(&text),
+                !exists(&server, entry) || is_history_full || json.contains(&text),
                 "seed {seed}: {text} is lost"
             );
         }
