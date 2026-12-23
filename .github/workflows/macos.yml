@@ -1,5 +1,5 @@
-# Apart from the CI, because macOS runners are scarce. A run that is cancelled
-# without a single step got none and says nothing about the code.
+# Apart from the CI, because macOS runners are scarce. If there is none, the run
+# fails as well, but its job is cancelled without a single step.
 name: macOS
 
 on:
