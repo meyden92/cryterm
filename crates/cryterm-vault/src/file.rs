@@ -22,7 +22,7 @@
 //! changes the header can fix it.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Write},
     path::Path,
 };
@@ -63,6 +63,14 @@ pub struct VaultId([u8; 16]);
 pub enum Kind {
     Vault = 1,
     Backup = 2,
+}
+
+impl Kind {
+    fn from_byte(byte: u8) -> Option<Self> {
+        [Self::Vault, Self::Backup]
+            .into_iter()
+            .find(|kind| *kind as u8 == byte)
+    }
 }
 
 type Envelope = [u8; 32 + ENCRYPTION_OVERHEAD];
@@ -193,16 +201,13 @@ impl VaultFile {
     /// `WrongKind` if the file is not of this kind.
     pub fn read(path: &Path, kind: Kind) -> Result<Self, VaultError> {
         let mut bytes = Vec::new();
-        File::open(path)
+        open(path)
             // One byte more shows that the file is too large.
             .and_then(|file| {
                 file.take(MAX_FILE_LENGTH as u64 + 1)
                     .read_to_end(&mut bytes)
             })
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => VaultError::Missing,
-                kind => VaultError::Unreadable(kind),
-            })?;
+            .map_err(not_read)?;
         Self::parse(&bytes, kind)
     }
 
@@ -220,11 +225,8 @@ impl VaultFile {
         if bytes.len() > MAX_FILE_LENGTH {
             return Err(VaultError::Damaged);
         }
-        let kind = match take(&mut rest)? {
-            [1] => Kind::Vault,
-            [2] => Kind::Backup,
-            _ => return Err(VaultError::Damaged),
-        };
+        let [kind] = take(&mut rest)?;
+        let kind = Kind::from_byte(kind).ok_or(VaultError::Damaged)?;
         if kind != expected {
             return Err(VaultError::WrongKind);
         }
@@ -301,16 +303,62 @@ pub fn write_temporary(dir: &Path, prefix: &str, bytes: &[u8]) -> io::Result<Nam
     Ok(file)
 }
 
-/// Makes a rename in this folder last. A failure is only logged, because the
-/// new file is in place already: at worst, a power cut brings the old one back,
-/// complete.
-pub fn sync_folder(dir: &Path) {
-    #[cfg(unix)]
-    if let Err(error) = File::open(dir).and_then(|dir| dir.sync_all()) {
-        tracing::warn!(reason = %error.kind(), "a folder could not be synced");
+/// Makes a rename in this folder last.
+#[cfg(unix)]
+pub fn sync_folder(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// Windows cannot do it.
+#[cfg(not(unix))]
+pub fn sync_folder(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Opens only a regular file. A pipe could keep the reader waiting forever.
+fn open(path: &Path) -> io::Result<File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    #[cfg(not(unix))]
-    let _ = dir;
+    File::open(path)
+}
+
+pub fn not_read(error: io::Error) -> VaultError {
+    match error.kind() {
+        io::ErrorKind::NotFound => VaultError::Missing,
+        kind => VaultError::Unreadable(kind),
+    }
+}
+
+/// Whether a Backup may take the place of what is at `path`, judged by its
+/// first bytes. A file that never was one of ours may be replaced as well: the
+/// user has chosen it, and the save dialog has asked. A Vault that is damaged
+/// at its very beginning cannot be told from such a file.
+pub fn check_replaceable_by_backup(path: &Path) -> Result<(), VaultError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        // Nothing there, or nothing that can hold a Vault.
+        _ => return Ok(()),
+    }
+    let mut start = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAGIC.len() as u64 + 3).read_to_end(&mut start))
+        .map_err(not_written)?;
+    let Some(after_magic) = start.strip_prefix(&MAGIC) else {
+        return Ok(());
+    };
+    match *after_magic {
+        [low, high, ..] if u16::from_le_bytes([low, high]) > VERSION => {
+            Err(VaultError::NewerVersion)
+        }
+        [low, high, kind]
+            if u16::from_le_bytes([low, high]) == VERSION
+                && Kind::from_byte(kind) == Some(Kind::Backup) =>
+        {
+            Ok(())
+        }
+        _ => Err(VaultError::WrongKind),
+    }
 }
 
 /// Counts what is written and keeps nothing.

@@ -185,7 +185,7 @@ fn deleting_leaves_nothing_of_the_vault() {
 
     // It does not have to be readable.
     fs::write(path("vault.cryterm"), "damaged").unwrap();
-    fs::write(path("vault.cryterm.old"), "replaced").unwrap();
+    fs::write(path("vault.cryterm.1.old"), "replaced").unwrap();
     fs::write(path("vault.cryterm.a1B2c3D4e5F6.tmp"), "left behind").unwrap();
     fs::write(path("other"), "not ours").unwrap();
     delete(dir.path()).unwrap();

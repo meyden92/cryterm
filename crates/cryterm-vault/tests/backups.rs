@@ -198,13 +198,115 @@ fn tells_a_vault_from_a_backup() {
 }
 
 #[test]
-fn a_backup_never_replaces_a_vault() {
+fn a_backup_replaces_only_what_cannot_be_a_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let vault_dir = dir.path().join("vault");
+    let (vault, _) = filled(&vault_dir);
+    write_backup(&vault, &path).unwrap();
+    let backup = fs::read(&path).unwrap();
+    let copy = fs::read(vault_dir.join("vault.cryterm")).unwrap();
+    let with = |bytes: &[u8], position: usize, value: u8| {
+        let mut changed = bytes.to_vec();
+        changed[position] = value;
+        changed
+    };
+    for (name, target, refused) in [
+        ("vault", copy.clone(), Some(VaultError::WrongKind)),
+        (
+            "cut off vault",
+            copy[..50].to_vec(),
+            Some(VaultError::WrongKind),
+        ),
+        (
+            "damaged vault",
+            with(&copy, 60, !copy[60]),
+            Some(VaultError::WrongKind),
+        ),
+        (
+            "unknown kind",
+            with(&copy, 9, 7),
+            Some(VaultError::WrongKind),
+        ),
+        ("no kind", copy[..9].to_vec(), Some(VaultError::WrongKind)),
+        // Its kind may be somewhere else.
+        (
+            "newer version",
+            with(&backup, 7, 2),
+            Some(VaultError::NewerVersion),
+        ),
+        ("older backup", backup.clone(), None),
+        ("damaged backup", with(&backup, 60, !backup[60]), None),
+        // The save dialog has asked about it.
+        ("unrelated file", b"notes".to_vec(), None),
+    ] {
+        fs::write(&path, &target).unwrap();
+        assert_eq!(write_backup(&vault, &path).err(), refused, "{name}");
+        let kept = fs::read(&path).unwrap() == target;
+        assert_eq!(kept, refused.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_backup_never_takes_a_name_that_belongs_to_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault_dir = dir.path().join("vault");
+    let (vault, _) = filled(&vault_dir);
+    // Even if nothing at its beginning tells any more what it is.
+    fs::write(vault_dir.join("vault.cryterm"), "damaged").unwrap();
+    fs::write(vault_dir.join("vault.cryterm.1.old"), "damaged").unwrap();
+    let names = file_names(&vault_dir);
+    for name in [
+        "vault.cryterm",
+        "Vault.CryTerm",
+        "vault.cryterm.lock",
+        "vault.cryterm.1.old",
+        "vault.cryterm.2.old",
+    ] {
+        for folder in [vault_dir.clone(), vault_dir.join("../vault")] {
+            let result = write_backup(&vault, &folder.join(name));
+            assert_eq!(result, Err(VaultError::WrongKind), "{name}");
+        }
+    }
+    assert_eq!(file_names(&vault_dir), names);
+
+    write_backup(&vault, &vault_dir.join("vault.cryterm-backup")).unwrap();
+    write_backup(&vault, &dir.path().join("vault.cryterm")).unwrap();
+}
+
+/// Nobody can say then whether the Backup is there after the stick was pulled.
+#[cfg(unix)]
+#[test]
+fn a_backup_whose_folder_cannot_be_synced_is_no_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let (vault, _) = filled(&dir.path().join("vault"));
+    let set_mode = |mode| fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+
+    // Files can be made in there, but the folder itself cannot be opened.
+    set_mode(0o300);
+    let result = write_backup(&vault, &target.join(FILE_NAME));
+    set_mode(0o700);
+    let denied = VaultError::NotWritten(ErrorKind::PermissionDenied);
+    assert_eq!(result, Err(denied));
+}
+
+/// Opening a pipe that nobody writes to would wait forever.
+#[cfg(unix)]
+#[test]
+fn nothing_is_read_from_a_pipe() {
+    use std::{process::Command, sync::mpsc, thread};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.cryterm");
-    let (vault, _) = filled(dir.path());
-    let before = fs::read(&path).unwrap();
-    assert_eq!(write_backup(&vault, &path), Err(VaultError::WrongKind));
-    assert_eq!(fs::read(&path).unwrap(), before);
+    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+    assert!(made.success());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || sender.send((open_backup(&path).err(), status(path.parent().unwrap()))));
+    let results = receiver.recv_timeout(Duration::from_secs(5));
+    let error = VaultError::Unreadable(ErrorKind::InvalidInput);
+    assert_eq!(results, Ok((Some(error), Err(error))));
 }
 
 #[test]
@@ -342,28 +444,34 @@ impl Broken {
         Vault::replace_with_backup(self.dir.path(), backup, &password, KdfCost::MINIMUM)
     }
 
-    fn old_file(&self) -> Option<Vec<u8>> {
-        fs::read(self.dir.path().join("vault.cryterm.old")).ok()
+    /// What was replaced and is still kept, the oldest first.
+    fn old_files(&self) -> Vec<Vec<u8>> {
+        let names = file_names(self.dir.path());
+        let old = names.iter().filter(|name| name.ends_with(".old"));
+        old.map(|name| fs::read(self.dir.path().join(name)).unwrap())
+            .collect()
     }
 }
 
 #[test]
-fn the_replaced_vault_is_kept_until_the_new_one_was_opened() {
+fn every_replaced_vault_is_kept_until_the_new_one_was_opened() {
     let broken = Broken::new();
     let dir = broken.dir.path();
-    let (vault, _) = broken.replace().unwrap();
+    let (mut vault, _) = broken.replace().unwrap();
     assert_secrets_readable(&vault);
+    // The user works with it before replacing it as well.
+    vault.change(|contents| contents.hosts.clear()).unwrap();
     drop(vault);
-    assert_eq!(broken.old_file().as_ref(), Some(&broken.damaged));
-
-    // Neither a wrong password nor a second try costs the old file.
-    Vault::unlock(dir, &password(PASSWORD)).unwrap_err();
+    let used = fs::read(dir.join("vault.cryterm")).unwrap();
     drop(broken.replace().unwrap());
-    assert_eq!(broken.old_file().as_ref(), Some(&broken.damaged));
+    let kept = [broken.damaged.clone(), used];
+    assert!(broken.old_files() == kept);
 
+    Vault::unlock(dir, &password(PASSWORD)).unwrap_err();
+    assert!(broken.old_files() == kept, "after a wrong password");
     let vault = Vault::unlock(dir, &password(NEW_PASSWORD)).unwrap();
     assert_secrets_readable(&vault);
-    assert_eq!(broken.old_file(), None);
+    assert!(broken.old_files().is_empty());
 }
 
 #[test]
@@ -383,24 +491,28 @@ fn a_vault_in_use_is_not_replaced() {
     assert_eq!(error, VaultError::InUse);
 }
 
-/// The app was killed after the old Vault was renamed and before the new one
-/// was there.
+/// The app was killed after the Vault was renamed and before the new one was
+/// there.
 #[test]
-fn a_replacement_cut_short_brings_the_old_vault_back() {
+fn a_replacement_cut_short_brings_the_newest_vault_back() {
     let dir = tempfile::tempdir().unwrap();
+    let path = |name| dir.path().join(name);
     let (vault, _) = filled(dir.path());
     let id = vault.id();
     drop(vault);
-    let path = dir.path().join("vault.cryterm");
-    let old = dir.path().join("vault.cryterm.old");
-    fs::rename(&path, &old).unwrap();
+    fs::rename(path("vault.cryterm"), path("vault.cryterm.10.old")).unwrap();
+    fs::write(path("vault.cryterm.9.old"), "replaced before").unwrap();
 
     assert_eq!(status(dir.path()), Ok(VaultStatus::Present(id)));
     let new_password = password(NEW_PASSWORD);
     let error = Vault::create(dir.path(), &new_password, KdfCost::MINIMUM).unwrap_err();
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
+    assert!(path("vault.cryterm.9.old").exists());
     assert_secrets_readable(&Vault::unlock(dir.path(), &password(PASSWORD)).unwrap());
-    assert!(!old.exists());
+    assert_eq!(
+        file_names(dir.path()),
+        ["vault.cryterm", "vault.cryterm.lock"]
+    );
 }
 
 #[cfg(unix)]

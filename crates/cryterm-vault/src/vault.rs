@@ -99,9 +99,9 @@ impl Vault {
     /// Like [`Vault::create_from_backup`], but replaces the Vault in the folder
     /// without opening it, also a damaged one.
     ///
-    /// The old file is kept as `vault.cryterm.old` until the new Vault has been
-    /// opened once, for which the one this returns does not count. If anything
-    /// goes wrong, the old one stays the Vault.
+    /// Every Vault replaced this way is kept as `vault.cryterm.<number>.old`
+    /// until one has been opened again, for which the one this returns does not
+    /// count. If anything goes wrong, the old one stays the Vault.
     pub fn replace_with_backup(
         dir: &Path,
         backup: Backup,
@@ -255,15 +255,23 @@ impl Vault {
     /// Writes a Backup that only `password` opens, and reads it again to check
     /// that everything in it can be brought back.
     ///
-    /// Replaces an older Backup, but only once the new one was checked. A Vault
-    /// is never replaced: that is `WrongKind`. If this fails, `path` is as it
-    /// was, and nothing else is left behind.
+    /// Replaces an older Backup or an unrelated file, but only once the new one
+    /// was checked. A Vault and the names of the files in the folder of this
+    /// Vault are refused with `WrongKind`, and any file of a newer version with
+    /// `NewerVersion`.
+    ///
+    /// If this fails, `path` is as it was, and nothing else is left behind.
+    /// Only if the very last step fails, telling the drive to keep the new name,
+    /// the new Backup may already be there.
     pub fn write_backup(
         &self,
         path: &Path,
         password: &Password,
         cost: KdfCost,
     ) -> Result<(), VaultError> {
+        if folder::owns(&self.dir, path) {
+            return Err(VaultError::WrongKind);
+        }
         backup::write(path, self.id(), &self.contents, &self.key, password, cost)
     }
 

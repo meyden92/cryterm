@@ -126,7 +126,8 @@ fn restores_a_backup_of_version_1() {
         Backup::open(BACKUP_VERSION_1.as_ref(), &password).unwrap()
     };
     let backup = open();
-    assert!(backup.created_at() > SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    let created_at = SystemTime::UNIX_EPOCH + Duration::new(1_798_045_734, 455_320_000);
+    assert_eq!(backup.created_at(), created_at);
     assert_eq!((backup.hosts(), backup.keys()), (1, 0));
 
     let new_password = password("another password");

@@ -4,7 +4,7 @@
 use std::{
     fs::{self, DirBuilder, File, TryLockError},
     io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use tempfile::NamedTempFile;
@@ -12,8 +12,8 @@ use tempfile::NamedTempFile;
 use crate::{
     contents::Contents,
     file::{
-        Header, Kind, TEMPORARY_RANDOM_LENGTH, TEMPORARY_SUFFIX, VaultFile, encode, sync_folder,
-        write_temporary,
+        Header, Kind, TEMPORARY_RANDOM_LENGTH, TEMPORARY_SUFFIX, VaultFile, encode, not_read,
+        sync_folder, write_temporary,
     },
     secret::VaultKey,
     vault::{VaultError, not_written},
@@ -21,10 +21,11 @@ use crate::{
 
 const FILE_NAME: &str = "vault.cryterm";
 const LOCK_FILE_NAME: &str = "vault.cryterm.lock";
-/// The Vault that was replaced with a Backup, until the new one was opened.
-const OLD_FILE_NAME: &str = "vault.cryterm.old";
-/// Before the random part in the name of a temporary file.
-const TEMPORARY_PREFIX: &str = "vault.cryterm.";
+/// At the beginning of the name of every other file that is kept in the folder.
+const PREFIX: &str = "vault.cryterm.";
+/// At the end of the name of a Vault that was replaced with a Backup, after a
+/// number that is higher the later it was replaced.
+const OLD_SUFFIX: &str = ".old";
 
 /// Creates the folder if it is missing. Only the user can enter it then.
 pub fn create(dir: &Path) -> io::Result<()> {
@@ -84,7 +85,7 @@ fn remove_leftovers(dir: &Path) {
 }
 
 fn is_temporary(name: &str) -> bool {
-    name.strip_prefix(TEMPORARY_PREFIX)
+    name.strip_prefix(PREFIX)
         .and_then(|rest| rest.strip_suffix(TEMPORARY_SUFFIX))
         .is_some_and(|random| {
             random.len() == TEMPORARY_RANDOM_LENGTH
@@ -96,42 +97,76 @@ pub fn exists(dir: &Path) -> io::Result<bool> {
     dir.join(FILE_NAME).try_exists()
 }
 
-/// Renames the Vault, so that a new one can take its place. One that is still
-/// there from before stays instead, because the Vault that replaced it has
-/// never been opened.
+/// Whether this is the Vault or the name of a file that is kept beside it. The
+/// case does not matter, because it does not for most file systems.
+pub fn owns(dir: &Path, path: &Path) -> bool {
+    let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    (name == FILE_NAME || name.starts_with(PREFIX))
+        && fs::canonicalize(parent)
+            .is_ok_and(|parent| fs::canonicalize(dir).is_ok_and(|dir| dir == parent))
+}
+
+/// Every Vault that was replaced since one was last opened, the newest last.
+fn old_vaults(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
+    let mut old = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let number = entry.file_name().to_str().and_then(|name| {
+            let number = name.strip_prefix(PREFIX)?.strip_suffix(OLD_SUFFIX)?;
+            number.parse().ok()
+        });
+        old.extend(number.map(|number| (number, entry.path())));
+    }
+    old.sort();
+    Ok(old)
+}
+
+/// Renames the Vault, so that a new one can take its place.
 fn set_aside(dir: &Path) -> io::Result<()> {
-    let old = dir.join(OLD_FILE_NAME);
-    if exists(dir)? && !old.try_exists()? {
-        fs::rename(dir.join(FILE_NAME), old)?;
-        sync_folder(dir);
+    if exists(dir)? {
+        let number = old_vaults(dir)?.last().map_or(1, |(number, _)| number + 1);
+        let old = format!("{PREFIX}{number}{OLD_SUFFIX}");
+        fs::rename(dir.join(FILE_NAME), dir.join(old))?;
+        log_unsynced(sync_folder(dir));
     }
     Ok(())
 }
 
-/// Undoes [`set_aside`] if no new Vault took the place. Needs the lock.
+/// Undoes the last [`set_aside`] if no new Vault took the place. Needs the lock.
 fn put_back(dir: &Path) -> io::Result<()> {
-    let old = dir.join(OLD_FILE_NAME);
-    if !exists(dir)? && old.try_exists()? {
-        fs::rename(old, dir.join(FILE_NAME))?;
+    if !exists(dir)?
+        && let Some((_, newest)) = old_vaults(dir)?.pop()
+    {
+        fs::rename(newest, dir.join(FILE_NAME))?;
     }
     Ok(())
 }
 
-/// Deletes the Vault that was replaced, now that the new one has been opened.
+/// Deletes every Vault that was replaced, now that the new one has been opened.
 /// Needs the lock.
 pub fn remove_old(dir: &Path) {
     // No reason to keep the user out of the Vault. The next time tries again.
-    if let Err(error) = remove_if_there(&dir.join(OLD_FILE_NAME)) {
-        tracing::warn!(reason = %error.kind(), "the replaced vault could not be removed");
+    if let Err(error) = delete_old(dir) {
+        tracing::warn!(reason = %error.kind(), "a replaced vault could not be removed");
     }
 }
 
-/// Deletes the Vault, also one that was replaced. Needs the lock.
+fn delete_old(dir: &Path) -> io::Result<()> {
+    for (_, path) in old_vaults(dir)? {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Deletes the Vault and those that were replaced. Needs the lock.
 pub fn delete(dir: &Path) -> io::Result<()> {
-    // The replaced one first: alone, it would become the Vault again.
-    remove_if_there(&dir.join(OLD_FILE_NAME))?;
+    // The replaced ones first: alone, one would become the Vault again.
+    delete_old(dir)?;
     remove_if_there(&dir.join(FILE_NAME))?;
-    sync_folder(dir);
+    log_unsynced(sync_folder(dir));
     Ok(())
 }
 
@@ -145,9 +180,13 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 /// Reads the Vault in this folder.
 pub fn read(dir: &Path) -> Result<VaultFile, VaultError> {
     match VaultFile::read(&dir.join(FILE_NAME), Kind::Vault) {
-        // If a crash kept a new one from taking its place, the old one is the
-        // Vault. The next lock puts it back.
-        Err(VaultError::Missing) => VaultFile::read(&dir.join(OLD_FILE_NAME), Kind::Vault),
+        // If a crash kept a new one from taking its place, the newest old one
+        // is the Vault. The next lock puts it back.
+        Err(VaultError::Missing) => {
+            let old = old_vaults(dir).map_err(not_read)?.pop();
+            let (_, newest) = old.ok_or(VaultError::Missing)?;
+            VaultFile::read(&newest, Kind::Vault)
+        }
         result => result,
     }
 }
@@ -164,8 +203,8 @@ pub fn write(
     put_in_place(dir, file).map_err(not_written)
 }
 
-/// Like [`write`], but keeps the replaced Vault until [`remove_old`]. A crash
-/// in between is no loss: then the old one is the Vault again.
+/// Like [`write`], but keeps every replaced Vault until [`remove_old`]. A crash
+/// in between is no loss: then the one just replaced is the Vault again.
 pub fn replace(
     dir: &Path,
     header: &Header,
@@ -190,13 +229,21 @@ fn write_temporary_vault(
     contents: &Contents,
 ) -> Result<NamedTempFile, VaultError> {
     let bytes = encode(header, key, contents)?;
-    let file = write_temporary(dir, TEMPORARY_PREFIX, &bytes).map_err(not_written)?;
+    let file = write_temporary(dir, PREFIX, &bytes).map_err(not_written)?;
     file.as_file().sync_all().map_err(not_written)?;
     Ok(file)
 }
 
 fn put_in_place(dir: &Path, file: NamedTempFile) -> io::Result<()> {
     file.persist(dir.join(FILE_NAME))?;
-    sync_folder(dir);
+    log_unsynced(sync_folder(dir));
     Ok(())
+}
+
+/// The new file is in place already: at worst, a power cut brings the old one
+/// back, complete.
+fn log_unsynced(result: io::Result<()>) {
+    if let Err(error) = result {
+        tracing::warn!(reason = %error.kind(), "the folder of the vault could not be synced");
+    }
 }
