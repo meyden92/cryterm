@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: the sync server knows users and devices, but nobody can sign in yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: the sync server knows users and devices, but nobody can sign in yet.
 
 ## Download a test build
 
@@ -40,7 +40,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 
 The area "Hosts" holds the hosts in the vault:
 
-- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user and, to connect, one of the [SSH keys](#ssh-keys) in the vault, or an [identity](#identities). Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
@@ -64,9 +64,17 @@ The app reads a private key from the vault each time it connects and lets go of 
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
+## Identities
+
+An identity is a login with a name, made of a user and an SSH key, that several hosts can share. If the user or the key changes, you change it in one place. The area "Keys" shows the identities above the keys:
+
+- **New identity** and **Edit** open a form in the side panel, which works like the one for a host. A change counts for all hosts of the identity from their next connection on, and open sessions go on as they are.
+- To use one, choose "Identity" instead of "Own login" in the form of a host. The side panel shows the identity of the host, "Show identity" leads to it, and there you see all hosts that use it.
+- **Delete** names these hosts and moves the identity to the [trash](#trash). You cannot connect to them until you restore it or give them another login.
+
 ## SSH keys
 
-The area "Keys" holds the SSH keys in the vault:
+The area "Keys" also holds the SSH keys in the vault:
 
 - **Import files** and **Paste key** take private keys in OpenSSH format: Ed25519, ECDSA or RSA. If a key has a passphrase, the app asks for it once and does not keep it. "Skip" leaves out only this key. macOS hides `~/.ssh` in its file dialog until you press `⇧⌘.`.
 - **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
@@ -117,7 +125,7 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 
@@ -141,7 +149,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Locking
 

@@ -605,6 +605,27 @@ impl VaultState {
         )
     }
 
+    /// See [`Vault::unseal`]. `Missing` if the Vault is not open.
+    pub fn unseal(
+        &self,
+        secret: &SealedSecret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<SecretText, VaultError>> {
+        if self.contents().is_none() {
+            return Task::ready(Err(VaultError::Missing));
+        }
+        let secret = secret.clone();
+        self.enqueue(
+            move |vault| vault.as_ref().ok_or(VaultError::Missing)?.unseal(&secret),
+            |state, result, _| {
+                // It may have been locked since the call.
+                state.contents().ok_or(VaultError::Missing)?;
+                result
+            },
+            cx,
+        )
+    }
+
     /// Shows the contents of the Vault, which has just been unlocked. What is due in
     /// the Trash goes right after that, unlike when a Backup becomes the Vault.
     fn open(

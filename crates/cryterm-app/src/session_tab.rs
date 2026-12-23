@@ -6,12 +6,12 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, HostKeyPrompt, Login, PrivateKey, SessionEvent, SessionEvents,
-    SessionHandle, SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
+    EndReason, HostKey, HostKeyPrompt, Login, SessionEvent, SessionEvents, SessionHandle,
+    SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, TruncatedText, tokens};
-use cryterm_vault::{Host, HostId, KeyId, VaultError};
+use cryterm_vault::{self as vault, Host, HostId, VaultError};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
     Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
@@ -29,7 +29,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{Hosts, hosts::Access, vault_state::explain};
+use crate::{Hosts, vault_state::explain};
 
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
@@ -89,6 +89,8 @@ pub enum SessionState {
     Ended(EndReason),
     /// Over before it began, because there is no private key to log in with.
     WithoutKey,
+    /// Over before it began, because the saved password cannot be read.
+    UnreadablePassword,
     /// Over before it began, because a confirmed host key cannot be read. Asking
     /// for another one instead would let anybody pose as the Host.
     UnreadableHostKey,
@@ -104,6 +106,7 @@ impl SessionState {
             Self::Connected => "Connected",
             Self::Ended(_)
             | Self::WithoutKey
+            | Self::UnreadablePassword
             | Self::UnreadableHostKey
             | Self::UnsavedHostKey(_) => "Ended",
         }
@@ -132,6 +135,9 @@ struct Running {
 pub struct SessionTab {
     /// As it was when the session began. The Vault may have changed it since.
     host: Host,
+    /// The same for how it logs in, which may come from an Identity. `None` if
+    /// there was no way.
+    login: Option<vault::Login>,
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
     hosts: Entity<Hosts>,
@@ -181,6 +187,7 @@ impl SessionTab {
         cx.on_release(|tab, _| tab.disconnect()).detach();
         let mut tab = Self {
             host,
+            login: None,
             title,
             hosts,
             timings,
@@ -204,6 +211,12 @@ impl SessionTab {
         &self.host
     }
 
+    /// How the session has logged in, or else how it would now.
+    pub(crate) fn login<'a>(&'a self, cx: &'a App) -> Option<&'a vault::Login> {
+        let login = self.login.as_ref();
+        login.or_else(|| self.hosts.read(cx).login(&self.host, cx))
+    }
+
     /// The name of the tab, by which the Sessions of a Host can be told apart.
     pub fn title(&self) -> SharedString {
         self.title.clone()
@@ -224,6 +237,7 @@ impl SessionTab {
             self.state,
             SessionState::Ended(_)
                 | SessionState::WithoutKey
+                | SessionState::UnreadablePassword
                 | SessionState::UnreadableHostKey
                 | SessionState::UnsavedHostKey(_)
         )
@@ -289,6 +303,7 @@ impl SessionTab {
             SessionState::Connected
             | SessionState::Ended(_)
             | SessionState::WithoutKey
+            | SessionState::UnreadablePassword
             | SessionState::UnreadableHostKey
             | SessionState::UnsavedHostKey(_) => {}
         }
@@ -314,34 +329,34 @@ impl SessionTab {
         cx.notify();
     }
 
-    /// Gets the private key and then opens a session with the Host.
+    /// Gets the private key and the password, and then opens a session with the Host.
     fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
-        let Access { user, key } = match self.hosts.read(cx).access(&self.host, cx) {
-            Ok(access) => access,
-            Err(_) => {
-                self.state = SessionState::WithoutKey;
-                return;
-            }
+        self.login = self.hosts.read(cx).access(&self.host, cx).ok().cloned();
+        let Some(login) = &self.login else {
+            self.state = SessionState::WithoutKey;
+            return;
         };
         self.state = SessionState::Connecting;
-        let key = read_private_key(&self.hosts, key, cx);
+        let login = read_login(&self.hosts, login, cx);
         // Only now, because the Vault does one after the other and writing takes
         // longer.
         self.hosts
             .update(cx, |hosts, cx| hosts.mark_used(self.host.id, cx))
             .detach();
         self.session_events = cx.spawn_in(window, async move |tab, cx| {
-            let Some(key) = key.await else {
-                // Fails when the tab is gone.
-                let _ = tab.update(cx, |tab, cx| {
-                    tab.state = SessionState::WithoutKey;
-                    cx.notify();
-                });
-                return;
+            let login = match login.await {
+                Ok(login) => login,
+                Err(end) => {
+                    // Fails when the tab is gone.
+                    let _ = tab.update(cx, |tab, cx| {
+                        tab.state = end;
+                        cx.notify();
+                    });
+                    return;
+                }
             };
-            if let Ok(Some((events, feed_time))) = tab.update(cx, |tab, cx| tab.open(user, key, cx))
-            {
+            if let Ok(Some((events, feed_time))) = tab.update(cx, |tab, cx| tab.open(login, cx)) {
                 // Fails when the tab is gone.
                 let _ = follow(events, feed_time, tab, cx).await;
             }
@@ -350,12 +365,7 @@ impl SessionTab {
 
     /// Opens the session in the size that the terminal has reported last, unless a
     /// confirmed host key cannot be read.
-    fn open(
-        &mut self,
-        user: String,
-        key: Arc<PrivateKey>,
-        cx: &mut Context<Self>,
-    ) -> Option<(SessionEvents, FeedTime)> {
+    fn open(&mut self, login: Login, cx: &mut Context<Self>) -> Option<(SessionEvents, FeedTime)> {
         let Ok(known_host_keys) = self.known_host_keys(cx) else {
             self.state = SessionState::UnreadableHostKey;
             cx.notify();
@@ -364,11 +374,7 @@ impl SessionTab {
         let options = SessionOptions {
             host: self.host.address.clone(),
             port: self.host.port,
-            login: Login {
-                user,
-                key: Some(key),
-                password: None,
-            },
+            login,
             known_host_keys,
             forwarded_keys: Vec::new(),
             size: window_size(self.terminal.read(cx).reported_size()),
@@ -542,6 +548,11 @@ impl SessionTab {
         }
     }
 
+    fn user(&self, cx: &App) -> String {
+        let login = self.login(cx);
+        login.map(|login| login.user.clone()).unwrap_or_default()
+    }
+
     /// Why the session has ended, in words for the user.
     fn explain(&self, reason: EndReason, cx: &App) -> String {
         let Host { address, port, .. } = &self.host;
@@ -571,7 +582,7 @@ impl SessionTab {
                  connect again."
                 .to_owned(),
             EndReason::AuthenticationRejected => {
-                let user = self.hosts.read(cx).user(&self.host, cx);
+                let user = self.user(cx);
                 format!("The host rejected the login as {user} with this key.")
             }
             EndReason::ShellRefused => {
@@ -587,7 +598,7 @@ impl Render for SessionTab {
         let title = self
             .program_title
             .clone()
-            .unwrap_or_else(|| self.hosts.read(cx).user_at_host(&self.host, cx));
+            .unwrap_or_else(|| format!("{}@{}", self.user(cx), self.host.address));
         let connecting = matches!(
             self.state,
             SessionState::Connecting | SessionState::AwaitingHostKey
@@ -626,6 +637,9 @@ impl Render for SessionTab {
         let obstacle = self.hosts.read(cx).access(&self.host, cx).err();
         let end = match self.state {
             SessionState::Ended(reason) => Some(self.explain(reason, cx)),
+            SessionState::UnreadablePassword => {
+                Some("The password of this host cannot be read from the vault.".to_owned())
+            }
             SessionState::UnreadableHostKey => Some(
                 "The host key you trusted cannot be read from the vault, so CryTerm did not \
                  connect. Choose “Forget host key” in the side panel to be asked about it again."
@@ -745,16 +759,42 @@ fn ask(
     })
 }
 
-/// `None` if the Vault does not give it away, or not as a key that can be used.
-fn read_private_key(
+/// Reads what the login needs from the Vault. Fails with the state of a session
+/// for which that is not possible.
+fn read_login(
     hosts: &Entity<Hosts>,
-    id: KeyId,
+    login: &vault::Login,
     cx: &mut Context<SessionTab>,
-) -> Task<Option<Arc<PrivateKey>>> {
-    let text = hosts.update(cx, |hosts, cx| hosts.private_key(id, cx));
+) -> Task<Result<Login, SessionState>> {
+    let user = login.user.clone();
+    let (key, password) = hosts.update(cx, |hosts, cx| {
+        let password = login.password.as_ref();
+        (
+            login.key.map(|key| hosts.private_key(key, cx)),
+            password.map(|password| hosts.unseal(password, cx)),
+        )
+    });
     cx.background_spawn(async move {
-        let text = text.await.ok()?;
-        parse_private_key(text.as_str(), None).ok().map(Arc::new)
+        let key = match key {
+            Some(text) => {
+                let text = text.await.map_err(|_| SessionState::WithoutKey)?;
+                let key = parse_private_key(text.as_str(), None);
+                Some(Arc::new(key.map_err(|_| SessionState::WithoutKey)?))
+            }
+            None => None,
+        };
+        let password = match password {
+            Some(text) => {
+                let text = text.await.map_err(|_| SessionState::UnreadablePassword)?;
+                Some(text.as_str().to_owned().into())
+            }
+            None => None,
+        };
+        Ok(Login {
+            user,
+            key,
+            password,
+        })
     })
 }
 

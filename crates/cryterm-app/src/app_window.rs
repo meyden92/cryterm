@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Run, SecretClipboard, SessionState, Sessions,
-    VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
+    Sessions, VaultEvent, VaultPhase, VaultState,
     background::QUIT_LIMIT,
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
@@ -43,8 +43,8 @@ const ABOVE_DIALOGS: usize = 2500;
 /// The question whether to close the window.
 struct CloseQuestion {
     dialog: DialogId,
-    /// Of every tab and of the Area "Hosts", whose form may be saved and whose
-    /// import may be finished. While the question is open, no tab can be added.
+    /// Of every tab and of the Areas whose form may be saved or whose import may be
+    /// finished. While the question is open, no tab can be added.
     _changes: Vec<Subscription>,
 }
 
@@ -73,6 +73,7 @@ pub struct AppWindow {
     /// Which change of the Vault is lost, and why.
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
+    identities: Entity<Identities>,
     sessions: Entity<Sessions>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -99,6 +100,7 @@ impl AppWindow {
     pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
+        let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -117,6 +119,7 @@ impl AppWindow {
         let area_views = AREAS.iter().map(|area| {
             let context = AreaContext {
                 hosts: hosts.clone(),
+                identities: identities.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
             };
@@ -140,6 +143,7 @@ impl AppWindow {
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
             ],
             hosts,
+            identities,
             sessions,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -410,7 +414,7 @@ impl AppWindow {
                 }
             }
             Command::NewHost => {
-                let area = self.show_hosts(window, cx);
+                let area = self.show_with_side_panel::<HostsArea>(window, cx);
                 area.update(cx, |area, cx| area.new_host(window, cx));
             }
             Command::ImportHosts => {
@@ -433,13 +437,21 @@ impl AppWindow {
                 let (index, _) = self.find_area::<KeysArea>();
                 self.show_area(index, window, cx);
             }
+            Command::ShowIdentity(id) => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| area.show_identity(id, window, cx));
+            }
+            Command::NewIdentity => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| area.new_identity(window, cx));
+            }
             Command::Connect(id) => {
                 let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
                     return;
                 };
                 if self.sessions.read(cx).obstacle(&host, cx).is_some() {
                     // The side panel tells why.
-                    let area = self.show_hosts(window, cx);
+                    let area = self.show_with_side_panel::<HostsArea>(window, cx);
                     area.update(cx, |area, cx| area.select(id, window, cx));
                 } else {
                     self.sessions
@@ -478,11 +490,10 @@ impl AppWindow {
     /// Whether a Session is connected, or a Recovery Code, a half filled form, an
     /// unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
-        let (_, hosts_area) = self.find_area::<HostsArea>();
         self.sessions.read(cx).live(cx).next().is_some()
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
-            || hosts_area.read(cx).unsaved_input(cx).is_some()
+            || !self.context().unsaved_input(cx).is_empty()
     }
 
     /// Asks before closing if there is a reason to.
@@ -496,7 +507,11 @@ impl AppWindow {
             window.activate_window();
         }
         let (_, hosts_area) = self.find_area::<HostsArea>();
-        let area_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+        let hosts_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+            app_window.review_close_question(window, cx);
+        });
+        let (_, keys_area) = self.find_area::<KeysArea>();
+        let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
         let tabs = self.sessions.read(cx).tabs().to_vec();
@@ -506,8 +521,8 @@ impl AppWindow {
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.chain([area_changes]).collect(),
-            dialog: ask_to_close(self, hosts_area, window, cx),
+            _changes: changes.chain([hosts_changes, keys_changes]).collect(),
+            dialog: ask_to_close(self, window, cx),
         });
         cx.notify();
     }
@@ -594,9 +609,13 @@ impl AppWindow {
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
     }
 
-    /// Shows the Area "Hosts" with its side panel.
-    fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<HostsArea> {
-        let (index, area) = self.find_area::<HostsArea>();
+    /// Shows the Area with this view, and its side panel.
+    fn show_with_side_panel<V: Render>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<V> {
+        let (index, area) = self.find_area();
         self.side_panel_open = true;
         self.show_area(index, window, cx);
         cx.notify();
@@ -782,6 +801,7 @@ impl AppWindow {
     fn context(&self) -> AreaContext {
         AreaContext {
             hosts: self.hosts.clone(),
+            identities: self.identities.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
         }
@@ -1017,12 +1037,12 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
 /// end or be lost. Only its main button means yes.
 fn ask_to_close(
     app_window: &AppWindow,
-    hosts_area: Entity<HostsArea>,
     window: &mut Window,
     cx: &mut Context<AppWindow>,
 ) -> DialogId {
     let sessions = app_window.sessions.clone();
     let vault = app_window.vault.clone();
+    let context = app_window.context();
     let app_window = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let cancel = || {
@@ -1043,7 +1063,7 @@ fn ask_to_close(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",
         );
-        let input = hosts_area.read(cx).unsaved_input(cx);
+        let input = context.unsaved_input(cx);
         let backup = vault
             .read(cx)
             .is_saving_backup()
@@ -1108,6 +1128,7 @@ fn state_mark(state: SessionState) -> AnyElement {
         SessionState::Connecting
         | SessionState::Ended(_)
         | SessionState::WithoutKey
+        | SessionState::UnreadablePassword
         | SessionState::UnreadableHostKey
         | SessionState::UnsavedHostKey(_) => mark
             .aria_label(state.label())

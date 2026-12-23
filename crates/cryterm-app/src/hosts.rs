@@ -1,6 +1,8 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
-use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, SecretText, VaultError};
+use cryterm_vault::{
+    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, VaultError,
+};
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
 use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
@@ -13,12 +15,6 @@ pub struct Hosts {
     vault: Entity<VaultState>,
     area: Option<WeakEntity<HostsArea>>,
     _vault_changes: Subscription,
-}
-
-/// What a Session needs from the Vault to log in to a Host.
-pub(crate) struct Access {
-    pub user: String,
-    pub key: KeyId,
 }
 
 /// Why nobody can log in to a Host.
@@ -98,7 +94,7 @@ impl Hosts {
     }
 
     /// How to log in to the Host the next time, also if it is in the Trash itself.
-    pub(crate) fn access(&self, host: &Host, cx: &App) -> Result<Access, NoAccess> {
+    pub(crate) fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
         let login = self
             .login(self.current(host, cx), cx)
             .ok_or(NoAccess::IdentityInTrash)?;
@@ -107,10 +103,7 @@ impl Hosts {
         match keys.find(|other| other.id == key) {
             None => Err(NoAccess::NoKey),
             Some(key) if key.deleted_at.is_some() => Err(NoAccess::KeyInTrash),
-            Some(_) => Ok(Access {
-                user: login.user.clone(),
-                key,
-            }),
+            Some(_) => Ok(login),
         }
     }
 
@@ -121,6 +114,15 @@ impl Hosts {
         cx: &mut Context<Self>,
     ) -> Task<Result<SecretText, VaultError>> {
         self.vault.update(cx, |vault, cx| vault.private_key(id, cx))
+    }
+
+    /// See [`VaultState::unseal`].
+    pub(crate) fn unseal(
+        &self,
+        secret: &SealedSecret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<SecretText, VaultError>> {
+        self.vault.update(cx, |vault, cx| vault.unseal(secret, cx))
     }
 
     pub fn add(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
@@ -194,7 +196,8 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.change(change, cx))
     }
 
-    fn login<'a>(&self, host: &'a Host, cx: &'a App) -> Option<&'a Login> {
+    /// `None` if its Identity is in the Trash.
+    pub(crate) fn login<'a>(&self, host: &'a Host, cx: &'a App) -> Option<&'a Login> {
         self.contents(cx)?.login(host)
     }
 

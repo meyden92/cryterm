@@ -1,4 +1,4 @@
-use cryterm_vault::HostId;
+use cryterm_vault::{HostId, IdentityId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
@@ -25,6 +25,10 @@ pub enum Command {
     ShowArea(usize),
     /// Shows the Area "Keys".
     ShowKeys,
+    /// Shows the Identity there.
+    ShowIdentity(IdentityId),
+    /// Opens the form for a new Identity there.
+    NewIdentity,
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),

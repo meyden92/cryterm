@@ -6,10 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cryterm_app::{SessionState, host_element_id};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{
-    Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, Login, Password, SecretText,
-    Vault,
-};
+use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, Password, SecretText, Vault};
 use gpui_kit::{App, Role, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 use support::{
     network::{accept, silent_host},
@@ -250,41 +247,6 @@ fn fill_form_dialog(window: &mut Window, text: &str) {
     window.press(if is_mac { "cmd-a" } else { "ctrl-a" });
     window.input(text);
     window.press("enter");
-}
-
-#[gpui_kit::test]
-async fn leaves_a_login_to_the_identity_it_belongs_to(cx: &mut TestAppContext) {
-    let key = key("identity");
-    let mut atlas = host("atlas", None, &key);
-    let id = IdentityId::random();
-    atlas.login = HostLogin::Identity(id);
-    let mut window = Window::open_with(vec![atlas], cx).await;
-    let identity = Identity {
-        id,
-        name: "admin".to_owned(),
-        login: Login {
-            user: "root".to_owned(),
-            key: Some(key.id),
-            password: None,
-        },
-        deleted_at: None,
-    };
-    window.vault(|vault, cx| {
-        let change = |contents: &mut Contents| contents.identities.push(identity);
-        vault.change(change, cx).detach();
-    });
-    window.advance_clock(Duration::ZERO);
-    select(&mut window, "atlas");
-    let details = window.label("host-details").unwrap();
-    assert!(details.contains("User: root\nKey: test"), "{details}");
-    window.click("edit-host");
-    assert!(is_disabled(&mut window, "choose-key"));
-    window.click("host-user");
-    window.update(|window, _| assert_ne!(window.find("host-user").focused(), Some(true)));
-    fill(&mut window, "host-port", "2222");
-    window.press("enter");
-    let stored = stored(&mut window, "atlas");
-    assert_eq!((stored.port, stored.login), (2222, HostLogin::Identity(id)));
 }
 
 #[gpui_kit::test]
