@@ -19,7 +19,7 @@ use crate::{
     SyncServer,
     access::{Approved, NotRemoved, UserId},
     body::Body,
-    random,
+    devices, random,
     refusal::{Refusal, in_time, in_time_for_a_vault},
 };
 
@@ -43,22 +43,6 @@ async fn stale_or_missing(database: &mut PgConnection, user: UserId) -> Refusal 
         Ok(false) => Refusal(ErrorCode::NoVault),
         Err(error) => error.into(),
     }
-}
-
-/// Lets a device have the Vault. `false` if it was removed meanwhile.
-async fn approve(
-    database: &mut PgConnection,
-    device: DeviceId,
-    vault: VaultId,
-) -> Result<bool, Refusal> {
-    let approved = sqlx::query(
-        "UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2 AND state <> 'removed'",
-    )
-    .bind(vault.0)
-    .bind(device.0)
-    .execute(database)
-    .await?;
-    Ok(approved.rows_affected() > 0)
 }
 
 /// `POST /vault`
@@ -103,7 +87,7 @@ pub async fn create(
             .await?;
             return own.map(StateId).ok_or(Refusal(ErrorCode::VaultExists));
         }
-        if !approve(&mut transaction, device, vault.vault_id).await? {
+        if !devices::approve(&mut transaction, device, vault.vault_id).await? {
             return Err(Refusal(ErrorCode::Removed));
         }
         transaction.commit().await?;
@@ -246,19 +230,7 @@ pub async fn change_key(
         let mut removed = Vec::new();
         for (device, notice) in change.removed {
             // Finds none if the device has signed itself off.
-            let updated = sqlx::query(
-                "UPDATE devices SET state = 'removed', unlock_secret = NULL,
-                                    removal_sender = $1, removal_sealed = $2
-                 WHERE id = $3 AND user_id = $4 AND vault_id = $5",
-            )
-            .bind(notice.sender.0)
-            .bind(notice.sealed.0)
-            .bind(device.0)
-            .bind(user.0)
-            .bind(vault)
-            .execute(&mut *transaction)
-            .await?;
-            if updated.rows_affected() > 0 {
+            if devices::remove(&mut transaction, user, VaultId(vault), device, notice).await? {
                 removed.push(device);
             }
         }
@@ -354,7 +326,7 @@ pub async fn recover(
         if !matches {
             return Err(Refusal(ErrorCode::WrongProof));
         }
-        if !approve(&mut transaction, device, VaultId(vault)).await? {
+        if !devices::approve(&mut transaction, device, VaultId(vault)).await? {
             return Err(Refusal(ErrorCode::Removed));
         }
         transaction.commit().await?;

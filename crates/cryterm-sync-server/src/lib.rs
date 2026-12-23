@@ -1,10 +1,12 @@
 //! The Sync Server: the self-hosted service that carries the Vault between
-//! devices and only ever sees it encrypted. So far users sign in with their
-//! devices, which exchange the Vault but cannot approve each other yet.
+//! devices and only ever sees it encrypted. Users sign in with their
+//! devices, which exchange the Vault and approve each other.
 
 mod access;
+mod approvals;
 mod body;
 mod config;
+mod devices;
 mod events;
 mod health;
 mod info;
@@ -22,7 +24,7 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use cryterm_sync_protocol::{ErrorCode, MAX_BODY, MAX_VAULT_BODY, PROTOCOL, PROTOCOL_HEADER};
 use sqlx::PgPool;
@@ -114,6 +116,16 @@ pub fn router(server: SyncServer) -> Router {
         .route("/vault/key", post(vault::change_key))
         .layer(DefaultBodyLimit::max(MAX_VAULT_BODY));
     let for_the_app = Router::new()
+        .route("/approvals", post(approvals::begin))
+        .route(
+            "/approvals/{device}",
+            get(approvals::receive).delete(approvals::end),
+        )
+        .route("/approvals/{device}/approve", post(approvals::approve))
+        .route("/approvals/{device}/messages", post(approvals::send))
+        .route("/device", get(devices::own).delete(devices::sign_off))
+        .route("/devices", get(devices::list))
+        .route("/devices/{device}", delete(devices::remove_other))
         .route("/events", get(events::events))
         .route("/recovery", post(vault::recover))
         .route("/sign-in/complete", post(sign_in::complete))

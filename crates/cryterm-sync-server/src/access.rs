@@ -2,7 +2,7 @@
 //! other place decides this.
 
 use axum::{
-    extract::FromRequestParts,
+    extract::{FromRequestParts, Path},
     http::{HeaderMap, header::AUTHORIZATION, request::Parts},
 };
 use cryterm_sync_protocol::{DeviceId, DeviceState, DeviceToken, ErrorCode};
@@ -104,6 +104,20 @@ impl FromRequestParts<SyncServer> for AnyDevice {
     }
 }
 
+/// The device that the path names, which can belong to anyone.
+pub struct PathDevice(pub DeviceId);
+
+impl<S: Send + Sync> FromRequestParts<S> for PathDevice {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Refusal> {
+        match Path::from_request_parts(parts, state).await {
+            Ok(Path(device)) => Ok(Self(device)),
+            Err(_) => Err(Refusal(ErrorCode::NotFound)),
+        }
+    }
+}
+
 /// Finds the device by its token and notes that it was seen, if its state is
 /// allowed.
 async fn identify(
@@ -129,12 +143,7 @@ async fn identify(
         if blocked {
             return Err(Refusal(ErrorCode::SignedOut));
         }
-        let state = match state.as_str() {
-            "waiting" => DeviceState::Waiting,
-            "approved" => DeviceState::Approved,
-            "removed" => DeviceState::Removed,
-            other => unreachable!("the table allows no device state {other}"),
-        };
+        let state = device_state(&state);
         allowed(state).map_err(Refusal)?;
 
         if seen_long_ago {
@@ -150,6 +159,16 @@ async fn identify(
         })
     };
     in_time(identified).await
+}
+
+/// A device state as the table has it.
+pub fn device_state(state: &str) -> DeviceState {
+    match state {
+        "waiting" => DeviceState::Waiting,
+        "approved" => DeviceState::Approved,
+        "removed" => DeviceState::Removed,
+        other => unreachable!("the table allows no device state {other}"),
+    }
 }
 
 fn token(headers: &HeaderMap) -> Option<DeviceToken> {
