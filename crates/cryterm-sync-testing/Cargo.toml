@@ -5,14 +5,25 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[[bin]]
+name = "cryterm-test-provider"
+path = "src/main.rs"
+
 [dependencies]
+axum.workspace = true
+base64.workspace = true
 cryterm-sync-protocol = { path = "../cryterm-sync-protocol" }
 cryterm-sync-server = { path = "../cryterm-sync-server" }
 getrandom.workspace = true
+jsonwebtoken.workspace = true
 reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+url.workspace = true
 
 [lints]
 workspace = true

@@ -17,8 +17,13 @@ use tokio::{
 };
 #[cfg(unix)]
 use {
-    cryterm_sync_protocol::DeviceState,
-    cryterm_sync_testing::TestServer,
+    cryterm_sync_protocol::{
+        DeviceId, DeviceState, PROTOCOL, PROTOCOL_HEADER, PublicKey, SignInComplete, SignInStart,
+        SignedIn, SigningIn, UnlockSecret,
+    },
+    cryterm_sync_testing::{TestProvider, TestServer, browse},
+    sha2::{Digest, Sha256},
+    sqlx::{Connection, PgConnection},
     std::time::{Duration, Instant},
     tokio::{
         io::AsyncWriteExt,
@@ -391,4 +396,140 @@ async fn stops_at_once_with_open_event_connections_and_logs_no_secret() {
     assert!(!log.contains("unfinished request"), "{log}");
     assert!(!log.contains(device.token.encode().as_str()), "{log}");
     assert!(!log.contains(CLIENT_SECRET), "{log}");
+}
+
+/// Waits until the binary has looked at the tables.
+#[cfg(unix)]
+async fn ready(server: &Running) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}/sign-in", server.address);
+    while client.get(&url).send().await.unwrap().status() == 503 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+fn query(url: &str) -> impl Iterator<Item = String> {
+    let url = reqwest::Url::parse(url).unwrap();
+    let values: Vec<_> = url
+        .query_pairs()
+        .filter(|(name, _)| name != "error")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    values.into_iter()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn logs_nothing_about_who_signs_in_and_how() {
+    let provider = TestProvider::start().await;
+    provider.sign_in_as("hunter2-subject");
+    let database = TestServer::start().await;
+    let mut tables = PgConnection::connect(&database.database_url())
+        .await
+        .unwrap();
+    // The browser ends up there, because the binary chooses its port itself.
+    let public_url = format!("http://127.0.0.1:{}", closed_port().await);
+    let mut command = sync_server();
+    command
+        .env("DATABASE_URL", database.database_url())
+        .env("CRYTERM_PUBLIC_URL", &public_url)
+        .env("CRYTERM_OIDC_ISSUER", provider.url())
+        // The one the provider knows.
+        .env("CRYTERM_OIDC_CLIENT_SECRET", "development-only");
+    let server = Running::start_command(&mut command).await;
+    ready(&server).await;
+
+    let id = DeviceId([0xab; 16]);
+    let start = SignInStart {
+        challenge: Sha256::digest("hunter2-verifier").into(),
+        port: closed_port().await.try_into().unwrap(),
+        state: "hunter2-state".to_owned(),
+        device: None,
+    };
+    let start = format!("http://{}/sign-in?{}", server.address, start.to_query());
+    let mut secrets = vec![
+        "hunter2".to_owned(),
+        "development-only".to_owned(),
+        id.to_string(),
+    ];
+    let mut code = String::new();
+    // The second sign-in is turned down.
+    for blocked in [false, true] {
+        if blocked {
+            provider.block("hunter2-subject");
+        }
+        let callback = browse(&start).await;
+        assert!(callback.starts_with(&public_url), "{callback}");
+        secrets.extend(query(&callback));
+        let (nonce, verifier): (String, String) =
+            sqlx::query_as("SELECT nonce, pkce_verifier FROM sign_ins WHERE user_id IS NULL")
+                .fetch_one(&mut tables)
+                .await
+                .unwrap();
+        secrets.extend([nonce, verifier]);
+        let callback = callback.replace(&public_url, &format!("http://{}", server.address));
+        let end = browse(&callback).await;
+        assert_eq!(end.contains("error=sign_in_failed"), blocked, "{end}");
+        secrets.extend(query(&end));
+        if !blocked {
+            let (_, rest) = end.split_once("code=").unwrap();
+            code = rest.split('&').next().unwrap().to_owned();
+        }
+    }
+    let request = SignInComplete {
+        code,
+        verifier: "hunter2-verifier".to_owned(),
+        device: SigningIn::New {
+            id,
+            public_key: PublicKey([1; 32]),
+            unlock_secret: UnlockSecret::new([7; 32]),
+        },
+    };
+    let answer = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{}/sign-in/complete", server.address))
+        .header(PROTOCOL_HEADER, PROTOCOL)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    let SignedIn::Waiting { token, .. } = answer.json().await.unwrap() else {
+        panic!("not registered");
+    };
+    secrets.push(token.encode().as_str().to_owned());
+    let mut log = server.into_log().await;
+
+    // Checks the user when it starts.
+    provider.unblock("hunter2-subject");
+    let refresh_token = "SELECT refresh_token FROM users WHERE refresh_token IS NOT NULL";
+    let old: String = sqlx::query_scalar(refresh_token)
+        .fetch_one(&mut tables)
+        .await
+        .unwrap();
+    let server = Running::start_command(&mut command).await;
+    let new = timeout(Duration::from_secs(10), async {
+        loop {
+            let new: String = sqlx::query_scalar(refresh_token)
+                .fetch_one(&mut tables)
+                .await
+                .unwrap();
+            if new != old {
+                break new;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let new = new.await.expect("the user is checked");
+    secrets.extend([old, new]);
+    log += &server.into_log().await;
+
+    assert!(log.contains("a sign-in was turned down"), "{log}");
+    assert!(log.contains("SELECT id, refresh_token FROM users"), "{log}");
+    for secret in secrets {
+        assert!(!log.contains(&secret), "{secret} is in the log: {log}");
+    }
 }

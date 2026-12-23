@@ -1,17 +1,26 @@
 //! Sync Servers for tests: each with a database of its own in the Postgres from
-//! `compose.yaml`, and with users and devices in any state.
+//! `compose.yaml`, and with users and devices in any state. And a Sign-in Service
+//! that lets anyone in or misbehaves.
 
+mod browser;
 mod database;
+mod provider;
 mod relay;
 mod server;
 mod users;
 
+pub use browser::browse;
+pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
 pub use server::{TestServer, config};
 pub use users::{TestCredentials, TestUser};
 
-/// The Sign-in Service of all test users. Nothing answers there.
-const ISSUER: &str = "http://127.0.0.1:58081";
+/// A Sign-in Service that never answers.
+const ISSUER: &str = "http://127.0.0.1:1";
+
+/// The Sync Server as a client of the [`TestProvider`]. `just dev` sets the same.
+const CLIENT_ID: &str = "cryterm";
+const CLIENT_SECRET: &str = "development-only";
 
 /// The URL of the development Postgres.
 pub fn postgres_url() -> String {
