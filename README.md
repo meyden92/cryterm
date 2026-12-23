@@ -59,8 +59,11 @@ They work everywhere in the app, also in the terminal.
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
 | Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
+| Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
-The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal.
+The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+
+Quitting and closing the window ask first if sessions are connected. "Quit" in the Dock and logging out of the system do not ask, but still close the sessions properly.
 
 ## Prerequisites
 
