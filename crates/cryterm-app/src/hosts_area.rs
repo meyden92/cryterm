@@ -432,8 +432,11 @@ impl HostsArea {
     }
 
     /// Moves the keyboard from the filter to what it leaves, which begins with the menu
-    /// of a Group.
+    /// of a Group. Without a filter, it goes on to the next control as usual.
     fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.field.read(cx).is_empty(cx) {
+            return cx.propagate();
+        }
         self.results.focus(window, cx);
         window.focus_next(cx);
     }
