@@ -706,3 +706,18 @@ async fn takes_a_double_click_in_the_side_panel_for_one(cx: &mut TestAppContext)
     double_click(&mut window, "open-another-session");
     assert_eq!(window.titles(), ["Vault", "atlas", "atlas 2"]);
 }
+
+#[gpui_kit::test]
+async fn notes_a_reconnection_as_the_last_use(cx: &mut TestAppContext) {
+    let (listener, atlas) = silent_host("atlas", &key("reconnect-used"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    double_click_card(&mut window, "atlas");
+    window.look_at(1);
+    drop(listener.accept().unwrap());
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    let before = SystemTime::now();
+    window.click("reconnect");
+    assert!(window.last_used()[0] >= Some(before));
+}

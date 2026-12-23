@@ -127,7 +127,9 @@ impl SidePanel {
                         .primary()
                         .label("Connect")
                         .on_click(first_click(move |window, cx| {
-                            self.context.connect(&host, window, cx);
+                            self.context
+                                .sessions
+                                .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                         }));
                 actions.push(connect);
             }

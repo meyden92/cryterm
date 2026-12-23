@@ -29,7 +29,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{Host, LaunchTarget};
+use crate::{Host, Hosts, LaunchTarget};
 
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
@@ -107,7 +107,8 @@ impl SessionState {
 /// The open question whether to trust the Host.
 struct Question {
     prompt: HostKeyPrompt,
-    /// Open as long as the window shows the tab.
+    /// Open as long as the window shows the tab, unless another dialog was there
+    /// first.
     dialog: Option<DialogId>,
 }
 
@@ -124,6 +125,7 @@ pub struct SessionTab {
     host: Host,
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
+    hosts: Entity<Hosts>,
     state: SessionState,
     /// Whether the window shows this tab. Another one may have the keyboard.
     shown: bool,
@@ -146,6 +148,7 @@ impl SessionTab {
     pub fn new(
         host: Host,
         title: SharedString,
+        hosts: Entity<Hosts>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -155,11 +158,12 @@ impl SessionTab {
             terminal
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
-        let (session, session_events) = connect(&host.target, &terminal, window, cx);
+        let (session, session_events) = connect(&host, &hosts, &terminal, window, cx);
         cx.on_release(|tab, _| tab.disconnect()).detach();
         Self {
             host,
             title,
+            hosts,
             state: SessionState::Connecting,
             shown: false,
             program_title: None,
@@ -237,7 +241,8 @@ impl SessionTab {
 
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, session_events) = connect(&self.host.target, &self.terminal, window, cx);
+        let (session, session_events) =
+            connect(&self.host, &self.hosts, &self.terminal, window, cx);
         self.session = session;
         self._session_events = session_events;
         self.state = SessionState::Connecting;
@@ -556,13 +561,17 @@ fn ask(
     })
 }
 
-/// Opens a session with the target in the size the terminal has reported last.
+/// Opens a session with the Host in the size the terminal has reported last, and
+/// notes that the Host is used.
 fn connect(
-    target: &LaunchTarget,
+    host: &Host,
+    hosts: &Entity<Hosts>,
     terminal: &Entity<TerminalView>,
     window: &Window,
     cx: &mut Context<SessionTab>,
 ) -> (Rc<SessionHandle>, Task<()>) {
+    hosts.update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
+    let target = &host.target;
     let options = SessionOptions {
         host: target.host.clone(),
         port: target.port,

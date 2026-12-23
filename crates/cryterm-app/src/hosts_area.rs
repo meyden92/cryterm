@@ -189,7 +189,9 @@ impl HostsArea {
             _ => click.click_count() == 2,
         };
         if connects {
-            self.context.connect(host, window, cx);
+            self.context
+                .sessions
+                .update(cx, |sessions, cx| sessions.connect(host, window, cx));
         }
     }
 

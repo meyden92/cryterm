@@ -1,10 +1,10 @@
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
-use crate::{Host, HostId, SessionState, SessionTab};
+use crate::{Host, HostId, Hosts, SessionState, SessionTab};
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
-#[derive(Default)]
 pub struct Sessions {
+    hosts: Entity<Hosts>,
     tabs: Vec<Entity<SessionTab>>,
     /// The tab that is shown, or `None` for the Vault.
     active: Option<EntityId>,
@@ -13,6 +13,16 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// Every new connection is noted in the Hosts.
+    pub fn new(hosts: Entity<Hosts>) -> Self {
+        Self {
+            hosts,
+            tabs: Vec::new(),
+            active: None,
+            history: Vec::new(),
+        }
+    }
+
     /// Shows the tab of the Host. If its Session has ended, it connects again.
     /// Among several, the one last shown counts, preferably with a Session that
     /// goes on. Without any, starts a Session in a new tab.
@@ -37,7 +47,8 @@ impl Sessions {
     /// Starts a Session in a new tab, even if the Host has one already.
     pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.free_title(host, cx);
-        let tab = cx.new(|cx| SessionTab::new(host.clone(), title, window, cx));
+        let hosts = self.hosts.clone();
+        let tab = cx.new(|cx| SessionTab::new(host.clone(), title, hosts, window, cx));
         let id = tab.entity_id();
         self.tabs.push(tab);
         self.show(Some(id), window, cx);

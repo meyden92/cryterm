@@ -62,7 +62,7 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let hosts = cx.new(|_| Hosts::new(hosts));
-        let sessions = cx.new(|_| Sessions::default());
+        let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         if let Some(target) = target {
             sessions.update(cx, |sessions, cx| {
                 sessions.connect(&target.into(), window, cx);
@@ -166,8 +166,6 @@ impl AppWindow {
             }
             Command::OpenAnotherSession => {
                 if let Some(host) = self.host_with_session(cx) {
-                    self.hosts
-                        .update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
                     self.sessions
                         .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
                 }
@@ -189,7 +187,8 @@ impl AppWindow {
             }
             Command::Connect(id) => {
                 if let Some(host) = self.hosts.read(cx).get(id).cloned() {
-                    self.context().connect(&host, window, cx);
+                    self.sessions
+                        .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                 }
             }
             Command::ShowSession(tab) => self
