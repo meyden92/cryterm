@@ -10,19 +10,23 @@
 //! | 16 | Salt for both envelopes |
 //! | 72 | Vault key, encrypted with the Master Password |
 //! | 72 | Vault key, encrypted with the Recovery Code |
-//! | 8 | Length of what follows |
+//! | 8 | Length of the content |
+//! | 32 | SHA-256 of everything before |
 //! | | Content: JSON, padded with spaces, encrypted with the vault key |
 //!
 //! Numbers are little-endian. Everything encrypted starts with its nonce and
 //! ends with its tag. The bytes before the envelopes are authenticated with
-//! each envelope, the whole header with the content.
+//! each envelope, the whole header with the content. The checksum only tells
+//! damage from a wrong password. It protects against nobody, because whoever
+//! changes the header can fix it.
 
 use std::{
-    fs::{self, File, TryLockError},
-    io::{self, Write},
+    fs::{self, DirBuilder, File, TryLockError},
+    io::{self, Read, Write},
     path::Path,
 };
 
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -43,6 +47,14 @@ const KIND_VAULT: u8 = 1;
 /// The content is padded to a multiple of this, so that the size of the file
 /// tells little.
 const PADDING: usize = 16 * 1024;
+/// Far more than hundreds of Hosts and keys need. Beyond this, a file from
+/// elsewhere could bring the app to a halt.
+const MAX_FILE_LENGTH: usize = 64 * 1024 * 1024;
+
+/// Around the random part in the name of a temporary file.
+const TEMPORARY_PREFIX: &str = "vault.cryterm.";
+const TEMPORARY_SUFFIX: &str = ".tmp";
+const TEMPORARY_RANDOM_LENGTH: usize = 12;
 
 /// Which Vault a file holds. It survives a change of the Master Password.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +133,7 @@ impl Header {
         bytes.extend(self.password_envelope);
         bytes.extend(self.recovery_envelope);
         bytes.extend((content_length as u64).to_le_bytes());
+        bytes.extend(Sha256::digest(&bytes));
         bytes
     }
 }
@@ -131,6 +144,15 @@ impl VaultId {
     }
 }
 
+/// Creates the folder if it is missing. Only the user can enter it then.
+pub fn create_folder(dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Keeps every other CryTerm from opening the Vault for as long as the result
 /// lives.
 ///
@@ -138,10 +160,11 @@ impl VaultId {
 /// The lock file stays when the lock ends: deleting it could take it away from
 /// somebody who has just locked it.
 pub fn lock(dir: &Path) -> Result<File, VaultError> {
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
+    let mut options = File::options();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
         .open(dir.join(LOCK_FILE_NAME))
         .map_err(|error| match error.kind() {
             // The folder is missing.
@@ -149,10 +172,41 @@ pub fn lock(dir: &Path) -> Result<File, VaultError> {
             kind => VaultError::NotWritten(kind),
         })?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            remove_leftovers(dir);
+            Ok(file)
+        }
         Err(TryLockError::WouldBlock) => Err(VaultError::InUse),
         Err(TryLockError::Error(error)) => Err(VaultError::NotWritten(error.kind())),
     }
+}
+
+/// Removes the temporary files that a crash while writing left behind, because
+/// an old password may still open them. Needs the lock, without which another
+/// CryTerm could be writing one.
+fn remove_leftovers(dir: &Path) {
+    let remove = || -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_name().to_str().is_some_and(is_temporary) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    };
+    // No reason to keep the user out of the Vault. The next one tries again.
+    if let Err(error) = remove() {
+        tracing::warn!(reason = %error.kind(), "a temporary file of the vault could not be removed");
+    }
+}
+
+fn is_temporary(name: &str) -> bool {
+    name.strip_prefix(TEMPORARY_PREFIX)
+        .and_then(|rest| rest.strip_suffix(TEMPORARY_SUFFIX))
+        .is_some_and(|random| {
+            random.len() == TEMPORARY_RANDOM_LENGTH
+                && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
 }
 
 pub fn exists(dir: &Path) -> io::Result<bool> {
@@ -168,10 +222,17 @@ pub struct VaultFile {
 
 impl VaultFile {
     pub fn read(dir: &Path) -> Result<Self, VaultError> {
-        let bytes = fs::read(dir.join(FILE_NAME)).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => VaultError::Missing,
-            kind => VaultError::Unreadable(kind),
-        })?;
+        let mut bytes = Vec::new();
+        File::open(dir.join(FILE_NAME))
+            // One byte more shows that the file is too large.
+            .and_then(|file| {
+                file.take(MAX_FILE_LENGTH as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => VaultError::Missing,
+                kind => VaultError::Unreadable(kind),
+            })?;
         Self::parse(&bytes)
     }
 
@@ -186,7 +247,11 @@ impl VaultFile {
             version if version > VERSION => return Err(VaultError::NewerVersion),
             _ => return Err(VaultError::Damaged),
         }
-        if take(&mut rest)? != [KIND_VAULT] {
+        if bytes.len() > MAX_FILE_LENGTH {
+            return Err(VaultError::Damaged);
+        }
+        let [kind] = take(&mut rest)?;
+        if kind != KIND_VAULT {
             return Err(VaultError::Damaged);
         }
         let header = Header {
@@ -201,6 +266,11 @@ impl VaultFile {
             recovery_envelope: take(&mut rest)?,
         };
         let content_length = u64::from_le_bytes(take(&mut rest)?);
+        let checked = &bytes[..bytes.len() - rest.len()];
+        let checksum: [u8; 32] = take(&mut rest)?;
+        if Sha256::digest(checked).as_slice() != checksum {
+            return Err(VaultError::Damaged);
+        }
         if !header.cost.is_acceptable() || content_length != rest.len() as u64 {
             return Err(VaultError::Damaged);
         }
@@ -229,16 +299,28 @@ pub fn write(
 ) -> Result<(), VaultError> {
     let not_written = |error: io::Error| VaultError::NotWritten(error.kind());
 
-    let mut json = Zeroizing::new(Vec::new());
-    serde_json::to_writer(&mut *json, contents).map_err(|error| not_written(error.into()))?;
-    let padded = json.len().next_multiple_of(PADDING);
-    json.resize(padded, b' ');
+    // Counted first, because a Vec that grows leaves parts of the content
+    // behind in memory.
+    let mut length = Length(0);
+    serde_json::to_writer(&mut length, contents).map_err(|error| not_written(error.into()))?;
+    let padded = length.0.next_multiple_of(PADDING);
     let header = header.to_bytes(padded + ENCRYPTION_OVERHEAD);
+    if header.len() + padded + ENCRYPTION_OVERHEAD > MAX_FILE_LENGTH {
+        return Err(not_written(io::ErrorKind::FileTooLarge.into()));
+    }
+    let mut json = Zeroizing::new(Vec::with_capacity(padded));
+    serde_json::to_writer(&mut *json, contents).map_err(|error| not_written(error.into()))?;
+    json.resize(padded, b' ');
     let content = crypto::encrypt(&contents_key(key), &header, &json);
 
     // Only the user can read a temporary file, and it stays that way when it is
     // renamed.
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(not_written)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(TEMPORARY_PREFIX)
+        .suffix(TEMPORARY_SUFFIX)
+        .rand_bytes(TEMPORARY_RANDOM_LENGTH)
+        .tempfile_in(dir)
+        .map_err(not_written)?;
     file.write_all(&header).map_err(not_written)?;
     file.write_all(&content).map_err(not_written)?;
     file.as_file().sync_all().map_err(not_written)?;
@@ -252,6 +334,20 @@ pub fn write(
         tracing::warn!(reason = %error.kind(), "the folder of the vault could not be synced");
     }
     Ok(())
+}
+
+/// Counts what is written and keeps nothing.
+struct Length(usize);
+
+impl Write for Length {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], VaultError> {

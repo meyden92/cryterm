@@ -3,7 +3,10 @@ use std::array;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use crate::{crypto::random, hide_in_debug};
+use crate::{
+    crypto::{fill_random, random},
+    hide_in_debug,
+};
 
 const MIN_PASSWORD_CHARS: usize = 12;
 
@@ -88,12 +91,15 @@ impl RecoveryCode {
 
 /// The key that the content of one Vault is encrypted with.
 ///
-/// It is boxed, because moving an array leaves a copy behind.
+/// It is boxed and written only in there, because moving an array leaves a copy
+/// behind.
 pub struct VaultKey(Box<Zeroizing<[u8; 32]>>);
 
 impl VaultKey {
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
-        Self(Box::new(Zeroizing::new(*bytes)))
+        let mut key = Self::zeros();
+        key.0.copy_from_slice(bytes);
+        key
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -101,7 +107,13 @@ impl VaultKey {
     }
 
     pub(crate) fn random() -> Self {
-        Self(Box::new(random()))
+        let mut key = Self::zeros();
+        fill_random(key.0.as_mut_slice());
+        key
+    }
+
+    fn zeros() -> Self {
+        Self(Box::new(Zeroizing::new([0; 32])))
     }
 }
 

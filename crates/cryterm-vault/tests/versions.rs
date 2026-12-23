@@ -10,12 +10,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_vault::{AutoLock, HostLogin, KnownHost, RecoveryCode, Settings, Vault};
+use cryterm_vault::{AutoLock, Contents, HostLogin, KnownHost, RecoveryCode, Settings, Vault};
 use support::password;
 
 const VERSION_1: &[u8] = include_bytes!("data/version-1.cryterm");
 const VERSION_1_PASSWORD: &str = "example password of version 1";
-const VERSION_1_RECOVERY_CODE: &str = "2N8J-R6QM-MGCX-4E1H-VV9K-QXWY-SXVJ-8EA6";
+const VERSION_1_RECOVERY_CODE: &str = "YWWT-CZJY-NV1D-A1N1-46ZB-9XA2-GR1F-T83A";
 
 fn assert_contents_of_version_1(vault: &Vault) {
     let time = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
@@ -114,5 +114,31 @@ fn reads_every_auto_lock_of_version_1() {
         (r#""Never""#, AutoLock::Never),
     ] {
         assert_eq!(serde_json::from_str::<AutoLock>(json).unwrap(), auto_lock);
+    }
+}
+
+/// Dropping it silently would delete it at the next save.
+#[test]
+fn refuses_a_field_it_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = support::create(dir.path());
+    let known = serde_json::to_value(support::contents(&vault)).unwrap();
+    assert!(serde_json::from_value::<Contents>(known.clone()).is_ok());
+    for place in [
+        "",
+        "/hosts/0",
+        "/hosts/1/login/Own",
+        "/identities/0",
+        "/identities/0/login",
+        "/keys/0",
+        "/known_hosts/0",
+        "/settings",
+    ] {
+        let mut newer = known.clone();
+        newer.pointer_mut(place).unwrap()["new_field"] = true.into();
+        assert!(
+            serde_json::from_value::<Contents>(newer).is_err(),
+            "{place}"
+        );
     }
 }

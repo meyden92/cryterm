@@ -30,8 +30,11 @@ ids!(
 
 /// What the Vault keeps, the Trash included.
 ///
-/// The names of the types' fields and variants are part of the file format.
+/// The names of the types' fields and variants are part of the file format. Any
+/// new one needs a new format version: an older app that dropped a field it does
+/// not know would delete it at its next save, so unknown fields are an error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Contents {
     pub hosts: Vec<Host>,
     pub identities: Vec<Identity>,
@@ -76,6 +79,7 @@ impl Contents {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Host {
     pub id: HostId,
     pub name: String,
@@ -100,6 +104,7 @@ pub enum HostLogin {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Login {
     pub user: String,
     pub key: Option<KeyId>,
@@ -107,6 +112,7 @@ pub struct Login {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Identity {
     pub id: IdentityId,
     pub name: String,
@@ -116,6 +122,7 @@ pub struct Identity {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SshKey {
     pub id: KeyId,
     pub name: String,
@@ -132,6 +139,7 @@ pub struct SshKey {
 /// The confirmed host keys of one address, port and way there. There is one
 /// entry for each, whatever the case of the address.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KnownHost {
     pub address: String,
     pub port: u16,
@@ -141,6 +149,7 @@ pub struct KnownHost {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub auto_lock: AutoLock,
     /// When the user last typed the Master Password.

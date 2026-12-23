@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::{fs, path::Path};
+use std::{fs, io::ErrorKind, path::Path};
 
 use cryterm_vault::{KdfCost, Vault, VaultError};
 use support::{PASSWORD, contents, create, password};
@@ -81,6 +81,55 @@ fn a_change_that_cannot_be_written_does_not_happen() {
     assert!(vault.contents().keys.is_empty());
 }
 
+/// A file above the limit for reading would never open again.
+#[test]
+fn contents_that_are_too_large_are_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.cryterm");
+    let (mut vault, _) = create(dir.path());
+    let filled = contents(&vault);
+    vault.change(|contents| *contents = filled).unwrap();
+    let (before, file) = (vault.contents().clone(), fs::read(&path).unwrap());
+    let error = vault
+        .change(|contents| contents.hosts[0].notes = "x".repeat(64 * 1024 * 1024))
+        .unwrap_err();
+    assert_eq!(error, VaultError::NotWritten(ErrorKind::FileTooLarge));
+    assert_eq!(vault.contents(), &before);
+    assert_eq!(fs::read(&path).unwrap(), file);
+}
+
+#[test]
+fn what_a_crash_left_behind_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name| dir.path().join(name);
+    drop(create(dir.path()));
+    let leftover = "vault.cryterm.a1B2c3D4e5F6.tmp";
+    let others = [
+        "vault.cryterm.backup.tmp",
+        "vault.cryterm.a1B2c3D4e5F6",
+        "vault.cryterm.a1B2c3D4e5-6.tmp",
+        "vault.cryterm.a1B2c3D4e5F6g7.tmp",
+        "other.cryterm.a1B2c3D4e5F6.tmp",
+        "my vault.cryterm.a1B2c3D4e5F6.tmp",
+    ];
+    for name in others.into_iter().chain([leftover]) {
+        fs::write(path(name), "left behind").unwrap();
+    }
+
+    let vault = Vault::unlock(dir.path(), &password(PASSWORD)).unwrap();
+    assert!(!path(leftover).exists());
+    for name in others {
+        assert!(path(name).exists(), "{name}");
+    }
+
+    // Whoever does not hold the lock could take the file from somebody who
+    // is writing it.
+    fs::write(path(leftover), "being written").unwrap();
+    Vault::unlock(dir.path(), &password(PASSWORD)).unwrap_err();
+    assert!(path(leftover).exists());
+    drop(vault);
+}
+
 #[test]
 fn a_change_gives_back_the_result_of_its_function() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,24 +171,27 @@ fn creating_does_not_replace_a_vault() {
     drop(create(dir.path()));
     let before = fs::read(&path).unwrap();
     let error = Vault::create(dir.path(), &password(PASSWORD), KdfCost::MINIMUM).unwrap_err();
-    assert_eq!(
-        error,
-        VaultError::NotWritten(std::io::ErrorKind::AlreadyExists)
-    );
+    assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[cfg(unix)]
 #[test]
-fn only_the_user_can_read_the_file() {
+fn only_the_user_can_reach_the_files() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let mode = || {
-        let metadata = fs::metadata(dir.path().join("vault.cryterm")).unwrap();
-        metadata.permissions().mode() & 0o777
-    };
-    let (mut vault, _) = create(dir.path());
-    assert_eq!(mode(), 0o600);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let existing = tempfile::tempdir().unwrap();
+    fs::set_permissions(existing.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = existing.path().join("new");
+    let path = dir.join("vault.cryterm");
+
+    let (mut vault, _) = create(&dir);
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join("vault.cryterm.lock")), 0o600);
+    assert_eq!(mode(&path), 0o600);
     vault.change(|_| ()).unwrap();
-    assert_eq!(mode(), 0o600);
+    assert_eq!(mode(&path), 0o600);
+
+    drop(create(existing.path()));
+    assert_eq!(mode(existing.path()), 0o755, "it was there before");
 }

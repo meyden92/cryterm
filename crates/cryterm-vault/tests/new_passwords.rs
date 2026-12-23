@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::fs;
+
 use cryterm_vault::{HostLogin, RecoveryCode, Vault, VaultError, VaultKey};
 use support::{
     HOST_PASSWORD, IDENTITY_PASSWORD, PASSWORD, PRIVATE_KEY, contents, create, password,
@@ -114,4 +116,33 @@ fn reads_a_recovery_code_as_crockford_defines_it() {
     ] {
         assert!(RecoveryCode::parse(typed).is_none(), "{typed}");
     }
+}
+
+/// Stored, it would keep the password from ever being changed again.
+#[test]
+fn refuses_a_secret_sealed_before_the_password_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.cryterm");
+    let (mut vault, _) = create(dir.path());
+    let sealed_before = contents(&vault);
+    vault.change_password(&password(NEW_PASSWORD)).unwrap();
+    let (before, file) = (vault.contents().clone(), fs::read(&path).unwrap());
+
+    let (hosts, identities, keys) = (
+        sealed_before.hosts,
+        sealed_before.identities,
+        sealed_before.keys,
+    );
+    let refused = [
+        vault.change(|contents| contents.hosts = hosts),
+        vault.change(|contents| contents.identities = identities),
+        vault.change(|contents| contents.keys = keys),
+    ];
+    assert_eq!(refused, [Err(VaultError::WrongSecret); 3]);
+    assert_eq!(vault.contents(), &before);
+    assert_eq!(fs::read(&path).unwrap(), file);
+
+    let code = vault.change_password(&password(PASSWORD)).unwrap();
+    drop(vault);
+    Vault::reset_password(dir.path(), &code, &password(NEW_PASSWORD)).unwrap();
 }

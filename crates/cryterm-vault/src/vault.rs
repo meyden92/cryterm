@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs::File,
     io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -20,7 +20,7 @@ pub enum VaultError {
     Missing,
     #[error("the vault is already open in another CryTerm")]
     InUse,
-    #[error("the vault does not open with this password, recovery code or key")]
+    #[error("the password, recovery code or key is not the right one")]
     WrongSecret,
     #[error("the vault is damaged")]
     Damaged,
@@ -65,7 +65,7 @@ impl Vault {
         password: &Password,
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
-        fs::create_dir_all(dir).map_err(not_written)?;
+        file::create_folder(dir).map_err(not_written)?;
         let lock = file::lock(dir)?;
         if file::exists(dir).map_err(unreadable)? {
             return Err(not_written(io::ErrorKind::AlreadyExists.into()));
@@ -107,7 +107,7 @@ impl Vault {
         Ok(Self::open(dir, lock, file, key, contents))
     }
 
-    /// Also answers `WrongSecret` if the file was changed but kept its length.
+    /// Also answers `WrongSecret` if the content was changed but kept its length.
     /// [`Vault::unlock`] tells that apart.
     pub fn unlock_with_key(dir: &Path, key: &VaultKey) -> Result<Self, VaultError> {
         let lock = file::lock(dir)?;
@@ -167,9 +167,25 @@ impl Vault {
     }
 
     /// Changes the contents and writes them. If that fails, nothing has changed.
+    ///
+    /// `WrongSecret` if the change adds a secret that another Vault sealed, or
+    /// this one before its Master Password changed.
     pub fn change<T>(&mut self, change: impl FnOnce(&mut Contents) -> T) -> Result<T, VaultError> {
         let mut contents = self.contents.clone();
         let result = change(&mut contents);
+        // A secret that does not open would keep the Master Password from ever
+        // being changed or reset again.
+        let known: Vec<&SealedSecret> = self
+            .contents
+            .sealed_secrets_mut()
+            .map(|sealed| &*sealed)
+            .collect();
+        if contents
+            .sealed_secrets_mut()
+            .any(|sealed| !known.contains(&&*sealed) && sealed.unseal(&self.key).is_none())
+        {
+            return Err(VaultError::WrongSecret);
+        }
         file::write(&self.dir, &self.header, &self.key, &contents)?;
         self.contents = contents;
         Ok(result)

@@ -29,10 +29,14 @@ pub const ENCRYPTION_OVERHEAD: usize = NONCE_LENGTH + TAG_LENGTH;
 
 pub type Key = Zeroizing<[u8; 32]>;
 
-/// Bytes from the random number generator of the operating system.
+/// Fills with bytes from the random number generator of the operating system.
+pub fn fill_random(bytes: &mut [u8]) {
+    getrandom::fill(bytes).expect("the operating system has random numbers");
+}
+
 pub fn random<const N: usize>() -> Zeroizing<[u8; N]> {
     let mut bytes = Zeroizing::new([0; N]);
-    getrandom::fill(bytes.as_mut_slice()).expect("the operating system has random numbers");
+    fill_random(bytes.as_mut_slice());
     bytes
 }
 

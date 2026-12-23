@@ -5,12 +5,15 @@ mod support;
 use std::{fs, path::Path};
 
 use cryterm_vault::{Vault, VaultError, VaultKey, status};
+use sha2::{Digest, Sha256};
 use support::{
     HOST_PASSWORD, IDENTITY_PASSWORD, PASSWORD, PRIVATE_KEY, contents, create, password,
 };
 
 /// Where the header ends and the content begins.
-const HEADER_LENGTH: usize = 206;
+const HEADER_LENGTH: usize = 238;
+/// The last bytes of the header.
+const CHECKSUM_LENGTH: usize = 32;
 
 /// A Vault with contents, as the bytes of its file and its key.
 fn vault_file(dir: &Path) -> (Vec<u8>, VaultKey) {
@@ -20,6 +23,12 @@ fn vault_file(dir: &Path) -> (Vec<u8>, VaultKey) {
     let key = VaultKey::from_bytes(vault.key().as_bytes());
     drop(vault);
     (fs::read(dir.join("vault.cryterm")).unwrap(), key)
+}
+
+/// Makes the header look undamaged after a change to it.
+fn fix_checksum(bytes: &mut [u8]) {
+    let (header, checksum) = bytes[..HEADER_LENGTH].split_at_mut(HEADER_LENGTH - CHECKSUM_LENGTH);
+    checksum.copy_from_slice(&Sha256::digest(header));
 }
 
 fn unlock(dir: &Path, bytes: &[u8]) -> Result<Vault, VaultError> {
@@ -36,10 +45,15 @@ fn a_change_anywhere_is_noticed() {
         bytes[position] ^= 1;
         fs::write(&path, &bytes).unwrap();
         // The key skips the slow password, which would take minutes here.
-        assert!(
-            Vault::unlock_with_key(dir.path(), &key).is_err(),
-            "byte {position}"
-        );
+        let error = Vault::unlock_with_key(dir.path(), &key).unwrap_err();
+        let expected = match position {
+            // It looks like version 257.
+            8 => VaultError::NewerVersion,
+            0..HEADER_LENGTH => VaultError::Damaged,
+            // With a key, this cannot be told from a wrong one.
+            _ => VaultError::WrongSecret,
+        };
+        assert_eq!(error, expected, "byte {position}");
         bytes[position] ^= 1;
     }
     fs::write(&path, &bytes).unwrap();
@@ -50,8 +64,15 @@ fn a_change_anywhere_is_noticed() {
 fn tells_damage_from_a_wrong_password_where_it_can() {
     let dir = tempfile::tempdir().unwrap();
     let (bytes, _) = vault_file(dir.path());
-    let recovery_envelope = 126;
-    for position in [0, recovery_envelope, HEADER_LENGTH, bytes.len() - 1] {
+    let (salt, password_envelope) = (40, 60);
+    for position in [
+        0,
+        salt,
+        password_envelope,
+        HEADER_LENGTH,
+        bytes.len() / 2,
+        bytes.len() - 1,
+    ] {
         let mut changed = bytes.clone();
         changed[position] ^= 1;
         let error = unlock(dir.path(), &changed).unwrap_err();
@@ -118,8 +139,43 @@ fn excessive_cost_is_rejected_before_any_work() {
     ] {
         let mut changed = bytes.clone();
         changed[position..position + 4].copy_from_slice(&u32::to_le_bytes(value));
+        fix_checksum(&mut changed);
         let error = unlock(dir.path(), &changed).unwrap_err();
         assert_eq!(error, VaultError::Damaged, "{name} {value}");
+    }
+}
+
+/// The checksum is no protection: whoever can change the file can fix it.
+#[test]
+fn a_changed_header_with_the_right_checksum_opens_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bytes, key) = vault_file(dir.path());
+    let (vault_id, recovery_envelope) = (10, 126);
+    for position in [vault_id, recovery_envelope] {
+        let mut changed = bytes.clone();
+        changed[position] ^= 1;
+        fix_checksum(&mut changed);
+        assert!(unlock(dir.path(), &changed).is_err(), "byte {position}");
+        assert!(Vault::unlock_with_key(dir.path(), &key).is_err());
+    }
+}
+
+/// Everything about this file is right but its size.
+#[test]
+fn a_file_that_is_too_large_is_rejected() {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.cryterm");
+    let (mut bytes, _) = vault_file(dir.path());
+    for (length, too_large) in [(LIMIT, false), (LIMIT + 1, true)] {
+        let content_length = (length - HEADER_LENGTH) as u64;
+        bytes[198..206].copy_from_slice(&content_length.to_le_bytes());
+        fix_checksum(&mut bytes);
+        fs::write(&path, &bytes).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(length as u64).unwrap();
+        let rejected = status(dir.path()) == Err(VaultError::Damaged);
+        assert_eq!(rejected, too_large, "{length} bytes");
     }
 }
 
