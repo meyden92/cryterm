@@ -79,9 +79,10 @@ impl Transport {
         Ok(())
     }
 
-    /// Writes, or whatever else waits for the Host, but not forever. Is `None` if it would
-    /// wait for a Host that has hung up: nobody gets it any more, and what the Host has
-    /// sent before still has to be read.
+    /// Writes, or whatever else waits for the Host, but not forever. Is `None` once it
+    /// shows that the Host has hung up: nobody gets it any more, and what the Host has sent
+    /// before still has to be read. From then on the stream gets no further write, because a
+    /// channel would go on with the one that was given up.
     fn poll_waiting<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -89,6 +90,9 @@ impl Transport {
     ) -> Poll<Result<Option<T>>> {
         self.check_lease(cx)?;
         let mut connection = self.connection.lock();
+        if connection.has_ended {
+            return Poll::Ready(Ok(None));
+        }
         let written = match write(Pin::new(&mut *connection.stream), cx) {
             Poll::Ready(result) => Poll::Ready(result.map(Some)),
             Poll::Pending => {
@@ -229,8 +233,10 @@ mod tests {
         assert!(received == sent);
     }
 
-    /// The way through a Jump Host that takes nothing more.
+    /// The way through a Jump Host that has no room for what is written first.
     struct Full {
+        /// How long that is. Like a channel, it goes on with that when it gets the next.
+        waiting: Option<usize>,
         /// What the Host has sent before it hung up, or `None` if it is still there.
         sent: Option<&'static [u8]>,
     }
@@ -250,8 +256,18 @@ mod tests {
     }
 
     impl AsyncWrite for Full {
-        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<Result<usize>> {
-            Poll::Pending
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<Result<usize>> {
+            match self.waiting.take() {
+                Some(written) => Poll::Ready(Ok(written)),
+                None => {
+                    self.waiting = Some(bytes.len());
+                    Poll::Pending
+                }
+            }
         }
 
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<()>> {
@@ -266,11 +282,14 @@ mod tests {
     #[tokio::test]
     async fn does_not_wait_for_a_host_that_has_hung_up() {
         let full = Full {
+            waiting: None,
             sent: Some(b"exit status"),
         };
         let (mut transport, _lease) = Transport::new(full, Duration::from_secs(20));
-        let written = timeout(Duration::from_secs(1), transport.write_all(b"input")).await;
-        written.expect("the write does not wait").unwrap();
+        for input in [&b"a long input"[..], b"short"] {
+            let written = timeout(Duration::from_secs(1), transport.write_all(input)).await;
+            written.expect("the write does not wait").unwrap();
+        }
         let hung_up = timeout(Duration::from_secs(1), transport.shutdown()).await;
         hung_up.expect("nor does hanging up").unwrap();
         let mut received = Vec::new();
@@ -280,7 +299,10 @@ mod tests {
 
     #[tokio::test]
     async fn hangs_up_at_the_latest_when_the_lease_is_gone() {
-        let full = Full { sent: None };
+        let full = Full {
+            waiting: None,
+            sent: None,
+        };
         let (mut transport, lease) = Transport::new(full, Duration::from_secs(20));
         let hanging_up = tokio::spawn(async move { transport.shutdown().await });
         tokio::task::yield_now().await;
