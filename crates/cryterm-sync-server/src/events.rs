@@ -8,12 +8,15 @@ use axum::{
 };
 use cryterm_sync_protocol::{DeviceId, Event, KEEP_ALIVE};
 use futures_util::stream::{self, Stream, StreamExt};
-use tokio::sync::{broadcast, watch};
+use tokio::{
+    sync::{broadcast, watch},
+    time::timeout,
+};
 
 use crate::{
     SyncServer,
     access::{Approved, UserId},
-    refusal::Refusal,
+    refusal::{Refusal, in_time},
 };
 
 /// How many messages may wait for a slow connection before it is closed.
@@ -98,7 +101,12 @@ impl Events {
         let _ = self.messages.send(message);
     }
 
-    fn subscribe(&self, user: UserId, device: DeviceId) -> impl Stream<Item = Event> + use<> {
+    /// What the device is to hear of from now on. Ends when it loses its access.
+    pub(crate) fn subscribe(
+        &self,
+        user: UserId,
+        device: DeviceId,
+    ) -> impl Stream<Item = Event> + use<> {
         let receivers = (self.messages.subscribe(), self.closed.subscribe());
         stream::unfold(receivers, move |(mut messages, mut closed)| async move {
             loop {
@@ -136,6 +144,17 @@ pub async fn events(
     // subscribed, and would then never be disconnected.
     Approved::from_request_parts(&mut parts, &server).await?;
 
+    let events = stream::unfold((server, Box::pin(events)), move |(server, mut events)| {
+        async move {
+            loop {
+                if let Ok(event) = timeout(KEEP_ALIVE, events.next()).await {
+                    return Some((event?, (server, events)));
+                }
+                // The reason of a failure is logged.
+                let _ = note_seen(&server, device).await;
+            }
+        }
+    });
     let events = events.map(|event| sse::Event::default().json_data(event));
     // Keeps nginx from holding events back.
     let unbuffered = [(HeaderName::from_static("x-accel-buffering"), "no")];
@@ -143,4 +162,19 @@ pub async fn events(
         unbuffered,
         Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)),
     ))
+}
+
+/// A connected device sends no other requests as long as nothing changes.
+async fn note_seen(server: &SyncServer, device: DeviceId) -> Result<(), Refusal> {
+    in_time(async {
+        sqlx::query(
+            "UPDATE devices SET last_seen = now()
+             WHERE id = $1 AND last_seen < now() - interval '1 minute'",
+        )
+        .bind(device.0)
+        .execute(server.pool())
+        .await?;
+        Ok(())
+    })
+    .await
 }

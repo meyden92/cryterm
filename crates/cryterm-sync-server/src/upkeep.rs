@@ -123,6 +123,9 @@ async fn delete_expired(server: &SyncServer) -> Result<(), Refusal> {
         )
         .execute(server.pool())
         .await?;
+        sqlx::query("DELETE FROM approvals WHERE started_at < now() - interval '10 minutes'")
+            .execute(server.pool())
+            .await?;
         Ok(())
     })
     .await
