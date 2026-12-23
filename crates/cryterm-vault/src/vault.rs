@@ -50,6 +50,13 @@ pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
     }
 }
 
+/// Deletes the Vault in this folder without opening it, and everything that is
+/// kept beside it. `InUse` as long as somebody has it open, also this app.
+pub fn delete(dir: &Path) -> Result<(), VaultError> {
+    let _lock = file::lock(dir)?;
+    file::delete(dir).map_err(not_written)
+}
+
 /// The open Vault.
 pub struct Vault {
     dir: PathBuf,

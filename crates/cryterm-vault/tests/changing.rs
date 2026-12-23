@@ -4,7 +4,7 @@ mod support;
 
 use std::{fs, io::ErrorKind, path::Path};
 
-use cryterm_vault::{KdfCost, Vault, VaultError};
+use cryterm_vault::{KdfCost, Vault, VaultError, VaultStatus, delete, status};
 use support::{PASSWORD, contents, create, password};
 
 /// Keeps the Vault from being replaced until it is dropped.
@@ -173,6 +173,32 @@ fn creating_does_not_replace_a_vault() {
     let error = Vault::create(dir.path(), &password(PASSWORD), KdfCost::MINIMUM).unwrap_err();
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn deleting_leaves_nothing_of_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name| dir.path().join(name);
+    let (vault, _) = create(dir.path());
+    assert_eq!(delete(dir.path()), Err(VaultError::InUse));
+    drop(vault);
+
+    // It does not have to be readable.
+    fs::write(path("vault.cryterm"), "damaged").unwrap();
+    fs::write(path("vault.cryterm.old"), "replaced").unwrap();
+    fs::write(path("vault.cryterm.a1B2c3D4e5F6.tmp"), "left behind").unwrap();
+    fs::write(path("other"), "not ours").unwrap();
+    delete(dir.path()).unwrap();
+    assert_eq!(status(dir.path()), Ok(VaultStatus::Missing));
+    let mut names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["other", "vault.cryterm.lock"]);
+
+    delete(dir.path()).unwrap();
+    create(dir.path());
 }
 
 #[cfg(unix)]

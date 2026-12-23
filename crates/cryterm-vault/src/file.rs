@@ -287,6 +287,15 @@ pub fn remove_old(dir: &Path) {
     }
 }
 
+/// Deletes the Vault, also one that was replaced. Needs the lock.
+pub fn delete(dir: &Path) -> io::Result<()> {
+    // The replaced one first: alone, it would become the Vault again.
+    remove_if_there(&dir.join(OLD_FILE_NAME))?;
+    remove_if_there(&dir.join(FILE_NAME))?;
+    sync_folder(dir);
+    Ok(())
+}
+
 fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

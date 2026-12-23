@@ -22,7 +22,7 @@ pub use contents::{
 pub use crypto::{KdfCost, SealedSecret};
 pub use file::VaultId;
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
-pub use vault::{Vault, VaultError, VaultStatus, status};
+pub use vault::{Vault, VaultError, VaultStatus, delete, status};
 
 /// Lets `Debug` show the name of a type and nothing of what is in it, because
 /// secrets and addresses must not reach a log or a crash report.
