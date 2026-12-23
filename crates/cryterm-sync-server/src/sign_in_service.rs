@@ -38,6 +38,8 @@ pub struct SignInService {
     /// Loaded with the first sign-in, so that the Sync Server starts without
     /// the Sign-in Service.
     provider: OnceCell<Provider>,
+    /// Held by the request that loads it.
+    loading: Mutex<()>,
 }
 
 struct Provider {
@@ -117,6 +119,7 @@ impl SignInService {
             client_secret: config.oidc_client_secret.clone(),
             redirect_uri: format!("{}/sign-in/callback", config.public_url),
             provider: OnceCell::new(),
+            loading: Mutex::new(()),
         }
     }
 
@@ -222,14 +225,17 @@ impl SignInService {
     }
 
     async fn provider(&self) -> Result<&Provider, Refusal> {
-        // The requests wait for one another while it is loaded.
-        timeout(
-            TIMEOUT,
-            self.provider
-                .get_or_try_init(|| Provider::load(&self.issuer)),
-        )
-        .await
-        .unwrap_or_else(|_| Err(unavailable("it takes too long to answer")))
+        if let Some(provider) = self.provider.get() {
+            return Ok(provider);
+        }
+        // Without a limit, the requests would wait for all that came before
+        // them while the Sign-in Service hangs.
+        let _turn = timeout(TIMEOUT, self.loading.lock())
+            .await
+            .map_err(|_| unavailable("it takes too long to answer"))?;
+        self.provider
+            .get_or_try_init(|| Provider::load(&self.issuer))
+            .await
     }
 
     async fn request_tokens(&self, fields: &[(&str, &str)]) -> Result<Tokens, TokenError> {

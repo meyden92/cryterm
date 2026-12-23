@@ -200,6 +200,7 @@ pub struct KeyChange {
     pub expected: StateId,
     pub generation: KeyGeneration,
     pub sealed: Blob,
+    /// For all devices that keep their access, also the one that sends this.
     pub wraps: Vec<(DeviceId, KeyWrap)>,
     pub recovery_envelope: Blob,
     /// SHA-256 of the new [`RecoveryProof`](crate::RecoveryProof).
@@ -300,6 +301,19 @@ pub enum ErrorCode {
     DeviceExists,
     /// The known device belongs to another user.
     WrongUser,
+    /// The user already has a Vault on the Sync Server.
+    VaultExists,
+    /// The change is based on a state that is no longer the latest.
+    Stale,
+    /// The user has no Vault on the Sync Server.
+    NoVault,
+    /// The Recovery Code is not the one of the Vault.
+    WrongProof,
+    /// The Recovery Code was tried too often, and the user has to wait up to an
+    /// hour.
+    TooManyRecoveryAttempts,
+    /// The user has to sign in again on this device first.
+    SignInTooOld,
 }
 
 /// The body of every answer that is an error.
