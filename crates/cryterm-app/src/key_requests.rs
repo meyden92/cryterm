@@ -158,8 +158,11 @@ impl KeyRequests {
         cx: &mut Context<Self>,
     ) {
         let shown = self.shown();
+        let count = self.open.len();
         self.open.retain(keep);
-        self.leave(shown, window, cx);
+        if self.open.len() != count {
+            self.leave(shown, window, cx);
+        }
     }
 
     fn shown(&self) -> Option<usize> {

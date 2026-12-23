@@ -23,7 +23,6 @@ use crate::{
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
-    panel_form::labelled,
     question::{Question, answer, ask},
     running_time::live_for,
     session_tab::JUMP_HOST,
@@ -344,15 +343,20 @@ impl RenderOnce for SidePanel {
             false => keys.join(", "),
         };
         // Its name is too long for a row of the list above.
-        let forwarding = labelled(
-            "Agent forwarding",
-            div()
-                .id("agent-forwarding")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(format!("Agent forwarding: {keys}"))
-                .child(keys),
-        );
+        let forwarding = div()
+            .id("agent-forwarding")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Agent forwarding: {keys}"))
+            .flex()
+            .gap(tokens::SPACE_S)
+            .child(div().flex_shrink_0().child("Agent forwarding"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("forwarded-keys", keys)),
+            );
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {
             Button::new("show-identity")
