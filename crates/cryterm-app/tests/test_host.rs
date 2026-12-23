@@ -1294,11 +1294,12 @@ async fn keeps_the_content_of_monitors_out_of_the_log_and_labels(cx: &mut TestAp
     // Longer than a monitor waits before it shows what is new.
     window.watch(Duration::from_millis(500));
     let assert_hidden = |window: &mut Window, view: &str| {
-        let roles = [Role::ListBoxOption, Role::Label, Role::Image];
+        let roles = [Role::ListBoxOption, Role::Label, Role::Image, Role::Tooltip];
         let elements = roles.map(|role| window.elements(role)).into_iter();
         let labels: Vec<_> = elements
             .flatten()
-            .map(|element| element.label().unwrap().to_owned())
+            // The headings in the palette are rows without a label.
+            .filter_map(|element| element.label().map(str::to_owned))
             .collect();
         let tile = "atlas 2, Live for less than 1 min".to_owned();
         assert!(labels.contains(&tile), "{view}: {labels:?}");
@@ -1312,6 +1313,22 @@ async fn keeps_the_content_of_monitors_out_of_the_log_and_labels(cx: &mut TestAp
     assert_hidden(&mut window, "list");
     window.click_tab(1);
     assert_hidden(&mut window, "side panel");
+
+    let running_time = "Live for less than 1 min";
+    for (text, full_text) in [("title", "atlas 2"), ("running-time", running_time)] {
+        let tile = window.tiles("also-live").remove(0);
+        let tile = tile.path().last().unwrap().clone();
+        window.update(|window, cx| window.within(tile).hover(text, cx));
+        window.wait_until("the tooltip is there", |window| {
+            window.label("full-text").as_deref() == Some(full_text)
+        });
+        assert_hidden(&mut window, "tooltip");
+    }
+    window.toggle_palette();
+    window.input("atlas 2");
+    assert_eq!(window.palette(), Some(vec!["atlas 2".to_owned()]));
+    assert_hidden(&mut window, "palette");
+    window.press("escape");
 
     window.look_at(1);
     window.click("disconnect");
