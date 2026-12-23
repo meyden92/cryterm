@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, watch};
 
 /// How long quitting waits for the work it finds. A change of the Master
 /// Password takes about a second.
-const QUIT_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 

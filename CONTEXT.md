@@ -49,7 +49,7 @@ The secret only the user knows that opens the **Vault**. It never leaves the dev
 _Avoid_: Login password, passphrase
 
 **Recovery Code**:
-A random code, shown once when the **Vault** is set up, that opens it when the **Master Password** is forgotten.
+A random code that opens the **Vault** when the **Master Password** is forgotten. Every new Master Password comes with a new one, shown only until the user has written it down.
 _Avoid_: Recovery key, backup code, emergency kit
 
 **Quick Unlock**:

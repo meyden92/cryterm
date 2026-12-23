@@ -6,7 +6,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext,
-    new_password_form::{NewPasswordForm, Proof},
+    new_password_form::{NewPasswordForm, Purpose},
     vault_form::{WIDTH, hint},
 };
 
@@ -26,7 +26,7 @@ const SECTIONS: &[Section] = &[Section {
            working. Backups keep the password they were made with.",
     view: |context, window, cx| {
         let vault = context.vault.clone();
-        cx.new(|cx| NewPasswordForm::new(vault, Proof::MasterPassword, window, cx))
+        cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
             .into()
     },
 }];

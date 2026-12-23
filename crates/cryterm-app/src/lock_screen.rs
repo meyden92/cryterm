@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::{
     VaultPhase, VaultState,
-    new_password_form::{NewPasswordForm, Proof},
+    new_password_form::{NewPasswordForm, Purpose},
     start_over_form::StartOverForm,
     vault_form::{hint, password_field, problem, progress, typed_secret, vault_form},
     vault_state::explain,
@@ -77,7 +77,7 @@ impl LockScreen {
 
     fn show_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vault = self.vault.clone();
-        let form = cx.new(|cx| NewPasswordForm::new(vault, Proof::RecoveryCode, window, cx));
+        let form = cx.new(|cx| NewPasswordForm::new(vault, Purpose::Reset, window, cx));
         self.show(Form::ResetPassword(form), window, cx);
     }
 

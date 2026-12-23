@@ -81,7 +81,7 @@ The master password or the recovery code opens the file. If both are lost, nobod
 - **Forgot your password?** on the lock screen sets a new master password with the recovery code.
 - **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged.
 
-With every new master password there is a new recovery code, and the old one stops working. The app shows it only once.
+With every new master password there is a new recovery code, and the old one stops working. The app shows it until you have typed a part of it back. If the vault locks before that, it comes back after the next unlocking.
 
 "Copy" puts the recovery code in the clipboard and asks clipboard histories to leave it out. The app takes it away again after 30 seconds, when the vault locks and when the app quits, unless something else has been copied since.
 
@@ -103,7 +103,7 @@ The command palette finds hosts, open sessions, areas and commands. `Ctrl` witho
 
 Locking hides everything behind the lock screen and closes the command palette and dialogs. Connected sessions go on, those still connecting end.
 
-Quitting and closing the window ask first if sessions are connected or a recovery code is shown. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Prerequisites
 

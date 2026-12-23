@@ -17,36 +17,67 @@ use crate::{
     vault_state::explain,
 };
 
-/// What allows the user to set a new Master Password.
+/// What the new Master Password is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Proof {
-    /// While the Vault is open.
-    MasterPassword,
-    /// While it is locked.
-    RecoveryCode,
+pub(crate) enum Purpose {
+    /// For a new Vault.
+    Create,
+    /// For the open Vault, with the current password.
+    Change,
+    /// For the locked Vault, with the Recovery Code.
+    Reset,
 }
 
-impl Proof {
-    fn label(self) -> &'static str {
+/// What the form says for each purpose.
+struct Texts {
+    /// What allows to set the password, if there is a Vault already.
+    proof: Option<&'static str>,
+    password: &'static str,
+    repeated: &'static str,
+    button_id: &'static str,
+    button: &'static str,
+    progress: &'static str,
+}
+
+impl Purpose {
+    fn texts(self) -> Texts {
+        let set = |proof| Texts {
+            proof: Some(proof),
+            password: "New master password",
+            repeated: "Repeat the new master password",
+            button_id: "set-new-password",
+            button: "Set new password",
+            progress: "Setting the new password…",
+        };
         match self {
-            Self::MasterPassword => "Current master password",
-            Self::RecoveryCode => "Recovery code",
+            Self::Create => Texts {
+                proof: None,
+                password: "Master password",
+                repeated: "Repeat the master password",
+                button_id: "create-vault",
+                button: "Create vault",
+                progress: "Creating the vault…",
+            },
+            Self::Change => set("Current master password"),
+            Self::Reset => set("Recovery code"),
         }
     }
 }
 
-/// The proof as typed.
-enum TypedProof {
-    MasterPassword(Password),
-    RecoveryCode(RecoveryCode),
+/// All that has been typed, ready for the Vault.
+enum Typed {
+    Create(Password),
+    Change { current: Password, new: Password },
+    Reset { code: RecoveryCode, new: Password },
 }
 
-/// Sets a new Master Password. After that, the window shows the Recovery Code
-/// that comes with it.
+/// Sets a Master Password. After that, the window shows the Recovery Code that
+/// comes with it.
 pub(crate) struct NewPasswordForm {
     vault: Entity<VaultState>,
-    proof: Proof,
-    typed_proof: Entity<InputState>,
+    purpose: Purpose,
+    /// Not used for a new Vault.
+    proof: Entity<InputState>,
     password: Entity<InputState>,
     repeated: Entity<InputState>,
     problem: Option<SharedString>,
@@ -58,10 +89,11 @@ pub(crate) struct NewPasswordForm {
 impl NewPasswordForm {
     pub fn new(
         vault: Entity<VaultState>,
-        proof: Proof,
+        purpose: Purpose,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let texts = purpose.texts();
         let mut field = |label, is_masked| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -70,9 +102,9 @@ impl NewPasswordForm {
             })
         };
         // It is easier to copy a code from paper if it can be read.
-        let typed_proof = field(proof.label(), proof == Proof::MasterPassword);
-        let password = field("New master password", true);
-        let repeated = field("Repeat the new master password", true);
+        let proof = field(texts.proof.unwrap_or_default(), purpose != Purpose::Reset);
+        let password = field(texts.password, true);
+        let repeated = field(texts.repeated, true);
         let mut on_enter = |field, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             cx.subscribe_in(field, window, move |form, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -82,7 +114,7 @@ impl NewPasswordForm {
         };
         Self {
             _subscriptions: [
-                on_enter(&typed_proof, |form, window, cx| {
+                on_enter(&proof, |form, window, cx| {
                     focus(&form.password, window, cx);
                 }),
                 on_enter(&password, |form, window, cx| {
@@ -99,8 +131,8 @@ impl NewPasswordForm {
                 }),
             ],
             vault,
+            purpose,
             proof,
-            typed_proof,
             password,
             repeated,
             problem: None,
@@ -110,91 +142,88 @@ impl NewPasswordForm {
 
     /// Gives the first field the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        focus(&self.typed_proof, window, cx);
+        let first = match self.purpose {
+            Purpose::Create => &self.password,
+            Purpose::Change | Purpose::Reset => &self.proof,
+        };
+        focus(first, window, cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setting.is_some() {
             return;
         }
-        let (proof, password) = match self.typed(cx) {
+        let typed = match self.typed(cx) {
             Ok(typed) => typed,
-            Err((field, problem)) => return self.reject(&field, problem, window, cx),
+            Err(problem) => {
+                self.problem = Some(problem.into());
+                return cx.notify();
+            }
         };
-        let set = self.vault.update(cx, |vault, cx| match proof {
-            TypedProof::MasterPassword(current) => vault.change_password(current, password, cx),
-            TypedProof::RecoveryCode(code) => vault.reset_password(code, password, cx),
-        });
         self.problem = None;
+        // Nothing of it stays on the screen, whatever comes of it.
+        self.clear(window, cx);
+        let set = self.vault.update(cx, |vault, cx| match typed {
+            Typed::Create(password) => vault.create(password, cx),
+            Typed::Change { current, new } => vault.change_password(current, new, cx),
+            Typed::Reset { code, new } => vault.reset_password(code, new, cx),
+        });
         self.setting = Some(cx.spawn_in(window, async move |form, cx| {
             let result = set.await;
             // Fails when the window is gone.
             let _ = form.update_in(cx, |form, window, cx| {
                 form.setting = None;
-                match result {
-                    Ok(()) => form.clear(window, cx),
-                    Err(VaultError::WrongSecret) => {
-                        let field = form.typed_proof.clone();
-                        form.reject(&field, form.wrong_proof(), window, cx);
-                    }
-                    Err(error) => {
-                        let field = form.password.clone();
-                        form.reject(&field, explain(error), window, cx);
-                    }
+                if let Err(error) = result {
+                    form.problem = Some(form.explain(error).into());
+                    form.focus(window, cx);
                 }
+                cx.notify();
             });
         }));
-        cx.notify();
     }
 
-    /// What has been typed, or the first field with a problem.
-    fn typed(
-        &self,
-        cx: &Context<Self>,
-    ) -> Result<(TypedProof, Password), (Entity<InputState>, String)> {
-        let typed_proof = typed_secret(&self.typed_proof, cx);
-        let proof = match self.proof {
-            Proof::MasterPassword => Password::new(typed_proof.as_str())
-                .map(TypedProof::MasterPassword)
-                .map_err(|PasswordError::TooShort| self.wrong_proof()),
-            Proof::RecoveryCode => RecoveryCode::parse(typed_proof.as_str())
-                .map(TypedProof::RecoveryCode)
-                .ok_or_else(|| "This is not a complete recovery code.".to_owned()),
-        };
-        let proof = proof.map_err(|problem| (self.typed_proof.clone(), problem))?;
+    /// What has been typed, or the first problem with it.
+    fn typed(&self, cx: &Context<Self>) -> Result<Typed, String> {
+        let proof = typed_secret(&self.proof, cx);
+        match self.purpose {
+            Purpose::Create => Ok(Typed::Create(self.new_password(cx)?)),
+            Purpose::Change => {
+                let current = Password::new(proof.as_str())
+                    .map_err(|PasswordError::TooShort| self.explain(VaultError::WrongSecret))?;
+                let new = self.new_password(cx)?;
+                Ok(Typed::Change { current, new })
+            }
+            Purpose::Reset => {
+                let code = RecoveryCode::parse(proof.as_str())
+                    .ok_or("This is not a complete recovery code.")?;
+                let new = self.new_password(cx)?;
+                Ok(Typed::Reset { code, new })
+            }
+        }
+    }
+
+    fn new_password(&self, cx: &Context<Self>) -> Result<Password, &'static str> {
         let typed = typed_secret(&self.password, cx);
-        let password = Password::new(typed.as_str()).map_err(|PasswordError::TooShort| {
-            let problem = "The master password needs at least 12 characters.";
-            (self.password.clone(), problem.to_owned())
-        })?;
-        if typed.as_str() != typed_secret(&self.repeated, cx).as_str() {
-            let problem = "The two passwords are not the same.";
-            return Err((self.repeated.clone(), problem.to_owned()));
-        }
-        Ok((proof, password))
-    }
-
-    fn wrong_proof(&self) -> String {
-        match self.proof {
-            Proof::MasterPassword => explain(VaultError::WrongSecret),
-            Proof::RecoveryCode => "This is not the recovery code of this vault.".to_owned(),
+        let password = Password::new(typed.as_str()).map_err(
+            |PasswordError::TooShort| "The master password needs at least 12 characters.",
+        )?;
+        match typed.as_str() == typed_secret(&self.repeated, cx).as_str() {
+            true => Ok(password),
+            false => Err("The two passwords are not the same."),
         }
     }
 
-    fn reject(
-        &mut self,
-        field: &Entity<InputState>,
-        problem: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.problem = Some(problem.into());
-        focus(field, window, cx);
-        cx.notify();
+    fn explain(&self, error: VaultError) -> String {
+        match (error, self.purpose) {
+            (VaultError::WrongSecret, Purpose::Reset) => {
+                "This is not the recovery code of this vault.".to_owned()
+            }
+            _ => explain(error),
+        }
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for field in [&self.typed_proof, &self.password, &self.repeated] {
+        for field in [&self.proof, &self.password, &self.repeated] {
             field.update(cx, |field, cx| field.set_value("", window, cx));
         }
         cx.notify();
@@ -208,35 +237,33 @@ fn focus(field: &Entity<InputState>, window: &mut Window, cx: &mut Context<NewPa
 impl Render for NewPasswordForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_busy = self.setting.is_some();
-        let label = self.proof.label();
-        let typed_proof = match self.proof {
-            Proof::MasterPassword => {
-                let kind = InputContentType::Password;
-                password_field(label, &self.typed_proof, kind, is_busy)
-            }
-            Proof::RecoveryCode => Input::new(&self.typed_proof)
-                .aria_label(label)
-                .readonly(is_busy),
-        };
+        let texts = self.purpose.texts();
+        let proof = texts.proof.map(|label| {
+            let field = match self.purpose {
+                Purpose::Reset => Input::new(&self.proof).aria_label(label).readonly(is_busy),
+                Purpose::Create | Purpose::Change => {
+                    password_field(label, &self.proof, InputContentType::Password, is_busy)
+                }
+            };
+            field.id("password-proof")
+        });
         let new =
             |label, field| password_field(label, field, InputContentType::NewPassword, is_busy);
         div()
             .flex()
             .flex_col()
             .gap(tokens::SPACE_M)
-            .child(typed_proof.id("password-proof"))
-            .child(new("New master password", &self.password))
-            .child(new("Repeat the new master password", &self.repeated))
+            .children(proof)
+            .child(new(texts.password, &self.password))
+            .child(new(texts.repeated, &self.repeated))
             .child(
-                Button::new("set-new-password")
+                Button::new(texts.button_id)
                     .primary()
-                    .label("Set new password")
+                    .label(texts.button)
                     .disabled(is_busy)
                     .on_click(cx.listener(|form, _, window, cx| form.submit(window, cx))),
             )
             .children(self.problem.clone().map(problem))
-            .when(is_busy, |form| {
-                form.child(progress("Setting the new password…"))
-            })
+            .when(is_busy, |form| form.child(progress(texts.progress)))
     }
 }

@@ -11,6 +11,7 @@ pub struct TestClipboard(Arc<Mutex<Content>>);
 struct Content {
     text: Option<String>,
     is_unreachable: bool,
+    fails_after_copying: bool,
 }
 
 impl TestClipboard {
@@ -29,6 +30,12 @@ impl TestClipboard {
         self.0.lock().unwrap().is_unreachable = is_unreachable;
     }
 
+    /// Copying reports an error although the text is there, as on Windows when a
+    /// mark for it is refused.
+    pub fn fail_after_copying(&self) {
+        self.0.lock().unwrap().fails_after_copying = true;
+    }
+
     fn reach<R>(
         &self,
         action: impl FnOnce(&mut Option<String>) -> R,
@@ -43,7 +50,11 @@ impl TestClipboard {
 
 impl SystemClipboard for TestClipboard {
     fn copy_secret(&mut self, secret: &str) -> Result<(), ClipboardUnreachable> {
-        self.reach(|text| *text = Some(secret.to_owned()))
+        self.reach(|text| *text = Some(secret.to_owned()))?;
+        match self.0.lock().unwrap().fails_after_copying {
+            true => Err(ClipboardUnreachable),
+            false => Ok(()),
+        }
     }
 
     fn text(&mut self) -> Result<Option<SecretText>, ClipboardUnreachable> {

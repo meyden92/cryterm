@@ -6,6 +6,7 @@ mod support;
 use std::{fs, path::Path, time::Duration};
 
 use cryterm_app::Host;
+use cryterm_ssh::EndReason;
 use cryterm_vault::{AutoLock, Password, RecoveryCode, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
@@ -108,7 +109,6 @@ async fn changes_the_master_password_in_the_settings(cx: &mut TestAppContext) {
     window.click("password-proof");
     fill_in(&mut window, &[PASSWORD, NEW_PASSWORD, NEW_PASSWORD]);
     // Nothing leads past it.
-    window.press_lock();
     window.toggle_palette();
     let code = confirm_recovery_code(&mut window);
     assert_eq!(window.shown_area(), "Settings");
@@ -144,9 +144,11 @@ async fn resets_a_forgotten_password_with_the_recovery_code(cx: &mut TestAppCont
         assert_eq!(window.problem().as_deref(), Some(problem));
         window.assert_only_the_lock_screen_is_there();
     }
+    // Nobody can read them there after the attempt.
+    window.click("set-new-password");
+    let incomplete = "This is not a complete recovery code.";
+    assert_eq!(window.problem().as_deref(), Some(incomplete));
     // The code alone is not enough either.
-    window.click("back-to-unlocking");
-    window.click("forgot-password");
     fill_in(&mut window, &[&old_code, "", ""]);
     let too_short = "The master password needs at least 12 characters.";
     assert_eq!(window.problem().as_deref(), Some(too_short));
@@ -179,10 +181,42 @@ async fn goes_back_to_unlocking(cx: &mut TestAppContext) {
     window.unlock();
 }
 
-/// The Vault may lock before the new password is written. The user still gets
-/// the code that belongs to it.
+/// It comes back after every unlocking until it is confirmed, and only then.
 #[gpui_kit::test]
-async fn shows_the_new_recovery_code_even_if_it_has_locked_meanwhile(cx: &mut TestAppContext) {
+async fn hides_an_unconfirmed_recovery_code_while_it_is_locked(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let host = Host::from(target("code-and-lock", port));
+    let mut window = Window::open_with(vec![host.clone()], None, cx).await;
+    window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
+    window.look_at_shown();
+    window.click_tab(0);
+    window.click_area("Settings");
+    window.click("password-proof");
+    fill_in(&mut window, &[PASSWORD, PASSWORD, PASSWORD]);
+    let code = window.label("recovery-code").unwrap();
+    window.click("copy-recovery-code");
+    for _ in 0..2 {
+        window.press_lock();
+        assert!(window.is_locked());
+        window.assert_only_the_lock_screen_is_there();
+        assert_eq!(window.clipboard.text(), None);
+        window.wait_for_end(EndReason::ClosedByUser);
+        window.input(PASSWORD);
+        window.press("enter");
+        assert_eq!(window.label("recovery-code").as_ref(), Some(&code));
+    }
+    assert_eq!(confirm_recovery_code(&mut window), code);
+    assert_eq!(window.shown_area(), "Settings");
+    window.press_lock();
+    window.unlock();
+    assert_eq!(window.shown_area(), "Settings");
+}
+
+/// The Vault may lock before the new password is written.
+#[gpui_kit::test]
+async fn shows_the_new_recovery_code_after_unlocking_if_it_has_locked_meanwhile(
+    cx: &mut TestAppContext,
+) {
     let dir = data_dir_with_vault();
     let mut window = start(dir.path(), cx).await;
     window.unlock();
@@ -192,10 +226,75 @@ async fn shows_the_new_recovery_code_even_if_it_has_locked_meanwhile(cx: &mut Te
         vault.lock(cx);
     });
     window.advance_clock(Duration::ZERO);
+    window.assert_only_the_lock_screen_is_there();
+    window.input(NEW_PASSWORD);
+    window.press("enter");
     let code = confirm_recovery_code(&mut window);
-    assert!(window.is_locked());
+    assert_eq!(window.shown_tab(), "Vault");
     assert!(accepts_code(dir.path(), &code));
-    assert!(opens(dir.path(), NEW_PASSWORD));
+}
+
+#[gpui_kit::test]
+async fn drops_an_unconfirmed_recovery_code_with_its_vault(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.click_area("Settings");
+    window.click("password-proof");
+    fill_in(&mut window, &[PASSWORD, PASSWORD, PASSWORD]);
+    window.press_lock();
+    window.click("start-over");
+    fill_in(&mut window, &["delete"]);
+    assert_eq!(window.form_title(), "Create your vault");
+    window.press_quit();
+    assert!(!window.is_open());
+}
+
+/// Otherwise the user would try the new password in vain.
+#[gpui_kit::test]
+async fn tells_on_the_lock_screen_that_the_password_has_not_changed(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    window.vault(|vault, cx| {
+        let [current, new] =
+            ["not the password", NEW_PASSWORD].map(|text| Password::new(text).unwrap());
+        drop(vault.change_password(current, new, cx));
+        vault.lock(cx);
+    });
+    window.advance_clock(Duration::ZERO);
+    assert!(window.is_locked());
+    let notice = "The master password has not changed. The current one was not right.";
+    assert_eq!(window.label("unsaved-notice").as_deref(), Some(notice));
+    // It is about a Vault that is gone then.
+    window.click("start-over");
+    fill_in(&mut window, &["delete"]);
+    assert_eq!(window.form_title(), "Create your vault");
+    assert!(!window.is_there("unsaved-notice"));
+}
+
+/// The password may be written already, and only its code is missing.
+#[gpui_kit::test]
+async fn waits_for_a_new_password_before_it_asks_about_quitting(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let change = |window: &mut Window, current: &str| {
+        window.vault(|vault, cx| {
+            let [current, new] = [current, PASSWORD].map(|text| Password::new(text).unwrap());
+            drop(vault.change_password(current, new, cx));
+        });
+    };
+    change(&mut window, PASSWORD);
+    window.press_quit();
+    assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+    window.press("escape");
+    // It also asks while the code waits behind the lock screen.
+    window.press_lock();
+    window.press_close_button();
+    assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+    window.press("escape");
+    window.input(PASSWORD);
+    window.press("enter");
+    confirm_recovery_code(&mut window);
+
+    change(&mut window, "not the password");
+    window.press_quit();
+    assert!(!window.is_open());
 }
 
 #[gpui_kit::test]
@@ -209,6 +308,16 @@ async fn forgets_what_was_typed_into_the_settings_when_it_locks(cx: &mut TestApp
     window.unlock();
     window.click("set-new-password");
     assert_eq!(window.problem().as_deref(), Some(WRONG_PASSWORD));
+    window.click("password-proof");
+    fill_in(&mut window, &[PASSWORD]);
+    window.click("set-new-password");
+    let too_short = "The master password needs at least 12 characters.";
+    assert_eq!(window.problem().as_deref(), Some(too_short));
+    window.click("password-proof");
+    fill_in(&mut window, &[PASSWORD, NEW_PASSWORD]);
+    window.click("set-new-password");
+    let different = "The two passwords are not the same.";
+    assert_eq!(window.problem().as_deref(), Some(different));
 }
 
 #[gpui_kit::test]

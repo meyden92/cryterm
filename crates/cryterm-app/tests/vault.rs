@@ -64,8 +64,12 @@ async fn leads_through_the_setup_and_asks_for_the_password_after_a_restart(
     assert_eq!(groups.len(), 8);
     assert!(groups.iter().all(|group| group.len() == 4), "{groups:?}");
     // Losing the code by accident is not possible.
-    window.press_lock();
     window.toggle_palette();
+    window.press_lock();
+    assert!(window.is_locked());
+    window.input(PASSWORD);
+    window.press("enter");
+    assert_eq!(window.label("recovery-code"), Some(code.clone()));
     window.input("nope");
     window.press("enter");
     let wrong = "This is not that group of the code.";

@@ -1,13 +1,14 @@
 use std::{
     future, mem,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
 use cryterm_ssh::{PrivateKey, private_key_text};
 use cryterm_vault::{
-    Contents, KdfCost, KeyId, Password, RecoveryCode, SecretText, SshKey, Vault, VaultError,
-    VaultStatus, status,
+    Contents, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText, SshKey, Vault,
+    VaultError, VaultStatus, status,
 };
 use gpui_kit::{Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -35,7 +36,13 @@ pub enum VaultEvent {
     Changed,
     /// A change could not be written, so the contents have stayed the same.
     ChangeFailed(VaultError),
+    /// The Vault has locked meanwhile, so no form can tell it any more.
+    PasswordNotChanged(VaultError),
 }
+
+/// The Recovery Code that the user has not confirmed yet, readable only with the
+/// open Vault. The jobs write it, so that it is there for the next one.
+type UnconfirmedCode = Arc<Mutex<Option<SealedSecret>>>;
 
 /// The Vault of the app and the only access to it.
 ///
@@ -44,8 +51,11 @@ pub enum VaultEvent {
 pub struct VaultState {
     dir: PathBuf,
     phase: VaultPhase,
-    /// Until the window takes it to show it.
-    new_recovery_code: Option<RecoveryCode>,
+    unconfirmed_code: UnconfirmedCode,
+    /// The same one to read, until the window takes it to show it. Only while the
+    /// Vault is open.
+    code_to_show: Option<RecoveryCode>,
+    is_setting_password: bool,
     jobs: BackgroundQueue<Option<Vault>>,
     finished: mpsc::UnboundedSender<Finish>,
 }
@@ -64,7 +74,9 @@ impl VaultState {
         let state = Self {
             dir: dir.clone(),
             phase: VaultPhase::Busy,
-            new_recovery_code: None,
+            unconfirmed_code: UnconfirmedCode::default(),
+            code_to_show: None,
+            is_setting_password: false,
             jobs: BackgroundQueue::new(None, cx),
             finished,
         };
@@ -86,23 +98,42 @@ impl VaultState {
         }
     }
 
-    /// The code that belongs to a new Master Password. Nobody but the caller can
-    /// still show it.
-    pub(crate) fn take_new_recovery_code(&mut self) -> Option<RecoveryCode> {
-        self.new_recovery_code.take()
+    /// The Recovery Code that the window has to show before anything else, again
+    /// after every unlocking until [`Self::confirm_recovery_code`].
+    pub(crate) fn take_code_to_show(&mut self) -> Option<RecoveryCode> {
+        self.code_to_show.take()
     }
 
-    /// Creates the Vault and leaves it open.
+    /// The user has written the Recovery Code down.
+    pub(crate) fn confirm_recovery_code(&mut self) {
+        *self.unconfirmed_code.lock().unwrap() = None;
+    }
+
+    /// Whether a Recovery Code would be lost if the app quit now.
+    pub(crate) fn has_unconfirmed_code(&self) -> bool {
+        self.unconfirmed_code.lock().unwrap().is_some()
+    }
+
+    /// Whether a new Recovery Code may be about to come.
+    pub(crate) fn is_setting_password(&self) -> bool {
+        self.is_setting_password
+    }
+
+    /// Creates the Vault and leaves it open. The window shows the Recovery Code
+    /// before anything else.
     pub fn create(
         &mut self,
         password: Password,
         cx: &mut Context<Self>,
-    ) -> Task<Result<RecoveryCode, VaultError>> {
+    ) -> Task<Result<(), VaultError>> {
+        self.is_setting_password = true;
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
+        let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| match Vault::create(&dir, &password, KdfCost::calibrate()) {
                 Ok((created, recovery_code)) => {
+                    keep(&unconfirmed_code, &recovery_code, &created);
                     let contents = created.contents().clone();
                     *vault = Some(created);
                     (VaultPhase::Open(contents), Ok(recovery_code))
@@ -111,11 +142,11 @@ impl VaultState {
                 Err(error) => (closed_phase(&dir), Err(error)),
             },
             |state, (phase, result), cx| {
+                state.is_setting_password = false;
                 state.set_phase(phase, cx);
-                if result.is_ok() {
-                    cx.emit(VaultEvent::Opened);
-                }
-                result
+                state.code_to_show = Some(result?);
+                cx.emit(VaultEvent::Opened);
+                Ok(())
             },
             cx,
         )
@@ -128,16 +159,17 @@ impl VaultState {
     ) -> Task<Result<(), VaultError>> {
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
+        let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| {
                 let opened = vault.insert(Vault::unlock(&dir, &password)?);
                 note_entered_password(opened);
-                Ok(opened.contents().clone())
+                let code = reveal(&unconfirmed_code, opened);
+                Ok((opened.contents().clone(), code))
             },
             |state, result, cx| match result {
-                Ok(contents) => {
-                    state.set_phase(VaultPhase::Open(contents), cx);
-                    cx.emit(VaultEvent::Opened);
+                Ok((contents, code)) => {
+                    state.open(contents, code, cx);
                     Ok(())
                 }
                 Err(error) => {
@@ -157,28 +189,32 @@ impl VaultState {
         new_password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        self.is_setting_password = true;
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
+        let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| {
                 let (opened, new_code) =
                     Vault::reset_password(&dir, &recovery_code, &new_password)?;
+                keep(&unconfirmed_code, &new_code, &opened);
                 let opened = vault.insert(opened);
                 note_entered_password(opened);
                 Ok((opened.contents().clone(), new_code))
             },
-            |state, result, cx| match result {
-                Ok((contents, new_code)) => {
-                    state.new_recovery_code = Some(new_code);
-                    state.set_phase(VaultPhase::Open(contents), cx);
-                    cx.emit(VaultEvent::Opened);
-                    Ok(())
-                }
-                Err(error) => {
-                    // A wrong code says nothing about the Vault.
-                    let reason = Some(error).filter(|error| *error != VaultError::WrongSecret);
-                    state.set_phase(VaultPhase::Locked(reason), cx);
-                    Err(error)
+            |state, result, cx| {
+                state.is_setting_password = false;
+                match result {
+                    Ok((contents, new_code)) => {
+                        state.open(contents, Some(new_code), cx);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        // A wrong code says nothing about the Vault.
+                        let reason = Some(error).filter(|error| *error != VaultError::WrongSecret);
+                        state.set_phase(VaultPhase::Locked(reason), cx);
+                        Err(error)
+                    }
                 }
             },
             cx,
@@ -186,8 +222,8 @@ impl VaultState {
     }
 
     /// Changes the Master Password of the open Vault. The window shows the new
-    /// Recovery Code before anything else, also if the Vault is locked by then.
-    /// `WrongSecret` if the current password is not right, `Missing` unless the
+    /// Recovery Code before anything else, or after the next unlocking if the
+    /// Vault is locked by then. `WrongSecret` if the current password is not right, `Missing` unless the
     /// Vault is open.
     pub fn change_password(
         &mut self,
@@ -198,6 +234,8 @@ impl VaultState {
         if self.contents().is_none() {
             return Task::ready(Err(VaultError::Missing));
         }
+        self.is_setting_password = true;
+        let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
@@ -205,18 +243,29 @@ impl VaultState {
                     return Err(VaultError::WrongSecret);
                 }
                 let new_code = vault.change_password(&new_password)?;
+                keep(&unconfirmed_code, &new_code, vault);
                 note_entered_password(vault);
                 Ok((vault.contents().clone(), new_code))
             },
             |state, result, cx| {
-                let (contents, new_code) = result?;
-                state.new_recovery_code = Some(new_code);
-                // It may have been locked since the call.
-                if state.contents().is_some() {
-                    state.set_phase(VaultPhase::Open(contents), cx);
-                    cx.emit(VaultEvent::Changed);
-                }
+                state.is_setting_password = false;
                 cx.notify();
+                // It may have been locked since the call.
+                let is_open = state.contents().is_some();
+                match result {
+                    Ok((contents, new_code)) if is_open => {
+                        state.code_to_show = Some(new_code);
+                        state.set_phase(VaultPhase::Open(contents), cx);
+                        cx.emit(VaultEvent::Changed);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if !is_open {
+                            cx.emit(VaultEvent::PasswordNotChanged(error));
+                        }
+                        return Err(error);
+                    }
+                }
                 Ok(())
             },
             cx,
@@ -235,7 +284,10 @@ impl VaultState {
             },
             |state, result, cx| {
                 let phase = match result {
-                    Ok(()) => VaultPhase::Missing,
+                    Ok(()) => {
+                        state.confirm_recovery_code();
+                        VaultPhase::Missing
+                    }
                     Err(error) => VaultPhase::Locked(Some(error)),
                 };
                 state.set_phase(phase, cx);
@@ -251,6 +303,7 @@ impl VaultState {
         if self.contents().is_none() {
             return;
         }
+        self.code_to_show = None;
         self.set_phase(VaultPhase::Locked(None), cx);
         cx.emit(VaultEvent::Locked);
         self.enqueue(|vault| *vault = None, |_, (), _| (), cx)
@@ -339,6 +392,18 @@ impl VaultState {
         )
     }
 
+    /// Shows the contents of the Vault, which has just been opened.
+    fn open(
+        &mut self,
+        contents: Contents,
+        code_to_show: Option<RecoveryCode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.code_to_show = code_to_show;
+        self.set_phase(VaultPhase::Open(contents), cx);
+        cx.emit(VaultEvent::Opened);
+    }
+
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {
         self.phase = phase;
         cx.notify();
@@ -373,6 +438,23 @@ impl VaultState {
 }
 
 impl EventEmitter<VaultEvent> for VaultState {}
+
+/// Keeps the code of this Vault until the user has confirmed it.
+fn keep(unconfirmed_code: &UnconfirmedCode, code: &RecoveryCode, vault: &Vault) {
+    let code = SecretText::new(code.groups().concat());
+    *unconfirmed_code.lock().unwrap() = Some(vault.seal(&code));
+}
+
+/// The code to show again. Forgets one that is out of date, because another
+/// CryTerm has set a new Master Password.
+fn reveal(unconfirmed_code: &UnconfirmedCode, vault: &Vault) -> Option<RecoveryCode> {
+    let mut unconfirmed_code = unconfirmed_code.lock().unwrap();
+    let code = vault.unseal(unconfirmed_code.as_ref()?).ok();
+    if code.is_none() {
+        *unconfirmed_code = None;
+    }
+    RecoveryCode::parse(code?.as_str())
+}
 
 /// Notes that the user has just entered the Master Password. If that cannot be
 /// written, the Vault is open all the same.

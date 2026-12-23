@@ -125,3 +125,26 @@ async fn tells_when_the_clipboard_cannot_be_reached(cx: &mut TestAppContext) {
     assert_eq!(notice(&mut window), None);
     assert_eq!(clipboard.text(), None);
 }
+
+#[gpui_kit::test]
+async fn leaves_no_secret_behind_when_copying_fails(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let clipboard = window.clipboard.clone();
+    clipboard.fail_after_copying();
+    copy(&mut window, SECRET);
+    assert!(window.is_there("clipboard-notice"));
+    assert_eq!(clipboard.text(), None);
+}
+
+#[gpui_kit::test]
+async fn gives_a_secret_no_more_time_when_the_next_copy_fails(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let clipboard = window.clipboard.clone();
+    copy(&mut window, SECRET);
+    window.advance_clock(Duration::from_secs(20));
+    clipboard.set_unreachable(true);
+    copy(&mut window, "another secret");
+    clipboard.set_unreachable(false);
+    window.advance_clock(Duration::from_secs(10));
+    assert_eq!(clipboard.text(), None);
+}
