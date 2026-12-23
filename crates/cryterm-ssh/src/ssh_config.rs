@@ -24,6 +24,10 @@ use crate::file::{self, MAX_CONFIG_SIZE};
 
 const DEFAULT_PORT: u16 = 22;
 
+/// The home folder for `ssh2-config`, a path that cannot exist. It has no need
+/// to open files, but would look for relative includes in the real one.
+const NOWHERE: &str = "\0";
+
 /// How deep includes may be nested, as in OpenSSH.
 const MAX_INCLUDE_DEPTH: usize = 16;
 
@@ -118,7 +122,10 @@ fn read_with_variables(
     let mut reader = Reader {
         variable,
         home: env::home_dir(),
-        folder: path.parent().unwrap_or(Path::new("")).to_owned(),
+        folder: match path.parent() {
+            Some(folder) if folder != Path::new("") => folder.to_owned(),
+            _ => PathBuf::from("."),
+        },
         rules: Vec::new(),
         aliases: Vec::new(),
         problems: Vec::new(),
@@ -166,10 +173,7 @@ impl Reader {
                 kind,
             };
             let line = &*without_quoted_keyword(line);
-            let keyword = line
-                .split(|c: char| c == '=' || c.is_whitespace())
-                .next()
-                .unwrap_or_default();
+            let keyword = keyword_of(line);
             let starts_block = ["host", "match"].contains(&&*keyword.to_ascii_lowercase());
 
             if keyword.eq_ignore_ascii_case("include") {
@@ -228,6 +232,11 @@ impl Reader {
                 let mut params = parsed.swap_remove(0).params;
                 if let Some(paths) = params.identity_file.take() {
                     let paths = paths.iter().map(|path| {
+                        let path = match (path.strip_prefix(NOWHERE), &self.home) {
+                            (Err(_), _) => path.clone(),
+                            (Ok(rest), Some(home)) => home.join(rest),
+                            (Ok(_), None) => return Err(ProblemKind::InvalidLine),
+                        };
                         let path = self.expand_variables(&path.to_string_lossy())?;
                         Ok(PathBuf::from(path))
                     });
@@ -256,10 +265,13 @@ impl Reader {
         if line.contains(char::REPLACEMENT_CHARACTER) {
             return Err(Some(ProblemKind::InvalidLine));
         }
-        let mut config = SshConfig::default().default_algorithms(DefaultAlgorithms::empty());
-        if let Some(home) = &self.home {
-            config = config.home_dir(home);
+        // `ssh2-config` would open the files itself.
+        if keyword_of(line.trim()).eq_ignore_ascii_case("include") {
+            return Err(Some(ProblemKind::InvalidLine));
         }
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .home_dir(NOWHERE);
         match config.parse(&mut line.as_bytes(), ParseRule::STRICT) {
             Ok(config) if config.get_hosts()[0].params.port == Some(0) => {
                 Err(Some(ProblemKind::InvalidLine))
@@ -551,6 +563,13 @@ fn conditions_of(block: &Host) -> Vec<MatchClause> {
         let criterion = MatchCriterion::OriginalHost(patterns.join(","));
         vec![MatchClause::new(criterion, false)]
     })
+}
+
+/// The keyword of a line, found in the same way as by `ssh2-config`.
+fn keyword_of(line: &str) -> &str {
+    line.split(|c: char| c == '=' || c.is_whitespace())
+        .next()
+        .unwrap_or_default()
 }
 
 /// OpenSSH allows quotes around the keyword of a line, `ssh2-config` mostly not.
