@@ -32,12 +32,33 @@ impl<S: Send + 'static> BackgroundQueue<S> {
     }
 
     pub fn push(&self, job: impl FnOnce(&mut S) + Send + 'static, cx: &mut App) {
-        let unfinished = Unfinished::new(cx);
+        self.announce(cx).push(job);
+    }
+
+    /// For a job that only another one can push, when that one is finished.
+    /// Quitting waits for it from now on.
+    pub fn announce(&self, cx: &mut App) -> AnnouncedJob<S> {
+        AnnouncedJob {
+            jobs: self.jobs.clone(),
+            unfinished: Unfinished::new(cx),
+        }
+    }
+}
+
+/// See [`BackgroundQueue::announce`]. Dropping it calls the job off.
+pub(crate) struct AnnouncedJob<S> {
+    jobs: mpsc::UnboundedSender<Job<S>>,
+    unfinished: Unfinished,
+}
+
+impl<S> AnnouncedJob<S> {
+    pub fn push(self, job: impl FnOnce(&mut S) + Send + 'static) {
+        let unfinished = self.unfinished;
         let job: Job<S> = Box::new(move |state| {
             job(state);
             drop(unfinished);
         });
-        // The receiver exists for as long as this queue.
+        // The receiver goes on until there are no more senders.
         let _ = self.jobs.send(job);
     }
 }

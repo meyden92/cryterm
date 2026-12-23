@@ -12,8 +12,9 @@ use gpui_kit::{
 use crate::{
     AreaContext, VaultEvent,
     backup_password_form::BackupPasswordForm,
-    backup_texts::{describe, suggested_name},
+    backup_texts::{describe, log_failed_dialog, suggested_name, why_not_restored},
     form_dialog::open_form,
+    hosts_area::UNSAVED_HOST,
     open_backup_form::OpenBackupForm,
     question::{Question, answer, ask},
     vault_form::{named_problem, progress},
@@ -25,15 +26,17 @@ enum Making {
     /// but the dialog of the system stays open.
     Choosing(Rc<Cell<Option<Password>>>),
     /// Goes on when the Vault locks, because the user has decided everything.
-    Writing,
+    Saving { file: String },
 }
 
 /// Makes Backups of the open Vault and brings its contents back from one.
 pub(crate) struct BackupSettings {
     context: AreaContext,
     making: Option<Making>,
-    /// What has come of the last action, unless the window tells it. An error is
-    /// why a Backup has not even begun.
+    /// Between the answer of the user and the outcome.
+    is_restoring: bool,
+    /// What has come of the last action. The window tells why a Backup has failed
+    /// that has begun.
     outcome: Option<Result<SharedString, SharedString>>,
     _vault_events: Subscription,
 }
@@ -41,21 +44,46 @@ pub(crate) struct BackupSettings {
 impl BackupSettings {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
-            _vault_events: cx.subscribe(&context.vault, |settings, _, event, _| {
-                if *event == VaultEvent::Locked
-                    && let Some(Making::Choosing(password)) = &settings.making
-                {
-                    password.take();
-                    settings.making = None;
+            _vault_events: cx.subscribe(&context.vault, |settings, _, event, cx| {
+                match (event, &settings.making) {
+                    (VaultEvent::Locked, Some(Making::Choosing(password))) => {
+                        password.take();
+                        settings.making = None;
+                    }
+                    (VaultEvent::BackupFinished(result), Some(Making::Saving { file })) => {
+                        let saved = format!("The backup was saved as “{file}” and checked.");
+                        settings.outcome = result.is_ok().then(|| Ok(saved.into()));
+                        settings.making = None;
+                    }
+                    (VaultEvent::Replaced, _) => {
+                        settings.outcome = None;
+                        settings.making = None;
+                    }
+                    _ => return,
                 }
+                cx.notify();
             }),
             context,
             making: None,
+            is_restoring: false,
             outcome: None,
         }
     }
 
     fn ask_for_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let refusal = match self.making {
+            Some(Making::Choosing(_)) => "The system still asks where to save the last backup.",
+            // It may be one of a former Vault.
+            _ if self.context.vault.read(cx).is_saving_backup() => {
+                "The last backup is still being saved."
+            }
+            _ => return self.open_password_form(window, cx),
+        };
+        self.outcome = Some(Err(refusal.into()));
+        cx.notify();
+    }
+
+    fn open_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.weak_entity();
         let form = cx.new(|cx| {
             let on_password = move |password, window: &mut Window, cx: &mut App| {
@@ -91,12 +119,13 @@ impl BackupSettings {
                 }
                 match (chosen, password) {
                     (Ok(Ok(None)), _) => {}
-                    (Ok(Ok(Some(path))), Some(password)) => settings.write(path, password, cx),
+                    (Ok(Ok(Some(path))), Some(password)) => settings.save(path, password, cx),
                     (Ok(Ok(Some(_))), None) => {
                         let reason = "The backup was not saved. The vault has locked meanwhile.";
                         settings.outcome = Some(Err(reason.into()));
                     }
-                    (Ok(Err(_)) | Err(_), _) => {
+                    (failed, _) => {
+                        log_failed_dialog(failed);
                         let reason = "The system's dialog for saving files has failed.";
                         settings.outcome = Some(Err(reason.into()));
                     }
@@ -107,23 +136,14 @@ impl BackupSettings {
         .detach();
     }
 
-    fn write(&mut self, path: PathBuf, password: Password, cx: &mut Context<Self>) {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let saved = format!("The backup was saved as “{file}” and checked.");
-        self.making = Some(Making::Writing);
-        let vault = &self.context.vault;
-        let written = vault.update(cx, |vault, cx| vault.write_backup(path, password, cx));
-        cx.spawn(async move |settings, cx| {
-            let result = written.await;
-            // Fails when the window is gone.
-            let _ = settings.update(cx, |settings, cx| {
-                settings.making = None;
-                // The window tells about an error.
-                settings.outcome = result.is_ok().then(|| Ok(saved.into()));
-                cx.notify();
-            });
-        })
-        .detach();
+    fn save(&mut self, path: PathBuf, password: Password, cx: &mut Context<Self>) {
+        let file = path.file_name().unwrap_or_default();
+        self.making = Some(Making::Saving {
+            file: file.to_string_lossy().into_owned(),
+        });
+        self.context
+            .vault
+            .update(cx, |vault, cx| vault.save_backup(path, password, cx));
     }
 
     fn ask_for_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -147,14 +167,17 @@ impl BackupSettings {
     }
 
     fn ask_to_restore(&self, backup: Backup, window: &mut Window, cx: &mut Context<Self>) {
+        let mut description = format!(
+            "{} All hosts and keys that are in the vault now are lost for good, also those in \
+             the trash. Your master password and the settings stay, and sessions go on.",
+            describe(&backup)
+        );
+        if self.context.hosts.read(cx).has_unsaved_input(cx) {
+            description = format!("{description} {UNSAVED_HOST}");
+        }
         let question = Question {
             title: "Replace everything in the vault?".into(),
-            description: format!(
-                "{} All hosts and keys that are in the vault now are lost for good, also those in \
-                 the trash. Your master password and the settings stay, and sessions go on.",
-                describe(&backup)
-            )
-            .into(),
+            description: description.into(),
             details: None,
             yes: || answer("Restore"),
         };
@@ -172,19 +195,22 @@ impl BackupSettings {
 
     fn restore(&mut self, backup: Backup, cx: &mut Context<Self>) {
         self.outcome = None;
+        self.is_restoring = true;
         let vault = &self.context.vault;
         let restored = vault.update(cx, |vault, cx| vault.restore(backup, cx));
         cx.spawn(async move |settings, cx| {
-            // The window tells about an error.
-            if restored.await.is_ok() {
-                // Fails when the window is gone.
-                let _ = settings.update(cx, |settings, cx| {
-                    let done = "The backup was restored. It has replaced everything that was in \
-                                the vault.";
-                    settings.outcome = Some(Ok(done.into()));
-                    cx.notify();
+            let result = restored.await;
+            // Fails when the window is gone.
+            let _ = settings.update(cx, |settings, cx| {
+                settings.is_restoring = false;
+                let done = "The backup was restored. It has replaced everything that was in the \
+                            vault.";
+                settings.outcome = Some(match result {
+                    Ok(()) => Ok(done.into()),
+                    Err(error) => Err(why_not_restored(error).into()),
                 });
-            }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
@@ -195,8 +221,9 @@ impl Render for BackupSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doing = self.making.as_ref().map(|making| match making {
             Making::Choosing(_) => "The system asks where to save the backup…",
-            Making::Writing => "Saving and checking the backup…",
+            Making::Saving { .. } => "Saving and checking the backup…",
         });
+        let restoring = self.is_restoring.then_some("Restoring the backup…");
         let outcome = self.outcome.clone().map(|outcome| match outcome {
             Ok(note) => div()
                 .id("backup-note")
@@ -218,7 +245,6 @@ impl Render for BackupSettings {
                     .child(
                         Button::new("create-backup")
                             .label("Create backup…")
-                            .disabled(self.making.is_some())
                             .on_click(cx.listener(|settings, _, window, cx| {
                                 settings.ask_for_password(window, cx);
                             })),
@@ -226,12 +252,13 @@ impl Render for BackupSettings {
                     .child(
                         Button::new("restore-backup")
                             .label("Restore backup…")
+                            .disabled(self.is_restoring)
                             .on_click(cx.listener(|settings, _, window, cx| {
                                 settings.ask_for_backup(window, cx)
                             })),
                     ),
             )
-            .children(doing.map(progress))
+            .children(doing.into_iter().chain(restoring).map(progress))
             .children(outcome)
     }
 }

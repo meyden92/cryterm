@@ -888,6 +888,21 @@ impl<'a> Window<'a> {
         self.press_shortcut("q");
     }
 
+    /// The same, and lets this time pass after every single thing that the background
+    /// or the window does. Stops as soon as there is a question. Returns whether
+    /// there is one, because the background may be faster. The Vault must not lock
+    /// by itself.
+    pub fn press_quit_and_wait(&mut self, duration: Duration) -> bool {
+        let keys = self.shortcut("q");
+        self.update(|window, cx| window.press(&keys, cx));
+        while self.is_open() && self.dialogs().is_empty() {
+            self.cx.executor().tick();
+            // Unlike that of the executor, this does nothing else.
+            self.cx.dispatcher.scheduler().clock().advance(duration);
+        }
+        self.is_open()
+    }
+
     /// Presses the shortcut that closes the shown tab.
     pub fn press_close_tab(&mut self) {
         self.press_shortcut("w");
@@ -972,6 +987,11 @@ impl<'a> Window<'a> {
             && self.label("vault-progress").as_deref() == Some("Saving and checking the backup…");
         self.vault(|vault, cx| vault.lock(cx));
         is_writing
+    }
+
+    /// Lets the background or the window do one thing.
+    pub fn tick(&mut self) {
+        self.cx.executor().tick();
     }
 
     /// Whether the system asks for a file to read.

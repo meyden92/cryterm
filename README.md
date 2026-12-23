@@ -114,10 +114,12 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 
 A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
-- **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app reads the finished file again and compares it with the vault before it says that the backup is saved. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. The master password, the recovery code and the settings stay, and sessions go on.
+- **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
+
+In the setup and on the lock screen, the app lets go of a backup that you have opened when you lock, when the computer goes to sleep and after 10 minutes without input. Begin again then.
 
 Keep a backup on another device or drive, because beside the vault it is lost together with it. A drive that is pulled out while the app writes may keep a file `cryterm-backup.<letters>.tmp`. It is encrypted as well and can be deleted.
 
@@ -125,7 +127,7 @@ A newer version of CryTerm restores old backups. An older one refuses a backup o
 
 ## Keyboard shortcuts
 
-They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does.
+They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup.
 
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
@@ -141,7 +143,7 @@ The vault also locks by itself after 10 minutes without a key press or a movemen
 
 Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end.
 
-Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Prerequisites
 

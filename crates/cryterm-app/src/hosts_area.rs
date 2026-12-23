@@ -121,11 +121,14 @@ struct Section {
 impl HostsArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
-            _vault_events: cx.subscribe(&context.vault, |area, _, event, _| {
-                if *event == VaultEvent::Locked {
+            _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
+                // After restoring, form and import are about Hosts as they were before.
+                VaultEvent::Locked | VaultEvent::Restored => {
                     area.form = None;
                     area.import = None;
+                    cx.notify();
                 }
+                _ => {}
             }),
             deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             context,
@@ -279,6 +282,9 @@ impl HostsArea {
         let form = cx.new(|cx| HostForm::new(self.context.clone(), host, window, cx));
         let events = cx.subscribe_in(&form, window, Self::handle_form_event);
         form.update(cx, |form, cx| form.focus(window, cx));
+        self.context
+            .hosts
+            .update(cx, |hosts, _| hosts.set_form(&form));
         self.form = Some(OpenForm {
             form,
             next: None,

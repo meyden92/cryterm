@@ -13,10 +13,10 @@ use std::{
 };
 
 use cryterm_app::{SessionState, host_element_id};
-use cryterm_vault::{Backup, Contents, HostId, HostLogin, KdfCost, Password, Vault, VaultError};
+use cryterm_ssh::EndReason;
+use cryterm_vault::{Backup, Contents, HostId, KdfCost, Password, Vault, VaultError};
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
-    network::silent_host,
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts},
     test_host::TestHost,
     vault_host::{VaultHost, VaultKey},
@@ -160,21 +160,15 @@ fn begin_restoring(window: &mut Window, path: &Path) {
 
 #[gpui_kit::test]
 async fn replaces_everything_in_the_vault_after_asking(cx: &mut TestAppContext) {
-    let (_listener, port) = silent_host();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my.cryterm-backup");
     let (old_key, new_key) = (key("old").named("old"), key("new").named("new"));
-    let mut kept = host("kept", &old_key);
-    let mut lost = host("lost", &old_key);
-    (kept.address, kept.port) = ("127.0.0.1".to_owned(), port);
-    (lost.address, lost.port) = ("127.0.0.1".to_owned(), port);
+    let (kept, lost) = (host("kept", &old_key), host("lost", &old_key));
     let mut restored = kept.clone().with_key(new_key.clone());
     restored.name = "as in the backup".to_owned();
     backup_of(vec![restored, host("new", &new_key)], &path);
 
     let mut window = Window::open_with(vec![kept.clone(), lost.clone()], cx).await;
-    window.sessions(|sessions, window, cx| sessions.connect(&lost, window, cx));
-    window.click_tab(0);
     click_host(&mut window, lost.id);
     let before = names_of(&["kept", "lost"], &["old"]);
     window.click_area("Settings");
@@ -192,8 +186,7 @@ async fn replaces_everything_in_the_vault_after_asking(cx: &mut TestAppContext) 
     let after = names_of(&["as in the backup", "new"], &["new"]);
     assert_eq!(names(&mut window), after);
 
-    // The session goes on, but nothing else is left of its host.
-    assert_eq!(window.titles(), ["Vault", "lost"]);
+    // Nothing of it stays selected.
     window.click_area("Hosts");
     assert!(!window.is_there("connect"));
     // Its master password has not changed.
@@ -209,73 +202,45 @@ fn restore(window: &mut Window, path: &Path) {
     press_button(window, "answer-yes");
 }
 
+const UNSAVED: &str = "What you have typed about the host is not saved.";
+
+/// A form belongs to what has been in the vault before.
 #[gpui_kit::test]
-async fn saves_no_form_into_a_vault_that_has_no_such_host_or_key(cx: &mut TestAppContext) {
+async fn names_unsaved_input_before_it_closes_the_form(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my.cryterm-backup");
-    let old_key = key("form-old").named("old");
-    let (kept, lost) = (host("kept", &old_key), host("lost", &old_key));
-    let mut restored = kept
-        .clone()
-        .with_key(key("form-new").named("new"))
-        .with_user("bob");
-    restored.address = "192.0.2.99".to_owned();
-    backup_of(vec![restored.clone()], &path);
-    let hosts = vec![kept.clone(), lost.clone()];
-
-    let mut window = Window::open_with(hosts.clone(), cx).await;
-    click_host(&mut window, lost.id);
-    window.click("edit-host");
-    window.input(" changed");
-    restore(&mut window, &path);
-    window.click_area("Hosts");
-    assert!(!window.is_there("save-host"));
-    assert_eq!(names(&mut window), names_of(&["kept"], &["new"]));
-    window.close();
-    cx.update(|cx| cx.clear_key_bindings());
-
-    // What was typed about a host that is still there is not lost.
-    let mut window = Window::open_with(hosts.clone(), cx).await;
-    click_host(&mut window, kept.id);
-    window.click("edit-host");
-    window.press("end");
-    window.input(" changed");
-    restore(&mut window, &path);
-    window.click_area("Hosts");
-    window.click("save-host");
-    window.vault(|vault, _| {
-        let hosts = &vault.contents().unwrap().hosts;
-        let mut expected = restored.host.clone();
-        expected.name = "kept changed".to_owned();
-        assert_eq!(hosts, &[expected]);
-    });
-    window.close();
-    cx.update(|cx| cx.clear_key_bindings());
-
-    let mut window = Window::open_with(hosts.clone(), cx).await;
-    window.click("new-host");
-    window.input("another");
-    window.click("host-address");
-    window.input("192.0.2.11");
-    window.click("host-user");
-    window.input("carol");
-    window.focus("choose-key");
-    for key in ["enter", "down", "down", "enter"] {
-        window.press(key);
+    let kept = host("kept", &key("form"));
+    backup_of(vec![kept.clone()], &path);
+    let mut window = Window::open_with(vec![kept.clone()], cx).await;
+    window.connect_screen_reader();
+    let forms: [&dyn Fn(&mut Window); 2] = [
+        &|window| {
+            click_host(window, kept.id);
+            window.click("edit-host");
+        },
+        &|window| {
+            window.click_area("Hosts");
+            window.click("new-host");
+        },
+    ];
+    for open_form in forms {
+        for has_changes in [false, true] {
+            open_form(&mut window);
+            if has_changes {
+                window.input("changed");
+            }
+            window.click_area("Settings");
+            begin_restoring(&mut window, &path);
+            assert_eq!(window.accessibility_tree().contains(UNSAVED), has_changes);
+            window.press("escape");
+            window.click_area("Hosts");
+            assert!(window.is_there("save-host"));
+            restore(&mut window, &path);
+            window.click_area("Hosts");
+            assert!(!window.is_there("save-host"));
+            assert_eq!(names(&mut window).0, ["kept"]);
+        }
     }
-    assert_eq!(window.label("choose-key").as_deref(), Some("Key: old"));
-    restore(&mut window, &path);
-    window.click_area("Hosts");
-    assert_eq!(window.label("choose-key").as_deref(), Some("Key: None"));
-    window.click("save-host");
-    window.vault(|vault, _| {
-        let hosts = &vault.contents().unwrap().hosts;
-        assert_eq!(hosts[1].name, "another");
-        let HostLogin::Own(login) = &hosts[1].login else {
-            panic!("has a login of its own");
-        };
-        assert_eq!(login.key, None);
-    });
 }
 
 #[gpui_kit::test]
@@ -385,13 +350,11 @@ const REPLACE_VAULT: &str = "Replace the vault on this device?";
 
 #[gpui_kit::test]
 async fn replaces_the_vault_from_the_lock_screen(cx: &mut TestAppContext) {
-    let (_listener, port) = silent_host();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my.cryterm-backup");
     let key = key("replace").named("laptop");
     backup_of(vec![host("atlas", &key)], &path);
-    let mut old = host("old", &key);
-    (old.address, old.port) = ("127.0.0.1".to_owned(), port);
+    let old = host("old", &key);
     let damaged = "The vault file is damaged and cannot be opened. CryTerm leaves it as it is. \
                    Restore a backup to get your hosts and keys back.";
     for is_damaged in [false, true] {
@@ -399,7 +362,6 @@ async fn replaces_the_vault_from_the_lock_screen(cx: &mut TestAppContext) {
         let file = data_dir.path().join(VAULT_FILE);
         let mut window = Window::start(data_dir.path(), cx).await;
         window.unlock();
-        window.sessions(|sessions, window, cx| sessions.connect(&old, window, cx));
         window.press_lock();
         if is_damaged {
             let intact = fs::read(&file).unwrap();
@@ -426,8 +388,6 @@ async fn replaces_the_vault_from_the_lock_screen(cx: &mut TestAppContext) {
         choose_master_password(&mut window);
         confirm_recovery_code(&mut window);
         assert_eq!(names(&mut window), names_of(&["atlas"], &["laptop"]));
-        // Whoever sits here has not opened the old vault.
-        assert_eq!(window.titles(), ["Vault"]);
         let kept = data_dir.path().join("vault.cryterm.1.old");
         assert_eq!(fs::read(&kept).unwrap(), before);
         window.press_lock();
@@ -604,14 +564,23 @@ async fn keeps_the_contents_if_the_vault_cannot_be_written(cx: &mut TestAppConte
     let mut window = Window::start(data_dir.path(), cx).await;
     window.unlock();
     window.click_area("Settings");
-    let before = fs::read(data_dir.path().join(VAULT_FILE)).unwrap();
     begin_restoring(&mut window, &path);
     set_mode(0o500);
     press_button(&mut window, "answer-yes");
-    let notice = "The last change is not saved. The vault cannot be written: permission denied.";
-    assert_eq!(window.label("unsaved-notice").as_deref(), Some(notice));
+    let not_restored = "The backup was not restored, and the vault is as it was. The vault cannot \
+                        be written: permission denied.";
+    let problem = |window: &mut Window| window.label("backup-problem");
+    assert_eq!(problem(&mut window).as_deref(), Some(not_restored));
+    assert_eq!(window.label("unsaved-notice"), None);
     assert_eq!(note(&mut window), None);
     assert_eq!(names(&mut window).0, ["old"]);
+    // The next success of something else does not take it away.
+    set_mode(0o700);
+    let changed = window.vault(|vault, cx| vault.change(|_| (), cx));
+    changed.await.unwrap();
+    assert_eq!(problem(&mut window).as_deref(), Some(not_restored));
+    set_mode(0o500);
+    let before = fs::read(data_dir.path().join(VAULT_FILE)).unwrap();
 
     window.press_lock();
     window.click("restore-backup");
@@ -715,9 +684,10 @@ async fn takes_no_late_answer_for_the_next_backup(cx: &mut TestAppContext) {
     assert_eq!(files_in(dir.path()), [""; 0]);
     assert_eq!(window.label("backup-problem").as_deref(), Some(LOCKED));
     // The other dialog is still open.
-    window.update(|window, _| {
-        assert_eq!(window.find("create-backup").disabled(), Some(true));
-    });
+    press_button(&mut window, "create-backup");
+    assert_eq!(window.form_dialog(), None);
+    let refused = "The system still asks where to save the last backup.";
+    assert_eq!(window.label("backup-problem").as_deref(), Some(refused));
     window.choose_new_file(Some(path));
     assert_eq!(files_in(dir.path()), ["next"]);
     assert!(note(&mut window).is_some());
@@ -806,4 +776,263 @@ async fn fits_into_the_smallest_window(cx: &mut TestAppContext) {
         let back = window.find("back-to-unlocking").bounds();
         assert!(back.bottom() <= window.viewport_size().height);
     });
+}
+
+/// Chooses the file and stops as soon as the backup is on its way, before anything
+/// of it is done.
+fn make_backup_and_stop(window: &mut Window, path: &Path) {
+    begin_backup(window);
+    window.choose_new_file_and_stop(path.to_owned(), 0);
+    let mut turns = 0;
+    while window.label("vault-progress").as_deref() != Some("Saving and checking the backup…") {
+        window.tick();
+        turns += 1;
+        assert!(turns < 50);
+    }
+    assert!(!path.exists());
+}
+
+/// The drive may be slow, or hang.
+#[gpui_kit::test]
+async fn keeps_nothing_waiting_for_the_drive_of_a_backup(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Settings");
+    make_backup_and_stop(&mut window, &path);
+    window.focus("create-backup");
+    window.update(|window, cx| window.press("enter", cx));
+    let refused = "The last backup is still being saved.";
+    assert_eq!(window.label("backup-problem").as_deref(), Some(refused));
+    let late = host("late", &key("drive")).host;
+    window.vault(|vault, cx| {
+        vault
+            .change(|contents| contents.hosts.push(late), cx)
+            .detach();
+    });
+    while names(&mut window).0.is_empty() {
+        window.tick();
+    }
+    assert!(!path.exists());
+    window.advance_clock(Duration::ZERO);
+    // As it was when the user chose the file.
+    assert_eq!(open(&path, BACKUP_PASSWORD).unwrap().hosts(), 0);
+    assert!(note(&mut window).is_some());
+}
+
+#[gpui_kit::test]
+async fn waits_for_a_backup_before_it_quits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let missing = dir.path().join("missing").join("my.cryterm-backup");
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Settings");
+    // Nobody could read the reason in a window that is closed.
+    make_backup_and_stop(&mut window, &missing);
+    window.press_quit();
+    assert!(window.is_open());
+    assert_eq!(window.dialogs(), [""; 0]);
+    assert!(failed_backup(&mut window).is_some());
+
+    make_backup_and_stop(&mut window, &path);
+    window.press_quit();
+    assert!(!window.is_open());
+    open(&path, BACKUP_PASSWORD).unwrap();
+}
+
+#[gpui_kit::test]
+async fn asks_about_a_backup_that_keeps_it_from_quitting(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let mut attempts = 0;
+    // The backup may be faster.
+    let mut window = loop {
+        cx.update(|cx| cx.clear_key_bindings());
+        let _ = fs::remove_file(&path);
+        let mut window = Window::open_with(Vec::new(), &mut *cx).await;
+        window.click_area("Settings");
+        window.click("when-quitting");
+        window.connect_screen_reader();
+        make_backup_and_stop(&mut window, &path);
+        if window.press_quit_and_wait(Duration::from_secs(5)) {
+            break window;
+        }
+        attempts += 1;
+        assert!(attempts < 20);
+    };
+    assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+    let running = "Your backup is not finished yet. If you quit now, you may not have it.";
+    assert!(window.accessibility_tree().contains(running));
+    // There is nothing left to ask.
+    window.advance_clock(Duration::ZERO);
+    assert_eq!(window.dialogs(), [""; 0]);
+    assert!(note(&mut window).is_some());
+}
+
+/// Whoever comes to the computer later must not go on with it.
+#[gpui_kit::test]
+async fn lets_go_of_an_opened_backup_when_nobody_is_there(cx: &mut TestAppContext) {
+    const SECOND: Duration = Duration::from_secs(1);
+    const LIMIT: Duration = Duration::from_secs(10 * 60);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    backup_of(vec![host("atlas", &key("unattended"))], &path);
+    let (locked, empty) = (data_dir_with_hosts(Vec::new()), dir.path().join("CryTerm"));
+    let ends: [fn(&mut Window); 4] = [
+        |window| window.press_lock(),
+        |window| {
+            window.auto_locker(|locker, cx| locker.handle_sleep(cx));
+            window.advance_clock(Duration::ZERO);
+        },
+        |window| {
+            // Input counts.
+            window.advance_clock(LIMIT - SECOND);
+            window.press("shift-tab");
+            window.advance_clock(LIMIT - SECOND);
+            assert_ne!(window.form_title(), "CryTerm is locked");
+            assert_ne!(window.form_title(), "Create your vault");
+            window.advance_clock(SECOND);
+        },
+        // Before anything in the background gets its turn.
+        |window| {
+            window.vault(|vault, cx| vault.lock(cx));
+            window.advance_clock(Duration::ZERO);
+        },
+    ];
+    let steps: [&dyn Fn(&mut Window); 4] = [
+        &|window| {
+            press_button(window, "choose-backup");
+            window.choose_file(Some(path.clone()));
+            window.input(BACKUP_PASSWORD);
+        },
+        &|window| {
+            press_button(window, "choose-backup");
+            window.choose_file(Some(path.clone()));
+            window.input(BACKUP_PASSWORD);
+            window.update(|window, cx| window.press("enter", cx));
+        },
+        &|window| open_backup(window, &path, BACKUP_PASSWORD),
+        &|window| {
+            open_backup(window, &path, BACKUP_PASSWORD);
+            if !window.dialogs().is_empty() {
+                press_button(window, "answer-yes");
+            }
+            assert_eq!(window.form_title(), "Choose a new master password");
+            window.input(NEW_PASSWORD);
+        },
+    ];
+    for (data_dir, start) in [
+        (locked.path(), "CryTerm is locked"),
+        (&empty, "Create your vault"),
+    ] {
+        let mut window = Window::start(data_dir, cx).await;
+        for end in ends {
+            for step in steps {
+                press_button(&mut window, "restore-backup");
+                step(&mut window);
+                end(&mut window);
+                assert_eq!(window.form_title(), start);
+                assert_eq!(window.dialogs(), [""; 0]);
+                window.advance_clock(Duration::ZERO);
+                assert_eq!(window.form_title(), start);
+            }
+        }
+        // Without such a form, nothing happens there.
+        window.advance_clock(LIMIT * 2);
+        window.press_lock();
+        assert_eq!(window.form_title(), start);
+        window.close();
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+    assert!(!empty.exists());
+}
+
+#[gpui_kit::test]
+async fn tells_nothing_about_the_former_vault(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let missing = dir.path().join("missing").join("my.cryterm-backup");
+    for starts_over in [false, true] {
+        for target in [&path, &missing] {
+            let mut window = Window::open_with(Vec::new(), cx).await;
+            window.click_area("Settings");
+            make_backup(&mut window, target.clone());
+            assert_eq!(note(&mut window).is_some(), target == &path);
+            window.press_lock();
+            if starts_over {
+                window.click("start-over");
+                window.input("delete");
+                window.press("enter");
+            } else {
+                window.click("restore-backup");
+                open_backup(&mut window, &path, BACKUP_PASSWORD);
+                press_button(&mut window, "answer-yes");
+            }
+            choose_master_password(&mut window);
+            confirm_recovery_code(&mut window);
+            assert_eq!(window.shown_area(), "Settings");
+            assert_eq!(note(&mut window), None);
+            assert_eq!(window.label("backup-problem"), None);
+            assert_eq!(failed_backup(&mut window), None);
+            window.close();
+            cx.update(|cx| cx.clear_key_bindings());
+        }
+    }
+}
+
+/// The queue may be busy with something else.
+#[gpui_kit::test]
+async fn shows_that_a_backup_is_being_restored(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    backup_of(Vec::new(), &path);
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Settings");
+    begin_restoring(&mut window, &path);
+    window.focus("answer-yes");
+    window.update(|window, cx| window.press("enter", cx));
+    let progress = window.label("vault-progress");
+    assert_eq!(progress.as_deref(), Some("Restoring the backup…"));
+    window.advance_clock(Duration::ZERO);
+    assert_eq!(window.label("vault-progress"), None);
+    assert!(note(&mut window).is_some());
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn goes_on_with_a_session_when_it_restores_a_backup(cx: &mut TestAppContext) {
+    let test_host = TestHost::shared();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    backup_of(Vec::new(), &path);
+    let mut window = Window::connected(&test_host, cx).await;
+    window.click_tab(0);
+    restore(&mut window, &path);
+    assert_eq!(names(&mut window).0, [""; 0]);
+    window.click_tab(1);
+    assert_eq!(window.state(), SessionState::Connected);
+    window.run_command("echo $((6 * 7))");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\n42\n")
+    });
+}
+
+/// Whoever restores it there has not opened the old vault.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn ends_connected_sessions_when_it_replaces_the_vault(cx: &mut TestAppContext) {
+    let test_host = TestHost::shared();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    backup_of(Vec::new(), &path);
+    let mut window = Window::connected(&test_host, cx).await;
+    window.press_lock();
+    window.click("restore-backup");
+    open_backup(&mut window, &path, BACKUP_PASSWORD);
+    press_button(&mut window, "answer-yes");
+    assert_eq!(window.state(), SessionState::Connected);
+    choose_master_password(&mut window);
+    window.wait_for_end(EndReason::ClosedByUser);
+    confirm_recovery_code(&mut window);
+    assert_eq!(window.titles(), ["Vault"]);
 }

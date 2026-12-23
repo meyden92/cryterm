@@ -25,7 +25,8 @@ use crate::{
 };
 
 /// Makes a new Vault from a Backup, as long as none is open. If there is a locked
-/// one, it takes its place.
+/// one, it takes its place. Whoever shows it has to end it at
+/// [`VaultEvent::RestoringStopped`](crate::VaultEvent::RestoringStopped).
 pub(crate) struct RestoreForm {
     vault: Entity<VaultState>,
     sessions: Entity<Sessions>,
@@ -58,6 +59,14 @@ impl RestoreForm {
             OpenBackupForm::new(on_backup, window, cx)
         });
         let password = open.read(cx).password().clone();
+        // The parent ends it when the Vault says so.
+        vault.update(cx, |vault, cx| vault.set_restoring(true, cx));
+        cx.on_release(|restore, cx| {
+            restore
+                .vault
+                .update(cx, |vault, cx| vault.set_restoring(false, cx));
+        })
+        .detach();
         Self {
             _enter: cx.subscribe_in(&password, window, |restore, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {

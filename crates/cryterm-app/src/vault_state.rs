@@ -35,9 +35,13 @@ pub enum VaultPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultEvent {
     Opened,
-    /// Comes before `Opened` if this is another Vault than the locked one, which
-    /// nobody has opened.
+    /// The locked Vault is gone, without anybody having opened it: the user has
+    /// started over, or there is another one, for which `Opened` comes next.
     Replaced,
+    /// Comes after `Changed` if a Backup has taken the place of all contents.
+    Restored,
+    /// Nobody may go on with a Backup that has been opened while the Vault is not.
+    RestoringStopped,
     Locked,
     Changed,
     /// A change could not be written, so the contents have stayed the same.
@@ -65,7 +69,14 @@ pub struct VaultState {
     /// Vault is open.
     code_to_show: Option<RecoveryCode>,
     is_setting_password: bool,
+    is_saving_backup: bool,
+    /// Whether there is a form that makes a Vault from a Backup.
+    is_restoring: bool,
+    /// How many Vaults have been replaced or deleted.
+    former_vaults: usize,
     jobs: BackgroundQueue<Option<Vault>>,
+    /// Writes the Backups.
+    backups: BackgroundQueue<()>,
     finished: mpsc::UnboundedSender<Finish>,
 }
 
@@ -96,7 +107,11 @@ impl VaultState {
             unconfirmed_code: UnconfirmedCode::default(),
             code_to_show: None,
             is_setting_password: false,
+            is_saving_backup: false,
+            is_restoring: false,
+            former_vaults: 0,
             jobs: BackgroundQueue::new(None, cx),
+            backups: BackgroundQueue::new((), cx),
             finished,
         };
         state
@@ -142,6 +157,18 @@ impl VaultState {
     /// Whether a new Recovery Code may be about to come.
     pub(crate) fn is_setting_password(&self) -> bool {
         self.is_setting_password
+    }
+
+    /// Whether a Backup may be open while the Vault is not. It is as secret, so it
+    /// ends with [`Self::lock`] as well.
+    pub(crate) fn is_restoring(&self) -> bool {
+        self.is_restoring && !matches!(self.phase, VaultPhase::Busy)
+    }
+
+    /// For the form that opens the Backup.
+    pub(crate) fn set_restoring(&mut self, is_restoring: bool, cx: &mut Context<Self>) {
+        self.is_restoring = is_restoring;
+        cx.notify();
     }
 
     /// Creates the Vault and leaves it open. The window shows the Recovery Code
@@ -207,7 +234,7 @@ impl VaultState {
                 state.set_phase(phase, cx);
                 state.code_to_show = Some(result?);
                 if replaces {
-                    cx.emit(VaultEvent::Replaced);
+                    state.forget_former_vault(cx);
                 }
                 cx.emit(VaultEvent::Opened);
                 Ok(())
@@ -350,6 +377,7 @@ impl VaultState {
                 let phase = match result {
                     Ok(()) => {
                         state.confirm_recovery_code();
+                        state.forget_former_vault(cx);
                         VaultPhase::Missing
                     }
                     Err(error) => VaultPhase::Locked(Some(error)),
@@ -362,9 +390,13 @@ impl VaultState {
     }
 
     /// Forgets the contents at once, and the key as soon as the changes made
-    /// before are written. Does nothing unless the Vault is open.
+    /// before are written. Without an open Vault, it only ends the restoring of a
+    /// Backup.
     pub fn lock(&mut self, cx: &mut Context<Self>) {
         if self.contents().is_none() {
+            if self.is_restoring() {
+                cx.emit(VaultEvent::RestoringStopped);
+            }
             return;
         }
         self.code_to_show = None;
@@ -423,13 +455,20 @@ impl VaultState {
     }
 
     /// Replaces the contents with those of the Backup. What opens the Vault stays,
-    /// and so do the settings. `Missing` unless the Vault is open.
+    /// and so do the settings. `Missing` unless the Vault is open. Whoever calls
+    /// this has to tell about an error.
     pub fn restore(
         &mut self,
         backup: Backup,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.edit(|vault| vault.restore(backup), cx)
+        let tell = |event, cx: &mut Context<Self>| {
+            if event == VaultEvent::Changed {
+                cx.emit(VaultEvent::Changed);
+                cx.emit(VaultEvent::Restored);
+            }
+        };
+        self.write(|vault| vault.restore(backup), tell, cx)
     }
 
     /// Runs `edit`, which writes what it changes, and tells everyone about it.
@@ -478,28 +517,44 @@ impl VaultState {
         )
     }
 
-    /// Writes a Backup that only this password opens, and reads it again to check
-    /// it. Goes on if the Vault locks meanwhile. The window tells about an error.
-    pub fn write_backup(
-        &self,
-        path: PathBuf,
-        password: Password,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), VaultError>> {
-        self.enqueue(
-            move |vault| {
-                let vault = vault.as_ref().ok_or(VaultError::Missing)?;
-                // When the app quits, nobody is left to be told.
-                vault
-                    .write_backup(&path, &password, KdfCost::calibrate())
-                    .inspect_err(|error| tracing::error!("the backup is not saved: {error}"))
-            },
-            |_, result, cx| {
-                cx.emit(VaultEvent::BackupFinished(result));
-                result
-            },
-            cx,
-        )
+    /// Makes a Backup that only this password opens, checks it and saves it.
+    /// [`VaultEvent::BackupFinished`] tells what has come of it. Goes on if the
+    /// Vault locks meanwhile. Not while [`Self::is_saving_backup`].
+    pub fn save_backup(&mut self, path: PathBuf, password: Password, cx: &mut Context<Self>) {
+        self.is_saving_backup = true;
+        let former_vaults = self.former_vaults;
+        let finished = self.finished.clone();
+        let finish = move |result: Result<(), VaultError>| {
+            // When the app quits, nobody is left to be told.
+            if let Err(error) = result {
+                tracing::error!("the backup is not saved: {error}");
+            }
+            // Fails when the state is gone.
+            let _ = finished.send(Box::new(move |state, cx| {
+                state.is_saving_backup = false;
+                // It is nobody else's business.
+                if state.former_vaults == former_vaults {
+                    cx.emit(VaultEvent::BackupFinished(result));
+                }
+                cx.notify();
+            }));
+        };
+        // The drive of the user may hang, and must not keep the Vault waiting.
+        let writing = self.backups.announce(cx);
+        let prepare = move |vault: &mut Option<Vault>| {
+            let vault = vault.as_ref().ok_or(VaultError::Missing);
+            match vault.and_then(|vault| vault.prepare_backup(&password, KdfCost::calibrate())) {
+                Ok(prepared) => writing.push(move |_| finish(prepared.write(&path))),
+                Err(error) => finish(Err(error)),
+            }
+        };
+        self.jobs.push(prepare, cx);
+        cx.notify();
+    }
+
+    /// Whether a Backup may still fail. There is only one at a time.
+    pub(crate) fn is_saving_backup(&self) -> bool {
+        self.is_saving_backup
     }
 
     /// `Missing` if there is no such key, or if the Vault is not open.
@@ -537,6 +592,11 @@ impl VaultState {
         self.set_phase(VaultPhase::Open(contents), cx);
         cx.emit(VaultEvent::Opened);
         self.purge_expired(cx);
+    }
+
+    fn forget_former_vault(&mut self, cx: &mut Context<Self>) {
+        self.former_vaults += 1;
+        cx.emit(VaultEvent::Replaced);
     }
 
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {

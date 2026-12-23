@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Sessions, VaultPhase, VaultState,
+    Sessions, VaultEvent, VaultPhase, VaultState,
     new_password_form::{NewPasswordForm, Purpose},
     restore_form::RestoreForm,
     vault_form::{hint, vault_form},
@@ -20,7 +20,7 @@ pub(crate) struct Setup {
     vault: Entity<VaultState>,
     sessions: Entity<Sessions>,
     form: Form,
-    _vault_changes: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 enum Form {
@@ -37,7 +37,14 @@ impl Setup {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _vault_changes: cx.observe(&vault, |_, _, cx| cx.notify()),
+            _subscriptions: [
+                cx.observe(&vault, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&vault, window, |setup, _, event, window, cx| {
+                    if *event == VaultEvent::RestoringStopped {
+                        setup.show_create(window, cx);
+                    }
+                }),
+            ],
             form: Self::create_form(&vault, window, cx),
             vault,
             sessions,

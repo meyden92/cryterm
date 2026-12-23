@@ -1,9 +1,14 @@
 //! What the app says about Backups.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    fmt::Display,
+    time::{Duration, SystemTime},
+};
 
 use cryterm_vault::{Backup, VaultError};
 use gpui_kit::{App, Window, component::calendar::CalendarState, prelude::*};
+
+use crate::vault_state::explain;
 
 /// The name that the system suggests for a new Backup, with the local date.
 pub(crate) fn suggested_name(window: &mut Window, cx: &mut App) -> String {
@@ -72,6 +77,27 @@ pub(crate) fn why_not_opened(error: VaultError) -> String {
     }
 }
 
+/// Tells that the contents of the open Vault have stayed, and why. The Backup had
+/// been opened by then.
+pub(crate) fn why_not_restored(error: VaultError) -> String {
+    let reason = match error {
+        VaultError::Damaged => "An entry in the backup is damaged.".to_owned(),
+        VaultError::Missing => "The vault has locked meanwhile.".to_owned(),
+        error => explain(error),
+    };
+    format!("The backup was not restored, and the vault is as it was. {reason}")
+}
+
+/// Notes why the system has not asked for a file. The user reads less about it.
+pub(crate) fn log_failed_dialog<T, E: Display>(answer: Result<gpui_kit::Result<T>, E>) {
+    let error = match answer {
+        Ok(Ok(_)) => return,
+        Ok(Err(error)) => error.to_string(),
+        Err(canceled) => canceled.to_string(),
+    };
+    tracing::error!("the system's dialog for files has failed: {error}");
+}
+
 /// Tells that there is no new Backup, and why.
 pub(crate) fn why_not_saved(error: VaultError) -> String {
     let reason = match error {
@@ -113,6 +139,13 @@ mod tests {
         }
         let before = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(in_utc(before), "1970-01-01, 00:00 UTC");
+    }
+
+    #[test]
+    fn blames_the_backup_and_not_the_vault_for_a_damaged_entry() {
+        let expected = "The backup was not restored, and the vault is as it was. An entry in the \
+                        backup is damaged.";
+        assert_eq!(why_not_restored(VaultError::Damaged), expected);
     }
 
     /// The test platform of GPUI does not tell which name was suggested.

@@ -13,10 +13,11 @@ use crate::{VaultPhase, VaultState};
 
 /// Locks the Vault when the user has not touched CryTerm for the time chosen in
 /// the settings, and when the computer sleeps. Without such a time it does
-/// neither.
+/// neither. A Backup that is being restored while the Vault is not open gets the
+/// time that a new Vault has.
 pub struct AutoLocker {
     vault: Entity<VaultState>,
-    /// While the Vault is open and there is such a time.
+    /// While there is something to lock and such a time.
     countdown: Option<Countdown>,
     /// The computer went to sleep while the Vault was being opened, which nobody
     /// can stop. It has to lock right after that.
@@ -88,11 +89,13 @@ impl AutoLocker {
     }
 
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
-        let contents = self.vault.read(cx).contents();
-        let limit = contents.and_then(|contents| match contents.settings.auto_lock {
-            AutoLock::AfterMinutes(minutes) => Some(Duration::from_secs(60 * u64::from(minutes))),
-            AutoLock::WhenQuitting | AutoLock::Never => None,
-        });
+        let vault = self.vault.read(cx);
+        let minutes = match vault.contents().map(|contents| contents.settings.auto_lock) {
+            Some(AutoLock::AfterMinutes(minutes)) => Some(minutes),
+            Some(AutoLock::WhenQuitting | AutoLock::Never) => None,
+            None => vault.is_restoring().then_some(AutoLock::DEFAULT_MINUTES),
+        };
+        let limit = minutes.map(|minutes| Duration::from_secs(60 * u64::from(minutes)));
         if limit != self.countdown.as_ref().map(|countdown| countdown.limit) {
             // The user has just unlocked the Vault or changed the setting.
             self.countdown = limit.map(|limit| Countdown {
@@ -135,8 +138,9 @@ impl AutoLocker {
     pub fn handle_sleep(&mut self, cx: &mut Context<Self>) {
         match self.vault.read(cx).phase() {
             VaultPhase::Busy => self.slept_while_busy = true,
-            VaultPhase::Open(_) => self.lock_for_sleep(cx),
-            VaultPhase::Missing | VaultPhase::Locked(_) => {}
+            VaultPhase::Open(_) | VaultPhase::Missing | VaultPhase::Locked(_) => {
+                self.lock_for_sleep(cx);
+            }
         }
     }
 

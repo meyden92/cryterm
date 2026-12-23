@@ -69,7 +69,7 @@ impl KeysArea {
         Self {
             _subscriptions: [
                 cx.subscribe(&context.vault, |area, _, event, _| {
-                    if *event == VaultEvent::Locked {
+                    if let VaultEvent::Locked | VaultEvent::Replaced = event {
                         area.importing = None;
                         area.notes.clear();
                     }

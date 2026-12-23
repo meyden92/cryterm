@@ -84,7 +84,7 @@ pub struct AppWindow {
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
     close_question: Option<CloseQuestion>,
-    /// The user wants to quit while a Master Password is being set. Ends the wait.
+    /// The user wants to quit while [`Self::has_to_wait`]. Ends the wait.
     closing: Option<Task<()>>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
@@ -152,10 +152,19 @@ impl AppWindow {
     /// Changes to the screen that belongs to the state of the Vault.
     fn follow_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_screen(window, cx);
-        // It was only waiting for the new Recovery Code.
-        if !self.vault.read(cx).is_setting_password() && self.closing.take().is_some() {
+        // It was only waiting for this.
+        if !self.has_to_wait(cx) && self.closing.take().is_some() {
             self.close_or_ask(window, cx);
         }
+        if self.close_question.is_some() {
+            self.review_close_question(window, cx);
+        }
+    }
+
+    /// Whether a new Recovery Code or the outcome of a Backup is about to come.
+    fn has_to_wait(&self, cx: &App) -> bool {
+        let vault = self.vault.read(cx);
+        vault.is_setting_password() || vault.is_saving_backup()
     }
 
     fn change_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,12 +176,7 @@ impl AppWindow {
             (VaultPhase::Busy, _) => {}
             (VaultPhase::Missing, Screen::Starting) => self.show_setup(window, cx),
             // The user has started over.
-            (VaultPhase::Missing, Screen::Locked(_)) => {
-                self.unsaved = None;
-                self.sessions
-                    .update(cx, |sessions, cx| sessions.close_all(window, cx));
-                self.show_setup(window, cx);
-            }
+            (VaultPhase::Missing, Screen::Locked(_)) => self.show_setup(window, cx),
             (VaultPhase::Missing, _) => {}
             (VaultPhase::Locked(_), Screen::Locked(_)) => {}
             (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
@@ -272,13 +276,20 @@ impl AppWindow {
             }
             VaultEvent::BackupFinished(result) => {
                 self.failed_backup = result.err().map(why_not_saved);
+                if self.failed_backup.is_some() && self.closing.take().is_some() {
+                    // In a closed window, nobody could read it.
+                    window.activate_window();
+                }
                 return cx.notify();
             }
             VaultEvent::Replaced => {
+                self.failed_backup = None;
                 self.sessions
                     .update(cx, |sessions, cx| sessions.close_all(window, cx));
                 None
             }
+            VaultEvent::RestoringStopped => return self.close_dialogs_and_drags(window, cx),
+            VaultEvent::Restored => return,
             VaultEvent::Changed => None,
             VaultEvent::Opened => return,
             VaultEvent::Locked => {
@@ -437,14 +448,14 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Closes the window, with which the app ends. If a new Master Password is
-    /// being written, waits for its Recovery Code, but not forever.
+    /// Closes the window, with which the app ends. Waits for a new Recovery Code or
+    /// the outcome of a Backup, but not forever.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_question.is_some() || self.closing.is_some() {
             return;
         }
         self.close_palette(window, cx);
-        if !self.vault.read(cx).is_setting_password() {
+        if !self.has_to_wait(cx) {
             return self.close_or_ask(window, cx);
         }
         self.closing = Some(cx.spawn_in(window, async move |app_window, cx| {
@@ -457,12 +468,13 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected, or a Recovery Code or a half filled form
-    /// would be lost.
+    /// Whether a Session is connected, or a Recovery Code, a half filled form or an
+    /// unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         let (_, hosts_area) = self.find_area::<HostsArea>();
         self.sessions.read(cx).live(cx).next().is_some()
             || self.vault.read(cx).has_unconfirmed_code()
+            || self.vault.read(cx).is_saving_backup()
             || hosts_area.read(cx).has_unsaved_input(cx)
     }
 
@@ -999,7 +1011,11 @@ fn ask_to_close(
             .read(cx)
             .has_unsaved_input(cx)
             .then_some(UNSAVED_HOST);
-        let losses: Vec<_> = code.into_iter().chain(form).collect();
+        let backup = vault
+            .read(cx)
+            .is_saving_backup()
+            .then_some("Your backup is not finished yet. If you quit now, you may not have it.");
+        let losses: Vec<_> = code.into_iter().chain(form).chain(backup).collect();
         alert
             .title(title)
             .when(!losses.is_empty(), |alert| {

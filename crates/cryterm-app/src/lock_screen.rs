@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Sessions, VaultPhase, VaultState,
+    Sessions, VaultEvent, VaultPhase, VaultState,
     new_password_form::{NewPasswordForm, Purpose},
     restore_form::RestoreForm,
     start_over_form::StartOverForm,
@@ -35,7 +35,7 @@ pub(crate) struct LockScreen {
     password: Entity<InputState>,
     /// What was entered last cannot be a Master Password.
     too_short: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl LockScreen {
@@ -53,6 +53,11 @@ impl LockScreen {
         Self {
             _subscriptions: [
                 cx.observe(&vault, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&vault, window, |screen, _, event, window, cx| {
+                    if *event == VaultEvent::RestoringStopped {
+                        screen.show(Form::Unlock, window, cx);
+                    }
+                }),
                 cx.subscribe_in(&password, window, |screen, _, event, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
                         screen.unlock(window, cx);
