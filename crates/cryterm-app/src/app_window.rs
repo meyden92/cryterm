@@ -434,8 +434,9 @@ impl AppWindow {
             }
             Command::ShowArea(index) => self.show_area(index, window, cx),
             Command::ShowKeys => {
-                let (index, _) = self.find_area::<KeysArea>();
+                let (index, area) = self.find_area::<KeysArea>();
                 self.show_area(index, window, cx);
+                area.update(cx, KeysArea::show_my_keys);
             }
             Command::ShowHostKeys {
                 address,

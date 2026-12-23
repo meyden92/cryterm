@@ -41,7 +41,7 @@ const CARD_MIN_WIDTH: Pixels = px(180.);
 const TILE_MIN_WIDTH: Pixels = px(240.);
 
 /// In a narrow window, the filter gets a line of its own.
-const FILTER_MIN_WIDTH: Pixels = px(200.);
+pub(crate) const FILTER_MIN_WIDTH: Pixels = px(200.);
 
 /// Room for the number of Tags beside a long name.
 const TAGS_MIN_WIDTH: Pixels = px(32.);

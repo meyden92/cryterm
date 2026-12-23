@@ -23,7 +23,7 @@ pub enum Command {
     ToggleSidePanel,
     /// Shows the Area with this index in [`AREAS`](crate::AREAS).
     ShowArea(usize),
-    /// Shows the Area "Keys".
+    /// Shows the SSH keys in the Area "Keys".
     ShowKeys,
     /// Shows the confirmed host keys of this address there.
     ShowHostKeys {

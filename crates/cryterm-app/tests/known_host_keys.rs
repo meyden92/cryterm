@@ -149,7 +149,7 @@ fn row_that(
 
 #[gpui_kit::test]
 async fn lists_every_key_with_the_way_and_the_hosts(cx: &mut TestAppContext) {
-    let mut harbor = target("list", 22).named("Harbor");
+    let mut harbor = target("list", 22).named("Lighthouse");
     harbor.address = "harbor.example.com".to_owned();
     let [first, second, third] = ["list-1", "list-2", "list-3"].map(host_key);
     let direct = known("Harbor.Example.com", 22, &[&first, &second]);
@@ -179,9 +179,15 @@ async fn lists_every_key_with_the_way_and_the_hosts(cx: &mut TestAppContext) {
             "Cannot be read",
             "Not saved",
         ]),
-        row(["Harbor.Example.com", "Direct", kind, &first, "Harbor"]),
-        row(["Harbor.Example.com", "Direct", kind, &second, "Harbor"]),
-        row(["harbor.example.com", "Harbor", kind, &third, "Not saved"]),
+        row(["Harbor.Example.com", "Direct", kind, &first, "Lighthouse"]),
+        row(["Harbor.Example.com", "Direct", kind, &second, "Lighthouse"]),
+        row([
+            "harbor.example.com",
+            "Lighthouse",
+            kind,
+            &third,
+            "Not saved",
+        ]),
     ];
     assert_eq!(cells(&mut window), all);
 
@@ -190,7 +196,10 @@ async fn lists_every_key_with_the_way_and_the_hosts(cx: &mut TestAppContext) {
         (":2222", &all[..1]),
         (&second, &all[3..4]),
         ("example direct", &all[1..4]),
-        ("harbor.example.com harbor not", &[]),
+        // Both the name of a Host and of a Jump Host.
+        ("lighthouse", &all[2..]),
+        ("lighthouse direct", &all[2..4]),
+        ("harbor.example.com lighthouse not", &[]),
         ("nobody", &[]),
     ] {
         filter_by(&mut window, text);
@@ -225,15 +234,24 @@ async fn forgets_one_key_by_keyboard(cx: &mut TestAppContext) {
     atlas.address = "atlas.example.com".to_owned();
     let [first, second] = ["one-1", "one-2"].map(host_key);
     let entry = known("atlas.example.com", 22, &[&first, &second]);
+    let elsewhere = KnownHost {
+        jump_host: Some(HostId::random()),
+        ..known("atlas.example.com", 22, &[&second])
+    };
     let other = known("harbor.example.com", 22, &[&first]);
-    let (mut window, _dir) = open(&atlas, vec![entry, other.clone()], cx).await;
+    let others = [elsewhere, other];
+    let all = [vec![entry], others.to_vec()].concat();
+    let (mut window, _dir) = open(&atlas, all, cx).await;
     window.click_area("Keys");
     window.focus("show-known-keys");
     window.press("enter");
     window.focus("filter");
-    window.input("atlas");
+    window.input("atlas direct");
     window.press("tab");
-    let label = "atlas.example.com, Direct, ssh-ed25519";
+    let label = format!(
+        "atlas.example.com, Direct, ssh-ed25519, {}",
+        fingerprint(&first)
+    );
     assert_eq!(
         row_that(&mut window, ElementSnapshot::focused).unwrap(),
         label
@@ -260,23 +278,42 @@ async fn forgets_one_key_by_keyboard(cx: &mut TestAppContext) {
     window.click("forget-key");
     window.click("answer-yes");
     let left = known("atlas.example.com", 22, &[&first]);
-    assert!(stored(&mut window) == [left, other.clone()]);
+    assert!(stored(&mut window) == [vec![left], others.to_vec()].concat());
     assert!(window.is_there("no-host-key-selected"));
 
     // The last one takes the entry along.
-    filter_by(&mut window, "atlas");
+    filter_by(&mut window, "atlas direct");
     window.press("enter");
     window.click("forget-key");
     window.click("answer-yes");
-    assert!(stored(&mut window) == [other]);
+    assert!(stored(&mut window) == others);
     assert!(window.is_there("no-host-key-match"));
 
     // Neither the filter nor the selection is left behind the lock screen.
+    filter_by(&mut window, "harbor");
+    window.press("enter");
+    assert!(window.is_there("host-key-details"));
     window.press_lock();
     window.unlock();
     show_host_keys(&mut window);
-    assert_eq!(places(&mut window).len(), 1);
+    assert_eq!(places(&mut window).len(), 2);
     assert!(window.is_there("no-host-key-selected"));
+}
+
+#[gpui_kit::test]
+async fn forgets_a_key_that_cannot_be_read(cx: &mut TestAppContext) {
+    let good = host_key("beside");
+    let entry = known("atlas.example.com", 22, &["ssh-ed25519 nonsense", &good]);
+    let (mut window, _dir) = open(&target("beside", 22), vec![entry], cx).await;
+    show_host_keys(&mut window);
+    filter_by(&mut window, "cannot");
+    window.press("enter");
+    window.draw();
+    let is_disabled = window.update(|window, _| window.find("copy-fingerprint").disabled());
+    assert_eq!(is_disabled, Some(true));
+    window.click("forget-key");
+    window.click("answer-yes");
+    assert!(stored(&mut window) == [known("atlas.example.com", 22, &[&good])]);
 }
 
 #[gpui_kit::test]
@@ -311,7 +348,10 @@ async fn stays_usable_with_a_thousand_host_keys(cx: &mut TestAppContext) {
     for number in 2..60 {
         step(&mut window, &|window| window.press("down"));
         let focused = row_that(&mut window, ElementSnapshot::focused);
-        let expected = format!("host-{number:04}.example, Direct, ssh-ed25519");
+        let expected = format!(
+            "host-{number:04}.example, Direct, ssh-ed25519, {}",
+            fingerprint(&key)
+        );
         assert_eq!(focused, Some(expected));
     }
     window.click("filter");
@@ -522,6 +562,7 @@ async fn leads_from_a_changed_key_to_the_known_one(cx: &mut TestAppContext) {
     let entry = known("127.0.0.1", PORT, &[&old]);
     let all = [others.clone(), vec![entry]].concat();
     let (mut window, _dir) = open(&atlas, all, cx).await;
+    let fingerprint = host.fingerprint();
     let _replaced = host.replace_host_key();
     connect(&mut window, &atlas);
     window.wait_for_end(EndReason::HostKeyChanged);
@@ -529,7 +570,9 @@ async fn leads_from_a_changed_key_to_the_known_one(cx: &mut TestAppContext) {
     window.press("enter");
     assert_eq!(window.shown_area(), "Keys");
     assert_eq!(rows(&mut window).len(), 3);
-    let expected = Some(format!("127.0.0.1:{PORT}, Direct, ssh-ed25519"));
+    let expected = Some(format!(
+        "127.0.0.1:{PORT}, Direct, ssh-ed25519, {fingerprint}"
+    ));
     assert_eq!(
         row_that(&mut window, ElementSnapshot::selected),
         expected.clone()

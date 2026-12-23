@@ -7,8 +7,8 @@ use cryterm_ui::{
 use cryterm_vault::{Contents, Host, HostId, KeyId, Login, SecretText, SshKey, VaultError};
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Entity, IntoElement, KeyDownEvent,
-    PathPromptOptions, Pixels, Render, Role, SharedString, Subscription, Task, TestSupportExt,
-    WeakEntity, Window,
+    PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
+    Window,
     assets::IconName,
     component::{
         Disableable, Selectable, Sizable,
@@ -17,7 +17,6 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
 };
 
 use crate::{
@@ -26,6 +25,7 @@ use crate::{
     deleted_notice::DeletedNotice,
     form_dialog::open_form,
     host_keys_view::HostKeysView,
+    hosts_area::FILTER_MIN_WIDTH,
     key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
@@ -59,9 +59,6 @@ enum KeysView {
     MyKeys,
     HostKeys,
 }
-
-/// In a narrow window, the filter gets a line of its own.
-const FILTER_MIN_WIDTH: Pixels = px(200.);
 
 /// The Area that shows all SSH keys, and in another view the confirmed host keys.
 pub struct KeysArea {
@@ -131,6 +128,11 @@ impl KeysArea {
     /// `None` while the other view is shown.
     pub(crate) fn host_keys(&self) -> Option<&Entity<HostKeysView>> {
         (self.view == KeysView::HostKeys).then_some(&self.host_keys)
+    }
+
+    pub(crate) fn show_my_keys(&mut self, cx: &mut Context<Self>) {
+        self.view = KeysView::MyKeys;
+        cx.notify();
     }
 
     pub(crate) fn show_host_keys(
