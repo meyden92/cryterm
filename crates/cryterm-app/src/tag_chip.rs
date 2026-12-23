@@ -6,7 +6,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::hosts_area::HostsArea;
+use crate::{first_click::first_click, hosts_area::HostsArea};
 
 /// A Tag that filters the Hosts with a click, and that has a menu to change it on
 /// all of them.
@@ -19,7 +19,7 @@ pub(crate) fn tag_chip(
     let tag = tag.to_owned();
     let filter = {
         let (area, tag) = (area.clone(), tag.clone());
-        (move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        first_click(move |_, cx| {
             // The Area lives as long as the window.
             let _ = area.update(cx, |area, cx| area.filter_by_tag(&tag, cx));
         })
