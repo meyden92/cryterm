@@ -1,14 +1,17 @@
 use std::{
+    collections::HashSet,
     fs::File,
     io,
     path::{Path, PathBuf},
 };
 
+use cryterm_sync_protocol::{DeviceId, VaultId};
+
 use crate::{
     backup::{Backup, PreparedBackup},
-    contents::{Contents, KeyId, Settings},
-    crypto::{KdfCost, SealedSecret},
-    file::{Header, VaultFile, VaultId},
+    contents::{Contents, KeyId},
+    crypto::{KdfCost, SealedSecret, random},
+    file::{Header, Protection, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
 };
@@ -24,8 +27,9 @@ pub enum VaultError {
     WrongSecret,
     #[error("the vault or backup is damaged")]
     Damaged,
-    /// A Backup where a Vault is needed, or the other way round.
-    #[error("the file is a vault instead of a backup, or a backup instead of a vault")]
+    /// A Backup where a Vault is needed, or the other way round, or a Vault
+    /// without a Master Password where one with it is needed.
+    #[error("the file is a vault instead of a backup or the other way round, or has no password")]
     WrongKind,
     #[error("the vault or backup was written by a newer version of CryTerm")]
     NewerVersion,
@@ -35,16 +39,23 @@ pub enum VaultError {
     NotWritten(io::ErrorKind),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VaultStatus {
     Missing,
-    Present(VaultId),
+    Present {
+        /// Stays the same when the Master Password changes.
+        id: VaultId,
+        protection: Protection,
+    },
 }
 
 /// Whether there is a Vault in this folder. Opens nothing.
 pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
     match folder::read(dir) {
-        Ok(file) => Ok(VaultStatus::Present(file.header.vault_id)),
+        Ok(file) => Ok(VaultStatus::Present {
+            id: file.header.vault_id,
+            protection: file.header.protection(),
+        }),
         Err(VaultError::Missing) => Ok(VaultStatus::Missing),
         Err(error) => Err(error),
     }
@@ -64,6 +75,10 @@ pub struct Vault {
     header: Header,
     key: VaultKey,
     contents: Contents,
+    /// Whether the file still has an older version of the format. The first
+    /// change converts it, and keeps the old file until the new one has been
+    /// opened.
+    is_old_version: bool,
     /// Released when the Vault is dropped.
     _lock: File,
 }
@@ -93,7 +108,7 @@ impl Vault {
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = lock_without_vault(dir)?;
         Self::write_new(dir, lock, password, cost, folder::write, |key| {
-            backup.into_contents(key, Settings::new())
+            backup.into_contents(key, Contents::empty())
         })
     }
 
@@ -111,7 +126,7 @@ impl Vault {
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = folder::lock(dir)?;
         Self::write_new(dir, lock, password, cost, folder::replace, |key| {
-            backup.into_contents(key, Settings::new())
+            backup.into_contents(key, Contents::empty())
         })
     }
 
@@ -126,13 +141,14 @@ impl Vault {
         let key = VaultKey::random();
         let contents = contents(&key)?;
         let (header, recovery_code) =
-            Header::for_vault(VaultId::random(), cost, &key, password).map_err(not_written)?;
+            Header::for_vault(VaultId(*random()), cost, &key, password).map_err(not_written)?;
         write(dir, &header, &key, &contents)?;
         let vault = Self {
             dir: dir.to_owned(),
             header,
             key,
             contents,
+            is_old_version: false,
             _lock: lock,
         };
         Ok((vault, recovery_code))
@@ -143,8 +159,7 @@ impl Vault {
         let file = folder::read(dir)?;
         let key = file
             .header
-            .open_with_password(password)
-            .map_err(unreadable)?
+            .open_with_password(password)?
             .ok_or(VaultError::WrongSecret)?;
         // The key is right, so the content is wrong.
         let contents = file.decrypt(&key).ok_or(VaultError::Damaged)??;
@@ -172,7 +187,7 @@ impl Vault {
         let file = folder::read(dir)?;
         let key = file
             .header
-            .open_with_recovery_code(recovery_code)
+            .open_with_recovery_code(recovery_code)?
             .ok_or(VaultError::WrongSecret)?;
         let contents = file.decrypt(&key).ok_or(VaultError::Damaged)??;
         let mut vault = Self::open(dir, lock, file, key, contents);
@@ -187,6 +202,7 @@ impl Vault {
             header: file.header,
             key,
             contents,
+            is_old_version: file.is_old_version,
             _lock: lock,
         }
     }
@@ -208,10 +224,18 @@ impl Vault {
         self.header
             .open_with_password(password)
             .map(|key| key.is_some())
-            .map_err(unreadable)
+    }
+
+    /// Which device this is. `None` if the Vault is not synced.
+    fn device(&self) -> Option<DeviceId> {
+        match self.header.protection() {
+            Protection::Password => None,
+            Protection::SignIn { device, .. } => Some(device),
+        }
     }
 
     /// Changes the contents and writes them. If that fails, nothing has changed.
+    /// What the change does to the entries goes into their History.
     ///
     /// `WrongSecret` if the change adds a secret that another Vault sealed, or
     /// this one before its Master Password changed.
@@ -220,20 +244,34 @@ impl Vault {
         let result = change(&mut contents);
         // A secret that does not open would keep the Master Password from ever
         // being changed or reset again.
-        let known: Vec<&SealedSecret> = self
+        let known: HashSet<&SealedSecret> = self
             .contents
             .sealed_secrets_mut()
             .map(|sealed| &*sealed)
             .collect();
         if contents
             .sealed_secrets_mut()
-            .any(|sealed| !known.contains(&&*sealed) && sealed.unseal(&self.key).is_none())
+            .any(|sealed| !known.contains(&*sealed) && sealed.unseal(&self.key).is_none())
         {
             return Err(VaultError::WrongSecret);
         }
-        folder::write(&self.dir, &self.header, &self.key, &contents)?;
+        contents.record_changes(&self.contents, &self.key, self.device());
+        self.write(&self.header, &self.key, &contents)?;
         self.contents = contents;
+        self.is_old_version = false;
         Ok(result)
+    }
+
+    fn write(
+        &self,
+        header: &Header,
+        key: &VaultKey,
+        contents: &Contents,
+    ) -> Result<(), VaultError> {
+        match self.is_old_version {
+            true => folder::replace(&self.dir, header, key, contents),
+            false => folder::write(&self.dir, header, key, contents),
+        }
     }
 
     /// Encrypts everything again with a new key, so that the old password, the
@@ -243,13 +281,18 @@ impl Vault {
         let key = VaultKey::random();
         let mut contents = self.contents.clone();
         contents.reseal(&self.key, &key)?;
-        let (header, recovery_code) =
-            Header::for_vault(self.header.vault_id, self.header.cost, &key, new_password)
-                .map_err(not_written)?;
-        folder::write(&self.dir, &header, &key, &contents)?;
+        let (header, recovery_code) = Header::for_vault(
+            self.header.vault_id,
+            self.header.cost()?,
+            &key,
+            new_password,
+        )
+        .map_err(not_written)?;
+        self.write(&header, &key, &contents)?;
         self.header = header;
         self.key = key;
         self.contents = contents;
+        self.is_old_version = false;
         Ok(recovery_code)
     }
 
@@ -281,12 +324,11 @@ impl Vault {
         self.prepare_backup(password, cost)?.write(path)
     }
 
-    /// Replaces the contents with those of the Backup. The settings and
-    /// everything that opens this Vault stay. If this fails, nothing has
-    /// changed.
+    /// Replaces the contents with those of the Backup. The settings, the devices,
+    /// the sync and everything that opens this Vault stay. If this fails, nothing
+    /// has changed.
     pub fn restore(&mut self, backup: Backup) -> Result<(), VaultError> {
-        let settings = self.contents.settings.clone();
-        let contents = backup.into_contents(&self.key, settings)?;
+        let contents = backup.into_contents(&self.key, self.contents.clone())?;
         self.change(|current| *current = contents)
     }
 
@@ -325,4 +367,64 @@ pub fn unreadable(error: io::Error) -> VaultError {
 
 pub fn not_written(error: io::Error) -> VaultError {
     VaultError::NotWritten(error.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        contents::{Host, HostId, HostLogin, Login},
+        file::tests::synced_header,
+    };
+
+    #[test]
+    fn a_synced_vault_names_its_device_and_has_no_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = VaultKey::random();
+        let mut contents = Contents::empty();
+        contents.hosts.push(Host {
+            id: HostId::random(),
+            name: "gatehouse".to_owned(),
+            address: "gatehouse.example".to_owned(),
+            port: 22,
+            login: HostLogin::Own(Login {
+                user: "bosun".to_owned(),
+                key: None,
+                password: None,
+            }),
+            forwarded_keys: Vec::new(),
+            group: None,
+            tags: Vec::new(),
+            notes: String::new(),
+            jump_host: None,
+            last_used: None,
+            deleted_at: None,
+        });
+        folder::write(dir.path(), &synced_header(), &key, &contents).unwrap();
+        let protection = synced_header().protection();
+        let Protection::SignIn { device, .. } = protection else {
+            panic!("a synced vault is opened by signing in");
+        };
+        let present = VaultStatus::Present {
+            id: synced_header().vault_id,
+            protection,
+        };
+        assert_eq!(status(dir.path()), Ok(present));
+
+        let mut vault = Vault::unlock_with_key(dir.path(), &key).unwrap();
+        vault
+            .change(|contents| contents.hosts[0].port = 2222)
+            .unwrap();
+        assert_eq!(vault.contents().history[0].device, Some(device));
+
+        let password = Password::new("correct horse battery").unwrap();
+        let wrong = VaultError::WrongKind;
+        assert_eq!(vault.verify_password(&password), Err(wrong));
+        assert_eq!(vault.change_password(&password).err(), Some(wrong));
+        drop(vault);
+        assert_eq!(Vault::unlock(dir.path(), &password).err(), Some(wrong));
+        let code = RecoveryCode::random();
+        let reset = Vault::reset_password(dir.path(), &code, &password);
+        assert_eq!(reset.err(), Some(wrong));
+    }
 }

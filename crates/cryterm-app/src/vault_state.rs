@@ -34,7 +34,7 @@ pub enum VaultPhase {
     /// The Vault is being looked for, created or unlocked.
     Busy,
     /// With what the file contains.
-    Open(Contents),
+    Open(Box<Contents>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,9 +134,9 @@ impl VaultState {
             finished,
         };
         let find = |state: &mut Self, status, cx: &mut Context<Self>| {
-            state.set_phase(closed_phase(status), cx);
-            if let Ok(VaultStatus::Present(vault)) = status {
-                state.ask_for_key(vault, cx);
+            state.set_phase(closed_phase(&status), cx);
+            if let Ok(VaultStatus::Present { id, .. }) = status {
+                state.ask_for_key(id, cx);
             }
         };
         state.enqueue(move |_| status(&dir), find, cx).detach();
@@ -251,10 +251,10 @@ impl VaultState {
                     keep(&unconfirmed_code, &recovery_code, &created);
                     let contents = created.contents().clone();
                     *vault = Some(created);
-                    (VaultPhase::Open(contents), Ok(recovery_code))
+                    (VaultPhase::Open(Box::new(contents)), Ok(recovery_code))
                 }
                 // Another CryTerm may have created one.
-                Err(error) => (closed_phase(status(&dir)), Err(error)),
+                Err(error) => (closed_phase(&status(&dir)), Err(error)),
             },
             move |state, (phase, result), cx| {
                 state.is_setting_password = false;
@@ -377,7 +377,7 @@ impl VaultState {
                 match result {
                     Ok((contents, new_code)) if is_open => {
                         state.code_to_show = Some(new_code);
-                        state.set_phase(VaultPhase::Open(contents), cx);
+                        state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                         cx.emit(VaultEvent::Changed);
                     }
                     Ok(_) => {}
@@ -551,7 +551,7 @@ impl VaultState {
                 Ok((contents, answer)) => {
                     // It may have been locked since the call.
                     if state.contents().is_some() {
-                        state.set_phase(VaultPhase::Open(contents), cx);
+                        state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                         tell(state, VaultEvent::Changed, cx);
                     }
                     Ok(answer)
@@ -633,7 +633,7 @@ impl VaultState {
         cx: &mut Context<Self>,
     ) {
         self.code_to_show = code_to_show;
-        self.set_phase(VaultPhase::Open(contents), cx);
+        self.set_phase(VaultPhase::Open(Box::new(contents)), cx);
         cx.emit(VaultEvent::Opened);
         self.purge_expired(cx);
         self.follow_auto_lock(cx);
@@ -804,11 +804,11 @@ pub(crate) fn fingerprint(key: &PrivateKey) -> String {
 }
 
 /// How things stand before anybody has entered a password.
-fn closed_phase(status: Result<VaultStatus, VaultError>) -> VaultPhase {
+fn closed_phase(status: &Result<VaultStatus, VaultError>) -> VaultPhase {
     match status {
         Ok(VaultStatus::Missing) => VaultPhase::Missing,
-        Ok(VaultStatus::Present(_)) => VaultPhase::Locked(None),
-        Err(error) => VaultPhase::Locked(Some(error)),
+        Ok(VaultStatus::Present { .. }) => VaultPhase::Locked(None),
+        Err(error) => VaultPhase::Locked(Some(*error)),
     }
 }
 

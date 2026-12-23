@@ -2,16 +2,19 @@
 //! the user, and what is needed to open, change and back it up.
 //!
 //! The crate knows neither a user interface nor SSH. Keys and host keys are
-//! text to it. Every call that touches the file or a password blocks, some for
-//! about a second.
+//! text to it. Of sync, it knows what is stored, but not how it is sent. Every
+//! call that touches the file or a password blocks, some for about a second.
 
 mod backup;
 mod contents;
 mod crypto;
+mod device_key;
 mod file;
 mod folder;
 mod hex;
+mod history;
 mod secret;
+mod sync;
 mod trash;
 mod vault;
 
@@ -21,8 +24,17 @@ pub use contents::{
     Settings, SshKey,
 };
 pub use crypto::{KdfCost, SealedSecret};
-pub use file::VaultId;
+pub use cryterm_sync_protocol::VaultId;
+pub use device_key::DevicePrivateKey;
+pub use file::Protection;
+pub use history::{
+    CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, EntryId, EntryValue, HostValue,
+    IdentityValue, KeyValue, MissingReference,
+};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
+pub use sync::{
+    Base, Device, JoinedKey, PendingKey, RecoveryRecord, Removal, RemovalKind, Shared, SyncRecord,
+};
 pub use trash::{DAYS_IN_TRASH, days_left_in_trash};
 pub use vault::{Vault, VaultError, VaultStatus, delete, status};
 

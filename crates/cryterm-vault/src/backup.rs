@@ -4,16 +4,18 @@ use std::{
     time::SystemTime,
 };
 
+use cryterm_sync_protocol::VaultId;
 use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, Settings, SshKey},
+    contents::{Contents, Host, Identity, KnownHost, SshKey},
     crypto::KdfCost,
-    file::{self, Header, Kind, VaultFile, VaultId},
+    file::{self, Header, Kind, VaultFile},
     folder, hide_in_debug,
+    history::{Change, Conflict},
     secret::{Password, VaultKey},
-    vault::{VaultError, not_written, unreadable},
+    vault::{VaultError, not_written},
 };
 
 const TEMPORARY_PREFIX: &str = "cryterm-backup.";
@@ -26,10 +28,11 @@ pub struct Backup {
 }
 
 /// What a Backup keeps: the contents of the Vault, the Trash included, but not
-/// the settings, which belong to one device.
+/// the settings and nothing about devices and sync.
 ///
 /// Like those of [`Contents`], the names of the fields are part of the file
-/// format, and any new one needs a new format version.
+/// format, and any new one needs a new format version. The fields with a
+/// default came with version 2.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BackupContents {
@@ -38,6 +41,10 @@ struct BackupContents {
     identities: Vec<Identity>,
     keys: Vec<SshKey>,
     known_hosts: Vec<KnownHost>,
+    #[serde(default)]
+    conflicts: Vec<Conflict>,
+    #[serde(default)]
+    history: Vec<Change>,
 }
 
 impl Backup {
@@ -48,8 +55,7 @@ impl Backup {
     fn decrypt(file: VaultFile, password: &Password) -> Result<Self, VaultError> {
         let key = file
             .header
-            .open_with_password(password)
-            .map_err(unreadable)?
+            .open_with_password(password)?
             .ok_or(VaultError::WrongSecret)?;
         // The key is right, so the content is wrong.
         let contents = file.decrypt(&key).ok_or(VaultError::Damaged)??;
@@ -72,21 +78,31 @@ impl Backup {
         keys.filter(|key| key.deleted_at.is_none()).count()
     }
 
-    /// The contents for a Vault with this key and these settings.
+    /// The contents for a Vault with this key. What a Backup does not keep comes
+    /// from `rest`.
     pub(crate) fn into_contents(
         self,
         key: &VaultKey,
-        settings: Settings,
+        rest: Contents,
     ) -> Result<Contents, VaultError> {
         let mut contents = Contents {
             hosts: self.contents.hosts,
             identities: self.contents.identities,
             keys: self.contents.keys,
             known_hosts: self.contents.known_hosts,
-            settings,
+            conflicts: self.contents.conflicts,
+            history: self.contents.history,
+            ..Contents::empty()
         };
         contents.reseal(&self.key, key)?;
-        Ok(contents)
+        Ok(Contents {
+            settings: rest.settings,
+            devices: rest.devices,
+            recovery: rest.recovery,
+            sync: rest.sync,
+            unconfirmed_recovery_code: rest.unconfirmed_recovery_code,
+            ..contents
+        })
     }
 }
 
@@ -112,7 +128,10 @@ impl PreparedBackup {
         cost: KdfCost,
     ) -> Result<Self, VaultError> {
         let key = VaultKey::random();
-        let mut resealed = contents.clone();
+        // What was synced is not in the Backup.
+        let mut original = contents.clone();
+        original.sync = None;
+        let mut resealed = original.clone();
         resealed.reseal(vault_key, &key)?;
         // Without `..`, so that no new field is forgotten here.
         let Contents {
@@ -121,6 +140,12 @@ impl PreparedBackup {
             keys,
             known_hosts,
             settings: _,
+            devices: _,
+            conflicts,
+            history,
+            recovery: _,
+            sync: _,
+            unconfirmed_recovery_code: _,
         } = resealed;
         let written = BackupContents {
             created_at: SystemTime::now(),
@@ -128,10 +153,12 @@ impl PreparedBackup {
             identities,
             keys,
             known_hosts,
+            conflicts,
+            history,
         };
         let header = Header::for_backup(vault_id, cost, &key, password).map_err(not_written)?;
         let bytes = file::encode(&header, &key, &written)?;
-        check(&bytes, password, &written, contents, vault_key)?;
+        check(&bytes, password, &written, original, vault_key)?;
         Ok(Self {
             bytes,
             vault_dir: vault_dir.to_owned(),
@@ -206,7 +233,7 @@ fn check(
     bytes: &[u8],
     password: &Password,
     written: &BackupContents,
-    original: &Contents,
+    original: Contents,
     vault_key: &VaultKey,
 ) -> Result<(), VaultError> {
     let is_complete = VaultFile::parse(bytes, Kind::Backup)
@@ -223,16 +250,15 @@ fn check(
 fn is_backup_of(
     read: Backup,
     written: &BackupContents,
-    original: &Contents,
+    mut original: Contents,
     vault_key: &VaultKey,
 ) -> bool {
     if read.contents != *written {
         return false;
     }
-    let Ok(mut restored) = read.into_contents(vault_key, original.settings.clone()) else {
+    let Ok(mut restored) = read.into_contents(vault_key, Contents::empty()) else {
         return false;
     };
-    let mut original = original.clone();
     original
         .sealed_secrets_mut()
         .zip(restored.sealed_secrets_mut())
@@ -280,12 +306,14 @@ mod tests {
             identities: Vec::new(),
             keys: resealed.keys,
             known_hosts: Vec::new(),
+            conflicts: Vec::new(),
+            history: Vec::new(),
         };
         let header =
-            Header::for_backup(VaultId::random(), KdfCost::MINIMUM, &key, &password).unwrap();
+            Header::for_backup(VaultId([7; 16]), KdfCost::MINIMUM, &key, &password).unwrap();
         let mut bytes = file::encode(&header, &key, &written).unwrap();
         change(&mut bytes, &mut written, &mut original, &vault_key);
-        match check(&bytes, &password, &written, &original, &vault_key) {
+        match check(&bytes, &password, &written, original, &vault_key) {
             Ok(()) => true,
             Err(error) => {
                 assert_eq!(error, VaultError::NotWritten(io::ErrorKind::InvalidData));

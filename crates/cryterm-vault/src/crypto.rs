@@ -88,6 +88,13 @@ impl KdfCost {
             && self.params().is_ok()
     }
 
+    pub(crate) fn to_bytes(self) -> Vec<u8> {
+        [self.memory_kib, self.passes, self.lanes]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    }
+
     fn params(self) -> argon2::Result<Params> {
         Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
     }
@@ -167,7 +174,7 @@ pub fn decrypt(key: &Key, context: &[u8], encrypted: &[u8]) -> Option<Zeroizing<
 
 /// A private key or password, encrypted on its own, so that an open Vault does
 /// not hold it readable in memory. Only the Vault that sealed it opens it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SealedSecret(#[serde(with = "hex")] Vec<u8>);
 
@@ -181,6 +188,16 @@ impl SealedSecret {
         String::from_utf8(std::mem::take(&mut *bytes))
             .ok()
             .map(SecretText::new)
+    }
+
+    /// Whether both hold the same secret. The same one looks different each time
+    /// it is sealed.
+    pub(crate) fn holds_same(&self, other: &Self, key: &VaultKey) -> bool {
+        self == other
+            || match (self.unseal(key), other.unseal(key)) {
+                (Some(own), Some(other)) => own.as_str() == other.as_str(),
+                _ => false,
+            }
     }
 }
 

@@ -39,7 +39,7 @@ fn password() -> Password {
 }
 
 fn id_of(dir: &Path) -> VaultId {
-    let Ok(VaultStatus::Present(id)) = status(dir) else {
+    let Ok(VaultStatus::Present { id, .. }) = status(dir) else {
         panic!("there is no vault");
     };
     id
