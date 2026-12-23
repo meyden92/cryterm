@@ -35,6 +35,8 @@ pub(crate) struct LockScreen {
     password: Entity<InputState>,
     /// What was entered last cannot be a Master Password.
     too_short: bool,
+    /// A form has set a new Master Password, but the Vault was locked right after that.
+    has_new_password: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -53,10 +55,17 @@ impl LockScreen {
         Self {
             _subscriptions: [
                 cx.observe(&vault, |_, _, cx| cx.notify()),
-                cx.subscribe_in(&vault, window, |screen, _, event, window, cx| {
-                    if *event == VaultEvent::RestoringStopped {
-                        screen.show(Form::Unlock, window, cx);
+                cx.subscribe_in(&vault, window, |screen, vault, event, window, cx| {
+                    match event {
+                        VaultEvent::RestoringStopped => {}
+                        // The Vault was locked while a form was still opening it.
+                        VaultEvent::Locked => {
+                            screen.has_new_password = !matches!(screen.form, Form::Unlock)
+                                && vault.read(cx).has_unconfirmed_code();
+                        }
+                        _ => return,
                     }
+                    screen.show(Form::Unlock, window, cx);
                 }),
                 cx.subscribe_in(&password, window, |screen, _, event, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
@@ -69,6 +78,7 @@ impl LockScreen {
             form: Form::Unlock,
             password,
             too_short: false,
+            has_new_password: false,
         }
     }
 
@@ -143,6 +153,12 @@ impl LockScreen {
             _ => None,
         };
         vault_form("CryTerm is locked")
+            .when(self.has_new_password, |form| {
+                form.child(hint(
+                    "The new master password is set. Unlock the vault with it to see the new \
+                     recovery code.",
+                ))
+            })
             .child(password_field(
                 "Master password",
                 &self.password,

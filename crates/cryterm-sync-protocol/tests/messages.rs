@@ -2,8 +2,8 @@ use std::fmt::Debug;
 
 use cryterm_sync_protocol::{
     Blob, DeviceId, DeviceToken, ErrorBody, ErrorCode, Event, KeyGeneration, KeyWrap, PROTOCOL,
-    PublicKey, RecoveryProof, SignInComplete, SignedIn, SigningIn, StateId, StoredVault,
-    UnlockSecret, VaultId,
+    PublicKey, RecoveryProof, SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn,
+    StateId, StoredVault, UnlockSecret, VaultId,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -66,6 +66,42 @@ fn writes_events_and_errors_in_a_fixed_form() {
 }
 
 #[test]
+fn writes_the_queries_for_the_browser() {
+    // The order of the fields does not matter.
+    fn fields(query: &str) -> Vec<&str> {
+        let mut fields: Vec<_> = query.split('&').collect();
+        fields.sort_unstable();
+        fields
+    }
+
+    let mut start = SignInStart {
+        challenge: [0xab; 32],
+        port: 50000.try_into().unwrap(),
+        state: "a b&port=1".to_owned(),
+        device: None,
+    };
+    let challenge = format!("challenge={}", "ab".repeat(32));
+    let rest = ["port=50000", "state=a+b%26port%3D1"];
+    assert_eq!(fields(&start.to_query()), [&challenge, rest[0], rest[1]]);
+    start.device = Some(DeviceId([0xcd; 16]));
+    let device = format!("device={}", "cd".repeat(16));
+    assert_eq!(
+        fields(&start.to_query()),
+        [&challenge, &device, rest[0], rest[1]]
+    );
+
+    let mut back = SignInReturn {
+        state: "s".to_owned(),
+        code: Some("hunter2".to_owned()),
+        error: None,
+    };
+    assert_eq!(fields(&back.to_query()), ["code=hunter2", "state=s"]);
+    back.code = None;
+    back.error = Some(ErrorCode::WrongClock);
+    assert_eq!(fields(&back.to_query()), ["error=wrong_clock", "state=s"]);
+}
+
+#[test]
 fn rejects_ids_and_secrets_of_the_wrong_length_or_encoding() {
     for id in [
         "",
@@ -108,6 +144,13 @@ fn debug_output_shows_no_secret() {
     assert!(signing_in.contains("0101"), "{signing_in}");
     assert!(!signing_in.contains("hunter2"), "{signing_in}");
     assert!(!signing_in.contains('7'), "{signing_in}");
+
+    let back = debug(SignInReturn {
+        state: "hunter2".to_owned(),
+        code: Some("hunter2".to_owned()),
+        error: None,
+    });
+    assert!(!back.contains("hunter2"), "{back}");
 
     let signed_in = debug(SignedIn::Waiting {
         token: DeviceToken::new([7; 32]),

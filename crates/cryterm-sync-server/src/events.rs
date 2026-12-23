@@ -28,7 +28,12 @@ pub struct Events {
 
 #[derive(Clone)]
 enum Message {
-    Event(UserId, Event),
+    Event {
+        to: UserId,
+        /// The device that caused it and needs no report.
+        except: Option<DeviceId>,
+        event: Event,
+    },
     DisconnectUser(UserId),
     DisconnectDevice(DeviceId),
 }
@@ -44,11 +49,25 @@ impl Events {
     /// Reports an event to all connected devices of the user. Call it after the
     /// change is committed, because the devices fetch it at once.
     pub fn publish(&self, user: UserId, event: Event) {
-        self.send(Message::Event(user, event));
+        self.send(Message::Event {
+            to: user,
+            except: None,
+            event,
+        });
     }
 
-    /// Ends the connections of a user who was blocked. Call it after the change
-    /// is committed, or the devices can connect again.
+    /// Like [`publish`](Self::publish), but not to the device that made the
+    /// change.
+    pub fn publish_to_others(&self, user: UserId, device: DeviceId, event: Event) {
+        self.send(Message::Event {
+            to: user,
+            except: Some(device),
+            event,
+        });
+    }
+
+    /// Ends the connections of a user who was blocked or has no approved devices
+    /// any more. Call it after the change is committed, or the devices can connect again.
     pub fn disconnect_user(&self, user: UserId) {
         self.send(Message::DisconnectUser(user));
     }
@@ -62,6 +81,16 @@ impl Events {
     /// Ends all connections, also those that are only being opened.
     pub(crate) fn close(&self) {
         self.closed.send_replace(true);
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    /// Waits for [`close`](Self::close).
+    pub(crate) async fn closed(&self) {
+        // Cannot fail, because `self` holds the sender.
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
     }
 
     fn send(&self, message: Message) {
@@ -79,7 +108,9 @@ impl Events {
                     message = messages.recv() => message,
                 };
                 match message {
-                    Ok(Message::Event(to, event)) if to == user => {
+                    Ok(Message::Event { to, except, event })
+                        if to == user && except != Some(device) =>
+                    {
                         return Some((event, (messages, closed)));
                     }
                     Ok(Message::DisconnectUser(blocked)) if blocked == user => return None,

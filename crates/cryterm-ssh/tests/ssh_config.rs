@@ -131,6 +131,8 @@ Host direct
     ProxyCommand none
 Host aliased
     HostKeyAlias other-name
+Host apart
+    UserKnownHostsFile /dev/null
 Host matched
     Port 2200
 Match host matched exec \"touch /never/run\"
@@ -151,13 +153,14 @@ Match all
             &[Note::ProxyCommand],
             &[Note::Match],
             &[Note::HostKeyAlias],
+            &[Note::UserKnownHostsFile],
             &[Note::Match],
         ]
     );
     // What needs no command and no network is taken over.
     assert_eq!(target(&config.hosts[2]), "somebody@direct:2222");
     assert_eq!(
-        target(&config.hosts[4]),
+        target(&config.hosts[5]),
         format!("{}@matched:2200", local_user())
     );
 }
@@ -312,6 +315,13 @@ fn limits_how_much_is_included() {
     assert_eq!(aliases(&config), ["atlas"]);
     assert_eq!(config.problems.len(), 1);
     assert_eq!(config.problems[0].kind, ProblemKind::TooManyIncludes);
+}
+
+/// Like a log file that was chosen by mistake.
+#[test]
+fn limits_how_many_problems_it_reports() {
+    let config = read(&"no such option\n".repeat(3000));
+    assert_eq!(config.problems.len(), 1000);
 }
 
 #[test]

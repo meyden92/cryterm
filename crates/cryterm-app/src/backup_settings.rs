@@ -172,8 +172,7 @@ impl BackupSettings {
              the trash. Your master password and the settings stay, and sessions go on.",
             describe(&backup)
         );
-        let area = self.context.hosts.read(cx).area();
-        if let Some(unsaved) = area.and_then(|area| area.read(cx).unsaved_input(cx)) {
+        for unsaved in self.context.unsaved_input(cx) {
             description = format!("{description} {unsaved}");
         }
         let question = Question {
