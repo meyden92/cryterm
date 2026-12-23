@@ -5,7 +5,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts** and SSH keys. There is exactly one per user, and only the **Master Password** opens it.
+The user's encrypted collection of **Hosts** and SSH keys. There is exactly one per user. The **Master Password** opens it, and so do the **Recovery Code** and **Quick Unlock**.
 _Avoid_: Account, keychain, store
 
 **Host**:
@@ -24,9 +24,25 @@ _Avoid_: Connection, terminal
 The secret only the user knows that opens the **Vault**. It never leaves the device.
 _Avoid_: Login password, passphrase
 
+**Recovery Code**:
+A random code, shown once when the **Vault** is set up, that opens it when the **Master Password** is forgotten.
+_Avoid_: Recovery key, backup code, emergency kit
+
+**Quick Unlock**:
+Opening the **Vault** on one device with the fingerprint or face check of its operating system instead of the **Master Password**.
+_Avoid_: Biometrics, Touch ID, Windows Hello
+
 **Local Copy**:
 The encrypted copy of the **Vault** kept on a device, so that it can be opened without the **Sync Server**.
 _Avoid_: Cache, offline mode
+
+**Trash**:
+The part of the **Vault** that keeps deleted **Hosts** and SSH keys for 30 days, so that the user can restore them.
+_Avoid_: Bin, archive, deleted items
+
+**Backup**:
+An encrypted file with the whole content of the **Vault** that the user saves wherever they like. Only the password chosen when it was made opens it, not the **Master Password**.
+_Avoid_: Export, snapshot, archive
 
 **Sync Server**:
 The self-hosted service that carries the **Vault** between devices and only ever sees it encrypted. SSH connections never pass through it.
