@@ -1,17 +1,19 @@
 use std::collections::HashMap;
 
 use cryterm_ui::{
-    Card, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile, SectionHeading,
-    TruncatedText, tokens,
+    Card, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow, LiveDot,
+    MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
 };
 use cryterm_vault::{Contents, Host, HostId};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, KeyboardButton, Pixels, Render, Role, Subscription, TestSupportExt, Window,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, KeyboardButton, Pixels, Render, Role, SharedString, Subscription, TestSupportExt,
+    Window,
     assets::IconName,
     component::{
         ElementExt, Selectable, Sizable,
         button::{Button, ButtonGroup, ButtonVariants},
+        input::{Escape, IndentInline, MoveDown},
         menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
     },
@@ -21,22 +23,28 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, VaultEvent, command_palette,
+    AreaContext, Command, Run, VaultEvent,
     deleted_notice::DeletedNotice,
-    form_dialog::open_form,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
-    hosts::host_element_id,
+    hosts::{add_tag, host_element_id, is_same_tag, tag_problem},
     last_used::last_used,
     monitor_tile::monitor_tile,
-    name_form::NameForm,
     question::{Question, answer, ask},
+    renaming::Renaming,
+    tag_chip::tag_chip,
 };
 
 /// The cards share the width evenly, but none gets narrower than this.
 const CARD_MIN_WIDTH: Pixels = px(180.);
 /// The same for the tiles of the live Sessions.
 const TILE_MIN_WIDTH: Pixels = px(240.);
+
+/// In a narrow window, the filter gets a line of its own.
+const FILTER_MIN_WIDTH: Pixels = px(200.);
+
+/// Room for the number of Tags beside a long name.
+const TAGS_MIN_WIDTH: Pixels = px(32.);
 
 /// What the empty Vault says.
 pub(crate) const NO_HOSTS: &str = "No hosts yet";
@@ -83,12 +91,22 @@ pub struct HostsArea {
     selected: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
+    filter: Filter,
+    /// Around all the Hosts, so that the keyboard can get to the first control there.
+    results: FocusHandle,
+    /// The Host that has just been saved, which the filter may hide.
+    just_saved: Option<HostId>,
     /// What the side panel shows instead of the selected Host.
     form: Option<OpenForm>,
     /// What the Area shows instead of the Hosts. Never open together with a form.
     import: Option<(Entity<HostImport>, [Subscription; 2])>,
     deleted_notice: Entity<DeletedNotice>,
     _vault_events: Subscription,
+}
+
+struct Filter {
+    field: Entity<FilterField>,
+    _events: Subscription,
 }
 
 struct OpenForm {
@@ -121,18 +139,25 @@ struct Section {
 }
 
 impl HostsArea {
-    pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
+    pub fn new(context: AreaContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let area = cx.weak_entity();
         context.hosts.update(cx, |hosts, _| hosts.set_area(area));
         Self {
-            _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
-                // After restoring, form and import are about Hosts as they were before.
-                VaultEvent::Locked | VaultEvent::Restored => {
-                    area.form = None;
-                    area.end_import(cx);
-                    cx.notify();
+            _vault_events: cx.subscribe_in(&context.vault, window, |area, _, event, window, cx| {
+                match event {
+                    // After restoring, form and import are about Hosts as they were before.
+                    VaultEvent::Locked | VaultEvent::Restored => {
+                        area.form = None;
+                        area.end_import(cx);
+                        if *event == VaultEvent::Locked {
+                            let filter = &area.filter.field;
+                            filter.update(cx, |filter, cx| filter.clear(window, cx));
+                            area.just_saved = None;
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
-                _ => {}
             }),
             deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             context,
@@ -141,6 +166,9 @@ impl HostsArea {
             focus: HashMap::new(),
             // Correct for the size in which the window opens.
             columns: Columns { cards: 4, tiles: 3 },
+            filter: Filter::new(window, cx),
+            results: cx.focus_handle(),
+            just_saved: None,
             form: None,
             import: None,
         }
@@ -180,10 +208,16 @@ impl HostsArea {
         self.deleted_notice.update(cx, DeletedNotice::forget);
     }
 
-    /// All Hosts in the order in which they are shown.
+    fn matching<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Host> + use<'a> {
+        let filter = self.filter.field.read(cx);
+        let hosts = self.context.hosts.read(cx);
+        hosts.matching(&filter.text(cx), filter.chips(), cx)
+    }
+
+    /// The Hosts that match the filter, in the order in which they are shown.
     fn sections(&self, cx: &App) -> Vec<Section> {
         let mut sections: Vec<Section> = Vec::new();
-        for host in self.context.hosts.read(cx).list(cx) {
+        for host in self.matching(cx) {
             let host = host.clone();
             match sections.iter_mut().find(|other| other.group == host.group) {
                 Some(section) => section.hosts.push(host),
@@ -337,7 +371,10 @@ impl HostsArea {
         let next = self.form.as_mut().and_then(|open| open.next.take());
         let next = match event {
             HostFormEvent::NotSaved => return,
-            HostFormEvent::Saved(id) => Some(next.unwrap_or(Next::Select(*id))),
+            HostFormEvent::Saved(id) => {
+                self.just_saved = Some(*id);
+                Some(next.unwrap_or(Next::Select(*id)))
+            }
             HostFormEvent::Cancelled => None,
         };
         self.form = None;
@@ -356,8 +393,76 @@ impl HostsArea {
         cx.notify();
     }
 
+    /// Gives the keyboard to the Host, or takes it to where the Host would be if the
+    /// filter hides it. In the filter, Enter would connect to another one.
     fn focus_host(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_handle(id, true, cx).focus(window, cx);
+        let is_shown = self.matching(cx).any(|host| host.id == id);
+        let focus = match is_shown {
+            true => self.focus_handle(id, true, cx),
+            false => self.results.clone(),
+        };
+        focus.focus(window, cx);
+    }
+
+    fn handle_filter_event(
+        &mut self,
+        _: &Entity<FilterField>,
+        event: &FilterFieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FilterFieldEvent::Changed => {
+                self.just_saved = None;
+                cx.notify();
+            }
+            FilterFieldEvent::Confirmed => self.connect_to_first_match(window, cx),
+        }
+    }
+
+    fn connect_to_first_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Without a filter there is no match that the user could mean.
+        let filter = self.filter.field.read(cx);
+        if filter.chips().is_empty() && filter.text(cx).trim().is_empty() {
+            return;
+        }
+        let Some(id) = first(&self.sections(cx)) else {
+            return;
+        };
+        if self.go_to(Next::Select(id), window, cx) {
+            window.dispatch_action(Box::new(Run(Command::Connect(id))), cx);
+        }
+    }
+
+    /// Moves the keyboard from the filter to what it leaves, which begins with the menu
+    /// of a Group. Without a filter, it goes on to the next control as usual.
+    fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.field.read(cx).is_empty(cx) {
+            return cx.propagate();
+        }
+        self.results.focus(window, cx);
+        window.focus_next(cx);
+    }
+
+    /// Moves the keyboard from the filter to the Hosts, if there are any.
+    fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab_stop(&self.sections(cx)) {
+            Some(id) => self.focus_host(id, window, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = &self.filter.field;
+        field.update(cx, |field, cx| field.clear(window, cx));
+        field.focus_handle(cx).focus(window, cx);
+    }
+
+    /// The Host that Tab leads to: the selected one if it is shown.
+    fn tab_stop(&self, sections: &[Section]) -> Option<HostId> {
+        let mut hosts = sections.iter().flat_map(|section| &section.hosts);
+        let selected = hosts.find(|host| self.selected == Some(host.id));
+        selected.map(|host| host.id).or(first(sections))
     }
 
     /// Moves the selected Host to the Trash and tells about it.
@@ -375,47 +480,81 @@ impl HostsArea {
     }
 
     fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {
-        let area = cx.weak_entity();
-        let title = format!("Rename “{group}”");
-        let form = cx.new(|cx| {
-            let from = group.clone();
-            let on_name = move |name, window: &mut Window, cx: &mut App| {
-                // The Area lives as long as the window.
-                let _ = area.update(cx, |area, cx| {
-                    area.rename_group(from.clone(), name, window, cx);
-                });
-            };
-            NameForm::new(group, on_name, window, cx).for_group()
-        });
-        let sessions = self.context.sessions.clone();
-        open_form(title, ("Rename", "Cancel"), form, sessions, window, cx);
+        let hosts = self.context.hosts.clone();
+        let renaming = Renaming {
+            from: group.clone(),
+            check: |name| name.is_empty().then_some("The group needs a name."),
+            find_other: |hosts, _, to, cx| hosts.groups(cx).take(to),
+            merge_hint: "There is a group with this name already. This cannot be undone.",
+            rename: move |to, cx: &mut App| {
+                let from = group.clone();
+                hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
+            },
+        };
+        renaming.ask(&self.context, window, cx);
     }
 
-    /// Asks before two Groups become one.
-    fn rename_group(&self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        if from == to {
-            return;
-        }
-        let hosts = self.context.hosts.clone();
-        let is_taken = hosts.read(cx).groups(cx).contains(&to);
-        let question = Question {
-            title: format!("Merge “{from}” into “{to}”?").into(),
-            description: "There is a group with this name already. This cannot be undone.".into(),
-            details: None,
-            yes: || answer("Merge"),
+    pub(crate) fn ask_for_tag_name(
+        &self,
+        tag: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = cx.weak_entity();
+        let renaming = Renaming {
+            from: tag.clone(),
+            check: tag_problem,
+            find_other: |hosts, from, to, cx| {
+                let mut others = hosts.tags(cx).into_iter();
+                others.find(|other| is_same_tag(other, to) && !is_same_tag(other, from))
+            },
+            merge_hint: "There is a tag with this name already. This cannot be undone.",
+            rename: move |to, cx: &mut App| {
+                // The Area lives as long as the window.
+                let _ = area.update(cx, |area, cx| area.change_tag(&tag, Some(to), cx));
+            },
         };
-        let rename = move |_: &mut Window, cx: &mut App| {
-            let (from, to) = (from.clone(), to.clone());
-            hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
-        };
-        if !is_taken {
-            return rename(window, cx);
-        }
-        let sessions = self.context.sessions.clone();
-        // The form with the name closes first and gives the keyboard back.
-        window.defer(cx, move |window, cx| {
-            ask(question, rename, sessions, window, cx);
+        renaming.ask(&self.context, window, cx);
+    }
+
+    /// Shows only Hosts that have the Tag, in addition to what filters them already.
+    pub(crate) fn filter_by_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        self.filter.field.update(cx, |field, cx| {
+            if !field.chips().iter().any(|chip| is_same_tag(chip, tag)) {
+                field.add_chip(tag.to_owned(), cx);
+            }
         });
+    }
+
+    /// Gives the Tag another name on all Hosts or, without one, takes it from them.
+    /// A filter by the Tag follows.
+    pub(crate) fn change_tag(&self, from: &str, to: Option<String>, cx: &mut Context<Self>) {
+        let change = self.context.hosts.update(cx, |hosts, cx| match &to {
+            Some(to) => hosts.rename_tag(from, to, cx),
+            None => hosts.remove_tag(from, cx),
+        });
+        let field = self.filter.field.downgrade();
+        let from = from.to_owned();
+        cx.spawn(async move |_, cx| {
+            if change.await.is_err() {
+                return;
+            }
+            // Fails when the window is gone.
+            let _ = field.update(cx, |field, cx| {
+                if !field.chips().iter().any(|chip| is_same_tag(chip, &from)) {
+                    return;
+                }
+                let mut tags = Vec::new();
+                for chip in field.chips() {
+                    match is_same_tag(chip, &from) {
+                        true => to.iter().for_each(|to| add_tag(&mut tags, to.clone())),
+                        false => add_tag(&mut tags, chip.to_string()),
+                    }
+                }
+                field.set_chips(tags.into_iter().map(SharedString::from).collect(), cx);
+            });
+        })
+        .detach();
     }
 
     fn group_menu(
@@ -542,7 +681,14 @@ impl HostsArea {
         sessions.live_session(id, cx).is_some()
     }
 
-    fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
+    /// `has_tags` tells whether any Host in the view has.
+    fn card(
+        &mut self,
+        host: Host,
+        is_tab_stop: bool,
+        has_tags: bool,
+        cx: &mut Context<Self>,
+    ) -> Card {
         let id = host.id;
         let focus = self.focus_handle(id, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
@@ -555,6 +701,8 @@ impl HostsArea {
                     .text_color(tokens::TEXT_MUTED)
                     .child(TruncatedText::new("address", hosts.user_at_host(&host, cx))),
             )
+            // All cards are equally high, whatever Tags their Hosts have.
+            .when(has_tags, |card| card.child(tag_row(&host, cx)))
             .on_click(cx.listener(move |area, click, window, cx| {
                 area.choose(id, click, window, cx);
             }))
@@ -576,7 +724,21 @@ impl HostsArea {
             &LIST_COLUMNS,
         )
         .selected(self.selected == Some(host.id))
-        .child(name(&host, is_live))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(tokens::SPACE_S)
+                .child(name(&host, is_live))
+                .when(!host.tags.is_empty(), |cell| {
+                    cell.child(
+                        div()
+                            .flex_1()
+                            .min_w(TAGS_MIN_WIDTH)
+                            .child(tag_row(&host, cx)),
+                    )
+                }),
+        )
         .child(TruncatedText::new("address", host.address.clone()))
         .child(TruncatedText::new("user", hosts.user(&host, cx)))
         .child(TruncatedText::new("key", hosts.key_name(&host, cx)))
@@ -592,9 +754,14 @@ impl HostsArea {
 
     fn hosts(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sections = self.sections(cx);
+        if sections.is_empty() {
+            return self.no_match(cx).into_any_element();
+        }
         // Tab stops once, and the arrow keys lead to the others.
-        let first = sections.first().map(|section| section.hosts[0].id);
-        let tab_stop = self.selected_host(cx).map(|host| host.id).or(first);
+        let tab_stop = self.tab_stop(&sections);
+        // Those that the filter hides count as well, so that it moves nothing.
+        let all_hosts = self.context.hosts.read(cx);
+        let has_tags = all_hosts.list(cx).any(|host| !host.tags.is_empty());
         let sections: Vec<_> = sections
             .into_iter()
             .enumerate()
@@ -610,7 +777,7 @@ impl HostsArea {
                         .gap(tokens::SPACE_M)
                         .children(hosts.map(|host| {
                             let is_tab_stop = tab_stop == Some(host.id);
-                            self.card(host, is_tab_stop, cx)
+                            self.card(host, is_tab_stop, has_tags, cx)
                         })),
                     HostsView::List => div().flex().flex_col().children(hosts.map(|host| {
                         let is_tab_stop = tab_stop == Some(host.id);
@@ -647,6 +814,48 @@ impl HostsArea {
             })
             .children(sections)
             .into_any_element()
+    }
+
+    fn no_match(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let filter = self.filter.field.read(cx);
+        EmptyState::new(
+            "no-match",
+            "No host matches",
+            filter_in_words(&filter.text(cx), filter.chips()),
+        )
+        .icon(IconName::Search)
+        .action(clear_filter_button("clear-filter", cx))
+    }
+
+    /// Tells that the filter hides the Host that has just been saved.
+    fn hidden_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let id = self.just_saved?;
+        let host = self.context.hosts.read(cx).get(id, cx)?;
+        if self.matching(cx).any(|host| host.id == id) {
+            return None;
+        }
+        let text = format!("“{}” is hidden by the filter", host.name);
+        let notice = div()
+            .id("hidden-notice")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(tokens::SPACE_M)
+            .px(tokens::SPACE_XL)
+            .py(tokens::SPACE_M)
+            .border_b_1()
+            .border_color(tokens::BORDER)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("text", text)),
+            )
+            .child(clear_filter_button("show-hidden", cx).small());
+        Some(notice)
     }
 
     /// The connected Sessions in the order of their tabs, if there are any.
@@ -708,6 +917,42 @@ impl HostsArea {
     }
 }
 
+impl Filter {
+    fn new(window: &mut Window, cx: &mut Context<HostsArea>) -> Self {
+        let field = cx.new(|cx| FilterField::new("Filter hosts", window, cx));
+        Self {
+            _events: cx.subscribe_in(&field, window, HostsArea::handle_filter_event),
+            field,
+        }
+    }
+}
+
+fn first(sections: &[Section]) -> Option<HostId> {
+    sections.first().map(|section| section.hosts[0].id)
+}
+
+/// Tells what the Hosts are filtered by, such as "Filtered by “web” and the tag prod".
+fn filter_in_words(text: &str, tags: &[SharedString]) -> String {
+    let text = text.trim();
+    let tag_list = tags.join(", ");
+    let tags = match tags.len() {
+        0 => String::new(),
+        1 => format!("the tag {tag_list}"),
+        _ => format!("the tags {tag_list}"),
+    };
+    match (text.is_empty(), tags.is_empty()) {
+        (_, true) => format!("Filtered by “{text}”"),
+        (true, false) => format!("Filtered by {tags}"),
+        (false, false) => format!("Filtered by “{text}” and {tags}"),
+    }
+}
+
+fn clear_filter_button(id: &'static str, cx: &Context<HostsArea>) -> Button {
+    Button::new(id)
+        .label("Clear filter")
+        .on_click(cx.listener(|area, _, window, cx| area.clear_filter(window, cx)))
+}
+
 fn import_button(id: &'static str) -> Button {
     Button::new(id)
         .icon(IconName::Import)
@@ -726,9 +971,17 @@ fn new_host_button(id: &'static str) -> Button {
         })
 }
 
+fn tag_row(host: &Host, cx: &Context<HostsArea>) -> TagRow {
+    let chips = host.tags.iter().enumerate();
+    // The Host is what the keyboard leads to. The side panel has its Tags.
+    let chips = chips.map(|(index, tag)| tag_chip(index, tag, false, cx.weak_entity()));
+    TagRow::new(&host.tags, chips.map(IntoElement::into_any_element))
+}
+
 /// The name of a Host, with a mark while a Session is connected.
 fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
     div()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(tokens::SPACE_S)
@@ -755,7 +1008,13 @@ impl Render for HostsArea {
         if let Some((import, _)) = &self.import {
             return import.clone().into_any_element();
         }
-        let hosts = if self.context.hosts.read(cx).list(cx).next().is_none() {
+        let is_empty = self.context.hosts.read(cx).list(cx).next().is_none();
+        self.filter.field.update(cx, |field, cx| {
+            // A filter that is left over can still be cleared.
+            let is_disabled = is_empty && field.is_empty(cx);
+            field.set_disabled(is_disabled, cx);
+        });
+        let hosts = if is_empty {
             EmptyState::new("no-hosts", NO_HOSTS, NO_HOSTS_HINT)
                 .icon(IconName::Server)
                 .action(
@@ -771,6 +1030,7 @@ impl Render for HostsArea {
                 .flex()
                 .flex_col()
                 .gap(tokens::SPACE_L)
+                .track_focus(&self.results)
                 .child(SectionHeading::new("all-hosts", "All hosts"))
                 .child(self.hosts(cx))
                 .into_any_element()
@@ -805,6 +1065,7 @@ impl Render for HostsArea {
             .overflow_y_scrollbar();
         let head = div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .justify_between()
             .gap(tokens::SPACE_M)
@@ -812,7 +1073,21 @@ impl Render for HostsArea {
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
-            .child(command_palette::field(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(FILTER_MIN_WIDTH)
+                    .on_action(cx.listener(|area, _: &IndentInline, window, cx| {
+                        area.enter_results(window, cx);
+                    }))
+                    .on_action(cx.listener(|area, _: &MoveDown, window, cx| {
+                        area.leave_filter(window, cx);
+                    }))
+                    .on_action(cx.listener(|area, _: &Escape, window, cx| {
+                        area.leave_filter(window, cx);
+                    }))
+                    .child(self.filter.field.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -829,6 +1104,7 @@ impl Render for HostsArea {
             .child(head)
             // Above what scrolls, or else it would be out of view in a long list.
             .child(self.deleted_notice.clone())
+            .children(self.hidden_notice(cx))
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }

@@ -7,7 +7,6 @@ use gpui_kit::{
     base::actions::Cancel,
     component::{
         Disableable, Icon, Sizable, WindowExt,
-        button::Button,
         command::{Command as CommandList, CommandGroup, CommandItem, CommandState},
         dialog::{DialogEntrance, DialogId},
         kbd::Kbd,
@@ -20,7 +19,6 @@ use gpui_kit::{
 use crate::{AREAS, AppWindow, COMMANDS, Command, Hosts, Run, SessionTab, Sessions};
 
 const WIDTH: Pixels = px(600.);
-const FIELD_MAX_WIDTH: Pixels = px(320.);
 /// With the padding that GPUI Kit adds, a row is 36 px high.
 const ROW_CONTENT_HEIGHT: Pixels = px(24.75);
 
@@ -122,32 +120,6 @@ pub(crate) fn open(
     })
 }
 
-/// Looks like a search field, but opens the Command Palette, which has one.
-pub(crate) fn field(cx: &App) -> Button {
-    let keys = Command::OpenCommandPalette.keys(cx);
-    Button::new("find-host")
-        .outline()
-        .accessibility_label(PLACEHOLDER)
-        .flex_1()
-        .min_w_0()
-        .max_w(FIELD_MAX_WIDTH)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(tokens::SPACE_S)
-                .text_size(tokens::FONT_SIZE_M)
-                .text_color(tokens::TEXT_MUTED)
-                .child(Icon::new(IconName::Search).size(tokens::FONT_SIZE_L))
-                .child(div().flex_1().min_w_0().truncate().child(PLACEHOLDER))
-                .children(keys.map(|keys| Kbd::new(keys).text_size(tokens::FONT_SIZE_S))),
-        )
-        .on_click(|_, window, cx| {
-            window.dispatch_action(Box::new(Run(Command::OpenCommandPalette)), cx);
-        })
-}
-
 pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
     let entries = sessions.tabs().iter().map(|tab| Entry {
         command: Command::ShowSession(tab.entity_id()),
@@ -163,7 +135,8 @@ pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
     let entries = hosts.list(cx).map(|host| {
         let address = SharedString::from(hosts.user_at_host(host, cx));
         let mut keywords = vec![address.clone()];
-        keywords.extend(host.group.as_ref().map(SharedString::from));
+        let details = host.group.iter().chain(&host.tags).chain([&host.notes]);
+        keywords.extend(details.map(SharedString::from));
         Entry {
             command: Command::Connect(host.id),
             title: SharedString::from(&host.name),

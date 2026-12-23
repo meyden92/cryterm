@@ -1,17 +1,20 @@
 use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
-    DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
+    DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TagChip, TruncatedText, tokens,
 };
 use cryterm_vault::{Host, HostId, HostLogin};
 use gpui_kit::{
-    App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
+    App, Div, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
+    SharedString, TestSupportExt, Window,
+    base::SelectableText,
     component::{
-        Disableable,
+        Disableable, ThemeStyled,
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
     },
-    div,
+    div, point,
     prelude::*,
+    px, relative,
 };
 
 use crate::{
@@ -27,6 +30,7 @@ use crate::{
     question::{Question, answer, ask},
     running_time::live_for,
     session_tab::JUMP_HOST,
+    tag_chip::tag_chip,
 };
 
 /// What the side panel is about.
@@ -129,6 +133,29 @@ impl SidePanel {
             .child(SectionHeading::new("also-live-heading", "Also live").nested())
             .child(scroll_area);
         Some(section)
+    }
+
+    /// The Tags of the Host, if it has some. Beside the list they filter it.
+    fn tags(&self, host: &Host) -> Option<impl IntoElement + use<>> {
+        if host.tags.is_empty() {
+            return None;
+        }
+        let tags = host.tags.iter().enumerate();
+        let chips = tags.map(|(index, tag)| match &self.subject {
+            Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
+            Subject::Session(_) | Subject::Key(_) => {
+                TagChip::new(("tag", index), tag.clone()).into_any_element()
+            }
+        });
+        let list = div()
+            .id("host-tags")
+            .role(Role::List)
+            .aria_label("Tags")
+            .flex()
+            .flex_wrap()
+            .gap(tokens::SPACE_XS)
+            .children(chips);
+        Some(section("tags-heading", "Tags").child(list))
     }
 
     fn forget_button(&self, host: &Host) -> Button {
@@ -280,6 +307,12 @@ impl RenderOnce for SidePanel {
                 .child(running_since);
             Some(status)
         });
+        // What the user has attached to the Host may have changed since its Session began.
+        let current = self.context.hosts.read(cx).current(&host, cx).clone();
+        let scroll = format!("about {:?}", host.id);
+        let scroll = window.use_keyed_state(scroll, cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        let note = note(&current, scroll.clone(), window, cx);
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -361,15 +394,17 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::ShowIdentity(id))), cx);
                 }))
         });
-        panel
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(tokens::SPACE_XS)
-                    .child(SectionHeading::new("side-panel-host", host.name.clone()))
-                    .children(status),
-            )
+        // Gives way to the buttons in a small window.
+        let about = div()
+            .id("about-host")
+            .test_support()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .px(tokens::SPACE_L)
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_L)
             .child(
                 details
                     .row("User", user)
@@ -378,9 +413,36 @@ impl RenderOnce for SidePanel {
             )
             .child(forwarding)
             .children(known.map(known_host_keys))
+            .children(self.tags(&current))
+            .children(note);
+        panel
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
+                    .flex_col()
+                    .gap(tokens::SPACE_XS)
+                    .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                    .children(status),
+            )
+            .child(
+                div()
+                    .min_h_0()
+                    // The other Sessions stay in reach beside a long note.
+                    .when(also_live.is_some(), |about| about.max_h(relative(0.5)))
+                    // As wide as the panel, so that the scrollbar covers no text and
+                    // the focus ring is not cut off.
+                    .mx(-tokens::SPACE_L)
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(about)
+                    .vertical_scrollbar(&scroll),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
                     .flex_col()
                     .gap(tokens::SPACE_S)
                     .children(self.actions(host, live, window, cx))
@@ -403,13 +465,7 @@ fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoEle
                 list.row("Key type", key.key_type().to_owned())
                     .row("Fingerprint", key.fingerprint())
             });
-            // Gives way to the buttons in a small window.
-            div()
-                .id("known-host-keys-scroll")
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(list)
-                .into_any_element()
+            list.into_any_element()
         }
         Err(UnusableHostKey) => {
             let text = "The trusted host key cannot be read.";
@@ -423,13 +479,66 @@ fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoEle
                 .into_any_element()
         }
     };
+    section("host-key-heading", "Trusted host key").child(content)
+}
+
+/// What the user has noted about the Host, if there is something. Takes the keyboard,
+/// so that what is selected can be copied, and the arrow keys scroll through it.
+fn note(
+    host: &Host,
+    scroll: ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<impl IntoElement + use<>> {
+    if host.notes.is_empty() {
+        return None;
+    }
+    let text = SharedString::from(&host.notes);
+    // What is selected belongs to this Host.
+    let id = SharedString::from(format!("note {:?}", host.id));
+    let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true));
+    let focus = focus.read(cx).clone();
+    let is_focused = focus.is_focused(window);
+    let note = div()
+        .id("note")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .rounded(tokens::RADIUS_S)
+        .track_focus(&focus)
+        .when(is_focused, |note| note.focus_ring_style(window, cx))
+        .on_key_down(move |event, window, cx| scroll_by_key(&scroll, event, window, cx))
+        .child(SelectableText::new(id, text));
+    Some(section("note-heading", "Note").child(note))
+}
+
+fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let line = window.line_height();
+    let page = scroll.bounds().size.height;
+    let top = -scroll.offset().y;
+    let top = match event.keystroke.key.as_str() {
+        "up" => top - line,
+        "down" => top + line,
+        "pageup" => top - page,
+        "pagedown" => top + page,
+        "home" => px(0.),
+        "end" => scroll.max_offset().y,
+        _ => return,
+    };
+    let top = top.clamp(px(0.), scroll.max_offset().y);
+    scroll.set_offset(point(px(0.), -top));
+    window.refresh();
+    cx.stop_propagation();
+}
+
+/// A part of what the panel tells about a Host.
+fn section(heading: &'static str, title: &'static str) -> Div {
     div()
-        .min_h_0()
         .flex()
+        .flex_shrink_0()
         .flex_col()
         .gap(tokens::SPACE_XS)
-        .child(SectionHeading::new("host-key-heading", "Trusted host key").nested())
-        .child(content)
+        .child(SectionHeading::new(heading, title).nested())
 }
 
 fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
