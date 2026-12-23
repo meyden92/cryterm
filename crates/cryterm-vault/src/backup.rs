@@ -1,4 +1,8 @@
-use std::{io, path::Path, time::SystemTime};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
@@ -7,7 +11,7 @@ use crate::{
     contents::{Contents, Host, Identity, KnownHost, Settings, SshKey},
     crypto::KdfCost,
     file::{self, Header, Kind, VaultFile, VaultId},
-    hide_in_debug,
+    folder, hide_in_debug,
     secret::{Password, VaultKey},
     vault::{VaultError, not_written, unreadable},
 };
@@ -38,7 +42,10 @@ struct BackupContents {
 
 impl Backup {
     pub fn open(path: &Path, password: &Password) -> Result<Self, VaultError> {
-        let file = VaultFile::read(path, Kind::Backup)?;
+        Self::decrypt(VaultFile::read(path, Kind::Backup)?, password)
+    }
+
+    fn decrypt(file: VaultFile, password: &Password) -> Result<Self, VaultError> {
         let key = file
             .header
             .open_with_password(password)
@@ -85,53 +92,78 @@ impl Backup {
 
 hide_in_debug!(Backup);
 
-/// Writes the contents of a Vault, which are sealed with `vault_key`. The file
-/// gets its name only after it was read again and everything in it was compared.
-pub fn write(
-    path: &Path,
-    vault_id: VaultId,
-    contents: &Contents,
-    vault_key: &VaultKey,
-    password: &Password,
-    cost: KdfCost,
-) -> Result<(), VaultError> {
-    file::check_replaceable_by_backup(path)?;
-
-    let key = VaultKey::random();
-    let mut resealed = contents.clone();
-    resealed.reseal(vault_key, &key)?;
-    // Without `..`, so that no new field is forgotten here.
-    let Contents {
-        hosts,
-        identities,
-        keys,
-        known_hosts,
-        settings: _,
-    } = resealed;
-    let written = BackupContents {
-        created_at: SystemTime::now(),
-        hosts,
-        identities,
-        keys,
-        known_hosts,
-    };
-    let header = Header::for_backup(vault_id, cost, &key, password).map_err(not_written)?;
-    let bytes = file::encode(&header, &key, &written)?;
-
-    // A path without a folder is `/`, which no file can replace.
-    let dir = path.parent().unwrap_or(path);
-    let file = file::write_temporary(dir, TEMPORARY_PREFIX, &bytes).map_err(not_written)?;
-    synced(file.as_file().sync_all())?;
-    let checked = CheckedFile::new(
-        file.into_temp_path(),
-        password,
-        &written,
-        contents,
-        vault_key,
-    )?;
-    checked.persist(path)?;
-    synced(file::sync_folder(dir))
+/// A finished Backup that only has to be written. It is encrypted, and what is
+/// needed to open it or the Vault is not in it.
+pub struct PreparedBackup {
+    bytes: Vec<u8>,
+    /// The folder of the Vault, whose files it never replaces.
+    vault_dir: PathBuf,
 }
+
+impl PreparedBackup {
+    /// Encrypts the contents of a Vault, which are sealed with `vault_key`, and
+    /// opens the result again to compare everything in it.
+    pub(crate) fn new(
+        vault_dir: &Path,
+        vault_id: VaultId,
+        contents: &Contents,
+        vault_key: &VaultKey,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<Self, VaultError> {
+        let key = VaultKey::random();
+        let mut resealed = contents.clone();
+        resealed.reseal(vault_key, &key)?;
+        // Without `..`, so that no new field is forgotten here.
+        let Contents {
+            hosts,
+            identities,
+            keys,
+            known_hosts,
+            settings: _,
+        } = resealed;
+        let written = BackupContents {
+            created_at: SystemTime::now(),
+            hosts,
+            identities,
+            keys,
+            known_hosts,
+        };
+        let header = Header::for_backup(vault_id, cost, &key, password).map_err(not_written)?;
+        let bytes = file::encode(&header, &key, &written)?;
+        check(&bytes, password, &written, contents, vault_key)?;
+        Ok(Self {
+            bytes,
+            vault_dir: vault_dir.to_owned(),
+        })
+    }
+
+    /// Writes the file and reads it again. It gets its name only if it is the one
+    /// that was checked.
+    ///
+    /// Replaces an older Backup or an unrelated file. A Vault and the names of the
+    /// files in the folder of the Vault are refused with `WrongKind`, and any file
+    /// of a newer version with `NewerVersion`.
+    ///
+    /// If this fails, `path` is as it was, and nothing else is left behind.
+    /// Only if the very last step fails, telling the drive to keep the new name,
+    /// the new Backup may already be there.
+    pub fn write(&self, path: &Path) -> Result<(), VaultError> {
+        if folder::owns(&self.vault_dir, path) {
+            return Err(VaultError::WrongKind);
+        }
+        file::check_replaceable_by_backup(path)?;
+        // A path without a folder is `/`, which no file can replace.
+        let dir = path.parent().unwrap_or(path);
+        let file =
+            file::write_temporary(dir, TEMPORARY_PREFIX, &self.bytes).map_err(not_written)?;
+        synced(file.as_file().sync_all())?;
+        CheckedFile::new(file.into_temp_path(), &self.bytes)?.persist(path)?;
+        synced(file::sync_folder(dir))
+    }
+}
+
+hide_in_debug!(PreparedBackup);
 
 /// Not every file system can sync, above all on network drives. Any other
 /// failure can mean that the drive is gone.
@@ -150,26 +182,13 @@ fn synced(result: io::Result<()>) -> Result<(), VaultError> {
     }
 }
 
-/// A closed file that was read again and holds the Backup it should. Only such
-/// a file gets its final name. It is deleted if it never does.
+/// A closed file that was read again and has the bytes it should. Only such a
+/// file gets its final name. It is deleted if it never does.
 struct CheckedFile(TempPath);
 
 impl CheckedFile {
-    fn new(
-        file: TempPath,
-        password: &Password,
-        written: &BackupContents,
-        original: &Contents,
-        vault_key: &VaultKey,
-    ) -> Result<Self, VaultError> {
-        let read = Backup::open(&file, password).map_err(|error| {
-            VaultError::NotWritten(match error {
-                VaultError::Missing => io::ErrorKind::NotFound,
-                VaultError::Unreadable(kind) => kind,
-                _ => io::ErrorKind::InvalidData,
-            })
-        })?;
-        if !is_backup_of(read, written, original, vault_key) {
+    fn new(file: TempPath, expected: &[u8]) -> Result<Self, VaultError> {
+        if file::read_bytes(&file).map_err(not_written)? != expected {
             return Err(not_written(io::ErrorKind::InvalidData.into()));
         }
         Ok(Self(file))
@@ -179,6 +198,23 @@ impl CheckedFile {
         self.0
             .persist(path)
             .map_err(|error| not_written(error.error))
+    }
+}
+
+/// Whether these bytes open with the password and hold everything of the Vault.
+fn check(
+    bytes: &[u8],
+    password: &Password,
+    written: &BackupContents,
+    original: &Contents,
+    vault_key: &VaultKey,
+) -> Result<(), VaultError> {
+    let is_complete = VaultFile::parse(bytes, Kind::Backup)
+        .and_then(|file| Backup::decrypt(file, password))
+        .is_ok_and(|read| is_backup_of(read, written, original, vault_key));
+    match is_complete {
+        true => Ok(()),
+        false => Err(not_written(io::ErrorKind::InvalidData.into())),
     }
 }
 
@@ -227,9 +263,9 @@ mod tests {
         }
     }
 
-    /// Checks a file with the contents of a Vault, after `change` has made the
-    /// file, what should be in it, or the Vault something else.
-    fn check(
+    /// Checks the bytes of a Backup, after `change` has made them, what should be
+    /// in them, or the Vault something else.
+    fn passes(
         change: impl FnOnce(&mut Vec<u8>, &mut BackupContents, &mut Contents, &VaultKey),
     ) -> bool {
         let password = Password::new("password of the backup").unwrap();
@@ -249,15 +285,8 @@ mod tests {
             Header::for_backup(VaultId::random(), KdfCost::MINIMUM, &key, &password).unwrap();
         let mut bytes = file::encode(&header, &key, &written).unwrap();
         change(&mut bytes, &mut written, &mut original, &vault_key);
-
-        let dir = tempfile::tempdir().unwrap();
-        let file = file::write_temporary(dir.path(), TEMPORARY_PREFIX, &bytes).unwrap();
-        let file = file.into_temp_path();
-        let path = file.to_path_buf();
-        let result = CheckedFile::new(file, &password, &written, &original, &vault_key);
-        assert_eq!(path.exists(), result.is_ok(), "a refused file is deleted");
-        match result {
-            Ok(_) => true,
+        match check(&bytes, &password, &written, &original, &vault_key) {
+            Ok(()) => true,
             Err(error) => {
                 assert_eq!(error, VaultError::NotWritten(io::ErrorKind::InvalidData));
                 false
@@ -266,13 +295,32 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_with_everything_from_the_vault_passes_the_check() {
-        assert!(check(|_, _, _, _| ()));
-        assert!(!check(|bytes, _, _, _| *bytes.last_mut().unwrap() ^= 1));
-        assert!(!check(|bytes, _, _, _| bytes.truncate(1000)));
-        assert!(!check(|_, written, _, _| written.keys.clear()));
-        assert!(!check(|_, _, original, vault_key| {
+    fn only_a_backup_with_everything_from_the_vault_passes_the_check() {
+        assert!(passes(|_, _, _, _| ()));
+        assert!(!passes(|bytes, _, _, _| *bytes.last_mut().unwrap() ^= 1));
+        assert!(!passes(|bytes, _, _, _| bytes.truncate(1000)));
+        assert!(!passes(|_, written, _, _| written.keys.clear()));
+        assert!(!passes(|_, _, original, vault_key| {
             original.keys = vec![key_with("another private key", vault_key)];
         }));
+    }
+
+    #[test]
+    fn only_a_file_with_the_same_bytes_gets_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = b"the bytes of the backup";
+        for (written, passes) in [
+            (&expected[..], true),
+            (b"the bytes of the backuq", false),
+            (b"the bytes", false),
+            (b"the bytes of the backup and more", false),
+        ] {
+            let file = file::write_temporary(dir.path(), TEMPORARY_PREFIX, written).unwrap();
+            let file = file.into_temp_path();
+            let path = file.to_path_buf();
+            let result = CheckedFile::new(file, expected);
+            assert_eq!(result.is_ok(), passes);
+            assert_eq!(path.exists(), passes, "a refused file is deleted");
+        }
     }
 }

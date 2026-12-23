@@ -200,18 +200,11 @@ pub struct VaultFile {
 impl VaultFile {
     /// `WrongKind` if the file is not of this kind.
     pub fn read(path: &Path, kind: Kind) -> Result<Self, VaultError> {
-        let mut bytes = Vec::new();
-        open(path)
-            // One byte more shows that the file is too large.
-            .and_then(|file| {
-                file.take(MAX_FILE_LENGTH as u64 + 1)
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(not_read)?;
-        Self::parse(&bytes, kind)
+        Self::parse(&read_bytes(path).map_err(not_read)?, kind)
     }
 
-    fn parse(bytes: &[u8], expected: Kind) -> Result<Self, VaultError> {
+    /// The same for the bytes of a file.
+    pub fn parse(bytes: &[u8], expected: Kind) -> Result<Self, VaultError> {
         let mut rest = bytes;
         if take(&mut rest)? != MAGIC {
             return Err(VaultError::Damaged);
@@ -313,6 +306,15 @@ pub fn sync_folder(dir: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 pub fn sync_folder(_dir: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// All of the file, or one byte more than it may have.
+pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open(path)?
+        .take(MAX_FILE_LENGTH as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Opens only a regular file. A pipe could keep the reader waiting forever.

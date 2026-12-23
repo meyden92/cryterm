@@ -532,3 +532,27 @@ fn a_replacement_that_cannot_be_written_does_not_happen() {
     assert_eq!(fs::read(dir.join("vault.cryterm")).unwrap(), broken.damaged);
     assert_eq!(file_names(dir), names);
 }
+
+#[test]
+fn a_prepared_backup_needs_the_vault_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault_dir = dir.path().join("vault");
+    let path = dir.path().join(FILE_NAME);
+    let (mut vault, _) = filled(&vault_dir);
+    let cost = KdfCost::MINIMUM;
+    let prepared = vault.prepare_backup(&password(BACKUP_PASSWORD), cost);
+    let prepared = prepared.unwrap();
+    // Nothing is written yet.
+    assert_eq!(file_names(dir.path()), ["vault"]);
+    vault.change(|contents| contents.hosts.clear()).unwrap();
+    drop(vault);
+
+    // It still knows which files belong to the vault.
+    let own = prepared.write(&vault_dir.join("vault.cryterm"));
+    assert_eq!(own, Err(VaultError::WrongKind));
+    let missing = prepared.write(&dir.path().join("missing").join(FILE_NAME));
+    assert_eq!(missing, Err(VaultError::NotWritten(ErrorKind::NotFound)));
+    prepared.write(&path).unwrap();
+    assert_eq!(open_backup(&path).unwrap().hosts(), 1);
+    assert_eq!(file_names(dir.path()), [FILE_NAME, "vault"]);
+}

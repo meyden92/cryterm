@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    backup::{self, Backup},
+    backup::{Backup, PreparedBackup},
     contents::{Contents, KeyId, Settings},
     crypto::{KdfCost, SealedSecret},
     file::{Header, VaultFile, VaultId},
@@ -253,27 +253,32 @@ impl Vault {
         Ok(recovery_code)
     }
 
-    /// Writes a Backup that only `password` opens, and reads it again to check
-    /// that everything in it can be brought back.
-    ///
-    /// Replaces an older Backup or an unrelated file, but only once the new one
-    /// was checked. A Vault and the names of the files in the folder of this
-    /// Vault are refused with `WrongKind`, and any file of a newer version with
-    /// `NewerVersion`.
-    ///
-    /// If this fails, `path` is as it was, and nothing else is left behind.
-    /// Only if the very last step fails, telling the drive to keep the new name,
-    /// the new Backup may already be there.
+    /// Makes a Backup that only `password` opens, and checks that everything in it
+    /// can be brought back. It stays in
+    /// memory until [`PreparedBackup::write`], which needs the Vault no more.
+    pub fn prepare_backup(
+        &self,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<PreparedBackup, VaultError> {
+        PreparedBackup::new(
+            &self.dir,
+            self.id(),
+            &self.contents,
+            &self.key,
+            password,
+            cost,
+        )
+    }
+
+    /// Both steps at once, for whoever may block the Vault with the drive.
     pub fn write_backup(
         &self,
         path: &Path,
         password: &Password,
         cost: KdfCost,
     ) -> Result<(), VaultError> {
-        if folder::owns(&self.dir, path) {
-            return Err(VaultError::WrongKind);
-        }
-        backup::write(path, self.id(), &self.contents, &self.key, password, cost)
+        self.prepare_backup(password, cost)?.write(path)
     }
 
     /// Replaces the contents with those of the Backup. The settings and

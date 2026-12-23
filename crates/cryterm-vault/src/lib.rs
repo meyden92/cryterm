@@ -15,7 +15,7 @@ mod secret;
 mod trash;
 mod vault;
 
-pub use backup::Backup;
+pub use backup::{Backup, PreparedBackup};
 pub use contents::{
     AutoLock, Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
     Settings, SshKey,
