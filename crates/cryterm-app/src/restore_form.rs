@@ -101,7 +101,7 @@ impl RestoreForm {
 
     /// Asks before the Backup takes the place of a Vault.
     fn review(&mut self, backup: Backup, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.vault.read(cx).phase(), VaultPhase::Locked(_)) {
+        if matches!(self.vault.read(cx).phase(), VaultPhase::Missing) {
             return self.ask_for_password(backup, window, cx);
         }
         let question = Question {

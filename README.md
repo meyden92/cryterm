@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
 
 ## Download a test build
 
@@ -33,6 +33,8 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
+| `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
 ## Hosts
 
@@ -41,6 +43,7 @@ The area "Hosts" holds the hosts in the vault:
 - **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
@@ -183,14 +186,14 @@ In addition:
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
-| `just dev` | Starts the services, the sync server on `127.0.0.1:58080` and the app with [example hosts](#example-hosts). Closing the app stops the sync server. |
+| `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
 `docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
 
-The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
+The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
@@ -209,16 +212,30 @@ The sync server is configured through environment variables:
 | Variable | Meaning |
 | :-- | :-- |
 | `DATABASE_URL` | Required. The Postgres database, as `postgres://user:password@host:port/database`. Characters with a meaning in URLs have to be percent-encoded in the password. |
+| `CRYTERM_PUBLIC_URL` | Required. The address where devices and browsers reach the sync server. |
+| `CRYTERM_OIDC_ISSUER` | Required. The address of the sign-in service, any OpenID Connect provider such as Pocket ID. |
+| `CRYTERM_OIDC_CLIENT_ID` | Required. The client created for the sync server at the sign-in service. |
+| `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-It does not start if one of them is invalid. The image is not published, so build it from the root of the repository:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
+
+Every release publishes an image for x64 and arm64:
 
 ```sh
-docker build --file crates/cryterm-sync-server/Dockerfile --tag cryterm-sync-server .
-docker run --env DATABASE_URL --publish 127.0.0.1:8080:8080 cryterm-sync-server
+docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
+    --env CRYTERM_OIDC_CLIENT_ID --env CRYTERM_OIDC_CLIENT_SECRET \
+    --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
 ```
 
-This passes `DATABASE_URL` on from the shell. The process in the image does not run as root.
+This passes the variables on from the shell. The process in the image does not run as root.
+
+The tag `X.Y.Z` stays on one version, `X.Y` and `latest` move with every release. A pre-release gets only its full version, such as `1.2.0-rc.1`. Until the first release, build the image from the root of the repository:
+
+```sh
+docker build --file crates/cryterm-sync-server/Dockerfile \
+    --tag ghcr.io/meyden92/cryterm-sync-server:latest .
+```
 
 The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front of it that handles HTTPS, and keep the connection to Postgres on a private network.
 
@@ -229,7 +246,7 @@ The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front o
 | `200` | `{"status":"ok"}` | Postgres answers |
 | `503` | `{"status":"database_unavailable"}` | Postgres did not answer within 2 seconds, or refused the login. The reason is in the log. |
 
-It starts without Postgres as well and recovers on its own once Postgres is back.
+It starts without Postgres as well and recovers on its own once Postgres is back. It creates its tables as soon as Postgres answers; until then everything but `/health` and `/info` answers with `503`.
 
 ## Documentation
 

@@ -161,11 +161,14 @@ impl AppWindow {
         }
     }
 
-    /// Whether a new Recovery Code is about to come, or the outcome of a Backup or of
-    /// deleting the key in the credential store.
+    /// Whether a new Recovery Code is about to come, or the outcome of a Backup, of the
+    /// choice to keep the Vault open or of deleting the key in the credential store.
     fn has_to_wait(&self, cx: &App) -> bool {
         let vault = self.vault.read(cx);
-        vault.is_setting_password() || vault.is_saving_backup() || vault.is_deleting_key()
+        vault.is_setting_password()
+            || vault.is_saving_backup()
+            || vault.is_about_to_be_kept_open()
+            || vault.is_deleting_key()
     }
 
     fn change_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -241,8 +244,9 @@ impl AppWindow {
     }
 
     fn show_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A question about quitting would lose the keyboard to the terminal.
-        self.keep_open(window, cx);
+        // The key in the credential store may open the Vault underneath a question of the
+        // lock screen. One about quitting would lose the keyboard to the terminal.
+        self.close_dialogs_and_drags(window, cx);
         self.screen = Screen::Open;
         // Without a tab nothing has the keyboard, so that Tab begins from the
         // start.
@@ -283,7 +287,7 @@ impl AppWindow {
                 }
                 return cx.notify();
             }
-            VaultEvent::KeyNotDeleted => {
+            VaultEvent::KeyNotDeleted | VaultEvent::KeyNotStored => {
                 if self.closing.take().is_some() {
                     // In a closed window, nobody could read the warning.
                     window.activate_window();
@@ -469,6 +473,12 @@ impl AppWindow {
             cx.background_executor().timer(QUIT_LIMIT).await;
             // Fails when the window is gone.
             let _ = app_window.update_in(cx, |app_window, window, cx| {
+                if app_window.vault.read(cx).is_deleting_key() {
+                    // The event about it ends the closing.
+                    return app_window
+                        .vault
+                        .update(cx, VaultState::stop_waiting_for_deletion);
+                }
                 app_window.closing = None;
                 app_window.close_or_ask(window, cx);
             });
@@ -925,7 +935,8 @@ impl AppWindow {
 
     /// Tells what has gone wrong with the key in the credential store.
     fn key_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let message = match self.vault.read(cx).key_problem()? {
+        let problems = self.vault.read(cx).key_problems();
+        let messages = problems.map(|problem| match problem {
             KeyProblem::NotStored => {
                 "The credential store of the system has not taken the key of the vault. After a \
                  restart, CryTerm asks for the master password."
@@ -939,12 +950,16 @@ impl AppWindow {
                 "An old key of the vault may still be in the credential store of the system. \
                  Delete the entry of CryTerm there."
             }
-        };
+        });
+        let message = messages.collect::<Vec<_>>().join(" ");
+        if message.is_empty() {
+            return None;
+        }
         let dismiss =
             Button::new("dismiss-key-notice").on_click(cx.listener(|app_window, _, _, cx| {
                 app_window
                     .vault
-                    .update(cx, |vault, cx| vault.dismiss_key_problem(cx));
+                    .update(cx, |vault, cx| vault.dismiss_key_problems(cx));
             }));
         Some(notice("key-notice", message, dismiss))
     }

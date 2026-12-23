@@ -1,7 +1,6 @@
 //! Runs the router on a free port. The tests that need the Postgres from
 //! `compose.yaml` are ignored; `just test-e2e` runs them.
 
-mod relay;
 #[path = "../support/mod.rs"]
 mod support;
 
@@ -10,9 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use relay::Relay;
+use cryterm_sync_server::SyncServer;
+use cryterm_sync_testing::{Relay, config, postgres_url};
 use sqlx::{PgPool, postgres::PgConnectOptions};
-use support::{Response, closed_port, database_unavailable, get_health, postgres_url};
+use support::{Response, closed_port, database_unavailable, get_health};
 use tokio::net::TcpListener;
 
 fn ok() -> Response {
@@ -37,9 +37,12 @@ fn postgres() -> PgConnectOptions {
 }
 
 async fn serve(database: PgConnectOptions) -> SocketAddr {
-    let router = cryterm_sync_server::router(PgPool::connect_lazy_with(database));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    // The pool gets its own options, so the URL is not used.
+    let config = config(address, String::new());
+    let server = SyncServer::new(PgPool::connect_lazy_with(database), config);
+    let router = cryterm_sync_server::router(server);
     tokio::spawn(async move { axum::serve(listener, router).await });
     address
 }

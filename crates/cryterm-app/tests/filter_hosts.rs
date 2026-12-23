@@ -4,6 +4,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use cryterm_app::host_element_id;
 use cryterm_vault::{Contents, HostLogin, Identity, IdentityId, Login};
 use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
 use support::{
@@ -238,8 +239,9 @@ async fn tells_that_it_hides_a_saved_host(cx: &mut TestAppContext) {
     let notice = window.label("hidden-notice");
     assert_eq!(notice.unwrap(), "“atlas” is hidden by the filter");
     assert_eq!(window.label("side-panel-host").unwrap(), "atlas");
-    // Its card cannot have the keyboard.
-    assert!(has_focus(&mut window));
+    // It cannot be connected to, and Enter does not take another one instead.
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "Vault");
 
     window.click("show-hidden");
     assert_eq!(names(&mut window), ["harbor", "harbor 2", "atlas"]);
@@ -247,6 +249,36 @@ async fn tells_that_it_hides_a_saved_host(cx: &mut TestAppContext) {
     // The notice was about the filter of that time.
     filter_by(&mut window, "harbor");
     assert_eq!(window.label("hidden-notice"), None);
+}
+
+#[gpui_kit::test]
+async fn can_be_cleared_when_the_last_host_is_gone(cx: &mut TestAppContext) {
+    let key = key("last");
+    let atlas = host("atlas", &key);
+    let card = host_element_id(atlas.id);
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    filter_by(&mut window, "atlas");
+    window.update(|window, cx| window.click(card, cx));
+    window.click("delete-host");
+    window.advance_clock(Duration::ZERO);
+    assert!(window.is_there("no-hosts"));
+    window.click("clear");
+    assert_eq!(filter(&mut window), "");
+}
+
+/// In front of the Hosts of a Group is its menu.
+#[gpui_kit::test]
+async fn leads_to_the_menu_of_a_group_by_tab(cx: &mut TestAppContext) {
+    let mut atlas = host("atlas", &key("menu"));
+    atlas.group = Some("Homelab".to_owned());
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    filter_by(&mut window, "atlas");
+    window.press("tab");
+    let mut buttons = window.elements(Role::Button).into_iter();
+    let focused = buttons.find(|button| button.focused() == Some(true));
+    assert_eq!(focused.unwrap().label(), Some("Group Homelab"));
+    window.press("tab");
+    assert_eq!(focused_host(&mut window).unwrap(), "atlas");
 }
 
 #[gpui_kit::test]

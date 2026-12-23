@@ -28,12 +28,6 @@ pub fn database_unavailable() -> Response {
     Response::json(503, r#"{"status":"database_unavailable"}"#)
 }
 
-/// The URL of the development Postgres.
-pub fn postgres_url() -> String {
-    std::env::var("CRYTERM_TEST_DATABASE_URL")
-        .expect("CRYTERM_TEST_DATABASE_URL is set by `just test-e2e`")
-}
-
 /// A port nothing listens on.
 pub async fn closed_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

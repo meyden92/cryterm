@@ -8,6 +8,8 @@ COPY . .
 RUN cargo build --release --locked --package cryterm-sync-server
 
 FROM debian:trixie-slim
+# To check the certificate of the sign-in service
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /cryterm/target/release/cryterm-sync-server /usr/local/bin/
 USER 10001:10001
 ENV CRYTERM_LISTEN_ADDR=0.0.0.0:8080
