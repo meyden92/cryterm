@@ -578,19 +578,27 @@ async fn tells_what_it_cannot_read_and_offers_the_rest(cx: &mut TestAppContext) 
     window.focus("choose-config");
     window.press("enter");
     window.choose_file(Some(config.clone()));
-    let (path, dir) = (config.display(), dir.display());
+    let path = config.display();
     assert_eq!(window.label("config-path"), Some(path.to_string()));
     let title = "4 problems in these files";
     assert_eq!(window.label("config-problems").as_deref(), Some(title));
     let mut lines = window.elements(Role::Label);
     lines.retain(|line| line.path().contains(&"problem-lines".into()));
     let lines: Vec<_> = lines.iter().map(|line| line.label().unwrap()).collect();
-    let other = other.display();
+    let same = dir.join("other").join("config");
+    let missing = other.join("missing");
+    let known_hosts = other.join("known_hosts");
     let expected = [
-        format!("{path}, line 1: the file {dir}/other/config includes itself."),
-        format!("{path}, line 1: the included file {other}/missing does not exist."),
+        format!(
+            "{path}, line 1: the file {} includes itself.",
+            same.display()
+        ),
+        format!(
+            "{path}, line 1: the included file {} does not exist.",
+            missing.display()
+        ),
         format!("{path}, line 3: the line is not valid."),
-        format!("{other}/known_hosts: the file cannot be read."),
+        format!("{}: the file cannot be read.", known_hosts.display()),
     ];
     assert_eq!(lines, expected);
     assert_eq!(preview(&mut window), ["x | atlas | alice@atlas |  |  | "]);
