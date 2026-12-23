@@ -28,7 +28,6 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - If a device was infected while the **Vault** was open, every key in it counts as stolen and has to be replaced on the **Hosts**. Changing the **Master Password** does not help.
 - The **Vault** protects a private key only while it is inside. Once the user has copied it or exported it without a passphrase, whoever can read the clipboard or the file has it.
 - A **Vault** that is kept open across restarts is only as safe as the operating system account. If the device is stolen, only its disk encryption and login protect the keys. See [ADR 0005](adr/0005-unlocking-without-the-master-password.md).
-- An **Agent Key** is protected by its agent, not by the **Vault**: whoever may use the agent may use the key, also while the **Vault** is locked.
 - **Agent Forwarding** is only as safe as the **Host** it is turned on for. See [ADR 0007](adr/0007-cryterm-answers-forwarded-agent-requests.md).
 - Keys bound to one device's hardware (Secure Enclave, TPM, FIDO2) would limit what malware can take. They are left out, because the keys are meant to follow the user to every device.
 
