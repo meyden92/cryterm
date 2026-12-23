@@ -32,8 +32,7 @@ fn check_size(sealed: &Blob) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Why a change did not find the state it is based on. A device that was removed
-/// meanwhile learns that with its next request.
+/// Why a change did not find the state it is based on.
 async fn stale_or_missing(database: &mut PgConnection, user: UserId) -> Refusal {
     let exists = sqlx::query_scalar("SELECT EXISTS (SELECT FROM vaults WHERE user_id = $1)")
         .bind(user.0)
@@ -49,13 +48,14 @@ async fn stale_or_missing(database: &mut PgConnection, user: UserId) -> Refusal 
 /// `POST /vault`
 pub async fn create(
     State(server): State<SyncServer>,
-    NotRemoved { user, device, .. }: NotRemoved,
+    sender: NotRemoved,
     Body(vault): Body<NewVault>,
 ) -> Result<Json<Pushed>, Refusal> {
     check_size(&vault.sealed)?;
+    let NotRemoved { user, device, .. } = sender;
     let state = StateId(random());
     let created = in_time_for_a_vault(async {
-        let mut transaction = server.pool().begin().await?;
+        let (mut transaction, _) = sender.begin(&server).await?;
         let inserted = sqlx::query(
             "INSERT INTO vaults
                  (user_id, vault_id, created_by, created_state, state_id, key_number, key_id,
@@ -169,29 +169,27 @@ pub async fn fetch(
 /// `PUT /vault`
 pub async fn push(
     State(server): State<SyncServer>,
-    Approved { user, device }: Approved,
+    sender: Approved,
     Body(push): Body<Push>,
 ) -> Result<Json<Pushed>, Refusal> {
     check_size(&push.sealed)?;
+    let Approved { user, device } = sender;
     let state = StateId(random());
     in_time_for_a_vault(async {
-        let mut database = server.pool().acquire().await?;
-        // Of two at once, the second waits here and then finds another state.
+        let mut transaction = sender.begin(&server).await?;
         let updated = sqlx::query(
-            // The device can have been removed while its request arrived.
-            "UPDATE vaults SET state_id = $1, sealed = $2 WHERE user_id = $3 AND state_id = $4
-                 AND EXISTS (SELECT FROM devices WHERE id = $5 AND state = 'approved')",
+            "UPDATE vaults SET state_id = $1, sealed = $2 WHERE user_id = $3 AND state_id = $4",
         )
         .bind(state.0)
         .bind(push.sealed.0)
         .bind(user.0)
         .bind(push.expected.0)
-        .bind(device.0)
-        .execute(&mut *database)
+        .execute(&mut *transaction)
         .await?;
         if updated.rows_affected() == 0 {
-            return Err(stale_or_missing(&mut database, user).await);
+            return Err(stale_or_missing(&mut transaction, user).await);
         }
+        transaction.commit().await?;
         Ok(())
     })
     .await?;
@@ -203,19 +201,18 @@ pub async fn push(
 /// `POST /vault/key`
 pub async fn change_key(
     State(server): State<SyncServer>,
-    Approved { user, device }: Approved,
+    sender: Approved,
     Body(change): Body<KeyChange>,
 ) -> Result<Json<KeyChanged>, Refusal> {
     check_size(&change.sealed)?;
+    let Approved { user, device } = sender;
     let state = StateId(random());
-    let (removed, without_wrap) = in_time_for_a_vault(async {
-        let mut transaction = server.pool().begin().await?;
-        // The lock on this row lets only one change at a time go on.
+    let changed = in_time_for_a_vault(async {
+        let mut transaction = sender.begin(&server).await?;
         let vault: Option<[u8; 16]> = sqlx::query_scalar(
             "UPDATE vaults SET state_id = $1, key_number = $2, key_id = $3, sealed = $4,
                                recovery_envelope = $5, recovery_proof_hash = $6
              WHERE user_id = $7 AND state_id = $8
-                 AND EXISTS (SELECT FROM devices WHERE id = $9 AND state = 'approved')
              RETURNING vault_id",
         )
         .bind(state.0)
@@ -226,7 +223,6 @@ pub async fn change_key(
         .bind(change.recovery_proof_hash)
         .bind(user.0)
         .bind(change.expected.0)
-        .bind(device.0)
         .fetch_optional(&mut *transaction)
         .await?;
         let Some(vault) = vault else {
@@ -234,10 +230,14 @@ pub async fn change_key(
         };
 
         let mut removed = Vec::new();
+        let mut ended = Vec::new();
         for (device, notice) in change.removed {
             // Finds none if the device has signed itself off.
-            if devices::remove(&mut transaction, user, VaultId(vault), device, notice).await? {
+            let approvals =
+                devices::remove(&mut transaction, user, VaultId(vault), device, notice).await?;
+            if let Some(approvals) = approvals {
                 removed.push(device);
+                ended.extend(approvals);
             }
         }
 
@@ -269,11 +269,14 @@ pub async fn change_key(
         .bind(user.0)
         .fetch_all(&mut *transaction)
         .await?;
-        transaction.commit().await?;
         let without_wrap: Vec<_> = without_wrap.into_iter().map(DeviceId).collect();
-        Ok((removed, without_wrap))
-    })
-    .await?;
+        for &device in &without_wrap {
+            ended.extend(devices::end_approvals(&mut transaction, device).await?);
+        }
+        transaction.commit().await?;
+        Ok((removed, without_wrap, ended))
+    });
+    let (removed, without_wrap, ended) = changed.await?;
 
     let events = server.events();
     for &device in removed.iter().chain(&without_wrap) {
@@ -281,6 +284,9 @@ pub async fn change_key(
     }
     events.publish_to_others(user, device, Event::Vault { state });
     events.publish_to_others(user, device, Event::Devices);
+    for ended in ended {
+        events.publish_to_others(user, device, Event::Approval { device: ended });
+    }
     Ok(Json(KeyChanged {
         state,
         without_wrap,
@@ -291,14 +297,11 @@ pub async fn change_key(
 /// and answers with the Recovery Envelope.
 pub async fn recover(
     State(server): State<SyncServer>,
-    NotRemoved {
-        user,
-        device,
-        state,
-    }: NotRemoved,
+    sender: NotRemoved,
     Body(proof): Body<RecoveryProof>,
 ) -> Result<Json<Blob>, Refusal> {
-    let envelope = in_time(async {
+    let NotRemoved { user, device, .. } = sender;
+    let recovered = in_time(async {
         // On its own, so that an attempt counts whatever follows.
         let counted = sqlx::query(
             "UPDATE users SET
@@ -317,12 +320,10 @@ pub async fn recover(
             return Err(Refusal(ErrorCode::TooManyRecoveryAttempts));
         }
 
-        let mut transaction = server.pool().begin().await?;
-        // Locked, so that a change of the key either comes first or sees that
-        // this device has no wrap.
+        let (mut transaction, sender) = sender.begin(&server).await?;
         let vault: Option<([u8; 16], Vec<u8>, bool)> = sqlx::query_as(
             "SELECT vault_id, recovery_envelope, recovery_proof_hash = $1 FROM vaults
-             WHERE user_id = $2 FOR SHARE",
+             WHERE user_id = $2",
         )
         .bind(Sha256::digest(proof.expose()).as_slice())
         .bind(user.0)
@@ -336,10 +337,10 @@ pub async fn recover(
             return Err(Refusal(ErrorCode::Removed));
         }
         transaction.commit().await?;
-        Ok(Blob(envelope))
+        Ok((Blob(envelope), sender.state))
     });
-    let envelope = envelope.await?;
-    if state == DeviceState::Waiting {
+    let (envelope, state_before) = recovered.await?;
+    if state_before == DeviceState::Waiting {
         let events = server.events();
         events.publish_to_others(user, device, Event::Devices);
     }
@@ -349,10 +350,11 @@ pub async fn recover(
 /// `DELETE /vault`
 pub async fn delete(
     State(server): State<SyncServer>,
-    NotRemoved { user, device, .. }: NotRemoved,
+    sender: NotRemoved,
 ) -> Result<StatusCode, Refusal> {
+    let NotRemoved { user, device, .. } = sender;
     in_time(async {
-        let mut transaction = server.pool().begin().await?;
+        let (mut transaction, _) = sender.begin(&server).await?;
         let deleted = sqlx::query("DELETE FROM vaults WHERE user_id = $1")
             .bind(user.0)
             .execute(&mut *transaction)

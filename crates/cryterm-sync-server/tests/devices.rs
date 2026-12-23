@@ -4,11 +4,11 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use cryterm_sync_protocol::{
-    ApprovalMessage, Blob, DeviceId, DeviceInfo, DeviceState, ErrorCode, Event, KeyGeneration,
-    NewVault, OwnDevice, RemovalNotice, StoredVault, VaultId,
+    ApprovalMessage, Blob, DeviceId, DeviceInfo, DeviceState, ErrorCode, Event, KeyChange,
+    KeyGeneration, KeyWrap, NewVault, OwnDevice, RemovalNotice, StoredVault, VaultId,
 };
-use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser};
-use futures_util::future::{join, join_all};
+use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
+use futures_util::future::{join, join_all, join3};
 use reqwest::{Method, StatusCode};
 use sqlx::{Connection, PgConnection};
 use tokio::time::{sleep, timeout};
@@ -28,6 +28,13 @@ fn as_device<'a>(server: &'a TestServer, credentials: &'a TestCredentials) -> De
     Device {
         server,
         credentials,
+    }
+}
+
+fn wrap(sender: DeviceId) -> KeyWrap {
+    KeyWrap {
+        sender,
+        sealed: Blob(b"key".to_vec()),
     }
 }
 
@@ -260,6 +267,108 @@ async fn a_removed_device_learns_only_that() {
 
 #[tokio::test]
 #[ignore = "needs Docker"]
+async fn of_two_devices_that_remove_each_other_one_stays() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let (one, other) = (as_device(&server, &laptop), as_device(&server, &desktop));
+
+    // Both requests wait for this.
+    let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
+    let mut transaction = database.begin().await.unwrap();
+    sqlx::query("SELECT FROM users FOR UPDATE")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let (of_one, of_other) = (notice(laptop.id, ""), notice(desktop.id, ""));
+    let (first, second, ()) = join3(
+        one.remove(desktop.id, &of_one),
+        other.remove(laptop.id, &of_other),
+        async {
+            wait_for_blocked_query(&mut transaction).await;
+            sleep(Duration::from_millis(300)).await;
+            transaction.rollback().await.unwrap();
+        },
+    )
+    .await;
+    let mut answers = [first, second];
+    answers.sort_by_key(|answer| answer.is_err());
+    assert_eq!(answers, [Ok(()), Err(REMOVED)]);
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn reports_changes_of_the_devices_and_the_approvals_that_end_with_them() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let watching = user.device(DeviceState::Approved).await;
+    let mut events = watching.events(&server).await;
+    let old = as_device(&server, &laptop);
+    let new = user.device(DeviceState::Waiting).await;
+    let id = new.id;
+    let new = as_device(&server, &new);
+    let approval = Event::Approval { device: id };
+
+    for way in ["removed", "signed off", "without the new key"] {
+        let approver = user.device(DeviceState::Approved).await;
+        new.begin().await.unwrap();
+        let answering = as_device(&server, &approver);
+        answering.message(id, 1, "one").await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(events.next().await, Some(approval.clone()));
+        }
+        // The new device waits for the next message.
+        let started = Instant::now();
+        let (messages, ()) = join(new.messages(id, 1), async {
+            sleep(Duration::from_millis(300)).await;
+            match way {
+                "removed" => {
+                    let notice = notice(laptop.id, "");
+                    old.remove(approver.id, &notice).await.unwrap();
+                }
+                "signed off" => answering.sign_off().await.unwrap(),
+                _ => {
+                    let change = KeyChange {
+                        expected: old.vault().await.unwrap().state,
+                        generation: KeyGeneration {
+                            number: 2,
+                            id: [2; 16],
+                        },
+                        sealed: Blob(b"vault".to_vec()),
+                        wraps: [laptop.id, watching.id]
+                            .map(|id| (id, wrap(laptop.id)))
+                            .to_vec(),
+                        recovery_envelope: Blob(Vec::new()),
+                        recovery_proof_hash: [0; 32],
+                        removed: Vec::new(),
+                    };
+                    let changed = laptop
+                        .send(&server, Method::POST, "/vault/key", Some(&change))
+                        .await;
+                    changed.unwrap();
+                    let event = events.next().await;
+                    assert!(matches!(event, Some(Event::Vault { .. })), "{event:?}");
+                }
+            }
+        })
+        .await;
+        assert_eq!(messages, Err(NOT_FOUND), "{way}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{way}");
+        assert_eq!(events.next().await, Some(Event::Devices), "{way}");
+        assert_eq!(events.next().await, Some(approval.clone()), "{way}");
+    }
+
+    new.begin().await.unwrap();
+    old.message(id, 1, "one").await.unwrap();
+    old.approve(id).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(events.next().await, Some(approval.clone()));
+    }
+    assert_eq!(events.next().await, Some(Event::Devices));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
 async fn a_device_that_signs_off_is_forgotten() {
     let server = TestServer::start().await;
     let (user, laptop) = with_vault(&server).await;
@@ -353,6 +462,10 @@ async fn two_devices_exchange_messages_until_the_new_one_is_approved() {
         new.messages(id, 4).await,
         Ok(vec![old.sent(5, "vault key")])
     );
+    // It does not wait for one that cannot come.
+    let started = Instant::now();
+    assert_eq!(new.messages(id, 5).await, Ok(Vec::new()));
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(new.message(id, 6, "late").await, Err(NOT_FOUND));
     assert_eq!(old.end(id).await, Err(NOT_FOUND));
 }

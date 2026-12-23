@@ -32,15 +32,16 @@ pub async fn approve(
 }
 
 /// Takes the access from a device, or only replaces the notice if that has
-/// happened before. `false` if the user has no such device for this Vault.
-/// Disconnect it after the change is committed.
+/// happened before. Returns the Device Approvals that end with it, or `None` if
+/// the user has no such device for this Vault. After the change is committed,
+/// disconnect the device and report the approvals.
 pub async fn remove(
     database: &mut PgConnection,
     user: UserId,
     vault: VaultId,
     device: DeviceId,
     notice: RemovalNotice,
-) -> Result<bool, Refusal> {
+) -> Result<Option<Vec<DeviceId>>, Refusal> {
     let removed = sqlx::query(
         "UPDATE devices SET state = 'removed', unlock_secret = NULL,
                             removal_sender = $1, removal_sealed = $2
@@ -54,18 +55,28 @@ pub async fn remove(
     .execute(&mut *database)
     .await?;
     if removed.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(None);
     }
-    for statement in [
-        "DELETE FROM key_wraps WHERE device_id = $1",
-        "DELETE FROM approvals WHERE device_id = $1 OR approver = $1",
-    ] {
-        sqlx::query(statement)
-            .bind(device.0)
-            .execute(&mut *database)
-            .await?;
-    }
-    Ok(true)
+    sqlx::query("DELETE FROM key_wraps WHERE device_id = $1")
+        .bind(device.0)
+        .execute(&mut *database)
+        .await?;
+    end_approvals(database, device).await.map(Some)
+}
+
+/// Ends the Device Approvals that a device takes part in, and returns the new
+/// devices they are for.
+pub async fn end_approvals(
+    database: &mut PgConnection,
+    device: DeviceId,
+) -> Result<Vec<DeviceId>, Refusal> {
+    let ended: Vec<[u8; 16]> = sqlx::query_scalar(
+        "DELETE FROM approvals WHERE device_id = $1 OR approver = $1 RETURNING device_id",
+    )
+    .bind(device.0)
+    .fetch_all(database)
+    .await?;
+    Ok(ended.into_iter().map(DeviceId).collect())
 }
 
 /// `GET /devices`
@@ -98,34 +109,30 @@ pub async fn list(
 /// `DELETE /devices/{device}`
 pub async fn remove_other(
     State(server): State<SyncServer>,
-    Approved { user, device }: Approved,
+    sender: Approved,
     PathDevice(removed): PathDevice,
     Body(notice): Body<RemovalNotice>,
 ) -> Result<StatusCode, Refusal> {
-    in_time(async {
-        let mut transaction = server.pool().begin().await?;
-        // Locked, because approving a device and changing the key begin with it
-        // as well.
-        // And the device itself can have been removed while its request arrived.
-        let vault = sqlx::query_scalar(
-            "SELECT vault_id FROM vaults WHERE user_id = $1
-                 AND EXISTS (SELECT FROM devices WHERE id = $2 AND state = 'approved') FOR UPDATE",
-        )
-        .bind(user.0)
-        .bind(device.0)
-        .fetch_optional(&mut *transaction)
-        .await?;
+    let Approved { user, device } = sender;
+    let ended = in_time(async {
+        let mut transaction = sender.begin(&server).await?;
+        let vault = sqlx::query_scalar("SELECT vault_id FROM vaults WHERE user_id = $1")
+            .bind(user.0)
+            .fetch_optional(&mut *transaction)
+            .await?;
         let vault = VaultId(vault.ok_or(Refusal(ErrorCode::NotFound))?);
-        if !remove(&mut transaction, user, vault, removed, notice).await? {
-            return Err(Refusal(ErrorCode::NotFound));
-        }
+        let ended = remove(&mut transaction, user, vault, removed, notice).await?;
+        let ended = ended.ok_or(Refusal(ErrorCode::NotFound))?;
         transaction.commit().await?;
-        Ok(())
-    })
-    .await?;
+        Ok(ended)
+    });
+    let ended = ended.await?;
     let events = server.events();
     events.disconnect_device(removed);
     events.publish_to_others(user, device, Event::Devices);
+    for ended in ended {
+        events.publish_to_others(user, device, Event::Approval { device: ended });
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -154,21 +161,25 @@ pub async fn own(
 /// `DELETE /device`
 pub async fn sign_off(
     State(server): State<SyncServer>,
-    NotRemoved { user, device, .. }: NotRemoved,
+    sender: NotRemoved,
 ) -> Result<StatusCode, Refusal> {
-    let deleted = in_time(async {
-        Ok(
-            sqlx::query("DELETE FROM devices WHERE id = $1 AND state <> 'removed'")
-                .bind(device.0)
-                .execute(server.pool())
-                .await?,
-        )
+    let NotRemoved { user, device, .. } = sender;
+    let ended = in_time(async {
+        let (mut transaction, _) = sender.begin(&server).await?;
+        let ended = end_approvals(&mut transaction, device).await?;
+        sqlx::query("DELETE FROM devices WHERE id = $1")
+            .bind(device.0)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(ended)
     });
-    if deleted.await?.rows_affected() == 0 {
-        return Err(Refusal(ErrorCode::Removed));
-    }
+    let ended = ended.await?;
     let events = server.events();
     events.disconnect_device(device);
     events.publish_to_others(user, device, Event::Devices);
+    for ended in ended {
+        events.publish_to_others(user, device, Event::Approval { device: ended });
+    }
     Ok(StatusCode::NO_CONTENT)
 }

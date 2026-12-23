@@ -38,7 +38,7 @@ struct Approval {
 }
 
 /// Finds the approval of a device and makes sure that `sender` takes part in it
-/// or still can. Locks it, so that of two devices only one can answer.
+/// or still can. Locks it, so that the new device does not replace it meanwhile.
 async fn find(
     database: &mut PgConnection,
     sender: &NotRemoved,
@@ -73,24 +73,21 @@ async fn find(
 /// `POST /approvals`
 pub async fn begin(
     State(server): State<SyncServer>,
-    NotRemoved { user, device, .. }: NotRemoved,
+    sender: NotRemoved,
 ) -> Result<StatusCode, Refusal> {
+    let NotRemoved { user, device, .. } = sender;
     in_time(async {
-        let mut transaction = server.pool().begin().await?;
+        let (mut transaction, _) = sender.begin(&server).await?;
         // Together with its messages.
         sqlx::query("DELETE FROM approvals WHERE device_id = $1")
             .bind(device.0)
             .execute(&mut *transaction)
             .await?;
-        // The device can have begun another one at the same time.
-        sqlx::query(
-            "INSERT INTO approvals (device_id, user_id) VALUES ($1, $2)
-             ON CONFLICT (device_id) DO NOTHING",
-        )
-        .bind(device.0)
-        .bind(user.0)
-        .execute(&mut *transaction)
-        .await?;
+        sqlx::query("INSERT INTO approvals (device_id, user_id) VALUES ($1, $2)")
+            .bind(device.0)
+            .bind(user.0)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         Ok(())
     })
@@ -113,7 +110,7 @@ pub async fn send(
         .filter(|_| message.sender == sender.device)
         .ok_or(Refusal(ErrorCode::InvalidRequest))?;
     in_time(async {
-        let mut transaction = server.pool().begin().await?;
+        let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
         // The answer to the first try can have been lost.
         let latest: Option<(i32, [u8; 16], Vec<u8>)> = sqlx::query_as(
@@ -173,7 +170,8 @@ pub struct After {
 }
 
 /// `GET /approvals/{device}`: the messages after a certain one. Waits for the
-/// next if there is none, and then answers with an empty list.
+/// next if there is none, and answers with an empty list if none comes in time or
+/// ever, because the device is approved.
 pub async fn receive(
     State(server): State<SyncServer>,
     sender: NotRemoved,
@@ -187,8 +185,9 @@ pub async fn receive(
     pin!(events);
     let deadline = Instant::now() + POLL_TIMEOUT;
     loop {
-        let messages = in_time(messages_after(&server, &sender, device, after)).await?;
-        if !messages.is_empty() {
+        let (messages, is_finished) =
+            in_time(messages_after(&server, sender, device, after)).await?;
+        if !messages.is_empty() || is_finished {
             return Ok(Json(messages));
         }
         // Ends when the device loses its access or the Sync Server stops. If it
@@ -207,14 +206,16 @@ pub async fn receive(
     }
 }
 
+/// Also tells whether there can be no more messages.
 async fn messages_after(
     server: &SyncServer,
-    sender: &NotRemoved,
+    sender: NotRemoved,
     device: DeviceId,
     after: i32,
-) -> Result<Vec<ApprovalMessage>, Refusal> {
+) -> Result<(Vec<ApprovalMessage>, bool), Refusal> {
     let mut transaction = server.pool().begin().await?;
-    let approval = find(&mut transaction, sender, device).await?;
+    let sender = sender.check_again(&mut transaction).await?;
+    let approval = find(&mut transaction, &sender, device).await?;
     // It has messages of an approval that the new device has replaced.
     if approval.is_open && sender.device != device && after > 0 {
         return Err(Refusal(ErrorCode::NotFound));
@@ -235,32 +236,27 @@ async fn messages_after(
             sender: DeviceId(sender),
             body: Blob(body),
         });
-    Ok(messages.collect())
+    Ok((messages.collect(), approval.is_finished))
 }
 
 /// `POST /approvals/{device}/approve`
 pub async fn approve(
     State(server): State<SyncServer>,
-    Approved {
-        user,
-        device: approver,
-    }: Approved,
+    sender: Approved,
     PathDevice(device): PathDevice,
 ) -> Result<StatusCode, Refusal> {
+    let Approved {
+        user,
+        device: approver,
+    } = sender;
     in_time(async {
-        let mut transaction = server.pool().begin().await?;
-        // Locked, so that the Vault is not deleted meanwhile.
-        let vault = sqlx::query_scalar("SELECT vault_id FROM vaults WHERE user_id = $1 FOR SHARE")
+        let mut transaction = sender.begin(&server).await?;
+        let vault = sqlx::query_scalar("SELECT vault_id FROM vaults WHERE user_id = $1")
             .bind(user.0)
             .fetch_optional(&mut *transaction)
             .await?;
         let vault = VaultId(vault.ok_or(Refusal(ErrorCode::NoVault))?);
-        let sender = NotRemoved {
-            user,
-            device: approver,
-            state: DeviceState::Approved,
-        };
-        let approval = find(&mut transaction, &sender, device).await?;
+        let approval = find(&mut transaction, &sender.into(), device).await?;
         // Without an answer the two have not compared anything, and a device
         // cannot answer itself.
         if approval.is_open || approver == device {
@@ -291,7 +287,7 @@ pub async fn end(
     PathDevice(device): PathDevice,
 ) -> Result<StatusCode, Refusal> {
     in_time(async {
-        let mut transaction = server.pool().begin().await?;
+        let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
         // The new device may not have fetched the last message yet.
         if approval.is_finished && sender.device != device {

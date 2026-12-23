@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use cryterm_sync_protocol::{
-    Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange, KeyChanged, KeyGeneration, KeyWrap,
-    MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed, RecoveryProof, RemovalNotice,
-    StateId, StoredVault, VaultId,
+    ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange, KeyChanged,
+    KeyGeneration, KeyWrap, MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed,
+    RecoveryProof, RemovalNotice, StateId, StoredVault, VaultId,
 };
 use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
 use futures_util::future::join_all;
@@ -642,6 +642,11 @@ async fn a_device_changes_nothing_once_it_is_removed() {
     let server = TestServer::start().await;
     let (user, laptop, state) = with_vault(&server).await;
     let desktop = user.device(DeviceState::Approved).await;
+    let new = user.device(DeviceState::Waiting).await;
+    as_device(&server, &new)
+        .send(Method::POST, "/approvals", None::<&()>)
+        .await
+        .unwrap();
 
     let push = Push {
         expected: state,
@@ -650,6 +655,11 @@ async fn a_device_changes_nothing_once_it_is_removed() {
     let mut change = key_change(state, vec![wrap(&desktop, &desktop)]);
     change.removed = vec![removal(&laptop, &desktop)];
     let (_, notice) = removal(&laptop, &desktop);
+    let answer = ApprovalMessage {
+        sequence: 1,
+        sender: desktop.id,
+        body: blob("answer"),
+    };
     let requests = [
         ("PUT /vault".to_owned(), serde_json::to_vec(&push).unwrap()),
         (
@@ -659,6 +669,10 @@ async fn a_device_changes_nothing_once_it_is_removed() {
         (
             format!("DELETE /devices/{}", laptop.id),
             serde_json::to_vec(&notice).unwrap(),
+        ),
+        (
+            format!("POST /approvals/{}/messages", new.id),
+            serde_json::to_vec(&answer).unwrap(),
         ),
     ];
     // It was approved when it began its requests.
@@ -680,10 +694,15 @@ async fn a_device_changes_nothing_once_it_is_removed() {
         stream.write_all(body).await.unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
-        assert!(answer.starts_with("HTTP/1.1 4"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.contains("removed"), "{answer}");
     }
     let vault = laptop.fetch().await.unwrap();
     assert_eq!((vault.state, vault.sealed), (state, blob("first")));
+    // Nobody has taken the approval over.
+    let path = format!("/approvals/{}", new.id);
+    let ended = laptop.send(Method::DELETE, &path, None::<&()>).await;
+    ended.unwrap();
 }
 
 #[tokio::test]
@@ -714,13 +733,9 @@ async fn the_others_hear_of_a_change_whose_device_is_gone() {
     sleep(Duration::from_millis(200)).await;
     transaction.rollback().await.unwrap();
 
-    let vault = Some(Event::Vault {
-        state: loop {
-            let latest = as_device(&server, &desktop).fetch().await.unwrap().state;
-            if latest != state {
-                break latest;
-            }
-        },
-    });
-    assert_eq!(events.next().await, vault);
+    let Some(Event::Vault { state: latest }) = events.next().await else {
+        panic!("no new state");
+    };
+    let vault = as_device(&server, &desktop).fetch().await.unwrap();
+    assert_eq!((vault.state, vault.sealed), (latest, blob("second")));
 }
