@@ -28,9 +28,25 @@ _Avoid_: Forwarding, key forwarding
 A name under which the user gathers **Hosts** that belong together. A **Host** is in one Group or in none, and Groups do not contain each other.
 _Avoid_: Folder, tag, category
 
+**Tag**:
+A word the user attaches to **Hosts** to find them again across **Groups**. A **Host** can carry any number of Tags.
+_Avoid_: Label, category, group
+
+**Jump Host**:
+A **Host** through which another **Host** is reached. It is an ordinary Host and can itself be reached through a Jump Host.
+_Avoid_: Bastion, proxy, gateway
+
+**Host Key**:
+The key a **Host** proves its identity with. The user confirms it once, and CryTerm then insists on it for that address and the way there.
+_Avoid_: Fingerprint, known host, server key
+
 **Session**:
 One live SSH connection to a **Host**, shown in one terminal tab. It ends when either side closes it.
 _Avoid_: Connection, terminal
+
+**Quick Connect**:
+Opening a **Session** by typing user and address instead of choosing a **Host** from the **Vault**. The Host is not added to the Vault unless the user saves it.
+_Avoid_: Ad-hoc connection, temporary host
 
 **Master Password**:
 The secret only the user knows that opens the **Vault**. It never leaves the device.
