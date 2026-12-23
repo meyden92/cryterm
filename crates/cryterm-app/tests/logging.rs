@@ -1,5 +1,5 @@
 //! What dependencies log at `debug` and `trace` contains the output of the
-//! Host, so `RUST_LOG` must not be able to ask for it.
+//! Host, and some name a server, so `RUST_LOG` must not be able to ask for it.
 
 mod support;
 
@@ -25,10 +25,12 @@ fn keeps_the_output_of_the_host_out_of_the_log_at_any_level() {
     terminal.feed(b"\x1b[?9876h\x1b]2;top-secret\x07");
     tracing::trace!(target: "cryterm_app", "own message");
     tracing::info!(target: "russh", "message of a dependency");
+    tracing::error!(target: "rustls_platform_verifier::verification", "sync.example.org");
 
     let log = log.text();
     assert!(log.contains("own message"), "{log}");
     assert!(log.contains("message of a dependency"), "{log}");
     assert!(!log.contains("top-secret"), "{log}");
     assert!(!log.contains("9876"), "{log}");
+    assert!(!log.contains("sync.example.org"), "{log}");
 }

@@ -44,7 +44,7 @@ async fn sign_in(server: &TestServer, device: SignInFor) -> Result<SignedIn, Syn
 }
 
 fn connect(server: &TestServer, device: &TestCredentials) -> Connection {
-    Connection::new(address(server), device.token.clone())
+    Connection::new(address(server), device.token.clone()).unwrap()
 }
 
 #[tokio::test]
@@ -57,7 +57,7 @@ async fn a_new_device_signs_in_and_later_gets_its_unlock_secret_back() {
     let SignedIn::Waiting { token, vault: None } = signed_in else {
         panic!("not waiting: {signed_in:?}");
     };
-    let connection = Connection::new(address(&server), token);
+    let connection = Connection::new(address(&server), token).unwrap();
     let own: OwnDevice = connection
         .send(Method::GET, "/device", None::<&()>)
         .await
@@ -160,6 +160,7 @@ async fn neither_the_log_nor_errors_name_addresses_or_secrets() {
         ServerAddress::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
         DeviceToken::new(*token.expose()),
     )
+    .unwrap()
     .send::<_, OwnDevice>(Method::GET, "/device", None::<&()>)
     .await
     .unwrap_err();

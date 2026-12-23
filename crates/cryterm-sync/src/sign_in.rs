@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use url::Url;
 
 use crate::{
     SyncError,
-    http::{Http, TIMEOUT},
+    http::{Http, TIMEOUT, refused},
 };
 
 /// How long the user may take in the browser. The Sync Server does not wait
@@ -93,7 +93,7 @@ impl SignIn {
         };
         Ok(Self {
             browser_url: format!("{server}/sign-in?{}", start.to_query()),
-            http: Http::new(server),
+            http: Http::new(server)?,
             listener,
             state,
             verifier,
@@ -112,6 +112,8 @@ impl SignIn {
         let returned = timeout_at(self.deadline, self.returned())
             .await
             .map_err(|_| SyncError::Expired)?;
+        // The browser is done.
+        drop(self.listener);
         let code = match returned {
             SignInReturn {
                 code: Some(code),
@@ -120,7 +122,7 @@ impl SignIn {
             } => code,
             SignInReturn {
                 error: Some(error), ..
-            } if error != ErrorCode::SignInFailed => return Err(SyncError::Refused(error)),
+            } if error != ErrorCode::SignInFailed => return Err(refused(error)),
             _ => return Err(SyncError::Cancelled),
         };
         let complete = SignInComplete {
@@ -141,8 +143,12 @@ impl SignIn {
         loop {
             tokio::select! {
                 accepted = self.listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                    if let Ok((stream, _)) = accepted {
-                        connections.push(timeout(REQUEST_TIMEOUT, self.answer(stream)));
+                    match accepted {
+                        Ok((stream, _)) => {
+                            connections.push(timeout(REQUEST_TIMEOUT, self.answer(stream)));
+                        }
+                        // Such as too many open files, which lasts for a while.
+                        Err(_) => sleep(Duration::from_millis(100)).await,
                     }
                 }
                 Some(returned) = connections.next() => {
@@ -164,9 +170,11 @@ impl SignIn {
         }
         let returned = self.parse(&request);
         let (status, text) = match &returned {
-            Some(SignInReturn { code: Some(_), .. }) => {
-                ("200 OK", "You are signed in. You can close this window.")
-            }
+            // The Sync Server may still turn it down.
+            Some(SignInReturn { code: Some(_), .. }) => (
+                "200 OK",
+                "You can close this window and go back to CryTerm.",
+            ),
             Some(_) => (
                 "200 OK",
                 "Signing in did not work. You can close this window and go back to CryTerm.",

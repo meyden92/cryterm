@@ -31,6 +31,9 @@ pub enum Unreachable {
     TimedOut,
     #[error("its certificate is not valid")]
     InvalidCertificate,
+    /// The system has no root certificates to check any server with.
+    #[error("this device has no certificates to check it with")]
+    NoRootCertificates,
     /// The server or the proxy in front of it says so itself.
     #[error("it has a problem")]
     ServerProblem,

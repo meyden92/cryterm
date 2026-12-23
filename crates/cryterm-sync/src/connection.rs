@@ -6,7 +6,7 @@ use reqwest::{
     header::{AUTHORIZATION, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -31,18 +31,14 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(server: ServerAddress, token: DeviceToken) -> Self {
+    pub fn new(server: ServerAddress, token: DeviceToken) -> Result<Self, SyncError> {
         let bearer = Zeroizing::new(format!("Bearer {}", token.encode().as_str()));
         let mut authorization = HeaderValue::from_str(&bearer).expect("Base64 fits a header");
         authorization.set_sensitive(true);
-        Self {
-            http: Http::new(server),
+        Ok(Self {
+            http: Http::new(server)?,
             authorization,
-        }
-    }
-
-    pub fn server(&self) -> &ServerAddress {
-        self.http.server()
+        })
     }
 
     /// Sends a request, such as `GET` with the path `/devices`. For an answer
@@ -79,6 +75,7 @@ impl Connection {
         Ok(Events {
             response,
             buffer: Vec::new(),
+            last_heard: Instant::now(),
         })
     }
 }
@@ -88,6 +85,7 @@ pub struct Events {
     response: Response,
     /// What has arrived of the lines that are not read yet.
     buffer: Vec<u8>,
+    last_heard: Instant,
 }
 
 impl Events {
@@ -105,11 +103,12 @@ impl Events {
             if self.buffer.len() > MAX_LINE {
                 return Err(SyncError::NoSyncServer);
             }
-            let chunk = timeout(SILENCE, self.response.chunk())
+            let chunk = timeout_at(self.last_heard + SILENCE, self.response.chunk())
                 .await
                 .map_err(|_| log(Unreachable::TimedOut))?
                 .map_err(unreachable)?
                 .ok_or_else(|| log(Unreachable::NoConnection))?;
+            self.last_heard = Instant::now();
             self.buffer.extend_from_slice(&chunk);
         }
     }

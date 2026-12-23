@@ -19,7 +19,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Checks that a Sync Server which this app can talk to answers at an address.
 pub async fn probe(server: &ServerAddress) -> Result<(), SyncError> {
-    let http = Http::new(server.clone());
+    let http = Http::new(server.clone())?;
     let info: Info = http
         .answer(
             http.request(Method::GET, "/info", None::<&()>)
@@ -52,23 +52,26 @@ impl Http {
         deprecated,
         reason = "ring lacks post-quantum algorithms, but the alternative is not allowed in the tree"
     )]
-    pub fn new(server: ServerAddress) -> Self {
+    pub fn new(server: ServerAddress) -> Result<Self, SyncError> {
         // Fails if it is installed already.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut headers = HeaderMap::new();
         headers.insert(PROTOCOL_HEADER, HeaderValue::from(PROTOCOL));
-        let client = reqwest::Client::builder()
+        let mut client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .default_headers(headers)
             // Would take the token to another address.
-            .redirect(Policy::none())
+            .redirect(Policy::none());
+        // Only this device can be reached without encryption. Through a proxy,
+        // the token would leave it in plain text.
+        if server.as_str().starts_with("http://") {
+            client = client.no_proxy();
+        }
+        // Nothing else that is set here can fail.
+        let client = client
             .build()
-            .expect("the TLS of the operating system can be used");
-        Self { client, server }
-    }
-
-    pub fn server(&self) -> &ServerAddress {
-        &self.server
+            .map_err(|_| log(Unreachable::NoRootCertificates))?;
+        Ok(Self { client, server })
     }
 
     pub fn request(
@@ -119,11 +122,7 @@ pub async fn open(request: RequestBuilder) -> Result<Response, SyncError> {
         }) => check_protocol(protocol)
             .err()
             .unwrap_or(SyncError::NoSyncServer),
-        Ok(ErrorBody {
-            error: ErrorCode::DatabaseUnavailable,
-            ..
-        }) => server_problem(),
-        Ok(ErrorBody { error, .. }) => SyncError::Refused(error),
+        Ok(ErrorBody { error, .. }) => refused(error),
         // From a proxy that does not reach the Sync Server.
         Err(_) if status.is_server_error() => server_problem(),
         Err(_) => SyncError::NoSyncServer,
@@ -140,6 +139,14 @@ async fn read(mut response: Response) -> Result<Vec<u8>, SyncError> {
         }
     }
     Ok(body)
+}
+
+/// What an error that the Sync Server gives as its answer means for the app.
+pub fn refused(error: ErrorCode) -> SyncError {
+    match error {
+        ErrorCode::DatabaseUnavailable => server_problem(),
+        error => SyncError::Refused(error),
+    }
 }
 
 fn server_problem() -> SyncError {
@@ -167,7 +174,9 @@ fn has_invalid_certificate(error: &reqwest::Error) -> bool {
     while let Some(cause) = source {
         if matches!(
             cause.downcast_ref(),
-            Some(rustls::Error::InvalidCertificate(_))
+            // The second is how the operating system reports what it cannot
+            // check, such as an algorithm it does not know.
+            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::General(_))
         ) {
             return true;
         }
