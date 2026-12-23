@@ -2,8 +2,7 @@ use std::{future::pending, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
-    client::{self, AuthResult, Handle, Msg},
-    keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg},
+    client::{self, Handle, Msg},
 };
 use tokio::{
     net::TcpStream,
@@ -13,8 +12,10 @@ use tokio::{
 };
 
 use crate::{
-    HostKey, HostKeyPrompt, PrivateKey,
+    HostKey, HostKeyPrompt, Login, LoginPrompt,
     client::{Client, ClientError, config},
+    login::log_in,
+    owner::Owner,
     transport::{Lease, Transport},
 };
 
@@ -35,10 +36,8 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 pub struct SessionOptions {
     pub host: String,
     pub port: u16,
-    pub user: String,
-    /// Dropped as soon as the login is over. Behind a pointer, because moving a
-    /// key would leave copies in memory that nothing overwrites.
-    pub key: Arc<PrivateKey>,
+    /// Dropped as soon as the login is over.
+    pub login: Login,
     /// The keys of which the Host has to show one. Without any, the session asks.
     pub known_host_keys: Vec<HostKey>,
     pub size: WindowSize,
@@ -57,7 +56,7 @@ pub struct WindowSize {
 #[derive(Clone, Copy, Debug)]
 pub struct SessionTimings {
     /// For everything until the shell runs, without the time in which the
-    /// owner decides about the host key.
+    /// owner decides about the host key or answers for the login.
     pub connect_timeout: Duration,
     /// How long the Host may be silent before it is asked for a sign of life.
     pub keepalive_interval: Duration,
@@ -79,6 +78,9 @@ impl Default for SessionTimings {
 pub enum SessionEvent {
     /// The session waits until the prompt is answered.
     HostKey(HostKeyPrompt),
+    /// The session waits until the prompt is answered. Comes after the host key
+    /// is confirmed, and as often as the Host wants to know something.
+    LoginQuestion(LoginPrompt),
     /// The shell runs.
     Connected,
     Output(Vec<u8>),
@@ -268,6 +270,10 @@ async fn connect(
 ) -> Result<Shell, EndReason> {
     let timings = options.timings;
     let (asking, asked) = watch::channel(false);
+    let owner = Owner {
+        events: events.clone(),
+        asking,
+    };
     let connecting = async {
         let stream = TcpStream::connect((options.host.as_str(), options.port))
             .await
@@ -284,11 +290,11 @@ async fn connect(
         let config = config(timings, &options.known_host_keys);
         let client = Client {
             known_host_keys: options.known_host_keys,
-            events: events.clone(),
-            asking: asking.clone(),
+            owner: owner.clone(),
             connection: transport.connection(),
         };
-        let mut connection = client::connect_stream(Arc::new(config), transport, client)
+        let shared = transport.connection();
+        let connection = client::connect_stream(Arc::new(config), transport, client)
             .await
             .map_err(|error| match error {
                 ClientError::HostKeyRejected => EndReason::HostKeyRejected,
@@ -305,12 +311,7 @@ async fn connect(
                     }
                 }
             })?;
-        if !authenticate(&mut connection, options.user, options.key)
-            .await
-            .map_err(lost)?
-        {
-            return Err(refusal(connection).await);
-        }
+        let connection = log_in(connection, options.login, &owner, shared).await?;
         let (channel, size) =
             start_shell(&connection, wishes)
                 .await
@@ -328,9 +329,9 @@ async fn connect(
             _lease: lease,
         })
     };
-    // `asking` lives as long as this function, so `asked` always has a sender.
+    // `owner` lives as long as this function, so `asked` always has a sender.
     let result = without_pauses(timings.connect_timeout, asked, connecting).await;
-    drop(asking);
+    drop(owner);
     result.unwrap_or(Err(EndReason::TimedOut))
 }
 
@@ -360,34 +361,6 @@ async fn without_pauses<T>(
                 }
             }
         }
-    }
-}
-
-/// Whether the Host accepts the user with this key.
-async fn authenticate(
-    connection: &mut Handle<Client>,
-    user: String,
-    key: Arc<PrivateKey>,
-) -> Result<bool, russh::Error> {
-    // Only used for RSA. SHA-1, which an old Host may ask for, is left out.
-    let mut hash = HashAlg::Sha512;
-    if matches!(key.algorithm(), Algorithm::Rsa { .. })
-        && let Some(Some(supported)) = connection.best_supported_rsa_hash().await?
-    {
-        hash = supported;
-    }
-    let key = PrivateKeyWithHashAlg::new(key, Some(hash));
-    let result = connection.authenticate_publickey(user, key).await?;
-    Ok(matches!(result, AuthResult::Success))
-}
-
-/// Tells a rejected login from a connection that broke meanwhile, for which
-/// russh reports the same.
-async fn refusal(connection: Handle<Client>) -> EndReason {
-    if connection.is_closed() && connection.await.is_err() {
-        EndReason::ConnectionLost
-    } else {
-        EndReason::AuthenticationRejected
     }
 }
 

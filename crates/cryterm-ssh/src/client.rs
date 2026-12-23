@@ -3,12 +3,10 @@ use russh::{
     client::{self, ChannelOpenHandle, Config, Msg, Session},
     keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate},
 };
-use tokio::{
-    select,
-    sync::{mpsc, watch},
-};
 
-use crate::{HostKey, HostKeyPrompt, SessionEvent, SessionTimings, transport::SharedConnection};
+use crate::{
+    HostKey, HostKeyPrompt, SessionEvent, SessionTimings, owner::Owner, transport::SharedConnection,
+};
 
 /// How much the Host may send before the app has to catch up. All of it is
 /// still to be shown after Ctrl+C, so more speed over a slow connection would
@@ -68,9 +66,7 @@ pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Co
 pub(crate) struct Client {
     /// The keys to insist on. Without any, the owner of the session is asked.
     pub(crate) known_host_keys: Vec<HostKey>,
-    pub(crate) events: mpsc::Sender<SessionEvent>,
-    /// Whether an answer is being waited for.
-    pub(crate) asking: watch::Sender<bool>,
+    pub(crate) owner: Owner,
     /// russh reads nothing while it waits for the answer.
     pub(crate) connection: SharedConnection,
 }
@@ -107,15 +103,14 @@ impl client::Handler for Client {
         }
 
         let (prompt, answer) = HostKeyPrompt::new(key.clone());
-        self.asking.send_replace(true);
-        // Without a receiver the prompt is dropped, which means no.
-        let _ = self.events.send(SessionEvent::HostKey(prompt)).await;
-        let accepted = select! {
-            answer = answer => answer.unwrap_or(false),
-            () = self.connection.hung_up() => return Err(ClientError::HungUp),
+        let hung_up = async {
+            self.connection.hung_up().await;
+            ClientError::HungUp
         };
-        self.asking.send_replace(false);
-        if !accepted {
+        let event = SessionEvent::HostKey(prompt);
+        // Without an answer the key is not trusted.
+        let accepted = self.owner.ask(event, answer, hung_up).await?;
+        if accepted != Some(true) {
             return Err(ClientError::HostKeyRejected);
         }
         self.known_host_keys.push(key);

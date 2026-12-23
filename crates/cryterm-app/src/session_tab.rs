@@ -6,8 +6,8 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, HostKeyPrompt, PrivateKey, SessionEvent, SessionEvents, SessionHandle,
-    SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
+    EndReason, HostKey, HostKeyPrompt, Login, PrivateKey, SessionEvent, SessionEvents,
+    SessionHandle, SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, TruncatedText, tokens};
@@ -364,8 +364,11 @@ impl SessionTab {
         let options = SessionOptions {
             host: self.host.address.clone(),
             port: self.host.port,
-            user,
-            key,
+            login: Login {
+                user,
+                key: Some(key),
+                password: None,
+            },
             known_host_keys,
             size: window_size(self.terminal.read(cx).reported_size()),
             timings: self.timings,
@@ -401,6 +404,8 @@ impl SessionTab {
                 });
                 self.review_question(window, cx);
             }
+            // Without an answer the login is rejected.
+            SessionEvent::LoginQuestion(_) => {}
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
                 self.program_title = None;

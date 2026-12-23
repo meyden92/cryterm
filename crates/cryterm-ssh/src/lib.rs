@@ -1,14 +1,17 @@
 //! An SSH session with a Host: a shell in a terminal, and nothing on screen.
 //! Also reads and writes the files of OpenSSH: keys, its config and known hosts.
 //!
-//! The crate knows no user interface. Its owner answers for the host key,
-//! shows the output and sends the input.
+//! The crate knows no user interface. Its owner answers for the host key and what
+//! the login needs, shows the output and sends the input.
 
 mod client;
 mod file;
 mod host_key;
+mod host_text;
 mod key;
 mod known_hosts;
+mod login;
+mod owner;
 mod session;
 mod ssh_config;
 mod transport;
@@ -19,6 +22,7 @@ pub use key::{
     private_key_fingerprint, private_key_text, read_key_file, write_private_key,
 };
 pub use known_hosts::{KnownHostsFile, read_known_hosts};
+pub use login::{HostPrompt, Login, LoginPrompt, LoginQuestion, PasswordReason};
 pub use session::{
     EndReason, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,
     WindowSize, open,
