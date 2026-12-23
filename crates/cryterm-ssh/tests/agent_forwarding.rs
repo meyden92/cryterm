@@ -10,7 +10,7 @@ use cryterm_ssh::{
     SignaturePurpose, load_private_key, open,
 };
 use russh::{
-    Channel, ChannelId, Pty,
+    Channel, ChannelId, ChannelMsg, Pty,
     keys::{
         Algorithm, HashAlg,
         agent::{AgentIdentity, client::AgentClient},
@@ -464,6 +464,28 @@ async fn closes_the_channel_after_a_message_that_is_too_large() {
     assert_eq!(answers, [0; 0]);
     flood.abort();
     withdrawn(prompt).await;
+    connection.shell_answers().await;
+}
+
+#[tokio::test]
+async fn counts_a_channel_until_the_host_has_closed_it() {
+    let key = ed25519("places");
+    let mut connection = Connection::open("places-host", &[&key], true).await;
+    let mut channels = Vec::new();
+    for _ in 0..16 {
+        let mut channel = connection.host.channel_open_agent().await.unwrap();
+        // Too large, so that the agent is done with the channel.
+        channel.data_bytes(vec![0xff; 4]).await.unwrap();
+        while !matches!(channel.wait().await.expect("the end"), ChannelMsg::Eof) {}
+        channels.push(channel);
+    }
+    assert!(connection.host.channel_open_agent().await.is_err());
+
+    channels.pop().unwrap().close().await.unwrap();
+    let opened = timeout(Duration::from_secs(20), async {
+        while connection.host.channel_open_agent().await.is_err() {}
+    });
+    opened.await.expect("a place that is free again");
     connection.shell_answers().await;
 }
 

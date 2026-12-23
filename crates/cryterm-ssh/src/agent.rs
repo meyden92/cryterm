@@ -155,9 +155,13 @@ impl Agent {
         let shared = Arc::clone(&self.shared);
         tokio::spawn(async move {
             let (input, output) = channel.split();
+            let mut input = Input::new(input);
             // Without a connection there is nothing left to tell.
-            let _ = shared.serve(Input::new(input), &output).await;
-            let _ = output.close().await;
+            let _ = shared.serve(&mut input, &output).await;
+            // The Host closes the channel then. If this side was first, russh would
+            // keep a part of it until the session ends.
+            let _ = output.eof().await;
+            input.discard().await;
             drop(permit);
         });
         true
@@ -170,7 +174,7 @@ struct Done;
 impl Shared {
     async fn serve(
         &self,
-        mut input: Input,
+        input: &mut Input,
         output: &ChannelWriteHalf<Msg>,
     ) -> Result<Infallible, Done> {
         loop {
@@ -186,12 +190,13 @@ impl Shared {
         }
     }
 
-    /// Fails every request that arrives while forwarding is paused, or that is
-    /// still open when it gets paused.
+    /// Fails every request that arrives while forwarding is paused or once the user
+    /// has closed the session, or that is still open then.
     async fn answer(&self, message: &[u8]) -> Vec<u8> {
         let mut wishes = self.wishes.clone();
         let pauses = wishes.borrow().pauses;
-        let paused = wishes.wait_for(|wishes| wishes.paused || wishes.pauses != pauses);
+        let paused =
+            wishes.wait_for(|wishes| wishes.paused || wishes.pauses != pauses || wishes.closed);
         let reply = select! {
             biased;
             // An error means that the handle was dropped.
@@ -329,8 +334,9 @@ fn data_purpose(data: &[u8]) -> Option<SignaturePurpose> {
 /// everything else until a channel takes in what has arrived for it.
 struct Input {
     channel: ChannelReadHalf,
-    /// What has arrived and is not answered yet.
     received: Vec<u8>,
+    /// How much of it has been taken out as messages.
+    taken: usize,
 }
 
 impl Input {
@@ -338,22 +344,22 @@ impl Input {
         Self {
             channel,
             received: Vec::new(),
+            taken: 0,
         }
     }
 
     /// The next message without its length.
     async fn next(&mut self) -> Result<Vec<u8>, Done> {
         loop {
-            if let Some(length) = self.received.first_chunk::<PREFIX>() {
+            let waiting = &self.received[self.taken..];
+            if let Some(length) = waiting.first_chunk::<PREFIX>() {
                 let length = u32::from_be_bytes(*length) as usize;
                 if length > MAX_MESSAGE {
                     return Err(Done);
                 }
-                if self.received.len() >= PREFIX + length {
-                    let rest = self.received.split_off(PREFIX + length);
-                    let mut message = std::mem::replace(&mut self.received, rest);
-                    message.drain(..PREFIX);
-                    return Ok(message);
+                if let Some(message) = waiting[PREFIX..].get(..length) {
+                    self.taken += PREFIX + length;
+                    return Ok(message.to_vec());
                 }
             }
             self.read().await?;
@@ -363,7 +369,7 @@ impl Input {
     /// Reads until the Host closes the channel, or has sent more than it may have
     /// waiting for an answer.
     async fn read_ahead(&mut self) -> Done {
-        while self.received.len() <= PREFIX + MAX_MESSAGE {
+        while self.received.len() - self.taken <= PREFIX + MAX_MESSAGE {
             if let Err(done) = self.read().await {
                 return done;
             }
@@ -374,12 +380,22 @@ impl Input {
     /// Can be cancelled without losing anything.
     async fn read(&mut self) -> Result<(), Done> {
         match self.channel.wait().await {
-            Some(ChannelMsg::Data { data }) => self.received.extend_from_slice(&data),
+            Some(ChannelMsg::Data { data }) => {
+                self.received.drain(..self.taken);
+                self.taken = 0;
+                self.received.extend_from_slice(&data);
+            }
             // The program that has asked is gone.
             None | Some(ChannelMsg::Eof | ChannelMsg::Close) => return Err(Done),
             Some(_) => {}
         }
         Ok(())
+    }
+
+    /// Reads on until the Host has closed the channel.
+    async fn discard(mut self) {
+        self.received = Vec::new();
+        while !matches!(self.channel.wait().await, None | Some(ChannelMsg::Close)) {}
     }
 }
 

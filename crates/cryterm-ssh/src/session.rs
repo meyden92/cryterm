@@ -92,7 +92,8 @@ pub enum SessionEvent {
     /// The Host does not allow agent forwarding.
     ForwardingRefused,
     /// The Host wants a signature from a forwarded key. There is one request at a
-    /// time for each key, and the session goes on meanwhile.
+    /// time for each key, and the session goes on meanwhile. May come before
+    /// `Connected`, because the Host can ask as soon as it has accepted the login.
     SignatureRequest(SignaturePrompt),
     Output(Vec<u8>),
     /// Always the last event.
@@ -123,7 +124,7 @@ pub enum EndReason {
 #[derive(Clone, Copy)]
 pub(crate) struct Wishes {
     size: WindowSize,
-    closed: bool,
+    pub(crate) closed: bool,
     /// Whether agent forwarding rests.
     pub(crate) paused: bool,
     /// How often that has begun, so that nobody misses a short pause.
