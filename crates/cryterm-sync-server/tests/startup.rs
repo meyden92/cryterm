@@ -9,15 +9,17 @@ use std::{
     process::{Output, Stdio},
 };
 
-use cryterm_sync_server::Config;
-use support::{closed_port, database_unavailable, get_health, postgres_url};
+use cryterm_sync_testing::{config, postgres_url};
+use support::{closed_port, database_unavailable, get_health};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, ChildStderr, Command},
 };
 #[cfg(unix)]
 use {
-    std::time::Duration,
+    cryterm_sync_protocol::DeviceState,
+    cryterm_sync_testing::TestServer,
+    std::time::{Duration, Instant},
     tokio::{
         io::AsyncWriteExt,
         net::{TcpListener, TcpStream},
@@ -25,7 +27,11 @@ use {
     },
 };
 
-/// The binary with none of the variables it or sqlx reads.
+/// Appears in no other value.
+const CLIENT_SECRET: &str = "hunter2-client-secret";
+
+/// The binary with none of the variables sqlx reads. Those for signing in are
+/// valid; the others are left to the test.
 fn sync_server() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cryterm-sync-server"));
     for (name, _) in std::env::vars_os() {
@@ -38,6 +44,10 @@ fn sync_server() -> Command {
         .env_remove("DATABASE_URL")
         .env_remove("CRYTERM_LISTEN_ADDR")
         .env_remove("RUST_LOG")
+        .env("CRYTERM_PUBLIC_URL", "https://sync.example.org")
+        .env("CRYTERM_OIDC_ISSUER", "https://login.example.org")
+        .env("CRYTERM_OIDC_CLIENT_ID", "cryterm")
+        .env("CRYTERM_OIDC_CLIENT_SECRET", CLIENT_SECRET)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     command
@@ -104,6 +114,15 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// The reason of the first failed health check. The tables can fail to be
+/// created for the same reason, which is logged as well.
+fn failed_health_check(log: &str) -> &str {
+    let (_, rest) = log
+        .split_once("health check failed: ")
+        .unwrap_or_else(|| panic!("no failed health check: {log}"));
+    rest.lines().next().unwrap_or_default()
+}
+
 #[tokio::test]
 async fn refuses_to_start_without_a_database_url() {
     let output = sync_server().output().await.expect("the binary runs");
@@ -150,15 +169,57 @@ async fn names_an_invalid_variable_without_its_value() {
     }
 }
 
+/// Starts the binary with a valid `DATABASE_URL`, but expects it to end.
+async fn log_of_failed_start(command: &mut Command) -> String {
+    let output = command
+        .env("DATABASE_URL", "postgres://cryterm@127.0.0.1/cryterm")
+        .env("CRYTERM_LISTEN_ADDR", "127.0.0.1:0")
+        .output()
+        .await
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    stderr(&output)
+}
+
+#[tokio::test]
+async fn names_a_missing_or_invalid_variable_for_signing_in() {
+    let invalid_addresses = [
+        "",
+        "http://hunter2.example.org",
+        "https://hunter2@sync.example.org",
+        "hunter2 example org",
+    ];
+    for (variable, invalid_values) in [
+        ("CRYTERM_PUBLIC_URL", invalid_addresses.as_slice()),
+        ("CRYTERM_OIDC_ISSUER", &invalid_addresses),
+        ("CRYTERM_OIDC_CLIENT_ID", &[""]),
+        ("CRYTERM_OIDC_CLIENT_SECRET", &[""]),
+    ] {
+        let missing = log_of_failed_start(sync_server().env_remove(variable)).await;
+        assert!(
+            missing.contains(&format!("{variable} is not set")),
+            "{missing}"
+        );
+        for value in invalid_values {
+            let invalid = log_of_failed_start(sync_server().env(variable, value)).await;
+            assert!(
+                invalid.contains(&format!("{variable} is invalid")),
+                "{invalid}"
+            );
+            assert!(!invalid.contains("hunter2"), "{invalid}");
+        }
+    }
+}
+
 #[test]
-fn debug_output_hides_the_database_url() {
-    let config = Config {
-        database_url: "postgres://cryterm:hunter2@127.0.0.1/cryterm".to_owned(),
-        listen_addr: "127.0.0.1:8080".parse().unwrap(),
-    };
+fn debug_output_hides_the_database_url_and_the_client_secret() {
+    let database_url = "postgres://cryterm:hunter2@127.0.0.1/cryterm".to_owned();
+    let mut config = config("127.0.0.1:8080".parse().unwrap(), database_url);
+    config.oidc_client_secret = CLIENT_SECRET.to_owned();
     let debug = format!("{config:?}");
     assert!(debug.contains("127.0.0.1:8080"), "{debug}");
     assert!(!debug.contains("postgres://"), "{debug}");
+    assert!(!debug.contains(CLIENT_SECRET), "{debug}");
 }
 
 #[tokio::test]
@@ -207,8 +268,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("health check failed: "), "{log}");
-    assert!(log.contains("Connection refused"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("Connection refused"), "{log}");
 
     // Accepts connections and never answers.
     let hanging = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -216,7 +277,8 @@ async fn logs_whether_postgres_refuses_or_hangs() {
     let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
-    assert!(log.contains("no answer from Postgres"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("no answer from Postgres"), "{log}");
     assert!(!log.contains("Connection refused"), "{log}");
 }
 
@@ -234,7 +296,8 @@ async fn logs_no_character_of_a_password_that_cannot_be_used() {
     assert_eq!(get_health(server.address).await, database_unavailable());
 
     let log = server.into_log().await;
-    assert!(log.contains("characters that cannot be used"), "{log}");
+    let reason = failed_health_check(&log);
+    assert!(reason.contains("characters that cannot be used"), "{log}");
     assert!(!log.contains(r"\u{7}"), "{log}");
 }
 
@@ -247,7 +310,7 @@ async fn logs_a_rejected_login_without_the_credentials() {
 
     let log = server.into_log().await;
     // The code Postgres gives for a wrong user name or password.
-    assert!(log.contains("28P01"), "{log}");
+    assert!(failed_health_check(&log).contains("28P01"), "{log}");
     assert!(!log.contains("wrong-user"), "{log}");
     assert!(!log.contains("wrong-password"), "{log}");
 }
@@ -261,7 +324,11 @@ async fn completes_open_requests_when_told_to_stop() {
         let port = database.local_addr().unwrap().port();
         let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
         let request = tokio::spawn(get_health(server.address));
-        let _connection = database.accept().await.unwrap();
+        // One connection is for the tables, the other for the request.
+        let _connections = [
+            database.accept().await.unwrap(),
+            database.accept().await.unwrap(),
+        ];
 
         server.signal(signal).await;
 
@@ -288,4 +355,40 @@ async fn stops_although_a_client_never_finishes_its_request() {
         .await
         .expect("the process ends");
     assert_eq!(exit.unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn stops_at_once_with_open_event_connections_and_logs_no_secret() {
+    let database = TestServer::start().await;
+    let device = database.user().await.device(DeviceState::Approved).await;
+    let mut server = Running::start(&database.database_url()).await;
+    let url = format!("http://{}/events", server.address);
+    let mut connections = Vec::new();
+    while connections.len() < 3 {
+        let response = device.client().get(&url).send().await.unwrap();
+        // Answers with 503 until it has looked at the tables.
+        if response.status() == 200 {
+            connections.push(response);
+        }
+    }
+
+    let stopping = Instant::now();
+    server.signal("-TERM").await;
+    let exit = timeout(Duration::from_secs(10), server.process.wait())
+        .await
+        .expect("the process ends");
+    let elapsed = stopping.elapsed();
+    assert_eq!(exit.unwrap().code(), Some(0));
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    for mut connection in connections {
+        assert_eq!(connection.chunk().await.unwrap(), None);
+    }
+
+    let log = server.into_log().await;
+    assert!(log.contains("stopped"), "{log}");
+    assert!(!log.contains("unfinished request"), "{log}");
+    assert!(!log.contains(device.token.encode().as_str()), "{log}");
+    assert!(!log.contains(CLIENT_SECRET), "{log}");
 }

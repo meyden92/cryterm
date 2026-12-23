@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server knows users and devices, but nobody can sign in yet.
 
 ## Download a test build
 
@@ -32,6 +32,8 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
+| `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own |
 
 ## Connect to a host
 
@@ -117,20 +119,27 @@ The sync server is configured through environment variables:
 | Variable | Meaning |
 | :-- | :-- |
 | `DATABASE_URL` | Required. The Postgres database, as `postgres://user:password@host:port/database`. Characters with a meaning in URLs have to be percent-encoded in the password. |
+| `CRYTERM_PUBLIC_URL` | Required. The address where devices and browsers reach the sync server. |
+| `CRYTERM_OIDC_ISSUER` | Required. The address of the sign-in service, any OpenID Connect provider such as Pocket ID. |
+| `CRYTERM_OIDC_CLIENT_ID` | Required. The client created for the sync server at the sign-in service. |
+| `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
 | `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
 
-It does not start if one of them is invalid. Every release publishes an image for x64 and arm64:
+Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. Every release publishes an image for x64 and arm64:
 
 ```sh
-docker run --env DATABASE_URL --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
+docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
+    --env CRYTERM_OIDC_CLIENT_ID --env CRYTERM_OIDC_CLIENT_SECRET \
+    --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
 ```
 
-This passes `DATABASE_URL` on from the shell. The process in the image does not run as root.
+This passes the variables on from the shell. The process in the image does not run as root.
 
 The tag `X.Y.Z` stays on one version, `X.Y` and `latest` move with every release. A pre-release gets only its full version, such as `1.2.0-rc.1`. Until the first release, build the image from the root of the repository:
 
 ```sh
-docker build --file crates/cryterm-sync-server/Dockerfile --tag cryterm-sync-server .
+docker build --file crates/cryterm-sync-server/Dockerfile \
+    --tag ghcr.io/meyden92/cryterm-sync-server:latest .
 ```
 
 The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front of it that handles HTTPS, and keep the connection to Postgres on a private network.
@@ -142,7 +151,7 @@ The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front o
 | `200` | `{"status":"ok"}` | Postgres answers |
 | `503` | `{"status":"database_unavailable"}` | Postgres did not answer within 2 seconds, or refused the login. The reason is in the log. |
 
-It starts without Postgres as well and recovers on its own once Postgres is back.
+It starts without Postgres as well and recovers on its own once Postgres is back. It creates its tables as soon as Postgres answers; until then everything but `/health` and `/info` answers with `503`.
 
 ## Documentation
 
