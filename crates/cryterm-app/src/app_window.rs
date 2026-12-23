@@ -1,4 +1,7 @@
+use std::path::PathBuf;
+
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
+use cryterm_vault::VaultError;
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Focusable, Hsla, IntoElement,
     MouseDownEvent, Render, Role, ScrollHandle, Subscription, TestSupportExt, Window,
@@ -17,9 +20,12 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
-    command_palette,
+    VaultEvent, VaultPhase, VaultState, command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
+    lock_screen::LockScreen,
+    setup::{Setup, SetupFinished},
     side_panel::{SidePanel, Subject},
+    vault_state::explain,
 };
 
 /// Draws an element above the dialogs, of which at most two are open at a time.
@@ -33,8 +39,28 @@ struct CloseQuestion {
     _changes: Vec<Subscription>,
 }
 
+/// What the window shows below its title bar. Everything else than the open app
+/// takes its place instead of covering it, so that nothing of it can be seen,
+/// read by assistive technologies or reached with the keyboard.
+enum Screen {
+    /// Until it is known whether there is a Vault.
+    Starting,
+    Setup {
+        setup: Entity<Setup>,
+        _finished: Subscription,
+    },
+    Locked(Entity<LockScreen>),
+    Open,
+}
+
 /// The content of CryTerm's main window.
 pub struct AppWindow {
+    vault: Entity<VaultState>,
+    screen: Screen,
+    /// Connected as soon as the Vault is open.
+    target: Option<LaunchTarget>,
+    /// Why the last change of the Vault is lost.
+    unsaved: Option<VaultError>,
     hosts: Entity<Hosts>,
     sessions: Entity<Sessions>,
     /// The index of the shown Area in [`AREAS`].
@@ -49,24 +75,22 @@ pub struct AppWindow {
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
-    _focus_lost: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl AppWindow {
-    /// Shows the Vault, or a Session with the target.
+    /// Shows what is needed to open the Vault in `data_dir`, and after that the
+    /// Hosts, or a Session with the target.
     pub fn new(
         hosts: Vec<Host>,
         target: Option<LaunchTarget>,
+        data_dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let hosts = cx.new(|_| Hosts::new(hosts));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
-        if let Some(target) = target {
-            sessions.update(cx, |sessions, cx| {
-                sessions.connect(&target.into(), window, cx);
-            });
-        }
+        let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let app_window = app_window.clone();
@@ -85,6 +109,7 @@ impl AppWindow {
             let context = AreaContext {
                 hosts: hosts.clone(),
                 sessions: sessions.clone(),
+                vault: vault.clone(),
             };
             area.view.map(|view| view(context, window, cx))
         });
@@ -96,10 +121,105 @@ impl AppWindow {
             close_question: None,
             revealed: None,
             side_panel_open: true,
-            _focus_lost: cx.on_focus_lost(window, Self::restore_focus),
+            _subscriptions: [
+                cx.on_focus_lost(window, Self::restore_focus),
+                cx.observe_in(&vault, window, |app_window, _, window, cx| {
+                    app_window.follow_vault(window, cx);
+                }),
+                cx.subscribe(&vault, Self::handle_vault_event),
+            ],
             hosts,
             sessions,
+            vault,
+            screen: Screen::Starting,
+            target,
+            unsaved: None,
         }
+    }
+
+    /// Changes to the screen that belongs to the state of the Vault.
+    fn follow_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.vault.read(cx).phase(), &self.screen) {
+            (VaultPhase::Busy, _) => {}
+            (VaultPhase::Missing, Screen::Starting) => self.show_setup(window, cx),
+            (VaultPhase::Missing, _) => {}
+            // Another CryTerm has created the Vault meanwhile.
+            (VaultPhase::Locked(_), Screen::Setup { setup, .. })
+                if !setup.read(cx).shows_recovery_code() =>
+            {
+                self.show_lock_screen(window, cx);
+            }
+            // It goes on until the user has written the Recovery Code down.
+            (_, Screen::Setup { .. }) => {}
+            (VaultPhase::Locked(_), Screen::Locked(_)) => {}
+            (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
+            (VaultPhase::Open(_), Screen::Open) => {}
+            (VaultPhase::Open(_), _) => self.show_app(window, cx),
+        }
+    }
+
+    fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setup = cx.new(|cx| Setup::new(self.vault.clone(), window, cx));
+        let finished = cx.subscribe_in(
+            &setup,
+            window,
+            |app_window, _, _: &SetupFinished, window, cx| {
+                app_window.screen = Screen::Starting;
+                app_window.follow_vault(window, cx);
+            },
+        );
+        self.screen = Screen::Setup {
+            setup,
+            _finished: finished,
+        };
+        cx.notify();
+    }
+
+    fn show_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.close_question = None;
+        // They are drawn beside the content of the window. One with an animated
+        // exit would stay a moment longer, so none may have it.
+        window.close_all_dialogs(cx);
+        self.sessions
+            .update(cx, |sessions, cx| sessions.lock(window, cx));
+        let lock_screen = cx.new(|cx| LockScreen::new(self.vault.clone(), window, cx));
+        // After the dialogs, which give the keyboard back to where it was.
+        lock_screen.update(cx, |screen, cx| screen.focus(window, cx));
+        self.screen = Screen::Locked(lock_screen);
+        cx.notify();
+    }
+
+    fn show_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A question about quitting would lose the keyboard to the terminal.
+        self.keep_open(window, cx);
+        self.screen = Screen::Open;
+        // Without a tab nothing has the keyboard, so that Tab begins from the
+        // start.
+        window.blur(cx);
+        self.sessions.update(cx, |sessions, cx| {
+            sessions.unlock(window, cx);
+        });
+        if let Some(target) = self.target.take() {
+            self.sessions.update(cx, |sessions, cx| {
+                sessions.connect(&target.into(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn handle_vault_event(
+        &mut self,
+        _: Entity<VaultState>,
+        event: &VaultEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.unsaved = match event {
+            VaultEvent::ChangeFailed(error) => Some(*error),
+            VaultEvent::Changed => None,
+            VaultEvent::Opened | VaultEvent::Locked => return,
+        };
+        cx.notify();
     }
 
     /// Gives the shown terminal the keyboard when the element that had it is
@@ -110,7 +230,14 @@ impl AppWindow {
         if window.has_active_dialog(cx) {
             return;
         }
-        match self.sessions.read(cx).active() {
+        let shown_tab = match &self.screen {
+            Screen::Locked(lock_screen) => {
+                return lock_screen.update(cx, |screen, cx| screen.focus(window, cx));
+            }
+            Screen::Starting | Screen::Setup { .. } => None,
+            Screen::Open => self.sessions.read(cx).active(),
+        };
+        match shown_tab {
             Some(tab) => {
                 let terminal = tab.read(cx).terminal().focus_handle(cx);
                 terminal.focus(window, cx);
@@ -129,7 +256,18 @@ impl AppWindow {
         &self.sessions
     }
 
+    pub fn vault(&self) -> &Entity<VaultState> {
+        &self.vault
+    }
+
     pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Open) && command != Command::Quit {
+            return;
+        }
+        // No question may keep it from locking.
+        if command == Command::Lock {
+            return self.vault.update(cx, |vault, cx| vault.lock(cx));
+        }
         // It is about the whole window, so it has to be answered first.
         if self.close_question.is_some() {
             return;
@@ -193,6 +331,7 @@ impl AppWindow {
             Command::ShowSession(tab) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
+            Command::Lock => unreachable!("has returned above"),
             Command::Quit => self.request_close(window, cx),
         }
         cx.notify();
@@ -419,7 +558,7 @@ impl AppWindow {
         }
     }
 
-    fn vault(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn areas(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let area = &AREAS[self.area];
         let content = match &self.area_views[self.area] {
             Some(view) => view.clone().into_any_element(),
@@ -452,6 +591,7 @@ impl AppWindow {
         AreaContext {
             hosts: self.hosts.clone(),
             sessions: self.sessions.clone(),
+            vault: self.vault.clone(),
         }
     }
 
@@ -482,12 +622,31 @@ impl AppWindow {
 
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen = match &self.screen {
+            Screen::Open => return self.app(window, cx),
+            Screen::Starting => None,
+            Screen::Setup { setup, .. } => Some(setup.clone().into_any_element()),
+            Screen::Locked(lock_screen) => Some(lock_screen.clone().into_any_element()),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(Self::empty_title_bar(cx))
+            .child(div().flex_1().min_h_0().children(screen))
+            .into_any_element()
+    }
+}
+
+impl AppWindow {
+    /// What the window shows while the Vault is open.
+    fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.sessions.read(cx).active().cloned();
         let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
         let other_dialog = self.palette.is_some() || self.close_question.is_some();
         let content = match active {
             Some(tab) => tab.into_any_element(),
-            None => self.vault(window, cx),
+            None => self.areas(window, cx),
         };
         let side_panel = self.side_panel(cx);
         let title_bar = self.title_bar(side_panel.is_some(), cx);
@@ -510,6 +669,7 @@ impl Render for AppWindow {
                 let title_bar = div().absolute().top_0().left_0().w_full().child(title_bar);
                 this.child(above_dialogs(title_bar.id("window-buttons")))
             })
+            .children(self.unsaved.map(|error| unsaved_notice(error, cx)))
             .child(
                 div()
                     .flex_1()
@@ -518,7 +678,46 @@ impl Render for AppWindow {
                     .child(div().flex_1().min_w_0().child(content))
                     .children(side_panel.filter(|_| self.side_panel_open)),
             )
+            .into_any_element()
     }
+}
+
+/// Tells that a change of the Vault is lost. It takes the keyboard from nobody,
+/// because the change may have come from something in the background.
+fn unsaved_notice(error: VaultError, cx: &Context<AppWindow>) -> impl IntoElement {
+    let reason = match error {
+        VaultError::WrongSecret => "It belongs to a former master password.".to_owned(),
+        error => explain(error),
+    };
+    let message = format!("The last change is not saved. {reason}");
+    div()
+        .id("unsaved-notice")
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(message.clone())
+        .flex()
+        .items_center()
+        .gap(tokens::SPACE_S)
+        .px(tokens::SPACE_S)
+        .py(tokens::SPACE_XS)
+        .border_b_1()
+        .border_color(tokens::BORDER)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(tokens::DANGER)
+                .child(message),
+        )
+        .child(
+            Button::new("dismiss-unsaved-notice")
+                .small()
+                .label("Dismiss")
+                .on_click(cx.listener(|app_window, _, _, cx| {
+                    app_window.unsaved = None;
+                    cx.notify();
+                })),
+        )
 }
 
 /// Draws a title bar above the dialogs. Nothing below it gets a press, or else

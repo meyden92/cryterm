@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. The recovery code cannot be used yet, and the vault stays empty: hosts and keys cannot be added. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. Only [development builds](#example-hosts) have examples of other hosts to show. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
 
 ## Download a test build
 
@@ -47,13 +47,13 @@ cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
 | `--user` | User name on the host |
 | `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
 
-Without arguments the app opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+The app connects as soon as the vault is unlocked. Without arguments it opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
 
 Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
 
 ## Where the vault is stored
 
-The app does not use the vault file yet. It will be a single encrypted file, `vault.cryterm`, in the data folder of the user:
+The vault is a single encrypted file, `vault.cryterm`, in the data folder of the user:
 
 | System | Folder |
 | :-- | :-- |
@@ -63,20 +63,25 @@ The app does not use the vault file yet. It will be a single encrypted file, `va
 
 On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault.
 
-The master password or the recovery code opens the file. If both are lost, nobody can read it any more. The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
+Development builds use the folder in the environment variable `CRYTERM_DATA_DIR` instead, if it is set. `just dev` sets it to `.dev/data`, which Git ignores, so that your own vault stays untouched. `just run` does not. Release builds ignore the variable.
+
+The app shows the recovery code only once, during the setup. The master password or the recovery code opens the file. If both are lost, nobody can read it any more. The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
 
 ## Keyboard shortcuts
 
-They work everywhere in the app, also in the terminal.
+They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does.
 
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
 | Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
+| Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+
+Locking hides everything behind the lock screen and closes the command palette and dialogs. Connected sessions go on, those still connecting end.
 
 Quitting and closing the window ask first if sessions are connected. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly.
 
@@ -121,7 +126,7 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-As long as the vault is empty, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+As long as no hosts can be added, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
 
 Release builds do not contain the hosts and ignore the variable.
 

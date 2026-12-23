@@ -20,6 +20,8 @@ pub enum Command {
     ShowArea(usize),
     Connect(HostId),
     ShowSession(EntityId),
+    /// Closes the Vault and leaves nothing but the lock screen.
+    Lock,
     /// Ends the app, but asks before that if a Session is connected.
     Quit,
 }
@@ -111,6 +113,16 @@ pub const COMMANDS: &[CommandEntry] = &[
             other: "ctrl-shift-b",
         }),
         is_offered: |window, cx| window.side_panel(cx).is_some(),
+    },
+    CommandEntry {
+        command: Command::Lock,
+        title: "Lock vault",
+        icon: IconName::Lock,
+        shortcut: Some(Shortcut {
+            mac: "cmd-l",
+            other: "ctrl-shift-l",
+        }),
+        is_offered: |_, _| true,
     },
     CommandEntry {
         command: Command::Quit,

@@ -1,13 +1,15 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Hosts, Sessions, hosts_area::HostsArea};
+use crate::{Hosts, Sessions, VaultState, hosts_area::HostsArea};
 
-/// The Hosts and Sessions of the window, for the views of the Areas and for the
+/// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
 /// side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub sessions: Entity<Sessions>,
+    #[expect(dead_code, reason = "no Area shows anything of the Vault yet")]
+    pub vault: Entity<VaultState>,
 }
 
 /// A part of the app that the navigation leads to.

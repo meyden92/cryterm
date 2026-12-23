@@ -105,6 +105,24 @@ impl Sessions {
         self.tabs.remove(index).read(cx).disconnect();
     }
 
+    /// Leaves only connected Sessions, and no terminal that takes input. The tabs
+    /// stay, and so does which one is shown.
+    pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.update(cx, |tab, cx| tab.lock(window, cx));
+        }
+    }
+
+    /// Undoes [`Self::lock`] and gives the shown terminal the keyboard.
+    pub(crate) fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.update(cx, |tab, cx| tab.unlock(cx));
+        }
+        if let Some(shown) = self.active() {
+            shown.update(cx, |shown, cx| shown.set_shown(true, window, cx));
+        }
+    }
+
     /// Moves a tab. Both positions count the Vault as the first tab, which
     /// neither moves nor makes room.
     pub fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {

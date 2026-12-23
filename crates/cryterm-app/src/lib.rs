@@ -11,18 +11,26 @@ mod host;
 mod hosts_area;
 mod last_used;
 mod launch;
+mod lock_screen;
 pub mod logging;
 mod monitor_tile;
+mod recovery_code_view;
 mod running_time;
 mod session_tab;
 mod sessions;
+mod setup;
 mod side_panel;
+mod vault_form;
+mod vault_state;
 
 pub use app_window::AppWindow;
 pub use host::{Host, Hosts};
 pub use launch::{LaunchError, LaunchTarget, USAGE};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
+pub use vault_state::{VaultEvent, VaultPhase, VaultState};
+
+use std::path::PathBuf;
 
 use gpui_kit::{
     App, AppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
@@ -44,14 +52,16 @@ pub fn init(cx: &mut App) {
     cx.on_app_quit(session_tab::end_all).detach();
 }
 
-/// Opens the main window with [`AppWindow`] as its content. It offers the Hosts
-/// and opens a Session with the target, which is not one of them.
+/// Opens the main window with [`AppWindow`] as its content. Once the Vault in
+/// `data_dir` is open, it offers the Hosts and opens a Session with the target,
+/// which is not one of them.
 ///
 /// GPUI opens windows on a later turn of the event loop, so the result is a
 /// task. Dropping it while it is pending cancels the request.
 pub fn open_main_window(
     hosts: Vec<Host>,
     target: Option<LaunchTarget>,
+    data_dir: PathBuf,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
@@ -67,7 +77,7 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
-        let app_window = cx.new(|cx| AppWindow::new(hosts, target, window, cx));
+        let app_window = cx.new(|cx| AppWindow::new(hosts, target, data_dir, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
 }

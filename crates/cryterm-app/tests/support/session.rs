@@ -1,13 +1,15 @@
 //! Drives the main window of the app against a real network.
 
 use std::{
+    path::Path,
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions};
+use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions, VaultState};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
+use cryterm_vault::{KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
     InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
@@ -16,8 +18,12 @@ use gpui_kit::{
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
+use tempfile::TempDir;
 
 use super::test_host::TestHost;
+
+/// Opens every Vault that the tests create themselves.
+pub const PASSWORD: &str = "invented password of the tests";
 
 /// How long anything may take, far more than it should.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -30,6 +36,16 @@ pub struct Window<'a> {
     pub handle: WindowHandle<Root>,
     /// The tab that the driver looks at, whether it is shown or not.
     pub tab: Option<Entity<SessionTab>>,
+    /// The folder of the Vault, unless it belongs to the test.
+    _data_dir: Option<TempDir>,
+}
+
+/// A folder with an empty Vault that costs as little as possible to unlock.
+pub fn data_dir_with_vault() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let password = Password::new(PASSWORD).unwrap();
+    Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+    dir
 }
 
 impl<'a> Window<'a> {
@@ -37,26 +53,132 @@ impl<'a> Window<'a> {
         Self::open_with(Vec::new(), Some(target), cx).await
     }
 
+    /// Opens a window with an unlocked Vault of its own.
     pub async fn open_with(
         hosts: Vec<Host>,
         target: Option<LaunchTarget>,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        let data_dir = data_dir_with_vault();
+        let mut window = Self::start(hosts, target, data_dir.path(), cx).await;
+        window._data_dir = Some(data_dir);
+        window.unlock();
+        window
+    }
+
+    /// Opens a window that still has to open the Vault in this folder, or to
+    /// create it there.
+    pub async fn start(
+        hosts: Vec<Host>,
+        target: Option<LaunchTarget>,
+        data_dir: &Path,
         cx: &'a mut TestAppContext,
     ) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
         cx.update(cryterm_app::init);
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(hosts, target, cx))
+            .update(|cx| cryterm_app::open_main_window(hosts, target, data_dir.to_owned(), cx))
             .await
             .expect("open the main window");
         let mut window = Self {
             cx,
             handle,
             tab: None,
+            _data_dir: None,
         };
-        window.look_at_shown();
+        window.cx.run_until_parked();
         window.draw();
         window
+    }
+
+    /// Unlocks the Vault with the password of the tests.
+    #[track_caller]
+    pub fn unlock(&mut self) {
+        assert!(self.is_locked());
+        self.input(PASSWORD);
+        self.press("enter");
+        assert!(!self.is_locked(), "{:?}", self.label("vault-problem"));
+        self.look_at_shown();
+        self.draw();
+    }
+
+    pub fn is_locked(&mut self) -> bool {
+        self.is_there("lock-screen")
+    }
+
+    /// Presses the shortcut that locks the Vault.
+    pub fn press_lock(&mut self) {
+        self.press_shortcut("l");
+    }
+
+    /// Neither elements with a meaning for assistive technologies nor dialogs.
+    #[track_caller]
+    pub fn assert_only_the_lock_screen_is_there(&mut self) {
+        self.draw();
+        let elements = self.update(|window, _| window.elements());
+        assert!(!elements.is_empty());
+        for element in elements {
+            let path = format!("{:?}", element.path());
+            let is_expected = ["lock-screen", "title-bar"].map(|id| path.contains(id));
+            assert!(is_expected.contains(&true), "{element:?}");
+        }
+    }
+
+    /// Presses the shortcut that locks the Vault and types on so fast that the
+    /// window has not been drawn since. The text comes as a key as well as from
+    /// the system, which still knows the terminal.
+    pub fn press_lock_and_type_on(&mut self, text: &'static str) {
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        let os = self.update(|_, cx| cx.platform_info().os);
+        let key_down = |keys: &str| KeyDownEvent {
+            keystroke: Keystroke::parse_with_os(keys, os).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let lock = key_down(&self.shortcut("l"));
+        self.update(|window, cx| window.dispatch_event(lock.to_platform_input(), cx));
+        self.update(|window, cx| {
+            for key in text.chars() {
+                window.dispatch_event(key_down(&key.to_string()).to_platform_input(), cx);
+            }
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(text, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The title of the form that sets up or unlocks the Vault.
+    pub fn form_title(&mut self) -> String {
+        self.label("vault-form-title").expect("a form is shown")
+    }
+
+    /// What the form says is wrong.
+    pub fn problem(&mut self) -> Option<String> {
+        self.label("vault-problem")
+    }
+
+    /// Everything that components of GPUI Kit draw as text.
+    pub fn texts(&mut self) -> Vec<String> {
+        self.draw();
+        self.update(|window, _| {
+            let texts = gpui_kit::base::test_support::texts(window).into_iter();
+            texts.map(|text| text.text().to_owned()).collect()
+        })
+    }
+
+    /// Does something with the Vault of the window.
+    pub fn vault<R>(
+        &mut self,
+        action: impl FnOnce(&mut VaultState, &mut Context<VaultState>) -> R,
+    ) -> R {
+        self.app_window(|app_window, _, cx| {
+            let vault = app_window.read(cx).vault().clone();
+            vault.update(cx, action)
+        })
     }
 
     /// Opens a session, accepts the host key and waits for the shell.
@@ -374,13 +496,18 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
-    /// Presses the shortcut with this letter, whose modifiers depend on the system.
     fn press_shortcut(&mut self, letter: &str) {
+        let keys = self.shortcut(letter);
+        self.press(&keys);
+    }
+
+    /// The shortcut with this letter, whose modifiers depend on the system.
+    fn shortcut(&mut self, letter: &str) -> String {
         let modifiers = match self.update(|_, cx| cx.platform_info().os) {
             OperatingSystem::Mac => "cmd",
             _ => "ctrl-shift",
         };
-        self.press(&format!("{modifiers}-{letter}"));
+        format!("{modifiers}-{letter}")
     }
 
     /// Pretends to be on another system. The shortcuts stay as they were bound.
@@ -577,7 +704,12 @@ impl<'a> Window<'a> {
 
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
-        let Self { cx, handle, tab } = self;
+        let Self {
+            cx,
+            handle,
+            tab,
+            _data_dir,
+        } = self;
         drop(tab);
         cx.update_window(handle.into(), |_, window, _| window.remove_window())
             .expect("the main window is open");

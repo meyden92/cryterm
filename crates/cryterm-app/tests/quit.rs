@@ -392,6 +392,7 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
         "Open another session",
         "Close tab cmd-w",
         "Toggle side panel cmd-b",
+        "Lock vault cmd-l",
     ];
     let expected = [
         ("CryTerm".to_owned(), vec!["Quit CryTerm cmd-q".to_owned()]),

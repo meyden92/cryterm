@@ -13,7 +13,11 @@ anyhow.workspace = true
 cryterm-ssh = { path = "../cryterm-ssh" }
 cryterm-terminal = { path = "../cryterm-terminal" }
 cryterm-ui = { path = "../cryterm-ui" }
+cryterm-vault = { path = "../cryterm-vault" }
+dirs.workspace = true
+getrandom.workspace = true
 gpui-kit.workspace = true
+secmem-proc.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
@@ -21,6 +25,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [lints]

@@ -27,7 +27,7 @@ dev: services
         sleep 0.1
     done
 
-    CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app
+    CRYTERM_DATA_DIR=.dev/data CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app
 
 # Start the local services and wait until they are ready
 services:

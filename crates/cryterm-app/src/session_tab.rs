@@ -239,6 +239,25 @@ impl SessionTab {
         }
     }
 
+    /// Hides the tab while the Vault is locked. A connected session goes on, but
+    /// one that still needs the user ends without a login.
+    pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_shown(false, window, cx);
+        // The system hands typed text to the terminal until the next frame.
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
+        match self.state {
+            SessionState::Connecting | SessionState::AwaitingHostKey => self.disconnect(),
+            SessionState::Connected | SessionState::Ended(_) => {}
+        }
+    }
+
+    pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.state == SessionState::Connected;
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_input_enabled(enabled, cx));
+    }
+
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (session, session_events) =

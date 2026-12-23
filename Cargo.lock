@@ -1596,7 +1596,12 @@ dependencies = [
  "cryterm-ssh",
  "cryterm-terminal",
  "cryterm-ui",
+ "cryterm-vault",
+ "dirs 6.0.0",
+ "getrandom 0.4.4",
  "gpui-kit",
+ "secmem-proc",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -7230,6 +7235,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix-linux-procfs"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
+dependencies = [
+ "once_cell",
+ "rustix",
+]
+
+[[package]]
 name = "rustix-openpty"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7382,6 +7397,21 @@ dependencies = [
  "hybrid-array",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "secmem-proc"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cfaf56b712c0a2ee1f03202d1574dad337206f42ec0f4d8aba9f225733bbace"
+dependencies = [
+ "anyhow",
+ "cfg-if",
+ "libc",
+ "rustix",
+ "rustix-linux-procfs",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
 ]
 
 [[package]]
