@@ -12,7 +12,7 @@ mod transport;
 pub use host_key::{HostKey, HostKeyPrompt};
 pub use key::{
     KeyError, PrivateKey, generate_private_key, load_private_key, parse_private_key,
-    private_key_text,
+    private_key_text, write_private_key,
 };
 pub use session::{
     EndReason, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,

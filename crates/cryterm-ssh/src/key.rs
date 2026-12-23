@@ -1,9 +1,14 @@
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use russh::keys::Algorithm;
 pub use russh::keys::PrivateKey;
 use ssh_key::{Cipher, LineEnding};
+use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
 /// Why a text or a file cannot be used as a private key.
@@ -60,6 +65,37 @@ pub fn generate_private_key() -> PrivateKey {
 pub fn private_key_text(key: &PrivateKey) -> Zeroizing<String> {
     key.to_openssh(LineEnding::LF)
         .expect("a key that has been read can be written")
+}
+
+/// Writes a private key to a file in OpenSSH format, encrypted if there is a
+/// passphrase, which must not be empty. On macOS and Linux only the user can
+/// ever read the file, on Windows the rights of the folder apply. Replaces an
+/// existing file, and after an error leaves it as it was. A passphrase makes
+/// this slow on purpose.
+pub fn write_private_key(
+    path: &Path,
+    key: &PrivateKey,
+    passphrase: Option<&str>,
+) -> io::Result<()> {
+    let text = match passphrase {
+        Some(passphrase) => {
+            let encrypted = key
+                .encrypt(&mut SysRng, passphrase)
+                .map_err(|_| io::Error::other("the key cannot be encrypted"))?;
+            private_key_text(&encrypted)
+        }
+        None => private_key_text(key),
+    };
+    let folder = match path.parent() {
+        Some(folder) if folder != Path::new("") => folder,
+        _ => Path::new("."),
+    };
+    // Created with the rights 0600 and removed again unless it is persisted.
+    let mut file = NamedTempFile::new_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// Whether CryTerm can use keys of this type.
