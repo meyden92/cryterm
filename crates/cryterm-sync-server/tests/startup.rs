@@ -402,7 +402,7 @@ async fn stops_at_once_with_open_event_connections_and_logs_no_secret() {
 #[cfg(unix)]
 async fn ready(server: &Running) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let url = format!("http://{}/sign-in", server.address);
+    let url = format!("http://{}/events", server.address);
     while client.get(&url).send().await.unwrap().status() == 503 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

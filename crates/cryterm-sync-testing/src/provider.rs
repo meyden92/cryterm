@@ -60,6 +60,10 @@ pub enum Misbehavior {
     /// Its clock is so far behind that its tokens have expired.
     Expired,
     NoRefreshToken,
+    /// Turns the scope `offline_access` down.
+    NoOfflineScope,
+    /// Does not say which key it signed with, which is allowed with only one.
+    NoKeyId,
 }
 
 struct Service {
@@ -72,7 +76,7 @@ struct ProviderState {
     subject: Option<String>,
     blocked: HashSet<String>,
     misbehavior: Option<Misbehavior>,
-    only_basic_credentials: bool,
+    only_post_credentials: bool,
     key: Key,
     codes: HashMap<String, Grant>,
     refresh_tokens: HashMap<String, String>,
@@ -107,7 +111,7 @@ impl TestProvider {
                 subject: None,
                 blocked: HashSet::new(),
                 misbehavior: None,
-                only_basic_credentials: false,
+                only_post_credentials: false,
                 key: Key::generate(),
                 codes: HashMap::new(),
                 refresh_tokens: HashMap::new(),
@@ -157,9 +161,9 @@ impl TestProvider {
         self.service.state().misbehavior = misbehavior.into();
     }
 
-    /// Takes the client secret only in the `Authorization` header.
-    pub fn take_only_basic_credentials(&self) {
-        self.service.state().only_basic_credentials = true;
+    /// Takes the client secret only in the body.
+    pub fn take_only_post_credentials(&self) {
+        self.service.state().only_post_credentials = true;
     }
 
     /// Signs with a new key from now on, and publishes only that.
@@ -211,9 +215,9 @@ impl Service {
 }
 
 async fn description(State(service): State<Arc<Service>>) -> Json<Value> {
-    let mut methods = vec!["client_secret_basic"];
-    if !service.state().only_basic_credentials {
-        methods.push("client_secret_post");
+    let mut methods = vec!["client_secret_post"];
+    if !service.state().only_post_credentials {
+        methods.push("client_secret_basic");
     }
     let url = &service.url;
     Json(json!({
@@ -228,6 +232,9 @@ async fn description(State(service): State<Arc<Service>>) -> Json<Value> {
 async fn keys(State(service): State<Arc<Service>>) -> Json<Value> {
     let state = service.state();
     let mut jwk = Jwk::from_encoding_key(&state.key.key, Algorithm::ES256).expect("a public key");
+    if state.misbehavior == Some(Misbehavior::NoKeyId) {
+        return Json(json!({ "keys": [jwk] }));
+    }
     jwk.common.key_id = Some(state.key.id.clone());
     // A key of an unknown type must not get in the way.
     Json(json!({ "keys": [{ "kty": "future", "kid": "other" }, jwk] }))
@@ -262,11 +269,18 @@ async fn authorize(
     let Some(subject) = state.subject.clone().or(query.get("subject").cloned()) else {
         return choose(&raw_query.unwrap_or_default()).into_response();
     };
-    if state.blocked.contains(&subject) {
+    let error = if state.blocked.contains(&subject) {
+        Some("access_denied")
+    } else if offline_access && state.misbehavior == Some(Misbehavior::NoOfflineScope) {
+        Some("invalid_scope")
+    } else {
+        None
+    };
+    if let Some(error) = error {
         return_to
             .query_pairs_mut()
             .append_pair("state", &field("state"))
-            .append_pair("error", "access_denied");
+            .append_pair("error", error);
         return Redirect::to(return_to.as_str()).into_response();
     }
     let code = random_text();
@@ -310,7 +324,13 @@ async fn token(State(service): State<Arc<Service>>, headers: HeaderMap, body: St
         .get(AUTHORIZATION)
         .is_some_and(|value| value.as_bytes() == format!("Basic {basic}").as_bytes());
     let has_post = field("client_id") == CLIENT_ID && field("client_secret") == CLIENT_SECRET;
-    if !has_basic && (state.only_basic_credentials || !has_post) {
+    // Like services that take only what the client is set up for.
+    let has_credentials = if state.only_post_credentials {
+        has_post
+    } else {
+        has_basic
+    };
+    if !has_credentials {
         return refuse(StatusCode::UNAUTHORIZED, "invalid_client");
     }
 
@@ -391,7 +411,7 @@ fn id_token(issuer: &str, state: &ProviderState, grant: &Grant) -> String {
         Algorithm::ES256
     };
     let mut header = Header::new(algorithm);
-    header.kid = Some(state.key.id.clone());
+    header.kid = (!is(Misbehavior::NoKeyId)).then(|| state.key.id.clone());
     let token = if is(Misbehavior::SymmetricSignature) {
         let secret = EncodingKey::from_secret(CLIENT_SECRET.as_bytes()).expect("a key");
         encode(&header, &claims, &secret)

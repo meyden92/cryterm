@@ -102,12 +102,7 @@ pub fn router(server: SyncServer) -> Router {
         .route("/events", get(events::events))
         .route("/sign-in/complete", post(sign_in::complete))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .layer(middleware::from_fn(require_protocol));
-    let for_the_browser = Router::new()
-        .route("/sign-in", get(sign_in::begin))
-        .route("/sign-in/callback", get(sign_in::callback));
-    let with_tables = for_the_app
-        .merge(for_the_browser)
+        .layer(middleware::from_fn(require_protocol))
         .layer(middleware::from_fn_with_state(
             server.clone(),
             require_tables,
@@ -115,7 +110,11 @@ pub fn router(server: SyncServer) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/info", get(info::info))
-        .merge(with_tables)
+        // For the browser. Without the tables they send it to the app with an
+        // error.
+        .route("/sign-in", get(sign_in::begin))
+        .route("/sign-in/callback", get(sign_in::callback))
+        .merge(for_the_app)
         .with_state(server)
 }
 

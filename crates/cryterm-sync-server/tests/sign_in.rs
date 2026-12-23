@@ -297,6 +297,7 @@ async fn turns_down_every_wrong_answer_of_the_sign_in_service() {
         (ClockBehind, ErrorCode::WrongClock),
         (Expired, ErrorCode::WrongClock),
         (NoRefreshToken, ErrorCode::NoOfflineAccess),
+        (NoOfflineScope, ErrorCode::NoOfflineAccess),
     ] {
         provider.misbehave(misbehavior);
         assert_eq!(sign_in(&server, None).await, Err(error), "{misbehavior:?}");
@@ -387,6 +388,7 @@ async fn the_browser_returns_only_to_this_machine() {
         url.replace(&port, ""),
         url.replace("challenge=", "challenge=0"),
         url.replace("state=", &format!("state={state}")),
+        url.replace("state=", "state=%00"),
     ] {
         let response = open(&bad_url).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad_url}");
@@ -459,7 +461,7 @@ async fn nobody_loses_access_while_the_sign_in_service_has_problems() {
     assert_unlocks(unlock(&server, id).await, id);
     // As with a wrong client secret, the Sign-in Service now turns down all
     // requests for tokens.
-    provider.take_only_basic_credentials();
+    provider.take_only_post_credentials();
     server.sync_server().check_access().await;
     assert_eq!(access(&server, &device).await, Ok(()));
     assert_eq!(sign_in(&server, Some(id)).await, unavailable);
@@ -476,6 +478,58 @@ async fn follows_the_sign_in_service_to_a_new_key() {
     sign_in(&server, None).await.unwrap();
     provider.change_key();
     sign_in(&server, None).await.unwrap();
+
+    provider.misbehave(Misbehavior::NoKeyId);
+    sign_in(&server, None).await.unwrap();
+    provider.change_key();
+    sign_in(&server, None).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_new_refresh_token_survives_an_outage_of_postgres() {
+    let (_provider, mut server) = alice().await;
+    let device = approved_device(&server, DeviceId([1; 16])).await;
+    let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
+
+    // Stops the check after the Sign-in Service has given out the token.
+    let mut lock = database.begin().await.unwrap();
+    sqlx::query("SELECT FROM users FOR UPDATE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let sync_server = server.sync_server().clone();
+    let check = tokio::spawn(async move { sync_server.check_access().await });
+    let end_waiting = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                       WHERE wait_event_type = 'Lock' AND datname = current_database()";
+    while sqlx::query(end_waiting)
+        .fetch_all(&mut *lock)
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    server.set_reachable(false).await;
+    lock.rollback().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.set_reachable(true).await;
+    timeout(Duration::from_secs(10), check)
+        .await
+        .expect("the token is stored")
+        .unwrap();
+
+    // The old one is used up.
+    server.sync_server().check_access().await;
+    assert_eq!(access(&server, &device).await, Ok(()));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn tells_the_app_that_the_tables_are_not_ready() {
+    let server = TestServer::start_without_postgres().await;
+    let error = sign_in(&server, None).await;
+    assert_eq!(error, Err(ErrorCode::DatabaseUnavailable));
 }
 
 #[tokio::test]

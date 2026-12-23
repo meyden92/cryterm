@@ -12,7 +12,7 @@ dev: services
 
     for port in 58080 58081; do
         if (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-            echo "error: port $port, needed for the Sync Server, is already in use by another program" >&2
+            echo "error: port $port, needed for the Sync Server or its sign-in service, is already in use by another program" >&2
             exit 1
         fi
     done

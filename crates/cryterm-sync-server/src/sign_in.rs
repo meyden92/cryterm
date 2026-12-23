@@ -35,7 +35,8 @@ pub async fn begin(
     start: Result<Query<SignInStart>, QueryRejection>,
 ) -> Response {
     match start {
-        Ok(Query(start)) if start.state.len() <= MAX_STATE => {
+        // Postgres takes no NUL.
+        Ok(Query(start)) if start.state.len() <= MAX_STATE && !start.state.contains('\0') => {
             let port = start.port.get();
             match authorization_url(&server, &start).await {
                 Ok(url) => redirect(&url),
@@ -106,14 +107,16 @@ pub struct Callback {
     state: String,
     /// Missing if the sign-in failed.
     code: Option<String>,
+    error: Option<String>,
 }
 
 /// A sign-in that has begun, from the table.
 #[derive(sqlx::FromRow)]
 struct Begun {
-    id: Vec<u8>,
     port: i32,
     app_state: String,
+    challenge: Vec<u8>,
+    device_id: Option<[u8; 16]>,
     nonce: String,
     pkce_verifier: String,
     offline_access: bool,
@@ -126,19 +129,21 @@ pub async fn callback(
     State(server): State<SyncServer>,
     callback: Result<Query<Callback>, QueryRejection>,
 ) -> Response {
-    let Ok(Query(Callback { state, code })) = callback else {
+    let Ok(Query(callback)) = callback else {
         return page(StatusCode::BAD_REQUEST, "This link is not valid.");
     };
     let begun = in_time(async {
         Ok(sqlx::query_as::<_, Begun>(
-            "SELECT id, port, app_state, nonce, pkce_verifier, offline_access,
-                    extract(epoch FROM started_at)::float8 AS started_at,
-                    extract(epoch FROM now())::float8 AS now
-             FROM sign_ins
+            // Taken out, so that a second callback cannot use the code of the
+            // Sign-in Service once more: that may revoke the refresh token.
+            "DELETE FROM sign_ins
              WHERE id = $1 AND user_id IS NULL
-                 AND started_at > now() - interval '10 minutes'",
+                 AND started_at > now() - interval '10 minutes'
+             RETURNING port, app_state, challenge, device_id, nonce, pkce_verifier, offline_access,
+                 extract(epoch FROM started_at)::float8 AS started_at,
+                 extract(epoch FROM now())::float8 AS now",
         )
-        .bind(state.as_bytes())
+        .bind(callback.state.as_bytes())
         .fetch_optional(server.pool())
         .await?)
     });
@@ -158,19 +163,7 @@ pub async fn callback(
         }
     };
 
-    let result = finish(&server, &begun, state, code).await;
-    if result.is_err() {
-        let forgotten = in_time(async {
-            Ok(
-                sqlx::query("DELETE FROM sign_ins WHERE id = $1 AND user_id IS NULL")
-                    .bind(&begun.id)
-                    .execute(server.pool())
-                    .await?,
-            )
-        });
-        // Otherwise it expires.
-        let _ = forgotten.await;
-    }
+    let result = finish(&server, &begun, callback).await;
     let port = u16::try_from(begun.port).expect("the table allows only ports");
     return_to_app(
         port,
@@ -179,14 +172,25 @@ pub async fn callback(
     )
 }
 
+fn no_offline_access() -> Refusal {
+    tracing::warn!(
+        "a sign-in failed: the sign-in service gave out no refresh token. It has to allow the \
+         scope offline_access for this client"
+    );
+    Refusal(ErrorCode::NoOfflineAccess)
+}
+
 /// Finds out who signed in and returns the one-time code for the app.
 async fn finish(
     server: &SyncServer,
     begun: &Begun,
-    state: String,
-    code: Option<String>,
+    Callback { state, code, error }: Callback,
 ) -> Result<String, Refusal> {
     let Some(code) = code else {
+        // The error passed through the browser, so it is not logged.
+        if begun.offline_access && error.as_deref() == Some("invalid_scope") {
+            return Err(no_offline_access());
+        }
         tracing::info!("a sign-in was turned down or cancelled at the sign-in service");
         return Err(Refusal(ErrorCode::SignInFailed));
     };
@@ -200,11 +204,7 @@ async fn finish(
         .finish(&code, &attempt, begun.started_at, begun.now)
         .await?;
     if begun.offline_access && refresh_token.is_none() {
-        tracing::warn!(
-            "a sign-in failed: the sign-in service gave out no refresh token. It has to allow the \
-             scope offline_access for this client"
-        );
-        return Err(Refusal(ErrorCode::NoOfflineAccess));
+        return Err(no_offline_access());
     }
 
     let code_for_app = random_text();
@@ -225,21 +225,28 @@ async fn finish(
         .bind(refresh_token)
         .fetch_one(&mut *transaction)
         .await?;
-        let recorded = sqlx::query(
-            "UPDATE sign_ins SET user_id = $1, code_hash = $2, code_issued_at = now()
-             WHERE id = $3 AND user_id IS NULL",
+        sqlx::query(
+            "INSERT INTO sign_ins
+                 (id, port, app_state, challenge, device_id, nonce, pkce_verifier, offline_access,
+                  user_id, code_hash, code_issued_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())",
         )
+        .bind(attempt.state.as_bytes())
+        .bind(begun.port)
+        .bind(&begun.app_state)
+        .bind(&begun.challenge)
+        .bind(begun.device_id)
+        .bind(&begun.nonce)
+        .bind(&begun.pkce_verifier)
+        .bind(begun.offline_access)
         .bind(user)
         .bind(Sha256::digest(&code_for_app).as_slice())
-        .bind(&begun.id)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
-        Ok(recorded.rows_affected())
+        Ok(())
     });
-    if recorded.await? == 0 {
-        return Err(Refusal(ErrorCode::SignInFailed));
-    }
+    recorded.await?;
     Ok(code_for_app)
 }
 

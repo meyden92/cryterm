@@ -15,7 +15,10 @@ use jsonwebtoken::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::{
+    sync::{Mutex, OnceCell},
+    time::timeout,
+};
 use url::{Url, form_urlencoded};
 
 use crate::{Config, refusal::Refusal};
@@ -219,9 +222,14 @@ impl SignInService {
     }
 
     async fn provider(&self) -> Result<&Provider, Refusal> {
-        self.provider
-            .get_or_try_init(|| Provider::load(&self.issuer))
-            .await
+        // The requests wait for one another while it is loaded.
+        timeout(
+            TIMEOUT,
+            self.provider
+                .get_or_try_init(|| Provider::load(&self.issuer)),
+        )
+        .await
+        .unwrap_or_else(|_| Err(unavailable("it takes too long to answer")))
     }
 
     async fn request_tokens(&self, fields: &[(&str, &str)]) -> Result<Tokens, TokenError> {
@@ -230,15 +238,17 @@ impl SignInService {
             .client
             .post(provider.description.token_endpoint.clone());
         let methods = &provider.description.token_endpoint_auth_methods_supported;
-        let body = if methods.iter().any(|method| method == "client_secret_post") {
+        // What a client uses unless it is set up otherwise, so some services
+        // take nothing else although they list more.
+        let body = if methods.is_empty() || methods.iter().any(|m| m == "client_secret_basic") {
+            request = request.header(AUTHORIZATION, self.basic_credentials());
+            encode_form(fields.iter().copied())
+        } else {
             let credentials = [
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", &self.client_secret),
             ];
             encode_form(fields.iter().copied().chain(credentials))
-        } else {
-            request = request.header(AUTHORIZATION, self.basic_credentials());
-            encode_form(fields.iter().copied())
         };
 
         let response = request
@@ -352,8 +362,8 @@ impl Provider {
         })
     }
 
-    /// The key with this ID. An unknown ID loads the keys once more, because
-    /// the Sign-in Service changes them from time to time.
+    /// The key with this ID. An unknown or missing ID loads the keys once more,
+    /// because the Sign-in Service changes them from time to time.
     async fn key(&self, id: Option<&str>) -> Result<Jwk, Refusal> {
         let find = |keys: &JwkSet| match (id, keys.keys.as_slice()) {
             (Some(id), _) => keys.find(id).cloned(),
@@ -362,7 +372,9 @@ impl Provider {
             (None, _) => None,
         };
         let mut keys = self.keys.lock().await;
-        if let Some(key) = find(&keys) {
+        if id.is_some()
+            && let Some(key) = find(&keys)
+        {
             return Ok(key);
         }
         *keys = get(&self.client, self.description.jwks_uri.as_str()).await?;
@@ -399,8 +411,8 @@ fn describe(error: reqwest::Error) -> String {
 
 fn wrong_clock() -> Refusal {
     tracing::warn!(
-        "a sign-in failed: the clocks of this machine and of the sign-in service differ by more \
-         than a minute"
+        "a sign-in failed: the clocks of this machine, of Postgres and of the sign-in service \
+         differ by more than a minute"
     );
     Refusal(ErrorCode::WrongClock)
 }

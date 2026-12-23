@@ -15,6 +15,9 @@ use crate::{
 
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
+/// How long to wait before storing a refresh token is tried again.
+const STORE_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Runs until the Sync Server stops. It finishes a check that has begun,
 /// because a refresh token whose successor is lost shuts the user out.
 pub async fn run(server: SyncServer) {
@@ -61,22 +64,27 @@ impl SyncServer {
         let refreshed = self.sign_in_service().refresh(refresh_token).await?;
         // The user can have signed in anew meanwhile, and that counts more.
         match refreshed {
-            Refreshed::Token(new) => {
-                in_time(async {
+            Refreshed::Token(new) => loop {
+                let stored = in_time(async {
                     sqlx::query(
                         "UPDATE users SET refresh_token = COALESCE($1, refresh_token),
                                           checked_at = now()
                          WHERE id = $2 AND refresh_token = $3",
                     )
-                    .bind(new)
+                    .bind(&new)
                     .bind(user.0)
                     .bind(refresh_token)
                     .execute(self.pool())
                     .await?;
                     Ok(())
-                })
-                .await
-            }
+                });
+                // The old token can be used up, so giving up would shut the
+                // user out, and going on would do the same to the next ones.
+                match stored.await {
+                    Err(_) if !self.events().is_closed() => sleep(STORE_INTERVAL).await,
+                    result => return result,
+                }
+            },
             Refreshed::Refused => {
                 let blocked = in_time(async {
                     Ok(sqlx::query(
