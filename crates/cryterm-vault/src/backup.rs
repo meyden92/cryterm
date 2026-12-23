@@ -169,17 +169,19 @@ hide_in_debug!(PreparedBackup);
 /// failure can mean that the drive is gone.
 fn synced(result: io::Result<()>) -> Result<(), VaultError> {
     match result {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-            ) =>
-        {
+        Err(error) if cannot_sync(&error) => {
             tracing::warn!("the drive of the backup does not support syncing");
             Ok(())
         }
         result => result.map_err(not_written),
     }
+}
+
+fn cannot_sync(error: &io::Error) -> bool {
+    // ENOTTY and ENOTSUP on macOS, for which there is no `ErrorKind`.
+    let is_unnamed = cfg!(target_os = "macos") && matches!(error.raw_os_error(), Some(25 | 45));
+    let kinds = [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput];
+    is_unnamed || kinds.contains(&error.kind())
 }
 
 /// A closed file that was read again and has the bytes it should. Only such a

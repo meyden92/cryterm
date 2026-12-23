@@ -60,7 +60,7 @@ The app reads a private key from the vault each time it connects and lets go of 
 - Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
 - The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
-- `ProxyJump`, `ProxyCommand`, `HostKeyAlias` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy or with a `HostKeyAlias` is not taken over.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 

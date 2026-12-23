@@ -21,7 +21,8 @@ pub(crate) struct FoundHost {
     pub key_file: KeyFile,
     /// None for a Host that is reached through another one, because the key belongs
     /// to the way there, which CryTerm does not know. Neither for one with a
-    /// `HostKeyAlias`, whose key belongs to another name.
+    /// `HostKeyAlias`, whose key belongs to another name, or with a
+    /// `UserKnownHostsFile`, which has the key instead.
     pub known_keys: Vec<HostKey>,
 }
 
@@ -62,7 +63,10 @@ pub(crate) fn read_source(config: &Path) -> Result<ImportSource, SshConfigError>
     };
     let hosts = found.hosts.into_iter().map(|host| {
         let has_other_key = host.notes.iter().any(|note| match note {
-            Note::ProxyJump | Note::ProxyCommand | Note::HostKeyAlias => true,
+            Note::ProxyJump
+            | Note::ProxyCommand
+            | Note::HostKeyAlias
+            | Note::UserKnownHostsFile => true,
             Note::Match => false,
         });
         let known_hosts = known_hosts.as_ref().filter(|_| !has_other_key);
