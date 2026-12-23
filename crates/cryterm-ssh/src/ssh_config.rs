@@ -6,7 +6,8 @@
 //! stack overflows.
 
 use std::{
-    env, fs, io,
+    borrow::Cow,
+    env, fs, io, mem,
     path::{Component, Path, PathBuf, is_separator},
     sync::{
         Arc,
@@ -18,6 +19,8 @@ use ssh2_config::{
     DefaultAlgorithms, Host, HostClause, HostParams, HostQuery, MatchClause, MatchCriterion,
     ParseRule, SshConfig, SshParserError,
 };
+
+use crate::file::{self, MAX_CONFIG_SIZE};
 
 const DEFAULT_PORT: u16 = 22;
 
@@ -75,8 +78,13 @@ pub enum ProblemKind {
     UnknownOption,
     #[error("the included file {} does not exist", .0.display())]
     MissingFile(PathBuf),
+    /// Or a folder in which a pattern has to look for files.
     #[error("the included file {} cannot be read", .0.display())]
     UnreadableFile(PathBuf),
+    #[error("the environment variable {0} is not set")]
+    UnsetVariable(String),
+    #[error("the include has a pattern or token that is not supported")]
+    UnsupportedInclude,
     #[error("the file {} includes itself", .0.display())]
     IncludeLoop(PathBuf),
     #[error("too many files are included")]
@@ -96,11 +104,19 @@ pub enum SshConfigError {
 /// `Include` starts at the folder of the config, which for `~/.ssh/config` is
 /// the same as in OpenSSH.
 pub fn read_ssh_config(path: &Path) -> Result<SshConfigHosts, SshConfigError> {
+    read_with_variables(path, |name| env::var(name).ok())
+}
+
+fn read_with_variables(
+    path: &Path,
+    variable: fn(&str) -> Option<String>,
+) -> Result<SshConfigHosts, SshConfigError> {
     let content = read_lossy(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => SshConfigError::NotFound,
         _ => SshConfigError::Unreadable,
     })?;
     let mut reader = Reader {
+        variable,
         home: env::home_dir(),
         folder: path.parent().unwrap_or(Path::new("")).to_owned(),
         rules: Vec::new(),
@@ -115,6 +131,8 @@ pub fn read_ssh_config(path: &Path) -> Result<SshConfigHosts, SshConfigError> {
 }
 
 struct Reader {
+    /// Looks up an environment variable.
+    variable: fn(&str) -> Option<String>,
     home: Option<PathBuf>,
     /// Where relative includes start.
     folder: PathBuf,
@@ -147,6 +165,7 @@ impl Reader {
                 line: index + 1,
                 kind,
             };
+            let line = &*without_quoted_keyword(line);
             let keyword = line
                 .split(|c: char| c == '=' || c.is_whitespace())
                 .next()
@@ -154,7 +173,7 @@ impl Reader {
             let starts_block = ["host", "match"].contains(&&*keyword.to_ascii_lowercase());
 
             if keyword.eq_ignore_ascii_case("include") {
-                let Some(patterns) = self.include_patterns(&line[keyword.len()..]) else {
+                let Some(arguments) = self.include_arguments(&line[keyword.len()..]) else {
                     self.report(at(ProblemKind::InvalidLine));
                     continue;
                 };
@@ -163,8 +182,11 @@ impl Reader {
                     ..rule.clone()
                 };
                 self.rules.push(rule);
-                for pattern in patterns {
-                    self.include(&pattern, &conditions_of(&rest), at);
+                for argument in arguments {
+                    match self.include_path(&argument) {
+                        Ok(pattern) => self.include(&pattern, &conditions_of(&rest), at),
+                        Err(kind) => self.report(at(kind)),
+                    }
                 }
                 rule = rest;
                 continue;
@@ -184,7 +206,7 @@ impl Reader {
                     continue;
                 }
             };
-            if starts_block {
+            if parsed.len() > 1 {
                 let mut block = parsed.pop().expect("the line starts a block");
                 if let Some(criteria) = &mut block.criteria
                     && criteria
@@ -203,7 +225,25 @@ impl Reader {
                     let pattern = HostClause::new(name.to_ascii_lowercase(), false);
                     self.ignored_options.push(pattern);
                 }
-                rule.params.overwrite_if_none(&parsed[0].params);
+                let mut params = parsed.swap_remove(0).params;
+                if let Some(paths) = params.identity_file.take() {
+                    let paths = paths.iter().map(|path| {
+                        let path = self.expand_variables(&path.to_string_lossy())?;
+                        Ok(PathBuf::from(path))
+                    });
+                    match paths.collect() {
+                        Ok(paths) => params.identity_file = Some(paths),
+                        Err(kind) => self.report(at(kind)),
+                    }
+                }
+                // Either of the two keeps a later one of both from counting.
+                // In one field `ssh2-config` sees to that, with an empty list
+                // for a command, which cannot be written as a `ProxyJump`.
+                if let Some(command) = params.proxy_command.take() {
+                    let is_none = is_none(&command);
+                    params.proxy_jump = Some(is_none.then_some(command).into_iter().collect());
+                }
+                rule.params.overwrite_if_none(&params);
             }
         }
         self.rules.push(rule);
@@ -237,19 +277,44 @@ impl Reader {
 
     /// Splits the arguments of an `Include`, or returns `None` if they are not
     /// valid. `Host` is written in the same way.
-    fn include_patterns(&self, arguments: &str) -> Option<Vec<PathBuf>> {
+    fn include_arguments(&self, arguments: &str) -> Option<Vec<String>> {
         let block = self.parse(&format!("Host{arguments}")).ok()?.pop()?;
-        let paths = block.pattern.iter().map(|clause| {
-            let path = clause.to_string();
-            match (path.strip_prefix('~'), &self.home) {
-                (Some(""), Some(home)) => home.clone(),
-                (Some(rest), Some(home)) if rest.starts_with(is_separator) => {
-                    home.join(rest.trim_start_matches(is_separator))
-                }
-                _ => self.folder.join(path),
+        Some(block.pattern.iter().map(HostClause::to_string).collect())
+    }
+
+    /// The path that an argument of an `Include` stands for, with wildcards.
+    fn include_path(&self, argument: &str) -> Result<PathBuf, ProblemKind> {
+        // A token like `%h` would make the files depend on the Host.
+        if argument.contains('%') {
+            return Err(ProblemKind::UnsupportedInclude);
+        }
+        let path = self.expand_variables(argument)?.replace("%%", "%");
+        if path.contains('[') {
+            return Err(ProblemKind::UnsupportedInclude);
+        }
+        Ok(match (path.strip_prefix('~'), &self.home) {
+            (Some(""), Some(home)) => home.clone(),
+            (Some(rest), Some(home)) if rest.starts_with(is_separator) => {
+                home.join(rest.trim_start_matches(is_separator))
             }
-        });
-        Some(paths.collect())
+            _ => self.folder.join(path),
+        })
+    }
+
+    /// Replaces variables like `${HOME}`. A `%` in a value becomes `%%`, so that
+    /// it does not start a token.
+    fn expand_variables(&self, text: &str) -> Result<String, ProblemKind> {
+        let mut expanded = String::new();
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once("${") {
+            let (name, after) = after.split_once('}').ok_or(ProblemKind::InvalidLine)?;
+            let value =
+                (self.variable)(name).ok_or_else(|| ProblemKind::UnsetVariable(name.to_owned()))?;
+            expanded.push_str(before);
+            expanded.push_str(&value.replace('%', "%%"));
+            rest = after;
+        }
+        Ok(expanded + rest)
     }
 
     /// Reads all files that match `pattern`.
@@ -260,6 +325,13 @@ impl Reader {
         at: impl Fn(ProblemKind) -> Problem,
     ) {
         for path in matching_files(pattern) {
+            let path = match path {
+                Ok(path) => path,
+                Err(folder) => {
+                    self.report(at(ProblemKind::UnreadableFile(folder)));
+                    continue;
+                }
+            };
             let canonical = match path.canonicalize() {
                 Ok(canonical) => canonical,
                 Err(error) => {
@@ -369,7 +441,6 @@ fn configured_host(
     let port = params.port.unwrap_or(DEFAULT_PORT);
     let user = params.user.unwrap_or_else(|| local_user.to_owned());
 
-    let is_none = |value: &str| value.eq_ignore_ascii_case("none");
     let identity_files = params.identity_file.into_iter().flatten();
     let identity_files = identity_files
         .filter_map(|path| path.into_os_string().into_string().ok())
@@ -389,11 +460,12 @@ fn configured_host(
         .collect();
 
     let mut notes = Vec::new();
-    if (params.proxy_jump).is_some_and(|jumps| !jumps.iter().all(|jump| is_none(jump))) {
-        notes.push(Note::ProxyJump);
-    }
-    if (params.proxy_command).is_some_and(|command| !is_none(&command)) {
-        notes.push(Note::ProxyCommand);
+    match params.proxy_jump.as_deref() {
+        None => {}
+        // See `Reader::read`.
+        Some([]) => notes.push(Note::ProxyCommand),
+        Some(jumps) if jumps.iter().all(|jump| is_none(jump)) => {}
+        Some(_) => notes.push(Note::ProxyJump),
     }
     if depends_on_match {
         notes.push(Note::Match);
@@ -430,6 +502,10 @@ fn expand(text: &str, value: impl Fn(char) -> Option<String>) -> String {
         }
     }
     expanded + rest
+}
+
+fn is_none(value: &str) -> bool {
+    value.eq_ignore_ascii_case("none")
 }
 
 fn local_user() -> String {
@@ -477,57 +553,132 @@ fn conditions_of(block: &Host) -> Vec<MatchClause> {
     })
 }
 
+/// OpenSSH allows quotes around the keyword of a line, `ssh2-config` mostly not.
+fn without_quoted_keyword(line: &str) -> Cow<'_, str> {
+    match line.strip_prefix('"').and_then(|rest| rest.split_once('"')) {
+        Some((keyword, rest))
+            if !keyword.is_empty() && keyword.chars().all(char::is_alphanumeric) =>
+        {
+            Cow::Owned(format!("{keyword} {rest}"))
+        }
+        _ => Cow::Borrowed(line),
+    }
+}
+
 fn has_wildcard(pattern: &str) -> bool {
     pattern.contains(['*', '?'])
 }
 
 /// The files that a path with `*` and `?` stands for, in alphabetical order.
-/// Without wildcards it is the path itself, whether it exists or not.
-fn matching_files(pattern: &Path) -> Vec<PathBuf> {
+/// Without wildcards it is the path itself, whether it exists or not. An error
+/// is a folder that cannot be read.
+fn matching_files(pattern: &Path) -> Vec<Result<PathBuf, PathBuf>> {
     let mut paths = vec![PathBuf::new()];
+    let mut unreadable = Vec::new();
     let mut has_wildcards = false;
     for component in pattern.components() {
         match component {
             Component::Normal(name) if has_wildcard(&name.to_string_lossy()) => {
                 has_wildcards = true;
                 let name = name.to_string_lossy();
-                paths = paths.iter().flat_map(|path| entries(path, &name)).collect();
+                for folder in mem::take(&mut paths) {
+                    match entries(&folder, &name) {
+                        Ok(entries) => paths.extend(entries),
+                        Err(error) if is_absent(&error) => {}
+                        Err(_) => unreadable.push(Err(folder)),
+                    }
+                }
             }
             _ => paths.iter_mut().for_each(|path| path.push(component)),
         }
     }
     if has_wildcards {
-        // A broken link stays, to be reported.
-        paths.retain(|path| path.symlink_metadata().is_ok() && !path.is_dir());
+        // What cannot be read stays, to be reported, and so does a broken link.
+        paths.retain(|path| match path.symlink_metadata() {
+            Ok(_) => !path.is_dir(),
+            Err(error) => !is_absent(&error),
+        });
     }
-    paths
+    unreadable.extend(paths.into_iter().map(Ok));
+    unreadable
+}
+
+/// Whether there is nothing at a path, rather than something unreadable.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// What `pattern` matches in a folder. As in a shell, hidden files have to be
 /// asked for.
-fn entries(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+fn entries(folder: &Path, pattern: &str) -> io::Result<Vec<PathBuf>> {
     let clause = HostClause::new(pattern.to_owned(), false);
-    let mut paths: Vec<_> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            clause.intersects(&name) && (pattern.starts_with('.') || !name.starts_with('.'))
-        })
-        .map(|entry| entry.path())
-        .collect();
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if clause.intersects(&name) && (pattern.starts_with('.') || !name.starts_with('.')) {
+            paths.push(entry.path());
+        }
+    }
     paths.sort();
-    paths
+    Ok(paths)
 }
 
 /// Reads a file, with a replacement character for everything that is not UTF-8.
 fn read_lossy(path: &Path) -> io::Result<String> {
-    // Reading a pipe or a device might never end.
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let content = fs::read(path)?;
+    let content = file::read(path, MAX_CONFIG_SIZE)?;
     Ok(String::from_utf8_lossy(&content).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    /// Here, because a test cannot set variables of its own process.
+    #[test]
+    fn expands_environment_variables() {
+        let folder = tempdir().unwrap();
+        let path = folder.path().join("config");
+        let content = "\
+Include ${PART}/hosts ${MISSING}/*
+Host atlas
+    IdentityFile /keys/${PART}/${ODD}-%h
+    IdentityFile ${MISSING}/key
+    IdentityFile ${PART
+    IdentityFile $PART
+";
+        fs::write(&path, content).unwrap();
+        fs::create_dir(folder.path().join("work")).unwrap();
+        fs::write(folder.path().join("work/hosts"), "Host harbor\n").unwrap();
+
+        let config = read_with_variables(&path, |name| match name {
+            "PART" => Some("work".to_owned()),
+            "ODD" => Some("100%h".to_owned()),
+            _ => None,
+        });
+        let config = config.unwrap_or_else(|error| panic!("{error}"));
+
+        let aliases: Vec<_> = config.hosts.iter().map(|host| &*host.alias).collect();
+        assert_eq!(aliases, ["harbor", "atlas"]);
+        assert_eq!(
+            config.hosts[1].identity_files,
+            [Path::new("/keys/work/100%h-atlas"), Path::new("$PART")]
+        );
+        let unset = || ProblemKind::UnsetVariable("MISSING".to_owned());
+        let problems: Vec<_> = config
+            .problems
+            .into_iter()
+            .map(|it| (it.line, it.kind))
+            .collect();
+        assert_eq!(
+            problems,
+            [(1, unset()), (4, unset()), (5, ProblemKind::InvalidLine)]
+        );
+    }
 }

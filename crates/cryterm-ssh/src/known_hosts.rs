@@ -1,11 +1,15 @@
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use ssh_key::known_hosts::{HostPatterns, KnownHosts, Marker};
 use ssh2_config::HostClause;
 
-use crate::{HostKey, key::is_supported};
+use crate::{
+    HostKey,
+    file::{self, MAX_CONFIG_SIZE},
+    key::is_supported,
+};
 
 const STANDARD_PORT: u16 = 22;
 
@@ -23,16 +27,16 @@ struct Entry {
 /// Reads a `known_hosts` file. Lines that cannot be read are left out, and so
 /// are certificate authorities.
 pub fn read_known_hosts(path: &Path) -> io::Result<KnownHostsFile> {
-    let content = fs::read(path)?;
-    let mut file = KnownHostsFile {
+    let content = file::read(path, MAX_CONFIG_SIZE)?;
+    let mut known_hosts = KnownHostsFile {
         trusted: Vec::new(),
         revoked: Vec::new(),
     };
     // Only comments are ever anything else than ASCII.
     for entry in KnownHosts::new(&String::from_utf8_lossy(&content)).flatten() {
         let entries = match entry.marker() {
-            None => &mut file.trusted,
-            Some(Marker::Revoked) => &mut file.revoked,
+            None => &mut known_hosts.trusted,
+            Some(Marker::Revoked) => &mut known_hosts.revoked,
             Some(Marker::CertAuthority) => continue,
         };
         let key = entry.public_key().clone();
@@ -43,12 +47,13 @@ pub fn read_known_hosts(path: &Path) -> io::Result<KnownHostsFile> {
             });
         }
     }
-    Ok(file)
+    Ok(known_hosts)
 }
 
 impl KnownHostsFile {
-    /// The keys that are trusted for an address, without revoked ones. As in
-    /// OpenSSH, a key for the standard port says nothing about another port.
+    /// The keys that are trusted for an address, without revoked ones. An entry
+    /// without a port counts for the standard port only, while OpenSSH falls
+    /// back to it for any other port.
     pub fn keys(&self, address: &str, port: u16) -> Vec<HostKey> {
         let address = address.to_ascii_lowercase();
         let name = if port == STANDARD_PORT {

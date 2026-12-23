@@ -5,6 +5,7 @@
 //! shows the output and sends the input.
 
 mod client;
+mod file;
 mod host_key;
 mod key;
 mod known_hosts;

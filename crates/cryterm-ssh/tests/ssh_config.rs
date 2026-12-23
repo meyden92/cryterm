@@ -318,3 +318,115 @@ fn says_why_the_config_itself_cannot_be_read() {
     assert_eq!(error("missing"), SshConfigError::NotFound);
     assert_eq!(error("folder"), SshConfigError::Unreadable);
 }
+
+#[test]
+fn reports_includes_with_patterns_it_does_not_support() {
+    let files = Files::new(&[
+        (
+            "config",
+            "Include conf.d/[0-9]*.conf\nInclude conf.d/%h*\nInclude conf.d/[0-9].conf\nHost atlas\n",
+        ),
+        ("conf.d/1.conf", "Host harbor\n"),
+    ]);
+    let config = files.read();
+    assert_eq!(aliases(&config), ["atlas"]);
+    assert_eq!(
+        config.problems,
+        [1, 2, 3].map(|line| files.problem("config", line, ProblemKind::UnsupportedInclude))
+    );
+}
+
+#[test]
+fn a_quoted_keyword_starts_a_block_as_well() {
+    let config = read(
+        "\
+Host atlas
+\"Match\" host elsewhere
+    User nobody
+\"Host\" harbor
+    \"Port\" 2222
+Mat\"ch\" host elsewhere
+    User nobody
+\"Match\" nonsense
+    User nobody
+\"\" Include config
+",
+    );
+    let user = local_user();
+    assert_eq!(
+        targets(&config),
+        [format!("{user}@atlas:22"), format!("{user}@harbor:2222")]
+    );
+    let problems: Vec<_> = config
+        .problems
+        .iter()
+        .map(|it| (it.line, &it.kind))
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            (8, &ProblemKind::InvalidLine),
+            (10, &ProblemKind::UnknownOption),
+        ]
+    );
+}
+
+#[test]
+fn only_the_first_proxy_setting_counts() {
+    let config = read(
+        "\
+Host jump
+    ProxyJump gate.example.com
+    ProxyCommand nc %h %p
+Host command
+    ProxyCommand nc %h %p
+    ProxyJump gate.example.com
+Host direct
+    ProxyCommand none
+Host also-direct
+    ProxyJump none
+Host *
+    ProxyCommand nc %h %p
+    ProxyJump gate.example.com
+",
+    );
+    let notes: Vec<_> = config.hosts.iter().map(|host| &*host.notes).collect();
+    assert_eq!(
+        notes,
+        [&[Note::ProxyJump][..], &[Note::ProxyCommand], &[], &[],]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_a_folder_it_may_not_look_into() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files = Files::new(&[
+        (
+            "config",
+            "Include closed/* missing/* config/*\nInclude unsearchable/*\nHost atlas\n",
+        ),
+        ("closed/hosts", "Host harbor\n"),
+        ("unsearchable/hosts", "Host quarry\n"),
+    ]);
+    let set_mode = |name, mode| {
+        fs::set_permissions(files.path(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode("closed", 0o000);
+    // Names its files, but does not let anyone read them.
+    set_mode("unsearchable", 0o400);
+    let config = files.read();
+    set_mode("closed", 0o700);
+    set_mode("unsearchable", 0o700);
+
+    assert_eq!(aliases(&config), ["atlas"]);
+    let unreadable = |name| ProblemKind::UnreadableFile(files.path(name));
+    assert_eq!(
+        config.problems,
+        [
+            files.problem("config", 1, unreadable("closed")),
+            files.problem("config", 2, unreadable("unsearchable/hosts")),
+        ]
+    );
+}

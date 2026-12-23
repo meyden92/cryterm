@@ -156,3 +156,9 @@ fn a_comment_does_not_make_it_another_key() {
         file.keys("b.example.com", 22)
     );
 }
+
+#[test]
+fn refuses_a_file_that_is_far_too_large() {
+    let path = file("known-large", vec![b'\n'; 17 * 1024 * 1024]);
+    assert!(read_known_hosts(&path).is_err());
+}
