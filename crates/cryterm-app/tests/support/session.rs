@@ -166,8 +166,11 @@ impl<'a> Window<'a> {
         let has = |element: &ElementSnapshot, id: &'static str| element.path().contains(&id.into());
         for element in elements {
             let is_title_bar = element.path().last() == Some(&"title-bar".into());
-            let is_expected =
-                is_title_bar || has(&element, "lock-screen") || has(&element, "window-controls");
+            // Linux has them on both sides.
+            let is_window_button = ["window-controls-start", "window-controls"]
+                .iter()
+                .any(|side| has(&element, side));
+            let is_expected = is_title_bar || is_window_button || has(&element, "lock-screen");
             assert!(is_expected, "{element:?}");
         }
     }

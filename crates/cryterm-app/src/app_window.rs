@@ -283,7 +283,6 @@ impl AppWindow {
                 return cx.notify();
             }
             VaultEvent::Replaced => {
-                self.failed_backup = None;
                 self.sessions
                     .update(cx, |sessions, cx| sessions.close_all(window, cx));
                 None
@@ -901,7 +900,8 @@ impl AppWindow {
         Some(notice("unsaved-notice", self.unsaved.clone()?, dismiss))
     }
 
-    /// Tells that there is no new Backup, until the user has seen it.
+    /// Tells that there is no new Backup, until the user has seen it. Also after
+    /// starting over, which may have relied on it.
     fn failed_backup_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let dismiss = Button::new("dismiss-failed-backup-notice").on_click(cx.listener(
             |app_window, _, _, cx| {

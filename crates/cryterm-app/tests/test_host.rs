@@ -12,6 +12,7 @@ use std::{
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
+use cryterm_vault::AutoLock;
 use gpui_kit::{
     Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
@@ -872,6 +873,16 @@ async fn tells_for_how_long_a_session_has_been_running(cx: &mut TestAppContext) 
     const MINUTE: Duration = Duration::from_secs(60);
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
+    // The clock goes on for hours without any input.
+    window
+        .vault(|vault, cx| {
+            vault.change(
+                |contents| contents.settings.auto_lock = AutoLock::WhenQuitting,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
     let mut running_time = |later: Duration| {
         window.advance_clock(later);
         window.label("running-time").unwrap()

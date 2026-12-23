@@ -72,8 +72,6 @@ pub struct VaultState {
     is_saving_backup: bool,
     /// Whether there is a form that makes a Vault from a Backup.
     is_restoring: bool,
-    /// How many Vaults have been replaced or deleted.
-    former_vaults: usize,
     jobs: BackgroundQueue<Option<Vault>>,
     /// Writes the Backups.
     backups: BackgroundQueue<()>,
@@ -107,7 +105,6 @@ impl VaultState {
             is_setting_password: false,
             is_saving_backup: false,
             is_restoring: false,
-            former_vaults: 0,
             jobs: BackgroundQueue::new(None, cx),
             backups: BackgroundQueue::new((), cx),
             daily_purge: Self::purge_daily(cx),
@@ -233,7 +230,7 @@ impl VaultState {
                 state.set_phase(phase, cx);
                 state.code_to_show = Some(result?);
                 if replaces {
-                    state.forget_former_vault(cx);
+                    cx.emit(VaultEvent::Replaced);
                 }
                 cx.emit(VaultEvent::Opened);
                 Ok(())
@@ -376,7 +373,7 @@ impl VaultState {
                 let phase = match result {
                     Ok(()) => {
                         state.confirm_recovery_code();
-                        state.forget_former_vault(cx);
+                        cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
                     }
                     Err(error) => VaultPhase::Locked(Some(error)),
@@ -533,7 +530,6 @@ impl VaultState {
     /// Vault locks meanwhile. Not while [`Self::is_saving_backup`].
     pub fn save_backup(&mut self, path: PathBuf, password: Password, cx: &mut Context<Self>) {
         self.is_saving_backup = true;
-        let former_vaults = self.former_vaults;
         let finished = self.finished.clone();
         let finish = move |result: Result<(), VaultError>| {
             // When the app quits, nobody is left to be told.
@@ -543,10 +539,7 @@ impl VaultState {
             // Fails when the state is gone.
             let _ = finished.send(Box::new(move |state, cx| {
                 state.is_saving_backup = false;
-                // It is nobody else's business.
-                if state.former_vaults == former_vaults {
-                    cx.emit(VaultEvent::BackupFinished(result));
-                }
+                cx.emit(VaultEvent::BackupFinished(result));
                 cx.notify();
             }));
         };
@@ -603,11 +596,6 @@ impl VaultState {
         self.set_phase(VaultPhase::Open(contents), cx);
         cx.emit(VaultEvent::Opened);
         self.purge_expired(cx);
-    }
-
-    fn forget_former_vault(&mut self, cx: &mut Context<Self>) {
-        self.former_vaults += 1;
-        cx.emit(VaultEvent::Replaced);
     }
 
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {

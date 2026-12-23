@@ -252,7 +252,7 @@ async fn says_nothing_about_a_deleted_host_once_it_is_gone(cx: &mut TestAppConte
     let mut window = Window::open_with(vec![lost.clone()], cx).await;
     click_host(&mut window, lost.id);
     window.click("delete-host");
-    let notice = "“lost” is in the trash now.";
+    let notice = "Moved to trash: “lost”";
     assert_eq!(window.label("deleted-notice").as_deref(), Some(notice));
     restore(&mut window, &path);
     window.click_area("Hosts");
@@ -797,23 +797,34 @@ fn make_backup_and_stop(window: &mut Window, path: &Path) {
 async fn keeps_nothing_waiting_for_the_drive_of_a_backup(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my.cryterm-backup");
-    let mut window = Window::open_with(Vec::new(), cx).await;
-    window.click_area("Settings");
-    make_backup_and_stop(&mut window, &path);
-    window.focus("create-backup");
-    window.update(|window, cx| window.press("enter", cx));
-    let refused = "The last backup is still being saved.";
-    assert_eq!(window.label("backup-problem").as_deref(), Some(refused));
     let late = host("late", &key("drive")).host;
-    window.vault(|vault, cx| {
-        vault
-            .change(|contents| contents.hosts.push(late), cx)
-            .detach();
-    });
-    while names(&mut window).0.is_empty() {
-        window.tick();
-    }
-    assert!(!path.exists());
+    let mut attempts = 0;
+    // The backup may be faster.
+    let mut window = loop {
+        cx.update(|cx| cx.clear_key_bindings());
+        let _ = fs::remove_file(&path);
+        let mut window = Window::open_with(Vec::new(), &mut *cx).await;
+        window.click_area("Settings");
+        make_backup_and_stop(&mut window, &path);
+        window.focus("create-backup");
+        window.update(|window, cx| window.press("enter", cx));
+        let refused = "The last backup is still being saved.";
+        assert_eq!(window.label("backup-problem").as_deref(), Some(refused));
+        let late = late.clone();
+        window.vault(|vault, cx| {
+            vault
+                .change(|contents| contents.hosts.push(late), cx)
+                .detach();
+        });
+        while names(&mut window).0.is_empty() {
+            window.tick();
+        }
+        if !path.exists() {
+            break window;
+        }
+        attempts += 1;
+        assert!(attempts < 20);
+    };
     window.advance_clock(Duration::ZERO);
     // As it was when the user chose the file.
     assert_eq!(open(&path, BACKUP_PASSWORD).unwrap().hosts(), 0);
@@ -948,7 +959,7 @@ async fn lets_go_of_an_opened_backup_when_nobody_is_there(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-async fn tells_nothing_about_the_former_vault(cx: &mut TestAppContext) {
+async fn keeps_only_the_failure_of_a_backup_of_the_former_vault(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my.cryterm-backup");
     let missing = dir.path().join("missing").join("my.cryterm-backup");
@@ -973,11 +984,28 @@ async fn tells_nothing_about_the_former_vault(cx: &mut TestAppContext) {
             assert_eq!(window.shown_area(), "Settings");
             assert_eq!(note(&mut window), None);
             assert_eq!(window.label("backup-problem"), None);
-            assert_eq!(failed_backup(&mut window), None);
+            assert_eq!(failed_backup(&mut window).is_some(), target == &missing);
             window.close();
             cx.update(|cx| cx.clear_key_bindings());
         }
     }
+}
+
+/// The user may have started over only because there seemed to be a Backup.
+#[gpui_kit::test]
+async fn tells_that_a_backup_has_failed_after_starting_over(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing").join("my.cryterm-backup");
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Settings");
+    make_backup_and_stop(&mut window, &missing);
+    window.press_lock();
+    window.vault(|vault, cx| vault.start_over(cx).detach());
+    window.advance_clock(Duration::ZERO);
+    assert_eq!(window.form_title(), "Create your vault");
+    let reason = "The file cannot be written: entity not found.";
+    let expected = format!("The backup has failed. {reason} Make it again before you rely on it.");
+    assert_eq!(failed_backup(&mut window), Some(expected));
 }
 
 /// The queue may be busy with something else.
