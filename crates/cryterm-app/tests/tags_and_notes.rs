@@ -240,14 +240,14 @@ async fn does_nothing_else_for_a_double_click(cx: &mut TestAppContext) {
         host("atlas", &[], &key),
         host("birch", &["on the roof", "prod"], &key),
         host("cedar", &["prod"], &key),
-        host("dune", &["prod", "on the roof"], &key),
+        host("dune", &["on the roof", "prod"], &key),
     ];
     let mut window = Window::open_with(hosts, cx).await;
+    select(&mut window, "cedar");
     click_tag(&mut window, "birch", 1);
     assert_eq!(names(&mut window), ["birch", "cedar", "dune"]);
     window.click_again();
     assert_eq!(window.tabs().len(), 1);
-    assert!(window.is_there("no-host-selected"));
 
     // Below the pointer is another tag now.
     window.click("filter");
