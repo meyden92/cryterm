@@ -90,6 +90,12 @@ impl VaultState {
         &self.phase
     }
 
+    /// Whether the user can work with the contents. After unlocking, a Recovery
+    /// Code that is not confirmed yet comes first.
+    pub(crate) fn is_usable(&self) -> bool {
+        self.contents().is_some() && !self.has_unconfirmed_code()
+    }
+
     /// What the file contains, while the Vault is open.
     pub fn contents(&self) -> Option<&Contents> {
         match &self.phase {

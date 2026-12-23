@@ -10,21 +10,20 @@ use gpui_kit::{
     PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     assets::IconName,
-    component::{Sizable, button::Button, scroll::ScrollableElement},
+    component::{Disableable, Sizable, WindowExt, button::Button, scroll::ScrollableElement},
     div,
     prelude::*,
 };
 
-use tokio::sync::oneshot::error::RecvError;
-
 use crate::{
     AreaContext, SecretClipboard, VaultEvent, VaultState,
+    closed_dialogs::closed_dialogs,
     delete_key_dialog::{KeyUsers, ask_to_delete},
     form_dialog::open_form,
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
     passphrase_form::ask_for_passphrase,
-    vault_state::fingerprint,
+    vault_state::{explain, fingerprint},
 };
 
 const LIST_COLUMNS: [ListColumn; 4] = [
@@ -55,18 +54,29 @@ pub struct KeysArea {
     importing: Option<Task<()>>,
     /// What the user has to know about the last import, one line for each key.
     notes: Vec<String>,
-    _vault_events: Subscription,
+    _vault_changes: [Subscription; 2],
 }
 
 impl KeysArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         Self {
-            _vault_events: cx.subscribe(&context.vault, |area, _, event, _| {
-                if *event == VaultEvent::Locked {
-                    area.importing = None;
-                    area.notes.clear();
-                }
-            }),
+            _vault_changes: [
+                cx.subscribe(&context.vault, |area, _, event, _| {
+                    if *event == VaultEvent::Locked {
+                        area.importing = None;
+                        area.notes.clear();
+                    }
+                }),
+                // The window shows a new Recovery Code in place of the app.
+                cx.observe(&context.vault, |area, vault, cx| {
+                    if !vault.read(cx).is_usable() && area.importing.take().is_some() {
+                        area.note(
+                            "The import has stopped. Import what is missing again.".to_owned(),
+                            cx,
+                        );
+                    }
+                }),
+            ],
             context,
             selected: None,
             focus: HashMap::new(),
@@ -136,7 +146,7 @@ impl KeysArea {
     }
 
     fn generate(&mut self, name: String, cx: &mut Context<Self>) {
-        self.store(name, generate_private_key(), None, cx);
+        self.store(name, generate_private_key(), None, cx).detach();
     }
 
     pub(crate) fn ask_for_other_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,13 +221,16 @@ impl KeysArea {
                     break;
                 }
             }
-            let _ = area.update(cx, |area, _| area.importing = None);
+            // Fails when the window is gone.
+            let _ = area.update(cx, |area, cx| {
+                area.importing = None;
+                cx.notify();
+            });
         }));
         cx.notify();
     }
 
-    /// An error means that there is nobody left to ask: the window is gone, or the
-    /// question about a passphrase was taken away.
+    /// Fails when the window is gone.
     async fn import_file(
         path: &Path,
         area: &WeakEntity<Self>,
@@ -235,13 +248,12 @@ impl KeysArea {
                 return area.update(cx, |area, cx| area.note(format!("{name}: {error}."), cx));
             }
         };
-        let opened = area.update_in(cx, |area, window, cx| {
-            area.open_key(&format!("“{name}”"), text, window, cx)
-        })?;
-        match opened.await? {
-            Some(key) => area.update(cx, |area, cx| area.store(name, key, None, cx)),
-            None => Ok(()),
+        if let Some(key) = Self::open_key(&format!("“{name}”"), text, area, cx).await? {
+            // The next file may hold the same key.
+            area.update(cx, |area, cx| area.store(name, key, None, cx))?
+                .await;
         }
+        Ok(())
     }
 
     fn ask_for_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -265,50 +277,58 @@ impl KeysArea {
         self.notes.clear();
         // The clipboard still holds it.
         let copied = SecretText::new(pasted.text.as_str().to_owned());
-        let opened = self.open_key("the pasted key", pasted, window, cx);
-        self.importing = Some(cx.spawn(async move |area, cx| {
-            let opened = opened.await;
+        self.importing = Some(cx.spawn_in(window, async move |area, cx| {
+            let opened = Self::open_key("the pasted key", pasted, &area, cx).await;
             // Fails when the window is gone.
             let _ = area.update(cx, |area, cx| {
                 area.importing = None;
-                if let Ok(Some(key)) = opened {
-                    let name = match key.comment().as_str_lossy().trim() {
-                        "" => key.algorithm().as_str().to_owned(),
-                        comment => comment.to_owned(),
-                    };
-                    area.store(name, key, Some(copied), cx);
-                }
+                cx.notify();
+                let key = match opened {
+                    Ok(Some(key)) => key,
+                    Ok(None) | Err(_) => return,
+                };
+                let name = match key.comment().as_str_lossy().trim() {
+                    "" => key.algorithm().as_str().to_owned(),
+                    comment => comment.to_owned(),
+                };
+                area.store(name, key, Some(copied), cx).detach();
             });
         }));
+        cx.notify();
     }
 
-    /// Asks for the passphrase if the key needs one. `None` if the user skips it,
-    /// and an error if the question was taken away.
-    fn open_key(
-        &self,
+    /// Waits until no dialog is open, and then asks for the passphrase if the key
+    /// needs one. `None` if the user skips it. Fails when the window is gone.
+    async fn open_key(
         name: &str,
         KeyText { text, key }: KeyText,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Result<Option<PrivateKey>, RecvError>> {
-        if key.is_some() {
-            return Task::ready(Ok(key));
+        area: &WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<Option<PrivateKey>> {
+        let mut closed_dialogs = cx.update(|_, cx| closed_dialogs(cx))?;
+        while cx.update(|window, cx| window.has_active_dialog(cx))? {
+            closed_dialogs.changed().await?;
         }
-        let sessions = self.context.sessions.clone();
-        let answered = ask_for_passphrase(name, text, sessions, window, cx);
-        cx.foreground_executor().spawn(answered)
+        if key.is_some() {
+            return Ok(key);
+        }
+        let answered = area.update_in(cx, |area, window, cx| {
+            let sessions = area.context.sessions.clone();
+            ask_for_passphrase(name, text, sessions, window, cx)
+        })?;
+        Ok(answered.await?)
     }
 
-    /// Adds the key to the Vault and selects it, also if the import is over by
-    /// then. The window tells if that fails. Once a `pasted` text is safe in the
-    /// Vault, it is taken out of the clipboard.
+    /// Adds the key to the Vault and selects it, or notes why not. Once a `pasted`
+    /// text is safe in the Vault, it is taken out of the clipboard. The key is
+    /// added even if the task is dropped.
     fn store(
         &mut self,
         name: String,
         key: PrivateKey,
         pasted: Option<SecretText>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
         let fingerprint = fingerprint(&key);
         let known = self.keys(cx).find(|key| key.fingerprint == fingerprint);
         if let Some(known) = known {
@@ -317,10 +337,19 @@ impl KeysArea {
             self.note(note, cx);
         }
         let vault = &self.context.vault;
-        let added = vault.update(cx, |vault, cx| vault.add_key(name, key, cx));
+        let added = vault.update(cx, |vault, cx| vault.add_key(name.clone(), key, cx));
         cx.spawn(async move |area, cx| {
-            let Ok(id) = added.await else {
-                return;
+            let id = match added.await {
+                Ok(id) => id,
+                Err(error) => {
+                    let _ = area.update(cx, |area, cx| {
+                        // Behind the lock screen, the notes are for nobody.
+                        if area.context.vault.read(cx).contents().is_some() {
+                            area.note(format!("{name}: not saved. {}", explain(error)), cx);
+                        }
+                    });
+                    return;
+                }
             };
             if let Some(pasted) = pasted {
                 cx.update_global::<SecretClipboard, _>(|clipboard, cx| {
@@ -330,7 +359,6 @@ impl KeysArea {
             // Fails when the window is gone.
             let _ = area.update(cx, |area, cx| area.select(id, cx));
         })
-        .detach();
     }
 
     fn note(&mut self, note: String, cx: &mut Context<Self>) {
@@ -443,38 +471,48 @@ fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host>
 
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let head =
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_between()
-                .gap(tokens::SPACE_M)
-                .px(tokens::SPACE_XL)
-                .py(tokens::SPACE_M)
-                .border_b_1()
-                .border_color(tokens::BORDER)
-                .child(SectionHeading::new("keys-heading", "Keys"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .gap(tokens::SPACE_S)
-                        .child(Button::new("import-files").label("Import files").on_click(
-                            cx.listener(|area, _, window, cx| area.import_files(window, cx)),
-                        ))
-                        .child(Button::new("paste-key").label("Paste key").on_click(
-                            cx.listener(|area, _, window, cx| area.ask_for_text(window, cx)),
-                        ))
-                        .child(
-                            Button::new("new-key")
-                                .icon(IconName::Plus)
-                                .label("New key")
-                                .on_click(cx.listener(|area, _, window, cx| {
-                                    area.ask_for_new_key(window, cx);
-                                })),
-                        ),
-                );
+        let is_importing = self.importing.is_some();
+        let head = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap(tokens::SPACE_M)
+            .px(tokens::SPACE_XL)
+            .py(tokens::SPACE_M)
+            .border_b_1()
+            .border_color(tokens::BORDER)
+            .child(SectionHeading::new("keys-heading", "Keys"))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap(tokens::SPACE_S)
+                    .child(
+                        Button::new("import-files")
+                            .label("Import files")
+                            .disabled(is_importing)
+                            .on_click(
+                                cx.listener(|area, _, window, cx| area.import_files(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("paste-key")
+                            .label("Paste key")
+                            .disabled(is_importing)
+                            .on_click(
+                                cx.listener(|area, _, window, cx| area.ask_for_text(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("new-key")
+                            .icon(IconName::Plus)
+                            .label("New key")
+                            .on_click(cx.listener(|area, _, window, cx| {
+                                area.ask_for_new_key(window, cx);
+                            })),
+                    ),
+            );
         let content = div()
             .size_full()
             .p(tokens::SPACE_XL)

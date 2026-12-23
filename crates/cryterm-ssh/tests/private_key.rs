@@ -132,3 +132,45 @@ fn keeps_the_comment_on_one_line() {
         "{public}"
     );
 }
+
+/// The file sets the rounds, and with the highest number one attempt would take
+/// more than an hour.
+#[test]
+fn refuses_a_key_whose_passphrase_takes_too_long() {
+    let options = ["-t", "ed25519", "-N", "a passphrase", "-a"];
+    let path = generate_key("many-rounds", &[&options[..], &["300"]].concat());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(parse_private_key(&text, Some("a passphrase")).is_ok());
+
+    let path = generate_key("too-many-rounds", &[&options[..], &["16"]].concat());
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+    // The rounds stand in the bytes 63 to 66, which begin in the third line at
+    // character 14: 0x000010 instead of 0x000000 makes 4112 of 16.
+    assert_eq!(&lines[2][14..18], "AAAA");
+    lines[2].replace_range(14..18, "AAAQ");
+    for passphrase in [None, Some("a passphrase")] {
+        let error = parse_private_key(&lines.join("\n"), passphrase).expect_err("too slow");
+        assert_eq!(error, KeyError::TooManyRounds);
+    }
+}
+
+#[test]
+fn limits_the_text_and_the_comment() {
+    let mut key = generate_private_key();
+    let text = private_key_text(&key);
+    let padded = format!("{}{}", *text, " ".repeat(1 << 20));
+    let error = parse_private_key(&padded, None).expect_err("too large");
+    assert_eq!(error, KeyError::Unsupported);
+
+    key.set_comment("ü".repeat(10_000));
+    let key = parse_private_key(&private_key_text(&key), None).unwrap();
+    let public = key.public_key().to_openssh().unwrap();
+    let parts: Vec<_> = public.split(' ').collect();
+    assert_eq!(parts[2], "ü".repeat(255));
+
+    // Still the public key of the same private key.
+    let path = generate_key("long-comment", &["-t", "ed25519", "-N", ""]);
+    fs::write(&path, private_key_text(&key)).unwrap();
+    assert_eq!(public_key_of(&path, "").as_deref(), Some(&*public));
+}

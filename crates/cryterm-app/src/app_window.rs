@@ -23,6 +23,7 @@ use crate::{
     AREAS, AreaContext, Command, Hosts, Run, SecretClipboard, SessionState, Sessions, VaultEvent,
     VaultPhase, VaultState,
     background::QUIT_LIMIT,
+    closed_dialogs::look_for_dialogs,
     command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
@@ -730,6 +731,7 @@ impl AppWindow {
 
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        look_for_dialogs(window, cx);
         let screen = match &self.screen {
             Screen::Open => return self.app(window, cx),
             Screen::Starting => None,

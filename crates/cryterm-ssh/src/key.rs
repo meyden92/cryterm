@@ -6,7 +6,7 @@ use std::{
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use russh::keys::Algorithm;
 pub use russh::keys::PrivateKey;
-use ssh_key::{Cipher, LineEnding};
+use ssh_key::{Cipher, Kdf, LineEnding};
 use tempfile::NamedTempFile;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -14,6 +14,12 @@ use crate::file;
 
 /// The largest RSA keys take about 13 KB.
 const MAX_KEY_SIZE: usize = 1024 * 1024;
+
+/// How often a passphrase is hashed. ssh-keygen does it 24 times by itself, and
+/// 500 times take about 4 seconds. A file may ask for two thousand times more.
+const MAX_ROUNDS: u32 = 500;
+
+const MAX_COMMENT_CHARS: usize = 255;
 
 /// Why a text or a file cannot be used as a private key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -26,6 +32,10 @@ pub enum KeyError {
     PassphraseNeeded,
     #[error("the passphrase is wrong")]
     WrongPassphrase,
+    #[error(
+        "its passphrase takes too long to try; `ssh-keygen -p -a 100 -f <file>` makes it faster"
+    )]
+    TooManyRounds,
     #[error("this is not an Ed25519, ECDSA or RSA private key in OpenSSH format")]
     Unsupported,
 }
@@ -56,8 +66,12 @@ pub fn read_key_file(path: &Path) -> Result<Zeroizing<String>, KeyError> {
 
 /// Reads the text of a private key in OpenSSH format. A passphrase makes this
 /// slow on purpose, so it does not belong on the UI thread. One that is not
-/// needed is ignored. The comment of the key becomes a single line.
+/// needed is ignored. The comment of the key becomes a single line of limited
+/// length.
 pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<PrivateKey, KeyError> {
+    if text.len() > MAX_KEY_SIZE {
+        return Err(KeyError::Unsupported);
+    }
     let key = PrivateKey::from_openssh(text.trim()).map_err(|_| KeyError::Unsupported)?;
     // Known without the passphrase.
     if !is_supported(&key.algorithm()) || key.cipher() == Cipher::TdesCbc {
@@ -65,6 +79,9 @@ pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<Private
     }
     if !key.is_encrypted() {
         return Ok(with_plain_comment(key));
+    }
+    if matches!(key.kdf(), Kdf::Bcrypt { rounds, .. } if *rounds > MAX_ROUNDS) {
+        return Err(KeyError::TooManyRounds);
     }
     let passphrase = passphrase.ok_or(KeyError::PassphraseNeeded)?;
     key.decrypt(passphrase)
@@ -76,8 +93,9 @@ pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<Private
 /// make it two lines of `authorized_keys`.
 fn with_plain_comment(mut key: PrivateKey) -> PrivateKey {
     let comment = String::from_utf8_lossy(key.comment().as_ref());
-    let plain = comment.replace(char::is_control, " ");
-    key.set_comment(plain);
+    let plain = comment.chars().take(MAX_COMMENT_CHARS);
+    let plain = plain.map(|it| if it.is_control() { ' ' } else { it });
+    key.set_comment(plain.collect::<String>());
     key
 }
 

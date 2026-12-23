@@ -3,6 +3,7 @@
 mod app_window;
 mod areas;
 mod background;
+mod closed_dialogs;
 mod command;
 mod command_palette;
 mod delete_key_dialog;

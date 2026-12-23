@@ -65,6 +65,18 @@ pub fn data_dir_with_hosts(hosts: Vec<VaultHost>) -> TempDir {
     dir
 }
 
+/// Types the group that the window asks for and returns the whole code.
+pub fn confirm_recovery_code(window: &mut Window) -> String {
+    assert_eq!(window.form_title(), "Write down your recovery code");
+    let code = window.label("recovery-code").unwrap();
+    let question = window.label("asked-group").unwrap();
+    let asked = question.chars().find(char::is_ascii_digit).unwrap();
+    let asked = asked.to_digit(10).unwrap() as usize - 1;
+    window.input(code.split(' ').nth(asked).unwrap());
+    window.press("enter");
+    code
+}
+
 impl<'a> Window<'a> {
     /// Opens a window with this Host in its Vault and connects to it.
     pub async fn open(host: VaultHost, cx: &'a mut TestAppContext) -> Self {

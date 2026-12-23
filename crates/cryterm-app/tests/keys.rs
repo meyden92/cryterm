@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use support::{
     log::Log,
-    session::{PASSWORD, Window, data_dir_with_vault},
+    session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_vault},
 };
 use tempfile::TempDir;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -190,6 +190,10 @@ async fn imports_files_with_and_without_a_passphrase(cx: &mut TestAppContext) {
     assert_eq!(selected(&mut window).as_deref(), Some("old"));
     assert_eq!(detail(&mut window, "Type"), "ssh-rsa");
     assert_eq!(detail(&mut window, "Public key"), public_key(&old));
+    let printed = Command::new("ssh-keygen").arg("-lf").arg(&old).output();
+    let printed = String::from_utf8(printed.unwrap().stdout).unwrap();
+    let fingerprint = printed.split(' ').nth(1).unwrap();
+    assert_eq!(detail(&mut window, "Fingerprint"), fingerprint);
     assert_eq!(
         window.label("import-notes").as_deref(),
         Some(
@@ -251,20 +255,23 @@ async fn imports_pasted_keys_and_takes_them_out_of_the_clipboard(cx: &mut TestAp
     assert_eq!(names(&mut window), expected);
 }
 
-#[gpui_kit::test]
+/// In whatever order the background works.
+#[gpui_kit::test(iterations = 10)]
 async fn shows_the_key_that_is_already_there(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let first = key_file(&dir, "first", "ed25519", "");
     let copy = dir.path().join("copy");
     fs::copy(&first, &copy).unwrap();
     let mut window = open(cx).await;
-    // Twice in the same import as well.
+    let note = "copy: this key is already in the vault as “first”.";
+    // In the same import as well.
     import(&mut window, Some(vec![first, copy.clone()]));
+    assert_eq!(names(&mut window), ["first"]);
+    assert_eq!(window.label("import-notes").as_deref(), Some(note));
     generate(&mut window, "second");
     import(&mut window, Some(vec![copy]));
     assert_eq!(names(&mut window), ["first", "second"]);
     assert_eq!(selected(&mut window).as_deref(), Some("first"));
-    let note = "copy: this key is already in the vault as “first”.";
     assert_eq!(window.label("import-notes").as_deref(), Some(note));
 }
 
@@ -458,10 +465,11 @@ async fn leaves_nothing_of_a_form_or_an_import_when_it_locks(cx: &mut TestAppCon
     let protected = key_file(&dir, "protected", "ed25519", PASSPHRASE);
     let missing = dir.path().join("missing");
     let text = fs::read_to_string(&plain).unwrap();
+    let protected_text = fs::read_to_string(&protected).unwrap();
     let mut window = open(cx).await;
     generate(&mut window, "existing");
     window.connect_screen_reader();
-    let preparations: [&dyn Fn(&mut Window); 7] = [
+    let preparations: [&dyn Fn(&mut Window); 8] = [
         &|window| {
             window.focus("new-key");
             window.press("enter");
@@ -480,6 +488,13 @@ async fn leaves_nothing_of_a_form_or_an_import_when_it_locks(cx: &mut TestAppCon
             window.focus("paste-key");
             window.press("enter");
             window.copy_elsewhere_and_paste(&text);
+        },
+        // While the pasted text is read.
+        &|window| {
+            window.focus("paste-key");
+            window.press("enter");
+            window.copy_elsewhere_and_paste(&protected_text);
+            window.update(|window, cx| window.press("enter", cx));
         },
         // The system still shows its dialog.
         &|window| {
@@ -509,7 +524,7 @@ async fn leaves_nothing_of_a_form_or_an_import_when_it_locks(cx: &mut TestAppCon
         for hidden in ["half a name", "PRIVATE KEY", "protected", "existing"] {
             assert!(!tree.contains(hidden), "{index}: {tree}");
         }
-        if index == 4 {
+        if index == 5 {
             window.choose_files(Some(vec![plain.clone(), protected.clone()]));
         }
         window.advance_clock(Duration::ZERO);
@@ -572,12 +587,7 @@ async fn lets_no_command_lead_away_from_an_open_form(cx: &mut TestAppContext) {
     assert!(window.palette().is_some());
 }
 
-#[gpui_kit::test]
-async fn ends_an_import_when_a_new_recovery_code_is_shown(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let files = ["one", "two"].map(|name| key_file(&dir, name, "ed25519", PASSPHRASE));
-    let mut window = open(cx).await;
-    import(&mut window, Some(files.to_vec()));
+fn change_password(window: &mut Window) {
     window.vault(|vault, cx| {
         let password = |text| Password::new(text).unwrap();
         let new = password("another invented password");
@@ -585,6 +595,125 @@ async fn ends_an_import_when_a_new_recovery_code_is_shown(cx: &mut TestAppContex
     });
     window.advance_clock(Duration::ZERO);
     assert!(window.is_there("recovery-code"));
-    // No other passphrase is asked for above it.
+}
+
+/// Nothing may lie above the code, which the user can only see now.
+#[gpui_kit::test]
+async fn ends_an_import_when_a_new_recovery_code_is_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["one", "two"].map(|name| key_file(&dir, name, "ed25519", PASSPHRASE));
+    let plain = key_file(&dir, "plain", "ed25519", "");
+    let mut window = open(cx).await;
+    import(&mut window, Some(files.to_vec()));
+    change_password(&mut window);
     assert_eq!(window.form_dialog(), None);
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+
+    // The dialog of the system is still open when the code comes.
+    let mut window = open(cx).await;
+    window.focus("import-files");
+    window.press("enter");
+    change_password(&mut window);
+    window.choose_files(Some([&[plain], &files[..]].concat()));
+    assert_eq!(window.form_dialog(), None);
+    assert!(window.is_there("recovery-code"));
+    contents(&mut window, |contents| assert_eq!(contents.keys, []));
+}
+
+#[gpui_kit::test]
+async fn waits_with_an_import_until_no_other_dialog_is_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = key_file(&dir, "protected", "ed25519", PASSPHRASE);
+    let mut window = open(cx).await;
+    window.focus("import-files");
+    window.press("enter");
+    window.toggle_palette();
+    window.choose_files(Some(vec![file]));
+    assert!(!window.is_there("submit-form"));
+    assert!(window.palette().is_some());
+    window.press("escape");
+    let title = "Passphrase for “protected”";
+    assert_eq!(window.form_dialog().as_deref(), Some(title));
+}
+
+/// The window takes the other dialog away together with everything else.
+#[gpui_kit::test]
+async fn ends_an_import_that_waits_when_a_new_recovery_code_is_shown(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        key_file(&dir, "plain", "ed25519", ""),
+        key_file(&dir, "protected", "ed25519", PASSPHRASE),
+    ];
+    let others: [fn(&mut Window); 4] = [
+        |window| window.toggle_palette(),
+        |window| window.click("new-key"),
+        |window| window.click("rename-key"),
+        |window| window.click("delete-key"),
+    ];
+    for open_other in others {
+        let mut window = open(cx).await;
+        generate(&mut window, "existing");
+        window.focus("import-files");
+        window.press("enter");
+        open_other(&mut window);
+        window.choose_files(Some(files.to_vec()));
+        change_password(&mut window);
+        confirm_recovery_code(&mut window);
+        let note = "The import has stopped. Import what is missing again.";
+        assert_eq!(window.label("import-notes").as_deref(), Some(note));
+        assert_eq!(window.form_dialog(), None);
+
+        // It does not come back when another dialog is closed.
+        window.click("new-key");
+        window.press("escape");
+        assert_eq!(window.form_dialog(), None);
+        assert_eq!(names(&mut window), ["existing"]);
+        import(&mut window, Some(files.to_vec()));
+        let title = "Passphrase for “protected”";
+        assert_eq!(window.form_dialog().as_deref(), Some(title));
+        window.close();
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+}
+
+#[gpui_kit::test]
+async fn offers_no_other_import_while_files_are_chosen(cx: &mut TestAppContext) {
+    let mut window = open(cx).await;
+    let disabled = |window: &mut Window| {
+        window.draw();
+        window.update(|window, _| {
+            ["import-files", "paste-key"].map(|id| window.find(id).disabled() == Some(true))
+        })
+    };
+    assert_eq!(disabled(&mut window), [false, false]);
+    window.focus("import-files");
+    window.press("enter");
+    assert_eq!(disabled(&mut window), [true, true]);
+    window.choose_files(None);
+    assert_eq!(disabled(&mut window), [false, false]);
+    // The keyboard is still there.
+    window.press("enter");
+    assert_eq!(disabled(&mut window), [true, true]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn names_every_file_that_is_not_saved(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let files = tempfile::tempdir().unwrap();
+    let lost = key_file(&files, "lost", "ed25519", "");
+    let saved = key_file(&files, "saved", "ed25519", PASSPHRASE);
+    let dir = data_dir_with_vault();
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    window.click_area("Keys");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    import(&mut window, Some(vec![lost, saved]));
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    window.input(PASSPHRASE);
+    window.press("enter");
+    assert_eq!(names(&mut window), ["saved"]);
+    let note = "lost: not saved. The vault cannot be written: permission denied.";
+    assert_eq!(window.label("import-notes").as_deref(), Some(note));
 }

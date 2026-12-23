@@ -46,7 +46,8 @@ impl KeyText {
 /// Takes the text of a key.
 pub(crate) struct PasteForm {
     text: Entity<TextareaState>,
-    is_unsupported: bool,
+    /// Why the text cannot be used.
+    problem: Option<KeyError>,
     reading: Option<Task<()>>,
     on_key: OnResult<KeyText>,
 }
@@ -60,7 +61,7 @@ impl PasteForm {
         Self {
             // The Tab key stays in the field, so Enter has to lead out of it.
             text: cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true)),
-            is_unsupported: false,
+            problem: None,
             reading: None,
             on_key: Box::new(on_key),
         }
@@ -84,7 +85,7 @@ impl DialogForm for PasteForm {
                         cx.emit(DismissEvent);
                         (form.on_key)(key, window, cx);
                     }
-                    Err(_) => form.is_unsupported = true,
+                    Err(error) => form.problem = Some(error),
                 }
                 cx.notify();
             });
@@ -106,10 +107,10 @@ impl Render for PasteForm {
                     .aria_label("Private key")
                     .h(px(160.)),
             )
-            .when(self.is_unsupported, |form| {
-                form.child(problem(
-                    "This is not an Ed25519, ECDSA or RSA private key in OpenSSH format.",
-                ))
-            })
+            .children(self.problem.map(|error| {
+                let reason = error.to_string();
+                let (first, rest) = reason.split_at(1);
+                problem(format!("{}{rest}.", first.to_uppercase()))
+            }))
     }
 }

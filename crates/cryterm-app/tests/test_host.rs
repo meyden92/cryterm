@@ -505,6 +505,25 @@ async fn asks_about_the_host_key_once_a_form_is_closed(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
+async fn asks_for_a_passphrase_after_the_question_about_a_host_key(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Keys");
+    window.click("import-files");
+    let target = window.add(host.target()).await;
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let key = generate_key("late-import", "an invented passphrase");
+    window.choose_files(Some(vec![key]));
+    assert!(window.asks_for_host_key());
+    assert!(!window.is_there("submit-form"));
+    window.click("accept-host-key");
+    assert!(window.is_there("submit-form"));
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
 async fn asks_about_the_host_key_only_while_its_tab_is_shown(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let before = host.log().len();

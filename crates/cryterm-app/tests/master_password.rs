@@ -10,14 +10,13 @@ use cryterm_vault::{AutoLock, Password, RecoveryCode, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
     network::silent_host,
-    session::{PASSWORD, Window, data_dir_with_hosts, data_dir_with_vault},
+    session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts, data_dir_with_vault},
     target,
     test_host::TestHost,
 };
 
 const NEW_PASSWORD: &str = "another invented password";
 const WRONG_PASSWORD: &str = "This is not the master password.";
-const CODE_TITLE: &str = "Write down your recovery code";
 
 async fn start<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
     Window::start(dir, cx).await
@@ -34,18 +33,6 @@ fn fill_in(window: &mut Window, fields: &[&str]) {
         window.input(field);
         window.press("enter");
     }
-}
-
-/// Types the group that the window asks for and returns the whole code.
-fn confirm_recovery_code(window: &mut Window) -> String {
-    assert_eq!(window.form_title(), CODE_TITLE);
-    let code = window.label("recovery-code").unwrap();
-    let question = window.label("asked-group").unwrap();
-    let asked = question.chars().find(char::is_ascii_digit).unwrap();
-    let asked = asked.to_digit(10).unwrap() as usize - 1;
-    window.input(code.split(' ').nth(asked).unwrap());
-    window.press("enter");
-    code
 }
 
 fn opens(dir: &Path, password: &str) -> bool {
