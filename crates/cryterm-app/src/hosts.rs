@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::SystemTime};
+use std::{collections::BTreeSet, mem, time::SystemTime};
 
 use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, SecretText, VaultError};
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
@@ -6,6 +6,10 @@ use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task
 use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
+
+const TAG_MAX_LENGTH: usize = 50;
+/// What stands between two Tags.
+pub(crate) const TAG_SEPARATORS: [char; 3] = [',', '\n', '\r'];
 
 /// All Hosts in the open Vault that the user can choose from, which leaves out
 /// those in the Trash. The window tells if a change cannot be written.
@@ -76,10 +80,11 @@ impl Hosts {
     ) -> impl Iterator<Item = &'a Host> + use<'a> {
         let text = text.to_lowercase();
         let words: Vec<_> = text.split_whitespace().map(str::to_owned).collect();
-        let tags: Vec<_> = tags.iter().map(|tag| tag.to_lowercase()).collect();
+        let tags = tags.to_vec();
         let contents = self.contents(cx);
         self.list(cx).filter(move |host| {
-            let has_tag = |tag: &String| host.tags.iter().any(|other| other.to_lowercase() == *tag);
+            let has_tag =
+                |tag: &SharedString| host.tags.iter().any(|other| is_same_tag(other, tag));
             if !tags.iter().all(has_tag) {
                 return false;
             }
@@ -106,6 +111,15 @@ impl Hosts {
         self.list(cx)
             .filter_map(|host| host.group.clone())
             .collect()
+    }
+
+    /// All Tags, sorted.
+    pub fn tags(&self, cx: &App) -> Vec<String> {
+        let tags = self.list(cx).flat_map(|host| &host.tags);
+        let mut tags: Vec<_> = tags.cloned().collect();
+        tags.sort_by_cached_key(|tag| tag.to_lowercase());
+        tags.dedup_by(|tag, other| is_same_tag(tag, other));
+        tags
     }
 
     /// The user that logs in to the Host. Empty if its Identity is in the Trash.
@@ -154,7 +168,12 @@ impl Hosts {
     }
 
     pub fn add(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.change(|contents| contents.hosts.push(host), cx)
+        let change = |contents: &mut Contents| {
+            let id = host.id;
+            contents.hosts.push(host);
+            spell_tags_like_others(contents, id);
+        };
+        self.change(change, cx)
     }
 
     pub fn update(
@@ -163,7 +182,12 @@ impl Hosts {
         update: impl FnOnce(&mut Host) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change(update_host(id, update), cx)
+        let update = update_host(id, update);
+        let change = move |contents: &mut Contents| {
+            update(contents);
+            spell_tags_like_others(contents, id);
+        };
+        self.change(change, cx)
     }
 
     /// Moves the Host to the Trash. Its Sessions go on.
@@ -191,6 +215,21 @@ impl Hosts {
         self.change_group(name, None, cx)
     }
 
+    /// Joins the Tag with the one that has the new name already, if there is one.
+    pub fn rename_tag(
+        &self,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.change_tag(from.to_owned(), Some(to.to_owned()), cx)
+    }
+
+    /// Takes the Tag from all Hosts.
+    pub fn remove_tag(&self, tag: &str, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        self.change_tag(tag.to_owned(), None, cx)
+    }
+
     /// Notes that the user connects to the Host now. Nobody is told if it cannot be
     /// saved.
     pub fn mark_used(&self, id: HostId, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
@@ -211,6 +250,31 @@ impl Hosts {
             let hosts = contents.hosts.iter_mut();
             for host in hosts.filter(|host| host.group.as_ref() == Some(&from)) {
                 host.group.clone_from(&to);
+            }
+        };
+        self.change(change, cx)
+    }
+
+    /// Those in the Trash change as well, for the same reason.
+    fn change_tag(
+        &self,
+        from: String,
+        to: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let change = move |contents: &mut Contents| {
+            let mut others = contents.hosts.iter().flat_map(|host| &host.tags);
+            let to = to.map(|to| {
+                let existing = others.find(|tag| is_same_tag(tag, &to) && !is_same_tag(tag, &from));
+                existing.cloned().unwrap_or(to)
+            });
+            for host in &mut contents.hosts {
+                for tag in mem::take(&mut host.tags) {
+                    match is_same_tag(&tag, &from) {
+                        true => to.iter().for_each(|to| add_tag(&mut host.tags, to.clone())),
+                        false => add_tag(&mut host.tags, tag),
+                    }
+                }
             }
         };
         self.change(change, cx)
@@ -238,6 +302,50 @@ fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut C
         if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
             update(host);
         }
+    }
+}
+
+/// The case of letters makes no difference.
+pub(crate) fn is_same_tag(tag: &str, other: &str) -> bool {
+    tag.to_lowercase() == other.to_lowercase()
+}
+
+/// Adds the Tag unless it is there already.
+pub(crate) fn add_tag(tags: &mut Vec<String>, tag: String) {
+    if !tags.iter().any(|other| is_same_tag(other, &tag)) {
+        tags.push(tag);
+    }
+}
+
+/// The Tags in a text that the user has typed or pasted.
+pub(crate) fn split_tags(text: &str) -> impl Iterator<Item = &str> {
+    let tags = text.split(TAG_SEPARATORS).map(str::trim);
+    tags.filter(|tag| !tag.is_empty())
+}
+
+/// What is wrong with the name of a Tag.
+pub(crate) fn tag_problem(tag: &str) -> Option<&'static str> {
+    if tag.is_empty() {
+        Some("The tag needs a name.")
+    } else if tag.contains(TAG_SEPARATORS) {
+        Some("A tag cannot contain a comma.")
+    } else if tag.chars().count() > TAG_MAX_LENGTH {
+        Some("A tag has at most 50 characters.")
+    } else {
+        None
+    }
+}
+
+/// A Tag that exists already keeps its spelling, also if only a Host in the Trash
+/// has it.
+fn spell_tags_like_others(contents: &mut Contents, id: HostId) {
+    let Some(index) = contents.hosts.iter().position(|host| host.id == id) else {
+        return;
+    };
+    for tag in mem::take(&mut contents.hosts[index].tags) {
+        let mut others = contents.hosts.iter().flat_map(|host| &host.tags);
+        let existing = others.find(|other| is_same_tag(other, &tag)).cloned();
+        add_tag(&mut contents.hosts[index].tags, existing.unwrap_or(tag));
     }
 }
 

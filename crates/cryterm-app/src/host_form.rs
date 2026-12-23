@@ -1,13 +1,14 @@
 use cryterm_ui::{SectionHeading, tokens};
 use cryterm_vault::{Host, HostId, HostLogin, KeyId};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Task, Window,
-    assets::IconName,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Render, Subscription, Task, TestSupportExt, Window,
     component::{
-        Disableable, Sizable,
+        Disableable,
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        input::{
+            IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+        },
         menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
     },
@@ -17,9 +18,15 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run,
-    hosts::{DEFAULT_PORT, blank_host, key_name},
+    hosts::{DEFAULT_PORT, add_tag, blank_host, is_same_tag, key_name},
+    suggestions::suggestions,
+    tags_field::{Confirmed, TagsField},
     vault_form::named_problem,
 };
+
+const NOTE_MAX_LENGTH: usize = 10_000;
+/// How many lines of the note are in view.
+const NOTE_LINES: usize = 5;
 
 pub(crate) enum HostFormEvent {
     /// The Host is in the Vault as the form says.
@@ -44,11 +51,14 @@ pub(crate) struct HostForm {
     port: Entity<InputState>,
     user: Entity<InputState>,
     group: Entity<InputState>,
+    tags: Entity<TagsField>,
     key: Option<KeyId>,
+    note: Entity<TextareaState>,
     problems: Problems,
     saving: Option<Task<()>>,
     focus: FocusHandle,
     _enter: [Subscription; 5],
+    _enter_in_tags: Subscription,
 }
 
 /// What has been typed and chosen, without spaces around it.
@@ -60,7 +70,9 @@ struct Fields {
     port: String,
     user: String,
     group: String,
+    tags: Vec<String>,
     key: Option<KeyId>,
+    note: String,
 }
 
 /// What is wrong with each field.
@@ -69,6 +81,7 @@ struct Problems {
     address: Option<&'static str>,
     port: Option<&'static str>,
     user: Option<&'static str>,
+    note: Option<&'static str>,
 }
 
 impl HostForm {
@@ -105,7 +118,17 @@ impl HostForm {
                 }
             })
         });
+        let tags = original.tags.clone();
+        let tags = cx.new(|cx| TagsField::new(context.hosts.clone(), tags, window, cx));
+        let note = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(NOTE_LINES)
+                .default_value(original.note.clone())
+        });
         Self {
+            _enter_in_tags: cx.subscribe_in(&tags, window, |form, _, _: &Confirmed, window, cx| {
+                form.save(window, cx);
+            }),
             context,
             host: host.map(|host| host.id),
             has_identity: host.is_some_and(|host| matches!(host.login, HostLogin::Identity(_))),
@@ -116,6 +139,8 @@ impl HostForm {
             port,
             user,
             group,
+            tags,
+            note,
             problems: Problems::default(),
             saving: None,
             focus: cx.focus_handle(),
@@ -162,7 +187,9 @@ impl HostForm {
             port: text(&self.port),
             user: text(&self.user),
             group: text(&self.group),
+            tags: self.tags.read(cx).tags(cx),
             key: self.key,
+            note: self.note.read(cx).value().trim_end().to_owned(),
         }
     }
 
@@ -170,7 +197,9 @@ impl HostForm {
         if self.is_saving() {
             return;
         }
+        // Before that, a Tag that is being typed counts as one.
         let fields = self.fields(cx);
+        let tags_are_fine = self.tags.update(cx, |tags, cx| tags.end_tag(window, cx));
         let port = fields.port.parse().ok().filter(|port| *port != 0);
         self.problems = Problems {
             address: fields
@@ -181,15 +210,22 @@ impl HostForm {
                 .is_none()
                 .then_some("The port is a number from 1 to 65535."),
             user: (fields.user.is_empty() && !self.has_identity).then_some("The user is missing."),
+            note: (fields.note.chars().count() > NOTE_MAX_LENGTH)
+                .then_some("The note has at most 10,000 characters."),
         };
         let wrong = [
-            (self.problems.address, &self.address),
-            (self.problems.port, &self.port),
-            (self.problems.user, &self.user),
+            (
+                self.problems.address.is_some(),
+                self.address.focus_handle(cx),
+            ),
+            (self.problems.port.is_some(), self.port.focus_handle(cx)),
+            (self.problems.user.is_some(), self.user.focus_handle(cx)),
+            (!tags_are_fine, self.tags.focus_handle(cx)),
+            (self.problems.note.is_some(), self.note.focus_handle(cx)),
         ];
-        let first_wrong = wrong.into_iter().find(|(problem, _)| problem.is_some());
-        if let Some((_, field)) = first_wrong {
-            field.update(cx, |field, cx| field.focus(window, cx));
+        let first_wrong = wrong.into_iter().find(|(is_wrong, _)| *is_wrong);
+        if let Some((_, focus)) = &first_wrong {
+            focus.focus(window, cx);
         }
         cx.notify();
         let (None, Some(port)) = (first_wrong, port) else {
@@ -227,29 +263,17 @@ impl HostForm {
     }
 
     /// Lets the user choose among the Groups that exist.
-    fn group_menu(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn group_menu(&self, cx: &App) -> Option<AnyElement> {
         let hosts = self.context.hosts.clone();
-        if hosts.read(cx).groups(cx).is_empty() {
-            return None;
-        }
+        let names = move |cx: &App| hosts.read(cx).groups(cx).into_iter().collect();
         let group = self.group.clone();
-        let menu = Button::new("choose-group")
-            .ghost()
-            .xsmall()
-            .icon(IconName::ChevronDown)
+        let choose = move |name, window: &mut Window, cx: &mut App| {
+            group.update(cx, |group, cx| group.set_value(name, window, cx));
+        };
+        let button = Button::new("choose-group")
             .accessibility_label("Choose a group")
-            .disabled(self.is_saving())
-            .dropdown_menu(move |menu, _, cx| {
-                let groups = hosts.read(cx).groups(cx).into_iter();
-                let items = groups.map(|name| {
-                    let group = group.clone();
-                    PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
-                        group.update(cx, |group, cx| group.set_value(name.clone(), window, cx));
-                    })
-                });
-                items.fold(menu.scrollable(true), |menu, item| menu.item(item))
-            });
-        Some(menu)
+            .disabled(self.is_saving());
+        suggestions(button, names, choose, cx)
     }
 
     /// Lets the user choose among the keys in the Vault, or leads to where they
@@ -310,7 +334,9 @@ impl Fields {
             port: host.port.to_string(),
             user: login.map(|login| login.user.clone()).unwrap_or_default(),
             group: host.group.clone().unwrap_or_default(),
+            tags: host.tags.clone(),
             key: login.and_then(|login| login.key),
+            note: host.notes.trim_end().to_owned(),
         }
     }
 
@@ -334,6 +360,18 @@ impl Fields {
         if self.group != original.group {
             host.group = Some(self.group).filter(|group| !group.is_empty());
         }
+        let is_in = |tag: &String, tags: &[String]| tags.iter().any(|t| is_same_tag(t, tag));
+        // The others have another name now, or are gone from all Hosts.
+        host.tags
+            .retain(|tag| is_in(tag, &self.tags) || !is_in(tag, &original.tags));
+        for tag in self.tags {
+            if !is_in(&tag, &original.tags) {
+                add_tag(&mut host.tags, tag);
+            }
+        }
+        if self.note != original.note {
+            host.notes = self.note;
+        }
         if let HostLogin::Own(login) = &mut host.login {
             if self.user != original.user {
                 login.user = self.user;
@@ -350,6 +388,8 @@ impl EventEmitter<HostFormEvent> for HostForm {}
 impl Render for HostForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_saving = self.is_saving();
+        self.tags
+            .update(cx, |tags, cx| tags.set_readonly(is_saving, cx));
         let input = |label, state| Input::new(state).aria_label(label).readonly(is_saving);
         let login = |label, state| input(label, state).disabled(self.has_identity);
         let row = |label: &'static str, field: AnyElement| {
@@ -369,6 +409,7 @@ impl Render for HostForm {
             address,
             port,
             user,
+            note,
         } = self.problems;
         let fields = div()
             .size_full()
@@ -411,6 +452,7 @@ impl Render for HostForm {
                     .when_some(self.group_menu(cx), Input::suffix)
                     .into_any_element(),
             ))
+            .child(row("Tags", self.tags.clone().into_any_element()))
             .child(row("Key", self.key_menu(cx).into_any_element()))
             .when(self.has_identity, |fields| {
                 fields.child(
@@ -419,6 +461,30 @@ impl Render for HostForm {
                         .child("User and key come from the identity of this host."),
                 )
             })
+            .child(
+                row(
+                    "Note",
+                    div()
+                        .id("host-note")
+                        .test_support()
+                        // Tab leads to the next field, as everywhere in the form.
+                        .capture_action(|_: &IndentInline, window, cx| {
+                            cx.stop_propagation();
+                            window.focus_next(cx);
+                        })
+                        .capture_action(|_: &OutdentInline, window, cx| {
+                            cx.stop_propagation();
+                            window.focus_prev(cx);
+                        })
+                        .child(
+                            Textarea::new(&self.note)
+                                .aria_label("Note")
+                                .readonly(is_saving),
+                        )
+                        .into_any_element(),
+                )
+                .children(note.map(|text| named_problem("note-problem", text))),
+            )
             .overflow_y_scrollbar();
         let title = match self.host {
             Some(_) => "Edit host",

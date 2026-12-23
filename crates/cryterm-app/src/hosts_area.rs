@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use cryterm_ui::{
     Card, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow, LiveDot,
-    MonitorTile, SectionHeading, TruncatedText, tokens,
+    MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
 };
 use cryterm_vault::{Contents, Host, HostId};
 use gpui_kit::{
@@ -25,14 +25,14 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run, VaultEvent,
     deleted_notice::DeletedNotice,
-    form_dialog::open_form,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
-    hosts::host_element_id,
+    hosts::{add_tag, host_element_id, is_same_tag, tag_problem},
     last_used::last_used,
     monitor_tile::monitor_tile,
-    name_form::NameForm,
     question::{Question, answer, ask},
+    renaming::Renaming,
+    tag_chip::tag_chip,
 };
 
 /// The cards share the width evenly, but none gets narrower than this.
@@ -42,6 +42,9 @@ const TILE_MIN_WIDTH: Pixels = px(240.);
 
 /// In a narrow window, the filter gets a line of its own.
 const FILTER_MIN_WIDTH: Pixels = px(200.);
+
+/// Room for the number of Tags beside a long name.
+const TAGS_MIN_WIDTH: Pixels = px(32.);
 
 /// What the empty Vault says.
 pub(crate) const NO_HOSTS: &str = "No hosts yet";
@@ -463,47 +466,81 @@ impl HostsArea {
     }
 
     fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {
-        let area = cx.weak_entity();
-        let title = format!("Rename “{group}”");
-        let form = cx.new(|cx| {
-            let from = group.clone();
-            let on_name = move |name, window: &mut Window, cx: &mut App| {
-                // The Area lives as long as the window.
-                let _ = area.update(cx, |area, cx| {
-                    area.rename_group(from.clone(), name, window, cx);
-                });
-            };
-            NameForm::new(group, on_name, window, cx).for_group()
-        });
-        let sessions = self.context.sessions.clone();
-        open_form(title, ("Rename", "Cancel"), form, sessions, window, cx);
+        let hosts = self.context.hosts.clone();
+        let renaming = Renaming {
+            from: group.clone(),
+            check: |name| name.is_empty().then_some("The group needs a name."),
+            find_other: |hosts, _, to, cx| hosts.groups(cx).take(to),
+            merge_hint: "There is a group with this name already. This cannot be undone.",
+            rename: move |to, cx: &mut App| {
+                let from = group.clone();
+                hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
+            },
+        };
+        renaming.ask(&self.context, window, cx);
     }
 
-    /// Asks before two Groups become one.
-    fn rename_group(&self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
-        if from == to {
-            return;
-        }
-        let hosts = self.context.hosts.clone();
-        let is_taken = hosts.read(cx).groups(cx).contains(&to);
-        let question = Question {
-            title: format!("Merge “{from}” into “{to}”?").into(),
-            description: "There is a group with this name already. This cannot be undone.".into(),
-            details: None,
-            yes: || answer("Merge"),
+    pub(crate) fn ask_for_tag_name(
+        &self,
+        tag: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = cx.weak_entity();
+        let renaming = Renaming {
+            from: tag.clone(),
+            check: tag_problem,
+            find_other: |hosts, from, to, cx| {
+                let mut others = hosts.tags(cx).into_iter();
+                others.find(|other| is_same_tag(other, to) && !is_same_tag(other, from))
+            },
+            merge_hint: "There is a tag with this name already. This cannot be undone.",
+            rename: move |to, cx: &mut App| {
+                // The Area lives as long as the window.
+                let _ = area.update(cx, |area, cx| area.change_tag(&tag, Some(to), cx));
+            },
         };
-        let rename = move |_: &mut Window, cx: &mut App| {
-            let (from, to) = (from.clone(), to.clone());
-            hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
-        };
-        if !is_taken {
-            return rename(window, cx);
-        }
-        let sessions = self.context.sessions.clone();
-        // The form with the name closes first and gives the keyboard back.
-        window.defer(cx, move |window, cx| {
-            ask(question, rename, sessions, window, cx);
+        renaming.ask(&self.context, window, cx);
+    }
+
+    /// Shows only Hosts that have the Tag, in addition to what filters them already.
+    pub(crate) fn filter_by_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        self.filter.field.update(cx, |field, cx| {
+            if !field.chips().iter().any(|chip| is_same_tag(chip, tag)) {
+                field.add_chip(tag.to_owned(), cx);
+            }
         });
+    }
+
+    /// Gives the Tag another name on all Hosts or, without one, takes it from them.
+    /// A filter by the Tag follows.
+    pub(crate) fn change_tag(&self, from: &str, to: Option<String>, cx: &mut Context<Self>) {
+        let change = self.context.hosts.update(cx, |hosts, cx| match &to {
+            Some(to) => hosts.rename_tag(from, to, cx),
+            None => hosts.remove_tag(from, cx),
+        });
+        let field = self.filter.field.downgrade();
+        let from = from.to_owned();
+        cx.spawn(async move |_, cx| {
+            if change.await.is_err() {
+                return;
+            }
+            // Fails when the Vault has locked meanwhile, which made a new filter.
+            let _ = field.update(cx, |field, cx| {
+                if !field.chips().iter().any(|chip| is_same_tag(chip, &from)) {
+                    return;
+                }
+                let mut tags = Vec::new();
+                for chip in field.chips() {
+                    match is_same_tag(chip, &from) {
+                        true => to.iter().for_each(|to| add_tag(&mut tags, to.clone())),
+                        false => add_tag(&mut tags, chip.to_string()),
+                    }
+                }
+                field.set_chips(tags.into_iter().map(SharedString::from).collect(), cx);
+            });
+        })
+        .detach();
     }
 
     fn group_menu(
@@ -630,7 +667,14 @@ impl HostsArea {
         sessions.live_session(id, cx).is_some()
     }
 
-    fn card(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> Card {
+    /// `has_tags` tells whether any Host in the view has.
+    fn card(
+        &mut self,
+        host: Host,
+        is_tab_stop: bool,
+        has_tags: bool,
+        cx: &mut Context<Self>,
+    ) -> Card {
         let id = host.id;
         let focus = self.focus_handle(id, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
@@ -643,6 +687,8 @@ impl HostsArea {
                     .text_color(tokens::TEXT_MUTED)
                     .child(TruncatedText::new("address", hosts.user_at_host(&host, cx))),
             )
+            // All cards are equally high, whatever Tags their Hosts have.
+            .when(has_tags, |card| card.child(tag_row(&host, cx)))
             .on_click(cx.listener(move |area, click, window, cx| {
                 area.choose(id, click, window, cx);
             }))
@@ -664,7 +710,21 @@ impl HostsArea {
             &LIST_COLUMNS,
         )
         .selected(self.selected == Some(host.id))
-        .child(name(&host, is_live))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(tokens::SPACE_S)
+                .child(name(&host, is_live))
+                .when(!host.tags.is_empty(), |cell| {
+                    cell.child(
+                        div()
+                            .flex_1()
+                            .min_w(TAGS_MIN_WIDTH)
+                            .child(tag_row(&host, cx)),
+                    )
+                }),
+        )
         .child(TruncatedText::new("address", host.address.clone()))
         .child(TruncatedText::new("user", hosts.user(&host, cx)))
         .child(TruncatedText::new("key", hosts.key_name(&host, cx)))
@@ -685,6 +745,9 @@ impl HostsArea {
         }
         // Tab stops once, and the arrow keys lead to the others.
         let tab_stop = self.tab_stop(&sections);
+        // Those that the filter hides count as well, so that it moves nothing.
+        let all_hosts = self.context.hosts.read(cx);
+        let has_tags = all_hosts.list(cx).any(|host| !host.tags.is_empty());
         let sections: Vec<_> = sections
             .into_iter()
             .enumerate()
@@ -700,7 +763,7 @@ impl HostsArea {
                         .gap(tokens::SPACE_M)
                         .children(hosts.map(|host| {
                             let is_tab_stop = tab_stop == Some(host.id);
-                            self.card(host, is_tab_stop, cx)
+                            self.card(host, is_tab_stop, has_tags, cx)
                         })),
                     HostsView::List => div().flex().flex_col().children(hosts.map(|host| {
                         let is_tab_stop = tab_stop == Some(host.id);
@@ -894,9 +957,17 @@ fn new_host_button(id: &'static str) -> Button {
         })
 }
 
+fn tag_row(host: &Host, cx: &Context<HostsArea>) -> TagRow {
+    let chips = host.tags.iter().enumerate();
+    // The Host is what the keyboard leads to. The side panel has its Tags.
+    let chips = chips.map(|(index, tag)| tag_chip(index, tag, false, cx.weak_entity()));
+    TagRow::new(&host.tags, chips.map(IntoElement::into_any_element))
+}
+
 /// The name of a Host, with a mark while a Session is connected.
 fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
     div()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(tokens::SPACE_S)

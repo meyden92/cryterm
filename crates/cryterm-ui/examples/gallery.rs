@@ -3,7 +3,7 @@
 
 use cryterm_ui::{
     Assets, Card, DetailList, EmptyState, FilterField, ListColumn, ListHeader, ListRow, LiveDot,
-    MonitorTile, SectionHeading, TruncatedText,
+    MonitorTile, SectionHeading, TagChip, TagRow, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -388,6 +388,34 @@ impl Render for Gallery {
                                 .map(|filter| div().w(px(320.)).child(filter)),
                         ),
                     ),
+                )
+                .child(
+                    section("TagChip")
+                        .child("Point at the second one, or press Tab to give it the keyboard.")
+                        .child(
+                            row()
+                                .child(TagChip::new("tag", "prod"))
+                                .child(
+                                    TagChip::new("tag-to-click", "web")
+                                        .tab_stop()
+                                        .on_click(|_, _, _| {}),
+                                )
+                                .child(TagChip::new("tag-to-remove", "eu").on_remove(|_, _, _| {}))
+                                .child(TagChip::new("long-tag", "a tag that is far too long")),
+                        ),
+                )
+                .child(
+                    section("TagRow").child(row().children([40., 80., 160., 320.].map(|width| {
+                        let tags = ["production", "web", "eu", "db"].map(str::to_owned);
+                        let chips = tags.iter().enumerate();
+                        let chips =
+                            chips.map(|(index, tag)| TagChip::new(("tag", index), tag.clone()));
+                        let chips = chips.map(IntoElement::into_any_element);
+                        div()
+                            .id(("tag-row", width as usize))
+                            .w(px(width))
+                            .child(TagRow::new(&tags, chips))
+                    }))),
                 )
                 .child(
                     section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),

@@ -14,6 +14,8 @@ mod list;
 mod live_dot;
 mod monitor_tile;
 mod section_heading;
+mod tag_chip;
+mod tag_row;
 mod theme;
 pub mod tokens;
 mod truncated_text;
@@ -27,6 +29,8 @@ pub use list::{ListColumn, ListHeader, ListRow};
 pub use live_dot::LiveDot;
 pub use monitor_tile::MonitorTile;
 pub use section_heading::SectionHeading;
+pub use tag_chip::TagChip;
+pub use tag_row::TagRow;
 pub use truncated_text::TruncatedText;
 
 use gpui_kit::App;
