@@ -124,8 +124,9 @@ pub const COMMANDS: &[CommandEntry] = &[
     },
 ];
 
-/// Binds the shortcuts, fills the menu and handles [`Run`]. Dialogs lie beside the content of
-/// the window, so a handler there would miss the commands given in one.
+/// Binds the shortcuts, fills the menu and handles [`Run`]. Dialogs lie beside
+/// the content of the window, so a handler there would miss the commands given in
+/// one.
 pub(crate) fn init(cx: &mut App) {
     let bindings = COMMANDS.iter().filter_map(|entry| {
         let keys = entry.shortcut.as_ref()?.keys(cx);
