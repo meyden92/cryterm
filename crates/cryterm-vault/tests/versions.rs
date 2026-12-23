@@ -1,7 +1,7 @@
-//! Vaults that older versions of CryTerm have written.
+//! Vaults and Backups that older versions of CryTerm have written.
 //!
 //! The files in `tests/data` are never written again. If one does not open any
-//! more, the app no longer opens the Vaults of its users.
+//! more, the app no longer opens the Vaults and Backups of its users.
 
 mod support;
 
@@ -10,12 +10,20 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_vault::{AutoLock, Contents, HostLogin, KnownHost, RecoveryCode, Settings, Vault};
+use cryterm_vault::{
+    AutoLock, Backup, Contents, HostLogin, KdfCost, KnownHost, RecoveryCode, Settings, Vault,
+};
 use support::password;
 
 const VERSION_1: &[u8] = include_bytes!("data/version-1.cryterm");
 const VERSION_1_PASSWORD: &str = "example password of version 1";
 const VERSION_1_RECOVERY_CODE: &str = "YWWT-CZJY-NV1D-A1N1-46ZB-9XA2-GR1F-T83A";
+
+const BACKUP_VERSION_1: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/version-1.cryterm-backup"
+);
+const BACKUP_VERSION_1_PASSWORD: &str = "example password of backup version 1";
 
 fn assert_contents_of_version_1(vault: &Vault) {
     let time = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
@@ -84,11 +92,14 @@ fn assert_contents_of_version_1(vault: &Vault) {
         keys: vec!["ssh-ed25519 invented-host-key".to_owned()],
     };
     assert_eq!(contents.known_hosts, [known_host]);
+}
+
+fn assert_settings_of_version_1(vault: &Vault) {
     let settings = Settings {
         auto_lock: AutoLock::AfterMinutes(25),
-        password_entered_at: time(7),
+        password_entered_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_007),
     };
-    assert_eq!(contents.settings, settings);
+    assert_eq!(vault.contents().settings, settings);
 }
 
 #[test]
@@ -97,12 +108,40 @@ fn opens_a_vault_of_version_1() {
     fs::write(dir.path().join("vault.cryterm"), VERSION_1).unwrap();
     let vault = Vault::unlock(dir.path(), &password(VERSION_1_PASSWORD)).unwrap();
     assert_contents_of_version_1(&vault);
+    assert_settings_of_version_1(&vault);
     drop(vault);
 
     let code = RecoveryCode::parse(VERSION_1_RECOVERY_CODE).unwrap();
     let new_password = password("another password");
     let (vault, _) = Vault::reset_password(dir.path(), &code, &new_password).unwrap();
     assert_contents_of_version_1(&vault);
+    assert_settings_of_version_1(&vault);
+}
+
+#[test]
+fn restores_a_backup_of_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let password = password(BACKUP_VERSION_1_PASSWORD);
+        Backup::open(BACKUP_VERSION_1.as_ref(), &password).unwrap()
+    };
+    let backup = open();
+    assert!(backup.created_at() > SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+    assert_eq!((backup.hosts(), backup.keys()), (1, 0));
+
+    let new_password = password("another password");
+    let (new, _) = Vault::create_from_backup(
+        &dir.path().join("new"),
+        backup,
+        &new_password,
+        KdfCost::MINIMUM,
+    )
+    .unwrap();
+    assert_contents_of_version_1(&new);
+
+    let (mut existing, _) = support::create(&dir.path().join("existing"));
+    existing.restore(open()).unwrap();
+    assert_contents_of_version_1(&existing);
 }
 
 /// The example file can hold only one of them.

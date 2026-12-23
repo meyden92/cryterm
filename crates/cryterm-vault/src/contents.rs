@@ -2,7 +2,9 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{crypto::SealedSecret, crypto::random, hex, hide_in_debug};
+use crate::{
+    crypto::SealedSecret, crypto::random, hex, hide_in_debug, secret::VaultKey, vault::VaultError,
+};
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -44,6 +46,16 @@ pub struct Contents {
 }
 
 impl Contents {
+    pub(crate) fn empty() -> Self {
+        Self {
+            hosts: Vec::new(),
+            identities: Vec::new(),
+            keys: Vec::new(),
+            known_hosts: Vec::new(),
+            settings: Settings::new(),
+        }
+    }
+
     /// How to log in to the Host. `None` if its Identity is in the Trash or
     /// gone.
     pub fn login<'a>(&'a self, host: &'a Host) -> Option<&'a Login> {
@@ -63,6 +75,16 @@ impl Contents {
             .filter_map(|login| login.password.as_mut());
         let private_keys = self.keys.iter_mut().map(|key| &mut key.private_key);
         passwords.chain(private_keys)
+    }
+
+    /// Seals everything with another key. `Damaged` if something was not sealed
+    /// with the old one.
+    pub(crate) fn reseal(&mut self, old: &VaultKey, new: &VaultKey) -> Result<(), VaultError> {
+        for sealed in self.sealed_secrets_mut() {
+            let secret = sealed.unseal(old).ok_or(VaultError::Damaged)?;
+            *sealed = SealedSecret::seal(new, &secret);
+        }
+        Ok(())
     }
 }
 
@@ -155,6 +177,16 @@ pub struct Settings {
     pub auto_lock: AutoLock,
     /// When the user last typed the Master Password.
     pub password_entered_at: SystemTime,
+}
+
+impl Settings {
+    /// What a Vault starts with whose Master Password was just typed.
+    pub(crate) fn new() -> Self {
+        Self {
+            auto_lock: AutoLock::AfterMinutes(10),
+            password_entered_at: SystemTime::now(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

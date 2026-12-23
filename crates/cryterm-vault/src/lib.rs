@@ -1,10 +1,11 @@
 //! The Vault: one encrypted file with the Hosts, Identities and SSH keys of
-//! the user, and what is needed to open and change it.
+//! the user, and what is needed to open, change and back it up.
 //!
 //! The crate knows neither a user interface nor SSH. Keys and host keys are
 //! text to it. Every call that touches the file or a password blocks, some for
 //! about a second.
 
+mod backup;
 mod contents;
 mod crypto;
 mod file;
@@ -13,6 +14,7 @@ mod secret;
 mod trash;
 mod vault;
 
+pub use backup::Backup;
 pub use contents::{
     AutoLock, Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
     Settings, SshKey,

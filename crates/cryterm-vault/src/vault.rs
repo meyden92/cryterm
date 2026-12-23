@@ -2,11 +2,11 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use crate::{
-    contents::{AutoLock, Contents, KeyId, Settings},
+    backup::{self, Backup},
+    contents::{Contents, KeyId, Settings},
     crypto::{KdfCost, SealedSecret},
     file::{self, Header, VaultFile, VaultId},
     hide_in_debug,
@@ -15,20 +15,23 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
-    /// There is no Vault, or no key with the ID that was asked for.
-    #[error("there is no vault, or no such key in it")]
+    /// There is no Vault or Backup, or no key with the ID that was asked for.
+    #[error("there is no vault or backup, or no such key in it")]
     Missing,
     #[error("the vault is already open in another CryTerm")]
     InUse,
     #[error("the password, recovery code or key is not the right one")]
     WrongSecret,
-    #[error("the vault is damaged")]
+    #[error("the vault or backup is damaged")]
     Damaged,
-    #[error("the vault was written by a newer version of CryTerm")]
+    /// A Backup where a Vault is needed, or the other way round.
+    #[error("the file is a vault instead of a backup, or a backup instead of a vault")]
+    WrongKind,
+    #[error("the vault or backup was written by a newer version of CryTerm")]
     NewerVersion,
-    #[error("the vault cannot be read: {0}")]
+    #[error("the vault or backup cannot be read: {0}")]
     Unreadable(io::ErrorKind),
-    #[error("the vault cannot be written: {0}")]
+    #[error("the vault or backup cannot be written: {0}")]
     NotWritten(io::ErrorKind),
 }
 
@@ -40,7 +43,7 @@ pub enum VaultStatus {
 
 /// Whether there is a Vault in this folder. Opens nothing.
 pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
-    match VaultFile::read(dir) {
+    match VaultFile::read_vault(dir) {
         Ok(file) => Ok(VaultStatus::Present(file.header.vault_id)),
         Err(VaultError::Missing) => Ok(VaultStatus::Missing),
         Err(error) => Err(error),
@@ -65,25 +68,58 @@ impl Vault {
         password: &Password,
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
-        file::create_folder(dir).map_err(not_written)?;
+        let lock = lock_without_vault(dir)?;
+        Self::write_new(dir, lock, password, cost, file::write, |_| {
+            Ok(Contents::empty())
+        })
+    }
+
+    /// Creates a Vault with the contents of a Backup, but with an ID, a
+    /// Recovery Code and settings of its own. Like [`Vault::create`], it never
+    /// replaces a Vault.
+    pub fn create_from_backup(
+        dir: &Path,
+        backup: Backup,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<(Self, RecoveryCode), VaultError> {
+        let lock = lock_without_vault(dir)?;
+        Self::write_new(dir, lock, password, cost, file::write, |key| {
+            backup.into_contents(key, Settings::new())
+        })
+    }
+
+    /// Like [`Vault::create_from_backup`], but replaces the Vault in the folder
+    /// without opening it, also a damaged one.
+    ///
+    /// The old file is kept as `vault.cryterm.old` until the new Vault has been
+    /// opened once, for which the one this returns does not count. If anything
+    /// goes wrong, the old one stays the Vault.
+    pub fn replace_with_backup(
+        dir: &Path,
+        backup: Backup,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = file::lock(dir)?;
-        if file::exists(dir).map_err(unreadable)? {
-            return Err(not_written(io::ErrorKind::AlreadyExists.into()));
-        }
+        Self::write_new(dir, lock, password, cost, file::replace, |key| {
+            backup.into_contents(key, Settings::new())
+        })
+    }
+
+    fn write_new(
+        dir: &Path,
+        lock: File,
+        password: &Password,
+        cost: KdfCost,
+        write: fn(&Path, &Header, &VaultKey, &Contents) -> Result<(), VaultError>,
+        contents: impl FnOnce(&VaultKey) -> Result<Contents, VaultError>,
+    ) -> Result<(Self, RecoveryCode), VaultError> {
         let key = VaultKey::random();
+        let contents = contents(&key)?;
         let (header, recovery_code) =
-            Header::new(VaultId::random(), cost, &key, password).map_err(not_written)?;
-        let contents = Contents {
-            hosts: Vec::new(),
-            identities: Vec::new(),
-            keys: Vec::new(),
-            known_hosts: Vec::new(),
-            settings: Settings {
-                auto_lock: AutoLock::AfterMinutes(10),
-                password_entered_at: SystemTime::now(),
-            },
-        };
-        file::write(dir, &header, &key, &contents)?;
+            Header::for_vault(VaultId::random(), cost, &key, password).map_err(not_written)?;
+        write(dir, &header, &key, &contents)?;
         let vault = Self {
             dir: dir.to_owned(),
             header,
@@ -96,7 +132,7 @@ impl Vault {
 
     pub fn unlock(dir: &Path, password: &Password) -> Result<Self, VaultError> {
         let lock = file::lock(dir)?;
-        let file = VaultFile::read(dir)?;
+        let file = VaultFile::read_vault(dir)?;
         let key = file
             .header
             .open_with_password(password)
@@ -111,7 +147,7 @@ impl Vault {
     /// [`Vault::unlock`] tells that apart.
     pub fn unlock_with_key(dir: &Path, key: &VaultKey) -> Result<Self, VaultError> {
         let lock = file::lock(dir)?;
-        let file = VaultFile::read(dir)?;
+        let file = VaultFile::read_vault(dir)?;
         let contents = file.decrypt(key).ok_or(VaultError::WrongSecret)??;
         let key = VaultKey::from_bytes(key.as_bytes());
         Ok(Self::open(dir, lock, file, key, contents))
@@ -125,7 +161,7 @@ impl Vault {
         new_password: &Password,
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = file::lock(dir)?;
-        let file = VaultFile::read(dir)?;
+        let file = VaultFile::read_vault(dir)?;
         let key = file
             .header
             .open_with_recovery_code(recovery_code)
@@ -137,6 +173,7 @@ impl Vault {
     }
 
     fn open(dir: &Path, lock: File, file: VaultFile, key: VaultKey, contents: Contents) -> Self {
+        file::remove_old(dir);
         Self {
             dir: dir.to_owned(),
             header: file.header,
@@ -197,17 +234,39 @@ impl Vault {
     pub fn change_password(&mut self, new_password: &Password) -> Result<RecoveryCode, VaultError> {
         let key = VaultKey::random();
         let mut contents = self.contents.clone();
-        for sealed in contents.sealed_secrets_mut() {
-            *sealed = SealedSecret::seal(&key, &self.unseal(sealed)?);
-        }
+        contents.reseal(&self.key, &key)?;
         let (header, recovery_code) =
-            Header::new(self.header.vault_id, self.header.cost, &key, new_password)
+            Header::for_vault(self.header.vault_id, self.header.cost, &key, new_password)
                 .map_err(not_written)?;
         file::write(&self.dir, &header, &key, &contents)?;
         self.header = header;
         self.key = key;
         self.contents = contents;
         Ok(recovery_code)
+    }
+
+    /// Writes a Backup that only `password` opens, and reads it again to check
+    /// that everything in it can be brought back.
+    ///
+    /// Replaces an older Backup, but only once the new one was checked. A Vault
+    /// is never replaced: that is `WrongKind`. If this fails, `path` is as it
+    /// was, and nothing else is left behind.
+    pub fn write_backup(
+        &self,
+        path: &Path,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<(), VaultError> {
+        backup::write(path, self.id(), &self.contents, &self.key, password, cost)
+    }
+
+    /// Replaces the contents with those of the Backup. The settings and
+    /// everything that opens this Vault stay. If this fails, nothing has
+    /// changed.
+    pub fn restore(&mut self, backup: Backup) -> Result<(), VaultError> {
+        let settings = self.contents.settings.clone();
+        let contents = backup.into_contents(&self.key, settings)?;
+        self.change(|current| *current = contents)
     }
 
     pub fn seal(&self, secret: &SecretText) -> SealedSecret {
@@ -229,10 +288,20 @@ impl Vault {
 
 hide_in_debug!(Vault);
 
-fn unreadable(error: io::Error) -> VaultError {
+/// Locks a folder that holds no Vault yet, and creates it if it is missing.
+fn lock_without_vault(dir: &Path) -> Result<File, VaultError> {
+    file::create_folder(dir).map_err(not_written)?;
+    let lock = file::lock(dir)?;
+    if file::exists(dir).map_err(unreadable)? {
+        return Err(not_written(io::ErrorKind::AlreadyExists.into()));
+    }
+    Ok(lock)
+}
+
+pub fn unreadable(error: io::Error) -> VaultError {
     VaultError::Unreadable(error.kind())
 }
 
-fn not_written(error: io::Error) -> VaultError {
+pub fn not_written(error: io::Error) -> VaultError {
     VaultError::NotWritten(error.kind())
 }
