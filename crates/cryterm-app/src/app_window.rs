@@ -90,6 +90,9 @@ pub struct AppWindow {
     closing: Option<Task<()>>,
     /// The user has just locked the open Vault with [`Command::Lock`].
     is_locked_by_hand: bool,
+    /// The Vault was opened with a finger while the user was typing the Master
+    /// Password. The rest of it must not reach a terminal.
+    is_still_typing: bool,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
@@ -136,6 +139,7 @@ impl AppWindow {
             close_question: None,
             closing: None,
             is_locked_by_hand: false,
+            is_still_typing: false,
             revealed: None,
             side_panel_open: true,
             _subscriptions: [
@@ -259,6 +263,10 @@ impl AppWindow {
         // The key in the credential store may open the Vault underneath a question of the
         // lock screen. One about quitting would lose the keyboard to the terminal.
         self.close_dialogs_and_drags(window, cx);
+        self.is_still_typing = match &self.screen {
+            Screen::Locked(lock_screen) => lock_screen.read(cx).is_typing(cx),
+            _ => false,
+        };
         self.screen = Screen::Open;
         // Without a tab nothing has the keyboard, so that Tab begins from the
         // start.
@@ -266,6 +274,9 @@ impl AppWindow {
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
+        if self.is_still_typing {
+            window.blur(cx);
+        }
         cx.notify();
     }
 
@@ -324,7 +335,8 @@ impl AppWindow {
 
     /// Gives the shown terminal the keyboard when the element that had it is
     /// gone, for example the button that cancels connecting. In the Vault nothing
-    /// has it then, so that Tab begins from the start.
+    /// has it then, so that Tab begins from the start. Neither has a terminal that
+    /// waits for a click because the user was still typing the Master Password.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // GPUI Kit keeps the keyboard in an open dialog itself.
         if window.has_active_dialog(cx) {
@@ -338,6 +350,7 @@ impl AppWindow {
                 return view.update(cx, |view, cx| view.focus(window, cx));
             }
             Screen::Starting | Screen::Setup(_) => None,
+            Screen::Open if mem::take(&mut self.is_still_typing) => None,
             Screen::Open => self.sessions.read(cx).active(),
         };
         match shown_tab {
