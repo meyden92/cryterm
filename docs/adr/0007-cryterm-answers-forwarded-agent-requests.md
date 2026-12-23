@@ -1,6 +1,6 @@
 # CryTerm answers forwarded agent requests itself
 
-A host with agent forwarding gets an agent that CryTerm runs for that session, never the agent of the operating system or of 1Password. It offers only the keys chosen for that host and can do nothing but list them and sign. The first signature with a key needs the user's approval, which then holds until the session ends. We ask ourselves because the agents behind us do not reliably do so: 1Password, for example, by default approves a key for the whole app and for hours, which would include every host we forward to. While the vault is locked, every request is refused, approved or not.
+A host with agent forwarding gets an agent that CryTerm runs for that session, never the agent of the operating system. It offers only the keys chosen for that host and can do nothing but list them and sign. The first signature with a key needs the user's approval, which then holds until the session ends. We ask ourselves because an ordinary SSH agent signs whatever it is asked to, without asking the user. While the vault is locked, every request is refused, approved or not.
 
 ## Considered Options
 
