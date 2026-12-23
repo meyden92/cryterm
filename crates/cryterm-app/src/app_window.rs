@@ -23,9 +23,16 @@ use crate::{
     side_panel::{SidePanel, Subject},
 };
 
-/// Draws an element above the first dialog, but below one that is opened on top
-/// of it. The priorities of GPUI Kit rise by a thousand from dialog to dialog.
-const ABOVE_FIRST_DIALOG: usize = 1500;
+/// Draws an element above the dialogs, of which at most two are open at a time.
+/// The priorities of GPUI Kit rise by a thousand from dialog to dialog.
+const ABOVE_DIALOGS: usize = 2500;
+
+/// The question whether to end all Sessions.
+struct CloseQuestion {
+    dialog: DialogId,
+    /// Of every tab. While the question is open, none can be added.
+    _changes: Vec<Subscription>,
+}
 
 /// The content of CryTerm's main window.
 pub struct AppWindow {
@@ -38,8 +45,7 @@ pub struct AppWindow {
     tabs_scroll: ScrollHandle,
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
-    /// The question whether to end all Sessions, while it is open.
-    close_question: Option<DialogId>,
+    close_question: Option<CloseQuestion>,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
@@ -200,15 +206,30 @@ impl AppWindow {
             window.remove_window();
             return;
         }
-        // It may be minimized.
-        window.activate_window();
-        self.close_question = Some(ask_to_close(&self.sessions, window, cx));
+        // It may be minimized. On Windows this simulates a press of Alt, which an
+        // active window would take for a part of a shortcut.
+        if !window.is_window_active() {
+            window.activate_window();
+        }
+        let tabs = self.sessions.read(cx).tabs().to_vec();
+        let changes = tabs.iter().map(|tab| {
+            cx.observe_in(tab, window, |app_window, _, window, cx| {
+                // Without a connected Session there is nothing left to ask.
+                if app_window.sessions.read(cx).live(cx).next().is_none() {
+                    app_window.keep_open(window, cx);
+                }
+            })
+        });
+        self.close_question = Some(CloseQuestion {
+            _changes: changes.collect(),
+            dialog: ask_to_close(&self.sessions, window, cx),
+        });
         cx.notify();
     }
 
     fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(question) = self.close_question.take() {
-            self.close_dialog(question, window, cx);
+            self.close_dialog(question.dialog, window, cx);
             cx.notify();
         }
     }
@@ -250,6 +271,15 @@ impl AppWindow {
     pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
         self.side_panel_open = !self.side_panel_open;
         cx.notify();
+    }
+
+    /// A title bar with nothing but the buttons of the window.
+    fn empty_title_bar(cx: &Context<Self>) -> TitleBar {
+        TitleBar::new()
+            // Otherwise the button that GPUI Kit draws on Linux asks nobody.
+            .on_close_window(cx.listener(|app_window, _, window, cx| {
+                app_window.request_close(window, cx);
+            }))
     }
 
     fn title_bar(&mut self, has_side_panel: bool, cx: &Context<Self>) -> TitleBar {
@@ -337,11 +367,7 @@ impl AppWindow {
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
-        TitleBar::new()
-            // Otherwise the button that GPUI Kit draws on Linux asks nobody.
-            .on_close_window(cx.listener(|app_window, _, window, cx| {
-                app_window.request_close(window, cx);
-            }))
+        Self::empty_title_bar(cx)
             .child(
                 div()
                     // Without a width of its own, many tabs would push the window
@@ -467,10 +493,17 @@ impl Render for AppWindow {
             // The question concerns one tab only, so the others stay in reach. A
             // click there would go through any other dialog, though.
             .child(match asking && !other_dialog {
-                true => deferred(title_bar)
-                    .with_priority(ABOVE_FIRST_DIALOG)
-                    .into_any_element(),
+                true => above_dialogs(div().flex_none().child(title_bar)).into_any_element(),
                 false => title_bar.into_any_element(),
+            })
+            // The palette covers the title bar, so the window gets its buttons
+            // and the place to move it by once more.
+            .when(self.palette.is_some(), |this| {
+                let title_bar = Self::empty_title_bar(cx)
+                    .bg(gpui_kit::transparent_black())
+                    .border_color(gpui_kit::transparent_black());
+                let title_bar = div().absolute().top_0().left_0().w_full().child(title_bar);
+                this.child(above_dialogs(title_bar.id("window-buttons")))
             })
             .child(
                 div()
@@ -481,6 +514,12 @@ impl Render for AppWindow {
                     .children(side_panel.filter(|_| self.side_panel_open)),
             )
     }
+}
+
+/// Draws a title bar above the dialogs. Nothing below it gets a press, or else
+/// Windows takes its buttons for the backdrop of the dialog.
+fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoElement {
+    deferred(title_bar.occlude()).with_priority(ABOVE_DIALOGS)
 }
 
 /// Opens the question whether to end all Sessions. Only `Close sessions` means yes.

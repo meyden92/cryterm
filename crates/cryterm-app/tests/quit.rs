@@ -2,14 +2,17 @@
 
 mod support;
 
-use std::{net::TcpListener, time::Duration};
+use std::time::Duration;
 
 use cryterm_app::{Host, LaunchTarget, SessionState};
-use cryterm_ssh::{EndReason, SessionTimings, load_private_key};
-use gpui_kit::{KeyBinding, OperatingSystem, OwnedMenuItem, TestAppContext};
+use cryterm_ssh::EndReason;
+use gpui_kit::{
+    KeyBinding, OperatingSystem, OwnedMenuItem, TestAppContext, point, px, test::TestWindowExt,
+};
 use support::{
-    generate_key,
+    network::silent_host,
     session::{Window, run_on},
+    target,
     test_host::TestHost,
 };
 
@@ -17,23 +20,6 @@ const WAYS_TO_END: [fn(&mut Window); 2] = [
     |window| window.press_close_button(),
     |window| window.press_quit(),
 ];
-
-/// Accepts connections, but never says anything.
-fn silent_host(name: &str) -> (TcpListener, Host) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let target = LaunchTarget {
-        host: "127.0.0.1".to_owned(),
-        port: listener.local_addr().unwrap().port(),
-        user: "dev".to_owned(),
-        key: load_private_key(&generate_key(name, "")).unwrap(),
-        timings: SessionTimings::default(),
-    };
-    let host = Host {
-        name: name.to_owned(),
-        ..target.into()
-    };
-    (listener, host)
-}
 
 /// The test host by another address, so that its key is not trusted yet.
 fn unknown_host(host: &TestHost) -> Host {
@@ -46,9 +32,10 @@ fn unknown_host(host: &TestHost) -> Host {
 
 #[gpui_kit::test]
 async fn closes_without_a_question_when_nothing_is_connected(cx: &mut TestAppContext) {
-    let (_listener, host) = silent_host("quit-connecting");
+    let (_listener, port) = silent_host();
+    let target = target("quit-connecting", port);
     for end in WAYS_TO_END {
-        let mut window = Window::open(host.target.clone(), cx).await;
+        let mut window = Window::open(target.clone(), cx).await;
         assert_eq!(window.state(), SessionState::Connecting);
         end(&mut window);
         assert!(!window.is_open());
@@ -79,8 +66,9 @@ async fn asks_once_before_it_ends_connected_sessions(cx: &mut TestAppContext) {
         assert!(window.dialogs().is_empty());
     }
 
+    let (_listener, port) = silent_host();
+    let silent = Host::from(target("quit-uncounted", port));
     let target = Host::from(host.target());
-    let (_listener, silent) = silent_host("quit-uncounted");
     window.sessions(|sessions, window, cx| {
         sessions.open_another(&target, window, cx);
         sessions.open_another(&silent, window, cx);
@@ -243,6 +231,70 @@ async fn counts_the_sessions_that_are_connected_now(cx: &mut TestAppContext) {
     window.sessions(|sessions, _, cx| sessions.tabs()[1].read(cx).disconnect());
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Close 1 session?"]);
+}
+
+/// Nothing is left to ask about, and nobody has agreed to quit.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn takes_the_question_back_when_no_session_is_left(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let mut window = Window::connected(&host, cx).await;
+    let second = unknown_host(&host);
+    let paused = host.pause();
+    window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
+    window.press_quit();
+    drop(paused);
+    window.look_at(2);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert_eq!(window.dialogs(), ["Close 1 session?"]);
+
+    window.look_at(1);
+    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.wait_for_end(EndReason::ClosedByUser);
+    assert_eq!(window.dialogs(), ["Trust this host?"]);
+    window.press_quit();
+    assert!(!window.is_open());
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn can_be_confirmed_by_keyboard(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.press_quit();
+    window.press("tab");
+    assert_eq!(window.dialogs(), ["Close 1 session?"]);
+    window.press("enter");
+    assert!(!window.is_open());
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn brings_the_window_to_the_front_to_ask(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.deactivate();
+    assert!(!window.is_active());
+    window.press_close_button();
+    assert!(window.is_active());
+}
+
+/// Otherwise Windows would not find the buttons of the window there.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_presses_on_the_title_bar_from_the_question_about_a_host_key(
+    cx: &mut TestAppContext,
+) {
+    let host = TestHost::shared();
+    let mut window = Window::open(host.target(), cx).await;
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.draw();
+    window.update(|window, cx| {
+        // Beside the tabs.
+        window.click_at("title-bar", point(px(900.), px(10.)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("reject-host-key").focused(), Some(true));
+    });
 }
 
 #[gpui_kit::test]

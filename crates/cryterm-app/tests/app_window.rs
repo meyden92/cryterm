@@ -8,7 +8,7 @@ use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::session::Window;
 
 #[gpui_kit::test]
-async fn shows_the_empty_state_when_no_host_is_selected(cx: &mut TestAppContext) {
+async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), None, cx).await;
     assert_eq!(window.tabs(), [("Vault".to_owned(), None)]);
     assert_eq!(window.shown_tab(), "Vault");

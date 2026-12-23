@@ -1,4 +1,5 @@
-//! Shows every color, size, icon and component to judge them by eye.
+//! Shows every color, size and component and some of the icons to judge them by
+//! eye.
 
 use cryterm_ui::{
     Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile,

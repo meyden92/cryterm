@@ -54,7 +54,7 @@ impl Render for Echo {
             .child(div().flex_1().h_full().child(self.terminal.clone()))
             .child(
                 div()
-                    .w(px(272.))
+                    .w(tokens::SIDE_PANEL_WIDTH)
                     .h_full()
                     .p(tokens::SPACE_M)
                     .bg(Hsla::from(tokens::BACKGROUND))
