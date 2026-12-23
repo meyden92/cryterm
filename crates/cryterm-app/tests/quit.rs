@@ -211,12 +211,17 @@ async fn takes_the_place_of_the_command_palette(cx: &mut TestAppContext) {
         window.choose("quit")
     }];
     for end in ways {
-        window.toggle_palette();
-        end(&mut window);
-        assert_eq!(window.palette(), None);
-        assert_eq!(window.dialogs(), ["Close 1 session?"]);
-        window.press("escape");
-        assert_eq!(window.terminal_focused(), Some(true));
+        for key in ["escape", "enter"] {
+            window.toggle_palette();
+            end(&mut window);
+            assert_eq!(window.palette(), None);
+            assert_eq!(window.dialogs(), ["Close 1 session?"]);
+            // It has the keyboard, not an entry of the palette.
+            window.press(key);
+            assert!(window.dialogs().is_empty());
+            assert_eq!(window.shown_tab(), "127.0.0.1");
+            assert_eq!(window.terminal_focused(), Some(true));
+        }
     }
 }
 
