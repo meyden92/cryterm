@@ -77,6 +77,7 @@ pub struct VaultState {
     jobs: BackgroundQueue<Option<Vault>>,
     /// Writes the Backups.
     backups: BackgroundQueue<()>,
+    daily_purge: Task<()>,
     finished: mpsc::UnboundedSender<Finish>,
 }
 
@@ -91,13 +92,10 @@ impl VaultState {
             }
         })
         .detach();
-        cx.spawn(async move |state, cx| {
-            loop {
-                cx.background_executor().timer(PURGE_INTERVAL).await;
-                // Fails when the state is gone.
-                if state.update(cx, Self::purge_expired).is_err() {
-                    break;
-                }
+        // Gives the user a day with what an old Backup has brought into the Trash.
+        cx.subscribe_self(|state, event, cx| {
+            if *event == VaultEvent::Restored {
+                state.daily_purge = Self::purge_daily(cx);
             }
         })
         .detach();
@@ -112,6 +110,7 @@ impl VaultState {
             former_vaults: 0,
             jobs: BackgroundQueue::new(None, cx),
             backups: BackgroundQueue::new((), cx),
+            daily_purge: Self::purge_daily(cx),
             finished,
         };
         state
@@ -423,6 +422,18 @@ impl VaultState {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         self.write(|vault| vault.change(change), |_, _| {}, cx)
+    }
+
+    fn purge_daily(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |state, cx| {
+            loop {
+                cx.background_executor().timer(PURGE_INTERVAL).await;
+                // Fails when the state is gone.
+                if state.update(cx, Self::purge_expired).is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     /// Deletes for good what has been in the Trash for too long. Writes nothing if

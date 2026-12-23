@@ -10,7 +10,8 @@ use std::{
 
 use cryterm_app::SessionState;
 use cryterm_vault::{
-    AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login, Password, Vault,
+    AutoLock, Backup, Contents, HostLogin, Identity, IdentityId, KdfCost, KeyId, Login, Password,
+    Vault,
 };
 use gpui_kit::{
     Role, TestAppContext,
@@ -546,6 +547,37 @@ async fn deletes_for_good_once_a_day_while_it_is_open(cx: &mut TestAppContext) {
     window.advance_clock(2 * minute);
     assert!(file() == before);
     window.unlock();
+    assert!(window.is_there("trash-is-empty"));
+}
+
+/// An old Backup may bring what has been deleted long ago. The user has a day to
+/// get at it, or until the next unlocking.
+#[gpui_kit::test]
+async fn deletes_nothing_from_a_backup_within_a_day(cx: &mut TestAppContext) {
+    let mut atlas = host("atlas", &key("restored"));
+    atlas.deleted_at = ago(31 * DAY);
+    let former = data_dir_with_hosts(vec![atlas]);
+    let path = former.path().join("my.cryterm-backup");
+    let password = Password::new(PASSWORD).unwrap();
+    Vault::unlock(former.path(), &password)
+        .unwrap()
+        .write_backup(&path, &password, KdfCost::MINIMUM)
+        .unwrap();
+    let dir = data_dir_with_hosts(Vec::new());
+    prepare(dir.path(), |contents| {
+        contents.settings.auto_lock = AutoLock::Never;
+    });
+    let minute = Duration::from_secs(60);
+    let mut window = open(dir.path(), cx).await;
+    window.advance_clock(DAY - minute);
+    let backup = Backup::open(&path, &password).unwrap();
+    window.vault(|vault, cx| vault.restore(backup, cx).detach());
+    window.wait_until("the backup is restored", |window| {
+        !names(window, "trash").is_empty()
+    });
+    window.advance_clock(DAY - minute);
+    assert_eq!(names(&mut window, "trash"), ["atlas"]);
+    window.advance_clock(minute);
     assert!(window.is_there("trash-is-empty"));
 }
 
