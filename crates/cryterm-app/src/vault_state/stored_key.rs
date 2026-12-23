@@ -6,7 +6,7 @@ use std::time::Duration;
 use cryterm_vault::{AutoLock, Vault, VaultError, VaultId, VaultKey};
 use gpui_kit::{Context, FutureExt, Task};
 
-use super::{VaultEvent, VaultPhase, VaultState, reveal};
+use super::{OpenedVault, VaultEvent, VaultPhase, VaultState, reveal};
 use crate::{
     background::QUIT_LIMIT,
     key_store::{Answer, KeyStoreError, StoredKeys},
@@ -218,6 +218,7 @@ impl VaultState {
     /// The key of the Vault has been replaced, or the locked Vault is about to go.
     /// This is the only place that takes back what was kept to open it with that key.
     pub(super) fn discard_former_key(&mut self, cx: &mut Context<Self>) {
+        self.discard_quick_unlock(cx);
         if self.stored_key.is_wanted && self.contents().is_some() {
             // The new key takes the place of the old one. If the store refuses it,
             // the old one is deleted.
@@ -280,12 +281,12 @@ impl VaultState {
                 }
                 let opened = vault.insert(opened);
                 let code = reveal(&unconfirmed_code, opened);
-                Ok(Some((opened.contents().clone(), code)))
+                Ok(Some(OpenedVault::new(opened, code)))
             },
             move |state, result, cx| match result {
-                Ok(Some((contents, code))) => {
+                Ok(Some(opened)) => {
                     state.stored_key.entry = Entry::Current(id);
-                    state.open(contents, code, cx);
+                    state.open(opened, cx);
                 }
                 Ok(None) => {
                     state.set_phase(VaultPhase::Locked(None), cx);

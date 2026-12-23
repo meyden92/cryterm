@@ -332,6 +332,12 @@ impl Vault {
         self.change(|current| *current = contents)
     }
 
+    /// Writes a file of this name beside the Vault, replacing it as a whole. Only
+    /// the user can read it.
+    pub fn write_beside(&self, name: &str, bytes: &[u8]) -> Result<(), VaultError> {
+        folder::write_file(&self.dir, name, bytes)
+    }
+
     pub fn seal(&self, secret: &SecretText) -> SealedSecret {
         SealedSecret::seal(&self.key, secret)
     }
@@ -400,13 +406,14 @@ mod tests {
             last_used: None,
             deleted_at: None,
         });
-        folder::write(dir.path(), &synced_header(), &key, &contents).unwrap();
-        let protection = synced_header().protection();
+        let header = synced_header(None);
+        folder::write(dir.path(), &header, &key, &contents).unwrap();
+        let protection = header.protection();
         let Protection::SignIn { device, .. } = protection else {
             panic!("a synced vault is opened by signing in");
         };
         let present = VaultStatus::Present {
-            id: synced_header().vault_id,
+            id: header.vault_id,
             protection,
         };
         assert_eq!(status(dir.path()), Ok(present));

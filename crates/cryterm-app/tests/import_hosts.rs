@@ -403,6 +403,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
          inner.example.com {first}\n\
          proxied.example.com {first}\n\
          aliased.example.com {first}\n\
+         apart.example.com {first}\n\
          other-name {first}\n\
          git {first}\n\
          @revoked lost.example.com {revoked}\n\
@@ -419,6 +420,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
          Host inner\n  HostName inner.example.com\n  ProxyJump atlas\n\
          Host proxied\n  HostName proxied.example.com\n  ProxyCommand nc %h %p\n\
          Host aliased\n  HostName aliased.example.com\n  HostKeyAlias other-name\n\
+         Host apart\n  HostName apart.example.com\n  UserKnownHostsFile /dev/null\n\
          Host git\n  HostName git.example.com\n\
          Host lost\n  HostName lost.example.com\n\
          Match host git.example.com exec \"false\"\n  Port 2200\n\
@@ -440,6 +442,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
         ("", "ProxyJump is not supported"),
         ("", "ProxyCommand is not supported"),
         ("", "HostKeyAlias is not supported"),
+        ("", "UserKnownHostsFile is not supported"),
         ("", "Match blocks may be left out"),
         ("", ""),
     ];
@@ -448,7 +451,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
 
     // The summary names it once more.
     let summary = window.label("import-summary").unwrap();
-    let (_, notes) = summary.split_once("With notes: 7\n").unwrap();
+    let (_, notes) = summary.split_once("With notes: 8\n").unwrap();
     let expected = format!(
         "atlas: {OTHER_HOST_KEY}\n\
          atlas-root: {OTHER_HOST_KEY}\n\
@@ -456,11 +459,12 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
          inner: ProxyJump is not supported\n\
          proxied: ProxyCommand is not supported\n\
          aliased: HostKeyAlias is not supported\n\
+         apart: UserKnownHostsFile is not supported\n\
          git: Match blocks may be left out"
     );
     assert_eq!(notes, expected);
 
-    assert_eq!(host_names(&mut window).len(), 9);
+    assert_eq!(host_names(&mut window).len(), 10);
     let expected = [
         known("Atlas.Example.com", 22, None, &[&confirmed, ecdsa]),
         stored[1].clone(),

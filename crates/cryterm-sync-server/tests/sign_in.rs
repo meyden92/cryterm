@@ -7,7 +7,9 @@ use cryterm_sync_protocol::{
     DeviceId, ErrorBody, ErrorCode, MAX_BODY, MAX_STATE, PROTOCOL, PROTOCOL_HEADER, PublicKey,
     SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn, UnlockSecret, VaultId,
 };
-use cryterm_sync_testing::{Misbehavior, TestCredentials, TestProvider, TestServer, browse};
+use cryterm_sync_testing::{
+    Misbehavior, TestCredentials, TestProvider, TestServer, browse, wait_for_blocked_query,
+};
 use reqwest::{Client, Response, StatusCode, Url, header::LOCATION, redirect::Policy};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
@@ -530,6 +532,37 @@ async fn tells_the_app_that_the_tables_are_not_ready() {
     let server = TestServer::start_without_postgres().await;
     let error = sign_in(&server, None).await;
     assert_eq!(error, Err(ErrorCode::DatabaseUnavailable));
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn nobody_signs_in_before_an_update_of_the_tables_is_done() {
+    let (_provider, mut server) = alice().await;
+    let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
+    server.set_reachable(false).await;
+    server.restart().await;
+    // The update waits for this.
+    let mut transaction = database.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE _sqlx_migrations")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    server.set_reachable(true).await;
+    wait_for_blocked_query(&mut transaction).await;
+    let error = sign_in(&server, None).await;
+    assert_eq!(error, Err(ErrorCode::DatabaseUnavailable));
+
+    transaction.rollback().await.unwrap();
+    server.sync_server().ready().await;
+    sign_in(&server, None).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_slow_sign_in_service_can_be_used() {
+    let (provider, server) = alice().await;
+    provider.misbehave(Misbehavior::Slow);
+    sign_in(&server, None).await.unwrap();
 }
 
 #[tokio::test]

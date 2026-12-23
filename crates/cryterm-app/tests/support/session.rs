@@ -4,13 +4,14 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, StoredKeys,
-    SuggestedSshConfig, VaultState,
+    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionState, SessionTab, Sessions,
+    StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -31,6 +32,7 @@ use tempfile::TempDir;
 use super::{
     clipboard::TestClipboard,
     key_store::TestKeyStore,
+    quick_unlock::TestQuickUnlock,
     test_host::TestHost,
     vault_host::{self, VaultHost},
 };
@@ -150,6 +152,24 @@ impl<'a> Window<'a> {
             cx.set_global(StoredKeys::new(Box::new(store.clone())));
         });
         Self::start(data_dir, cx).await
+    }
+
+    /// The same on a system with this fingerprint check. The window does not wait for
+    /// the user's answers to it.
+    pub async fn start_with_quick_unlock(
+        data_dir: &Path,
+        quick_unlock: &TestQuickUnlock,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        cx.update(|cx| {
+            // Of an earlier window.
+            cx.clear_key_bindings();
+            cx.set_global(QuickUnlocker::new(Arc::new(quick_unlock.clone())));
+        });
+        let mut window = Self::start(data_dir, cx).await;
+        // Like every system does with a new window, but not the one of the tests.
+        window.activate();
+        window
     }
 
     /// Unlocks the Vault with the password of the tests.
@@ -620,6 +640,16 @@ impl<'a> Window<'a> {
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
     }
 
+    /// Lets the window finish whatever is on its way with the Vault. Only for telling
+    /// that nothing happens: what is expected needs [`Window::wait_until`].
+    #[track_caller]
+    pub fn settle(&mut self) {
+        self.wait_until("the vault is not busy", |window| {
+            window.vault(|vault, _| !matches!(vault.phase(), VaultPhase::Busy))
+        });
+        self.watch(Duration::from_millis(100));
+    }
+
     /// Lets time pass for GPUI, but not for the network.
     pub fn advance_clock(&mut self, duration: Duration) {
         self.cx.executor().advance_clock(duration);
@@ -935,6 +965,12 @@ impl<'a> Window<'a> {
     /// The user goes to another app.
     pub fn deactivate(&mut self) {
         VisualTestContext::from_window(self.handle.into(), self.cx).deactivate_window();
+    }
+
+    /// The user comes back to CryTerm.
+    pub fn activate(&mut self) {
+        self.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
     }
 
     pub fn is_active(&mut self) -> bool {

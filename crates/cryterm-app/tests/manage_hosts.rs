@@ -409,6 +409,41 @@ async fn keeps_the_form_while_the_user_is_elsewhere(cx: &mut TestAppContext) {
     assert_eq!(names(&mut window), ["half typed"]);
 }
 
+/// The user deletes the chosen key for good while the form is open.
+#[gpui_kit::test]
+async fn saves_no_key_that_is_gone_by_then(cx: &mut TestAppContext) {
+    let (stays, gone) = (key("stays").named("stays"), key("gone").named("vanishes"));
+    for name in ["atlas", "new"] {
+        let hosts = vec![host("atlas", None, &stays), host("harbor", None, &gone)];
+        let mut window = Window::open_with(hosts, cx).await;
+        if name == "atlas" {
+            select(&mut window, name);
+            window.click("edit-host");
+        } else {
+            window.click("new-host");
+            window.input(name);
+            fill(&mut window, "host-address", "192.0.2.7");
+            fill(&mut window, "host-user", "alice");
+        }
+        choose(&mut window, "choose-key", 2);
+        assert_eq!(window.label("choose-key").unwrap(), "Key: vanishes");
+        let id = gone.id;
+        let purged = window.vault(|vault, cx| {
+            let purge = move |contents: &mut Contents| contents.keys.retain(|key| key.id != id);
+            vault.change(purge, cx)
+        });
+        purged.await.unwrap();
+        window.click("save-host");
+        assert!(!window.is_there("host-form-title"));
+        let HostLogin::Own(login) = stored(&mut window, name).login else {
+            panic!("has a login of its own");
+        };
+        assert_eq!(login.key, None);
+        window.close();
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+}
+
 /// The form is half filled in, or still to be saved when it locks.
 #[gpui_kit::test]
 async fn leaves_nothing_of_a_form_when_it_locks(cx: &mut TestAppContext) {

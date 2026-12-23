@@ -31,6 +31,7 @@
 //! | 16 | ID of the device |
 //! | 20 | Generation of the key: its number and its ID |
 //! | 72 | Key of the file, encrypted with the unlock secret of the device |
+//! | 1 | 1 if the envelope of the Recovery Code follows, 0 if the device has not got it yet |
 //! | 88 | Salt, then the key of the file, encrypted with the Recovery Code. Bound only to the ID of the Vault and the generation, because it is the same on all devices |
 //!
 //! Numbers are little-endian. Everything encrypted starts with its nonce and
@@ -129,8 +130,9 @@ enum Envelopes {
         device: DeviceId,
         generation: KeyGeneration,
         unlock_secret: Envelope,
-        /// After its salt.
-        recovery: [u8; SALT_LENGTH + size_of::<Envelope>()],
+        /// After its salt. `None` until the device that joined the sync has got it
+        /// from the Sync Server.
+        recovery: Option<[u8; SALT_LENGTH + size_of::<Envelope>()]>,
     },
 }
 
@@ -281,7 +283,8 @@ impl Header {
                 bytes.extend(generation.number.to_le_bytes());
                 bytes.extend(generation.id);
                 bytes.extend(unlock_secret);
-                bytes.extend(recovery);
+                bytes.push(recovery.is_some().into());
+                bytes.extend(recovery.iter().flatten());
             }
         }
         bytes.extend((content_length as u64).to_le_bytes());
@@ -318,7 +321,11 @@ impl Header {
                     id: take(rest)?,
                 },
                 unlock_secret: take(rest)?,
-                recovery: take(rest)?,
+                recovery: match take(rest)? {
+                    [0] => None,
+                    [1] => Some(take(rest)?),
+                    _ => return Err(VaultError::Damaged),
+                },
             },
             _ => return Err(VaultError::Damaged),
         };
@@ -559,7 +566,7 @@ pub mod tests {
     use crate::contents::Contents;
 
     /// The header of a synced Vault. Only its key opens it.
-    pub fn synced_header() -> Header {
+    pub fn synced_header(recovery: Option<[u8; 88]>) -> Header {
         Header {
             vault_id: VaultId([1; 16]),
             envelopes: Envelopes::SignIn {
@@ -570,7 +577,7 @@ pub mod tests {
                     id: [4; 16],
                 },
                 unlock_secret: [5; 72],
-                recovery: [6; 88],
+                recovery,
             },
         }
     }
@@ -588,20 +595,22 @@ pub mod tests {
     #[test]
     fn reads_the_header_of_a_synced_vault() {
         let key = VaultKey::random();
-        let header = synced_header();
         let contents = Contents::empty();
-        let bytes = encode(&header, &key, &contents).unwrap();
-        let file = VaultFile::parse(&bytes, Kind::Vault).unwrap();
-        assert!(file.header.envelopes == header.envelopes);
-        assert_eq!(file.header.vault_id, header.vault_id);
-        assert!(file.decrypt::<Contents>(&key).unwrap().unwrap() == contents);
+        for recovery in [None, Some([6; 88])] {
+            let header = synced_header(recovery);
+            let bytes = encode(&header, &key, &contents).unwrap();
+            let file = VaultFile::parse(&bytes, Kind::Vault).unwrap();
+            assert!(file.header.envelopes == header.envelopes);
+            assert_eq!(file.header.vault_id, header.vault_id);
+            assert!(file.decrypt::<Contents>(&key).unwrap().unwrap() == contents);
 
-        for length in 0..file.header_bytes.len() {
-            let cut_off = VaultFile::parse(&bytes[..length], Kind::Vault);
-            assert!(matches!(cut_off, Err(VaultError::Damaged)), "{length}");
+            for length in 0..file.header_bytes.len() {
+                let cut_off = VaultFile::parse(&bytes[..length], Kind::Vault);
+                assert!(matches!(cut_off, Err(VaultError::Damaged)), "{length}");
+            }
         }
         // Without the content, the header alone is undamaged.
-        let header = &header.to_bytes(0)[10..];
+        let header = &synced_header(None).to_bytes(0)[10..];
         let header = &header[..header.len() - 32];
         assert!(!damaged(header, Kind::Vault));
         assert!(damaged(header, Kind::Backup));
@@ -612,6 +621,10 @@ pub mod tests {
         };
         // Neither a password nor signing in.
         assert!(damaged(&with(0, 3), Kind::Vault));
+        // Neither with an envelope of the Recovery Code nor without.
+        let recovery = header.len() - 9;
+        assert_eq!(header[recovery], 0);
+        assert!(damaged(&with(recovery, 2), Kind::Vault));
         // The length of the address, then its first letter.
         assert!(damaged(&with(20, 255), Kind::Vault));
         assert!(damaged(&with(21, b'x'), Kind::Vault));
