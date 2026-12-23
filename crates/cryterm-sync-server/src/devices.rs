@@ -15,20 +15,18 @@ use crate::{
     refusal::{Refusal, in_time},
 };
 
-/// Lets a device have the Vault. `false` if it was removed meanwhile.
+/// Lets a device that was not removed have the Vault.
 pub async fn approve(
     database: &mut PgConnection,
     device: DeviceId,
     vault: VaultId,
-) -> Result<bool, Refusal> {
-    let approved = sqlx::query(
-        "UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2 AND state <> 'removed'",
-    )
-    .bind(vault.0)
-    .bind(device.0)
-    .execute(database)
-    .await?;
-    Ok(approved.rows_affected() > 0)
+) -> Result<(), Refusal> {
+    sqlx::query("UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2")
+        .bind(vault.0)
+        .bind(device.0)
+        .execute(database)
+        .await?;
+    Ok(())
 }
 
 /// Takes the access from a device, or only replaces the notice if that has

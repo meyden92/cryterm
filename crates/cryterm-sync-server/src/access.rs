@@ -115,10 +115,14 @@ impl NotRemoved {
     ) -> Result<(Transaction<'static, Postgres>, Self), Refusal> {
         let mut transaction = server.pool().begin().await?;
         // Leaves the rows alone that only refer to the user.
-        sqlx::query("SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(self.user.0)
-            .execute(&mut *transaction)
-            .await?;
+        let blocked =
+            sqlx::query_scalar("SELECT blocked FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                .bind(self.user.0)
+                .fetch_one(&mut *transaction)
+                .await?;
+        if blocked {
+            return Err(Refusal(ErrorCode::SignedOut));
+        }
         let device = self.check_again(&mut transaction).await?;
         Ok((transaction, device))
     }

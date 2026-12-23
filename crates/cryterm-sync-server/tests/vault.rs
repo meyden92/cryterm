@@ -671,6 +671,10 @@ async fn a_device_changes_nothing_once_it_is_removed() {
             serde_json::to_vec(&notice).unwrap(),
         ),
         (
+            "POST /recovery".to_owned(),
+            serde_json::to_vec(&RecoveryProof::new([9; 32])).unwrap(),
+        ),
+        (
             format!("POST /approvals/{}/messages", new.id),
             serde_json::to_vec(&answer).unwrap(),
         ),
@@ -699,10 +703,39 @@ async fn a_device_changes_nothing_once_it_is_removed() {
     }
     let vault = laptop.fetch().await.unwrap();
     assert_eq!((vault.state, vault.sealed), (state, blob("first")));
+    let attempts: i32 = sqlx::query_scalar("SELECT recovery_attempts FROM users")
+        .fetch_one(&mut database(&server).await)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
     // Nobody has taken the approval over.
     let path = format!("/approvals/{}", new.id);
     let ended = laptop.send(Method::DELETE, &path, None::<&()>).await;
     ended.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_user_changes_nothing_once_they_are_blocked() {
+    let server = TestServer::start().await;
+    let (user, laptop, state) = with_vault(&server).await;
+    let push = Push {
+        expected: state,
+        sealed: blob("from a blocked user"),
+    };
+    let body = serde_json::to_vec(&push).unwrap();
+    let mut stream = send_head(&server, &laptop, "PUT /vault", body.len()).await;
+    let mut allowed = [0; CONTINUE.len()];
+    stream.read_exact(&mut allowed).await.unwrap();
+    user.set_blocked(true).await;
+
+    stream.write_all(&body).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.contains("signed_out"), "{answer}");
+    user.set_blocked(false).await;
+    let vault = as_device(&server, &laptop).fetch().await.unwrap();
+    assert_eq!(vault.state, state);
 }
 
 #[tokio::test]

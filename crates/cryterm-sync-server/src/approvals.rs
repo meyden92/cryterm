@@ -262,9 +262,7 @@ pub async fn approve(
         if approval.is_open || approver == device {
             return Err(Refusal(ErrorCode::NotFound));
         }
-        if !devices::approve(&mut transaction, device, vault).await? {
-            return Err(Refusal(ErrorCode::NotFound));
-        }
+        devices::approve(&mut transaction, device, vault).await?;
         sqlx::query("UPDATE approvals SET finished = true WHERE device_id = $1")
             .bind(device.0)
             .execute(&mut *transaction)

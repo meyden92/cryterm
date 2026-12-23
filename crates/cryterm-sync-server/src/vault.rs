@@ -88,9 +88,7 @@ pub async fn create(
             .await?;
             return own.map(StateId).ok_or(Refusal(ErrorCode::VaultExists));
         }
-        if !devices::approve(&mut transaction, device, vault.vault_id).await? {
-            return Err(Refusal(ErrorCode::Removed));
-        }
+        devices::approve(&mut transaction, device, vault.vault_id).await?;
         transaction.commit().await?;
         Ok(state)
     });
@@ -302,7 +300,7 @@ pub async fn recover(
 ) -> Result<Json<Blob>, Refusal> {
     let NotRemoved { user, device, .. } = sender;
     let recovered = in_time(async {
-        // On its own, so that an attempt counts whatever follows.
+        let (mut transaction, sender) = sender.begin(&server).await?;
         let counted = sqlx::query(
             "UPDATE users SET
                  recovery_attempts = CASE WHEN recovery_attempts_since > now() - interval '1 hour'
@@ -314,13 +312,12 @@ pub async fn recover(
         )
         .bind(user.0)
         .bind(MAX_RECOVERY_ATTEMPTS)
-        .execute(server.pool())
+        .execute(&mut *transaction)
         .await?;
         if counted.rows_affected() == 0 {
             return Err(Refusal(ErrorCode::TooManyRecoveryAttempts));
         }
 
-        let (mut transaction, sender) = sender.begin(&server).await?;
         let vault: Option<([u8; 16], Vec<u8>, bool)> = sqlx::query_as(
             "SELECT vault_id, recovery_envelope, recovery_proof_hash = $1 FROM vaults
              WHERE user_id = $2",
@@ -331,11 +328,11 @@ pub async fn recover(
         .await?;
         let (vault, envelope, matches) = vault.ok_or(Refusal(ErrorCode::NoVault))?;
         if !matches {
+            // Only the attempt.
+            transaction.commit().await?;
             return Err(Refusal(ErrorCode::WrongProof));
         }
-        if !devices::approve(&mut transaction, device, VaultId(vault)).await? {
-            return Err(Refusal(ErrorCode::Removed));
-        }
+        devices::approve(&mut transaction, device, VaultId(vault)).await?;
         transaction.commit().await?;
         Ok((Blob(envelope), sender.state))
     });
