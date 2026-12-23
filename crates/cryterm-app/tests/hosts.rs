@@ -10,7 +10,7 @@ use std::{
 use cryterm_app::{Host, LaunchTarget, SessionState};
 use cryterm_ssh::{PrivateKey, SessionTimings, load_private_key};
 use gpui_kit::{
-    ElementId, Role, TestAppContext, px,
+    ElementId, InputEvent, MouseDownEvent, MouseUpEvent, Role, TestAppContext, px,
     test::{ElementSnapshot, TestQueryExt, TestWindowExt},
 };
 use support::{generate_key, network, session::Window};
@@ -752,4 +752,42 @@ async fn names_the_switch_between_cards_and_the_list(cx: &mut TestAppContext) {
     for button in ["show-cards", "show-list"] {
         window.update(|window, _| assert!(window.find(button).path().starts_with(&group)));
     }
+}
+
+/// macOS may count 0 clicks when the button was held down for a while.
+#[gpui_kit::test]
+async fn takes_a_long_press_in_the_side_panel_for_a_click(cx: &mut TestAppContext) {
+    let (_listener, atlas) = silent_host("atlas", &key("long-press"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    click_card(&mut window, "atlas");
+    window.draw();
+    window.update(|window, cx| {
+        let position = window.find("connect").bounds().center();
+        let press = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        window.dispatch_event(press.to_platform_input(), cx);
+        window.render_frame(cx);
+        let release = MouseUpEvent {
+            position,
+            click_count: 0,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(release.to_platform_input(), cx);
+    });
+    assert_eq!(window.shown_tab(), "atlas");
+}
+
+#[gpui_kit::test]
+async fn does_not_take_a_look_at_an_open_tab_for_a_use(cx: &mut TestAppContext) {
+    let (_listener, atlas) = silent_host("atlas", &key("look-used"));
+    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    double_click_card(&mut window, "atlas");
+    let connected = window.last_used();
+    window.click_tab(0);
+    double_click_card(&mut window, "atlas");
+    assert_eq!(window.shown_tab(), "atlas");
+    assert_eq!(window.last_used(), connected);
 }
