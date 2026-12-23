@@ -120,17 +120,15 @@ impl SidePanel {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Button> {
-        // In the Vault one of these buttons takes the place of the other when the
-        // Session ends, and the keyboard with it. In a tab the terminal gets it.
-        let shared_focus = matches!(self.subject, Subject::Host(_)).then(|| {
-            let focus =
-                window.use_keyed_state("connect-or-disconnect", cx, |_, cx| cx.focus_handle());
+        // In the Vault the main button changes with the state of the Session, but
+        // always leads to it, so it keeps the keyboard. "Disconnect" never gets it
+        // that way: a press of Enter for another button must not end a Session.
+        // In a tab the terminal gets the keyboard of a button that is gone.
+        let main_focus = matches!(self.subject, Subject::Host(_)).then(|| {
+            let focus = window.use_keyed_state("main-button", cx, |_, cx| cx.focus_handle());
             focus.read(cx).clone()
         });
-        let share_focus = |button: Button| match &shared_focus {
-            Some(focus) => button.track_focus(focus),
-            None => button,
-        };
+        let on_main = |button: Button| button.when_some(main_focus.as_ref(), Button::track_focus);
         let mut actions = Vec::new();
         let Some(tab) = live else {
             // In its own tab, a Session that is being connected needs nothing.
@@ -148,7 +146,7 @@ impl SidePanel {
                                 .sessions
                                 .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                         }));
-                actions.push(share_focus(connect));
+                actions.push(on_main(connect));
             }
             return actions;
         };
@@ -162,12 +160,23 @@ impl SidePanel {
                         .sessions
                         .update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
                 }));
-            actions.push(open);
+            actions.push(on_main(open));
         }
+        let own_focus = window.use_keyed_state("disconnect-button", cx, |_, cx| cx.focus_handle());
+        let own_focus = own_focus.read(cx).clone();
         let disconnect = Button::new("disconnect")
             .label("Disconnect")
-            .on_click(first_click(move |_, cx| tab.read(cx).disconnect()));
-        actions.push(share_focus(disconnect));
+            .track_focus(&own_focus)
+            .on_click(first_click(move |window, cx| {
+                tab.read(cx).disconnect();
+                // This button is about to go.
+                if let Some(main) = &main_focus
+                    && own_focus.is_focused(window)
+                {
+                    main.focus(window, cx);
+                }
+            }));
+        actions.push(disconnect);
         actions
     }
 }

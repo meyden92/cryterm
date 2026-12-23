@@ -1533,3 +1533,46 @@ async fn keeps_the_keyboard_in_the_side_panel_after_disconnecting(cx: &mut TestA
     let focused = window.update(|window, _| window.find("connect").focused());
     assert_eq!(focused, Some(true));
 }
+
+/// The user pressed Enter for the button that was there a moment ago.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leads_to_the_session_that_connects_while_its_button_has_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let host = TestHost::exclusive();
+    let mut window = open_sessions(1, &host, cx).await;
+    window.click("disconnect");
+    window.wait_for_end(EndReason::ClosedByUser);
+    window.click_tab(0);
+    window.click_tile("hosts", 0);
+    let paused = host.pause();
+    window.click("connect");
+    window.click_tab(0);
+    window.focus("connect");
+    assert_eq!(window.state(), SessionState::Connecting);
+    drop(paused);
+    window.wait_for_state(SessionState::Connected);
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "atlas");
+    window.watch(Duration::from_millis(500));
+    assert_eq!(window.state(), SessionState::Connected);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn keeps_the_keyboard_in_the_side_panel_when_the_session_ends_by_itself(
+    cx: &mut TestAppContext,
+) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(1, &host, cx).await;
+    window.run_command("sleep 1; exit");
+    window.click_tab(0);
+    window.click_tile("hosts", 0);
+    window.focus("open-terminal");
+    window.wait_for_end(EndReason::ClosedByHost {
+        exit_status: Some(0),
+    });
+    let focused = window.update(|window, _| window.find("connect").focused());
+    assert_eq!(focused, Some(true));
+}
