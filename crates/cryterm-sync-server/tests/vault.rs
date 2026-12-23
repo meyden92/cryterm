@@ -5,11 +5,11 @@
 use std::time::Duration;
 
 use cryterm_sync_protocol::{
-    Blob, DeviceId, DeviceState, ErrorBody, ErrorCode, Event, KeyChange, KeyChanged, KeyGeneration,
-    KeyWrap, MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed, RecoveryProof,
-    RemovalNotice, StateId, StoredVault, VaultId,
+    Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange, KeyChanged, KeyGeneration, KeyWrap,
+    MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed, RecoveryProof, RemovalNotice,
+    StateId, StoredVault, VaultId,
 };
-use cryterm_sync_testing::{TestCredentials, TestServer, TestUser};
+use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser};
 use futures_util::future::join_all;
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
@@ -20,8 +20,6 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
-
-type Answer<T> = Result<T, (StatusCode, ErrorCode)>;
 
 const NO_VAULT: (StatusCode, ErrorCode) = (StatusCode::NOT_FOUND, ErrorCode::NoVault);
 const STALE: (StatusCode, ErrorCode) = (StatusCode::CONFLICT, ErrorCode::Stale);
@@ -96,27 +94,13 @@ fn as_device<'a>(server: &'a TestServer, credentials: &'a TestCredentials) -> De
 }
 
 impl Device<'_> {
-    /// The body of the answer, empty for `204`.
     async fn send(
         &self,
         method: Method,
         path: &str,
         body: Option<&impl Serialize>,
     ) -> Answer<Vec<u8>> {
-        let url = format!("{}{path}", self.server.url());
-        let mut request = self.credentials.client().request(method, url);
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let response = request.send().await.unwrap();
-        let status = response.status();
-        let body = response.bytes().await.unwrap().to_vec();
-        if status.is_success() {
-            assert_eq!(status == StatusCode::NO_CONTENT, body.is_empty());
-            return Ok(body);
-        }
-        let ErrorBody { error, .. } = serde_json::from_slice(&body).unwrap();
-        Err((status, error))
+        self.credentials.send(self.server, method, path, body).await
     }
 
     async fn send_json<T: DeserializeOwned>(
@@ -174,24 +158,6 @@ async fn with_vault(server: &TestServer) -> (TestUser, TestCredentials, StateId)
 
 async fn database(server: &TestServer) -> PgConnection {
     PgConnection::connect(&server.database_url()).await.unwrap()
-}
-
-async fn events(server: &TestServer, device: &TestCredentials) -> reqwest::Response {
-    let url = format!("{}/events", server.url());
-    let response = device.client().get(url).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-}
-
-/// The next event, `None` once the connection has ended.
-async fn next_event(events: &mut reqwest::Response) -> Option<Event> {
-    let chunk = timeout(Duration::from_secs(5), events.chunk())
-        .await
-        .expect("an event")
-        .unwrap()?;
-    let text = std::str::from_utf8(&chunk).unwrap();
-    let json = text.strip_prefix("data: ").expect("an event");
-    Some(serde_json::from_str(json).unwrap())
 }
 
 #[tokio::test]
@@ -305,8 +271,8 @@ async fn a_new_key_reaches_the_named_devices_and_removes_others() {
     let lost = user.device(DeviceState::Approved).await;
     let lost_before = user.device(DeviceState::Removed).await;
     let new = user.device(DeviceState::Waiting).await;
-    let mut events_of_lost = events(&server, &lost).await;
-    let mut events_of_forgotten = events(&server, &forgotten).await;
+    let mut events_of_lost = lost.events(&server).await;
+    let mut events_of_forgotten = forgotten.events(&server).await;
 
     let mut change = key_change(
         first,
@@ -356,8 +322,8 @@ async fn a_new_key_reaches_the_named_devices_and_removes_others() {
             .await
             .unwrap();
     assert_eq!(notices, 2);
-    while next_event(&mut events_of_lost).await.is_some() {}
-    while next_event(&mut events_of_forgotten).await.is_some() {}
+    while events_of_lost.next().await.is_some() {}
+    while events_of_forgotten.next().await.is_some() {}
 
     // The old Recovery Code is worth nothing any more, the new one is.
     let new = as_device(&server, &new);
@@ -365,6 +331,23 @@ async fn a_new_key_reaches_the_named_devices_and_removes_others() {
     assert_eq!(new.recover(PROOF).await, Err(wrong));
     assert_eq!(new.recover([9; 32]).await, Ok(blob("second envelope")));
     assert_eq!(new.fetch().await.unwrap().wrap, None);
+}
+
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn wraps_of_the_key_before_count_no_more() {
+    let server = TestServer::start().await;
+    let (user, laptop, first) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let change = key_change(first, vec![wrap(&laptop, &laptop), wrap(&desktop, &laptop)]);
+    let changed = as_device(&server, &laptop).change_key(&change).await;
+
+    let mut change = key_change(changed.unwrap().state, vec![wrap(&laptop, &desktop)]);
+    change.generation.number = 3;
+    let changed = as_device(&server, &laptop).change_key(&change).await;
+    assert_eq!(changed.unwrap().without_wrap, [desktop.id]);
+    let stored = as_device(&server, &laptop).fetch().await.unwrap();
+    assert_eq!(stored.wrap, Some(wrap(&laptop, &desktop).1));
 }
 
 #[tokio::test]
@@ -422,11 +405,11 @@ async fn the_recovery_code_lets_a_device_in_but_cannot_be_guessed() {
     let new = user.device(DeviceState::Waiting).await;
     let guessing = user.device(DeviceState::Waiting).await;
     let (new, guessing) = (as_device(&server, &new), as_device(&server, &guessing));
-    let mut events = events(&server, &laptop).await;
+    let mut events = laptop.events(&server).await;
 
     assert_eq!(new.recover(PROOF).await, Ok(blob("first envelope")));
     assert_eq!(new.fetch().await.unwrap().state, first);
-    assert_eq!(next_event(&mut events).await, Some(Event::Devices));
+    assert_eq!(events.next().await, Some(Event::Devices));
     // An approved device may need it as well, if it has no wrap.
     assert_eq!(new.recover(PROOF).await, Ok(blob("first envelope")));
 
@@ -462,10 +445,10 @@ async fn after_the_vault_is_deleted_devices_wait_and_removed_ones_stay_removed()
         .change_key(&change)
         .await
         .unwrap();
-    let mut events = events(&server, &desktop).await;
+    let mut events = desktop.events(&server).await;
 
     as_device(&server, &laptop).delete().await.unwrap();
-    while next_event(&mut events).await.is_some() {}
+    while events.next().await.is_some() {}
     for device in [&laptop, &desktop] {
         let answer = as_device(&server, device).fetch().await;
         assert_eq!(answer, Err(NOT_APPROVED));
@@ -530,7 +513,7 @@ async fn users_neither_see_nor_change_what_belongs_to_others() {
     let server = TestServer::start().await;
     let (alice, laptop, first) = with_vault(&server).await;
     let desktop = alice.device(DeviceState::Approved).await;
-    let mut events_of_alice = events(&server, &desktop).await;
+    let mut events_of_alice = desktop.events(&server).await;
 
     // Without a Vault, Bob gets the same answers as if Alice had none.
     let bob = server.user().await;
@@ -561,7 +544,7 @@ async fn users_neither_see_nor_change_what_belongs_to_others() {
         .await
         .unwrap();
     // Her connection is still open and has heard nothing of Bob.
-    let event = next_event(&mut events_of_alice).await;
+    let event = events_of_alice.next().await;
     assert_eq!(event, Some(Event::Vault { state: second }));
 }
 
@@ -571,21 +554,21 @@ async fn reports_changes_to_the_other_devices() {
     let server = TestServer::start().await;
     let (user, laptop, first) = with_vault(&server).await;
     let desktop = user.device(DeviceState::Approved).await;
-    let mut of_laptop = events(&server, &laptop).await;
-    let mut of_desktop = events(&server, &desktop).await;
+    let mut of_laptop = laptop.events(&server).await;
+    let mut of_desktop = desktop.events(&server).await;
     let (laptop, desktop) = (as_device(&server, &laptop), as_device(&server, &desktop));
 
     let second = laptop.push(first, blob("second")).await.unwrap();
-    let event = next_event(&mut of_desktop).await;
+    let event = of_desktop.next().await;
     assert_eq!(event, Some(Event::Vault { state: second }));
 
     let wraps = [&laptop, &desktop].map(|device| wrap(device.credentials, laptop.credentials));
     let change = key_change(second, wraps.to_vec());
     let KeyChanged { state, .. } = desktop.change_key(&change).await.unwrap();
     // The first that the laptop hears, so nothing of its own change.
-    let event = next_event(&mut of_laptop).await;
+    let event = of_laptop.next().await;
     assert_eq!(event, Some(Event::Vault { state }));
-    assert_eq!(next_event(&mut of_laptop).await, Some(Event::Devices));
+    assert_eq!(of_laptop.next().await, Some(Event::Devices));
 }
 
 #[tokio::test]
