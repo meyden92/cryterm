@@ -518,6 +518,15 @@ impl<'a> Window<'a> {
         });
     }
 
+    /// The user goes to another app.
+    pub fn deactivate(&mut self) {
+        VisualTestContext::from_window(self.handle.into(), self.cx).deactivate_window();
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.update(|window, _| window.is_window_active())
+    }
+
     pub fn is_open(&mut self) -> bool {
         !self.cx.windows().is_empty()
     }
