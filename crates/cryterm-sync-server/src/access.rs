@@ -1,0 +1,133 @@
+//! Who sends a request, and whether the state of their device allows it. No
+//! other place decides this.
+
+use axum::{
+    extract::FromRequestParts,
+    http::{HeaderMap, header::AUTHORIZATION, request::Parts},
+};
+use cryterm_sync_protocol::{DeviceId, DeviceState, DeviceToken, ErrorCode};
+use sha2::{Digest, Sha256};
+use tokio::time::timeout;
+
+use crate::{SyncServer, health::DATABASE_TIMEOUT, refusal::Refusal};
+
+/// A user in the database of this Sync Server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UserId(pub i64);
+
+/// A device that signed in and was not approved yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Waiting {
+    pub user: UserId,
+    pub device: DeviceId,
+}
+
+/// A device that may have the Vault.
+#[derive(Clone, Copy, Debug)]
+pub struct Approved {
+    pub user: UserId,
+    pub device: DeviceId,
+}
+
+/// A device in any state, even a removed one.
+#[derive(Clone, Copy, Debug)]
+pub struct AnyDevice {
+    pub user: UserId,
+    pub device: DeviceId,
+    pub state: DeviceState,
+}
+
+impl FromRequestParts<SyncServer> for Waiting {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, server: &SyncServer) -> Result<Self, Refusal> {
+        let allowed = |state| match state {
+            DeviceState::Waiting => Ok(()),
+            DeviceState::Approved => Err(ErrorCode::AlreadyApproved),
+            DeviceState::Removed => Err(ErrorCode::Removed),
+        };
+        let AnyDevice { user, device, .. } = identify(&parts.headers, server, allowed).await?;
+        Ok(Self { user, device })
+    }
+}
+
+impl FromRequestParts<SyncServer> for Approved {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, server: &SyncServer) -> Result<Self, Refusal> {
+        let allowed = |state| match state {
+            DeviceState::Approved => Ok(()),
+            DeviceState::Waiting => Err(ErrorCode::NotApproved),
+            DeviceState::Removed => Err(ErrorCode::Removed),
+        };
+        let AnyDevice { user, device, .. } = identify(&parts.headers, server, allowed).await?;
+        Ok(Self { user, device })
+    }
+}
+
+impl FromRequestParts<SyncServer> for AnyDevice {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, server: &SyncServer) -> Result<Self, Refusal> {
+        identify(&parts.headers, server, |_| Ok(())).await
+    }
+}
+
+/// Finds the device by its token and notes that it was seen, if its state is
+/// allowed.
+async fn identify(
+    headers: &HeaderMap,
+    server: &SyncServer,
+    allowed: impl Fn(DeviceState) -> Result<(), ErrorCode>,
+) -> Result<AnyDevice, Refusal> {
+    let token = token(headers).ok_or(Refusal(ErrorCode::UnknownDevice))?;
+    let token_hash = Sha256::digest(token.expose());
+
+    let identified = async {
+        let row: Option<(i64, [u8; 16], String, bool, bool)> = sqlx::query_as(
+            "SELECT users.id, devices.id, state, blocked, last_seen < now() - interval '1 minute'
+             FROM devices JOIN users ON users.id = user_id
+             WHERE token_hash = $1",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(server.pool())
+        .await?;
+        let Some((user, device, state, blocked, seen_long_ago)) = row else {
+            return Err(Refusal(ErrorCode::UnknownDevice));
+        };
+        if blocked {
+            return Err(Refusal(ErrorCode::SignedOut));
+        }
+        let state = match state.as_str() {
+            "waiting" => DeviceState::Waiting,
+            "approved" => DeviceState::Approved,
+            "removed" => DeviceState::Removed,
+            other => unreachable!("the table allows no device state {other}"),
+        };
+        allowed(state).map_err(Refusal)?;
+
+        if seen_long_ago {
+            sqlx::query("UPDATE devices SET last_seen = now() WHERE id = $1")
+                .bind(device)
+                .execute(server.pool())
+                .await?;
+        }
+        Ok(AnyDevice {
+            user: UserId(user),
+            device: DeviceId(device),
+            state,
+        })
+    };
+    // The pool alone would wait 30 s for a connection.
+    timeout(DATABASE_TIMEOUT, identified)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!("no answer from Postgres within {DATABASE_TIMEOUT:?}");
+            Err(Refusal(ErrorCode::DatabaseUnavailable))
+        })
+}
+
+fn token(headers: &HeaderMap) -> Option<DeviceToken> {
+    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ")?.parse().ok()
+}

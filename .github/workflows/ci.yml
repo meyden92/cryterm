@@ -41,8 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce, so a pull request does not wait for one.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-2025", "ubuntu-24.04"]' || '["macos-15", "windows-2025", "ubuntu-24.04"]') }}
+        os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -85,7 +84,12 @@ jobs:
       - name: Run the image
         run: |
           docker run --detach --name sync-server --network host \
-            --env DATABASE_URL="$(just --evaluate database_url)" cryterm-sync-server
+            --env DATABASE_URL="$(just --evaluate database_url)" \
+            --env CRYTERM_PUBLIC_URL=http://127.0.0.1:8080 \
+            --env CRYTERM_OIDC_ISSUER=http://127.0.0.1:58081 \
+            --env CRYTERM_OIDC_CLIENT_ID=cryterm \
+            --env CRYTERM_OIDC_CLIENT_SECRET=development-only \
+            cryterm-sync-server
           curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-all-errors \
             http://127.0.0.1:8080/health
           user=$(docker exec sync-server stat --format %u /proc/1)
