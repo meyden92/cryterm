@@ -137,6 +137,12 @@ fn filter_by(window: &mut Window, text: &str) {
     window.input(text);
 }
 
+/// What the open question says below its title.
+fn description(window: &mut Window) -> String {
+    let dialog = window.elements(Role::AlertDialog).remove(0);
+    dialog.description().unwrap().to_owned()
+}
+
 /// The label of the row with this quality.
 fn row_that(
     window: &mut Window,
@@ -273,6 +279,8 @@ async fn forgets_one_key_by_keyboard(cx: &mut TestAppContext) {
     window.focus("forget-key");
     window.press("enter");
     assert_eq!(window.dialogs(), ["Forget the host key?"]);
+    let text = description(&mut window);
+    assert!(text.contains("The other keys you trust"), "{text}");
     window.press("escape");
     assert_eq!(stored(&mut window)[0].keys.len(), 2);
     window.click("forget-key");
@@ -285,6 +293,8 @@ async fn forgets_one_key_by_keyboard(cx: &mut TestAppContext) {
     filter_by(&mut window, "atlas direct");
     window.press("enter");
     window.click("forget-key");
+    let text = description(&mut window);
+    assert!(text.starts_with("The next time you connect"), "{text}");
     window.click("answer-yes");
     assert!(stored(&mut window) == others);
     assert!(window.is_there("no-host-key-match"));
