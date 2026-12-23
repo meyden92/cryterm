@@ -2,46 +2,25 @@
 
 mod support;
 
-use std::{net::TcpListener, time::SystemTime};
+use std::time::SystemTime;
 
-use cryterm_app::{AppWindow, Host, LaunchTarget};
-use cryterm_ssh::{SessionTimings, load_private_key};
-use gpui_kit::{ElementId, OperatingSystem, TestAppContext, base::Root, px, test::TestWindowExt};
+use cryterm_app::{Host, LaunchTarget};
+use gpui_kit::{ElementId, OperatingSystem, TestAppContext, px, test::TestWindowExt};
 use support::{
-    generate_key,
+    network::silent_host,
     session::{Window, run_on},
+    target,
 };
-
-/// Accepts connections, but never says anything.
-fn silent_host() -> (TcpListener, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
-}
 
 fn host(name: &str, port: u16) -> Host {
     let target = LaunchTarget {
-        host: "127.0.0.1".to_owned(),
-        port,
         user: format!("{name}-user"),
-        key: load_private_key(&generate_key(name, "")).unwrap(),
-        timings: SessionTimings::default(),
+        ..target(name, port)
     };
     Host {
         name: name.to_owned(),
         ..target.into()
     }
-}
-
-/// When each Host was last used.
-fn last_used(window: &mut Window) -> Vec<Option<SystemTime>> {
-    window.update(|window, cx| {
-        let root = window.root::<Root>().unwrap().unwrap();
-        let app_window = root.read(cx).view().clone();
-        let app_window = app_window.downcast::<AppWindow>().unwrap().read(cx);
-        let hosts = app_window.hosts().read(cx).list().iter();
-        hosts.map(|host| host.last_used).collect()
-    })
 }
 
 #[gpui_kit::test]
@@ -79,7 +58,7 @@ async fn connects_to_a_host_and_goes_back_to_its_tab(cx: &mut TestAppContext) {
     assert_eq!(window.shown_tab(), "found-atlas");
     assert_eq!(window.terminal_focused(), Some(true));
 
-    let last_used = last_used(&mut window);
+    let last_used = window.last_used();
     assert!(last_used[0].is_some() && last_used[1].is_none());
 
     window.toggle_palette();
@@ -331,7 +310,7 @@ async fn opens_another_session_with_the_selected_host(cx: &mut TestAppContext) {
     window.choose("another-atlas");
     let before = SystemTime::now();
     window.click("open-another-session");
-    assert!(last_used(&mut window)[0] >= Some(before));
+    assert!(window.last_used()[0] >= Some(before));
     let titles = ["Vault", "another-atlas", "another-atlas 2"];
     assert_eq!(window.titles(), titles);
     assert_eq!(window.shown_tab(), "another-atlas 2");

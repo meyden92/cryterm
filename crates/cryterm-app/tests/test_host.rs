@@ -230,7 +230,6 @@ async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
     });
 }
 
-/// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
@@ -248,6 +247,7 @@ async fn leaves_tab_to_the_program_while_connected(cx: &mut TestAppContext) {
     assert_eq!(window.terminal_focused(), Some(true));
 }
 
+/// The answers must neither displace nor delay what the user types.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn interrupts_a_flood_of_requests(cx: &mut TestAppContext) {
@@ -641,7 +641,7 @@ async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) 
 
     let mut turns = window.time_turns(100);
     turns.sort();
-    // Each session may take 4 ms, and a turn has some more to do.
+    // All of them together may take 4 ms, and a turn has some more to do.
     let median = turns[turns.len() / 2];
     assert!(
         median < Duration::from_millis(12),
@@ -704,10 +704,7 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
 #[ignore = "needs the test host"]
 async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
     let test_host = TestHost::shared();
-    let atlas = Host {
-        name: "atlas".to_owned(),
-        ..test_host.target().into()
-    };
+    let atlas = test_host.named("atlas");
     let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
     let card = ElementId::from(atlas.id);
     let live = |window: &mut Window| {
@@ -719,7 +716,7 @@ async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
         })
     };
     window.update(|window, cx| window.double_click(card, cx));
-    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.look_at_shown();
     window.wait_for_state(SessionState::AwaitingHostKey);
     assert_eq!(window.label("running-time"), None);
     window.click("accept-host-key");
@@ -763,7 +760,7 @@ async fn shows_in_the_list_which_host_is_live(cx: &mut TestAppContext) {
     };
     assert_eq!(last_used(&mut window), ("Never".to_owned(), false));
     window.update(|window, cx| window.double_click(atlas.id, cx));
-    window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+    window.look_at_shown();
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.click_tab(0);
     assert_eq!(last_used(&mut window), ("Just now".to_owned(), false));
@@ -863,12 +860,9 @@ async fn leaves_ctrl_and_altgr_to_the_host(cx: &mut TestAppContext) {
 async fn opens_the_palette_above_the_question_about_the_host_key(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let before = host.log().len();
-    let hosts = vec![Host {
-        name: "harbor".to_owned(),
-        ..host.target().into()
-    }];
+    let hosts = vec![host.named("harbor")];
     let mut window = Window::open_with(hosts, Some(host.target()), cx).await;
-    window.tab = window.sessions(|sessions, _, _| sessions.tabs().first().cloned());
+    window.look_at(1);
     window.wait_for_state(SessionState::AwaitingHostKey);
 
     window.toggle_palette();
@@ -933,7 +927,7 @@ async fn gives_the_terminal_the_keyboard_of_a_button_that_is_gone(cx: &mut TestA
     let mut connect_from = |button, while_paused: fn(&mut Window)| {
         let paused = host.pause();
         window.sessions(|sessions, window, cx| sessions.open_another(&second, window, cx));
-        window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+        window.look_at_shown();
         window.focus(button);
         while_paused(&mut window);
         assert_eq!(window.state(), SessionState::Connecting);
@@ -1031,10 +1025,7 @@ async fn finds_everything_while_two_sessions_flood_it(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     window.run_command("yes");
-    let target = Host {
-        name: "second".to_owned(),
-        ..host.target().into()
-    };
+    let target = host.named("second");
     window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
@@ -1078,10 +1069,7 @@ async fn shows_a_monitor_of_every_connected_session(cx: &mut TestAppContext) {
     assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
 
     window.advance_clock(Duration::from_secs(120));
-    let atlas = Host {
-        name: "atlas".to_owned(),
-        ..host.target().into()
-    };
+    let atlas = host.named("atlas");
     window.sessions(|sessions, window, cx| {
         sessions.connect(&atlas, window, cx);
         sessions.show(None, window, cx);
@@ -1116,10 +1104,7 @@ async fn open_sessions<'a>(
     host: &TestHost,
     cx: &'a mut TestAppContext,
 ) -> Window<'a> {
-    let atlas = Host {
-        name: "atlas".to_owned(),
-        ..host.target().into()
-    };
+    let atlas = host.named("atlas");
     let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
     for position in 1..=count {
         window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
@@ -1309,11 +1294,12 @@ async fn keeps_the_content_of_monitors_out_of_the_log_and_labels(cx: &mut TestAp
     // Longer than a monitor waits before it shows what is new.
     window.watch(Duration::from_millis(500));
     let assert_hidden = |window: &mut Window, view: &str| {
-        let roles = [Role::ListBoxOption, Role::Label, Role::Image];
+        let roles = [Role::ListBoxOption, Role::Label, Role::Image, Role::Tooltip];
         let elements = roles.map(|role| window.elements(role)).into_iter();
         let labels: Vec<_> = elements
             .flatten()
-            .map(|element| element.label().unwrap().to_owned())
+            // The headings in the palette are rows without a label.
+            .filter_map(|element| element.label().map(str::to_owned))
             .collect();
         let tile = "atlas 2, Live for less than 1 min".to_owned();
         assert!(labels.contains(&tile), "{view}: {labels:?}");
@@ -1327,6 +1313,22 @@ async fn keeps_the_content_of_monitors_out_of_the_log_and_labels(cx: &mut TestAp
     assert_hidden(&mut window, "list");
     window.click_tab(1);
     assert_hidden(&mut window, "side panel");
+
+    let running_time = "Live for less than 1 min";
+    for (text, full_text) in [("title", "atlas 2"), ("running-time", running_time)] {
+        let tile = window.tiles("also-live").remove(0);
+        let tile = tile.path().last().unwrap().clone();
+        window.update(|window, cx| window.within(tile).hover(text, cx));
+        window.wait_until("the tooltip is there", |window| {
+            window.label("full-text").as_deref() == Some(full_text)
+        });
+        assert_hidden(&mut window, "tooltip");
+    }
+    window.toggle_palette();
+    window.input("atlas 2");
+    assert_eq!(window.palette(), Some(vec!["atlas 2".to_owned()]));
+    assert_hidden(&mut window, "palette");
+    window.press("escape");
 
     window.look_at(1);
     window.click("disconnect");

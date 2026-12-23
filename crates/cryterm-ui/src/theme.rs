@@ -13,7 +13,8 @@ use crate::{
 /// Applies the only theme, whatever the appearance of the system.
 pub(crate) fn apply(cx: &mut App) {
     let config = Rc::new(config());
-    // Changing the mode loads the colors of GPUI Kit, so it has to come first.
+    // Loads the dark colors of GPUI Kit for source code, which the config leaves
+    // out. Once the config is applied, this would load that one instead.
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| theme.apply_config(&config));
 }

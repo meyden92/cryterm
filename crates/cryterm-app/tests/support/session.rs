@@ -2,14 +2,14 @@
 
 use std::{
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use gpui_kit::{
-    AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
+    App, AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
     InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
     PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
     base::Root,
@@ -54,7 +54,7 @@ impl<'a> Window<'a> {
             handle,
             tab: None,
         };
-        window.tab = window.sessions(|sessions, _, _| sessions.active().cloned());
+        window.look_at_shown();
         window.draw();
         window
     }
@@ -78,12 +78,28 @@ impl<'a> Window<'a> {
         &mut self,
         action: impl FnOnce(&mut Sessions, &mut gpui_kit::Window, &mut Context<Sessions>) -> R,
     ) -> R {
+        self.app_window(|app_window, window, cx| {
+            let sessions = app_window.read(cx).sessions().clone();
+            sessions.update(cx, |sessions, cx| action(sessions, window, cx))
+        })
+    }
+
+    /// When each Host was last used.
+    pub fn last_used(&mut self) -> Vec<Option<SystemTime>> {
+        self.app_window(|app_window, _, cx| {
+            let hosts = app_window.read(cx).hosts().read(cx).list().iter();
+            hosts.map(|host| host.last_used).collect()
+        })
+    }
+
+    fn app_window<R>(
+        &mut self,
+        action: impl FnOnce(Entity<AppWindow>, &mut gpui_kit::Window, &mut App) -> R,
+    ) -> R {
         self.handle
             .update(self.cx, |root, window, cx| {
                 let app_window = root.view().clone().downcast::<AppWindow>();
-                let app_window = app_window.expect("the content is an AppWindow");
-                let sessions = app_window.read(cx).sessions().clone();
-                sessions.update(cx, |sessions, cx| action(sessions, window, cx))
+                action(app_window.expect("the content is an AppWindow"), window, cx)
             })
             .expect("the main window is open")
     }
@@ -231,6 +247,11 @@ impl<'a> Window<'a> {
         self.tab = self.sessions(|sessions, _, _| sessions.tabs().get(position - 1).cloned());
     }
 
+    /// Makes the driver look at the tab that is shown.
+    pub fn look_at_shown(&mut self) {
+        self.tab = self.sessions(|sessions, _, _| sessions.active().cloned());
+    }
+
     pub fn click_area(&mut self, name: &str) {
         self.draw();
         self.update(|window, cx| {
@@ -353,6 +374,15 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Presses the shortcut with this letter, whose modifiers depend on the system.
+    fn press_shortcut(&mut self, letter: &str) {
+        let modifiers = match self.update(|_, cx| cx.platform_info().os) {
+            OperatingSystem::Mac => "cmd",
+            _ => "ctrl-shift",
+        };
+        self.press(&format!("{modifiers}-{letter}"));
+    }
+
     /// Pretends to be on another system. The shortcuts stay as they were bound.
     pub fn run_on(&mut self, os: OperatingSystem) {
         run_on(os, self.cx);
@@ -381,11 +411,7 @@ impl<'a> Window<'a> {
 
     /// Presses the shortcut of the Command Palette.
     pub fn toggle_palette(&mut self) {
-        let os = self.update(|_, cx| cx.platform_info().os);
-        self.press(match os {
-            OperatingSystem::Mac => "cmd-k",
-            _ => "ctrl-shift-k",
-        });
+        self.press_shortcut("k");
     }
 
     /// The entries that the Command Palette shows, or `None` when it is closed.
@@ -435,11 +461,7 @@ impl<'a> Window<'a> {
 
     pub fn paste(&mut self, text: String) {
         self.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-        self.press(if cfg!(target_os = "macos") {
-            "cmd-v"
-        } else {
-            "ctrl-shift-v"
-        });
+        self.press_shortcut("v");
     }
 
     /// Whether the window shows the question about a host key.
@@ -508,20 +530,12 @@ impl<'a> Window<'a> {
 
     /// Presses the shortcut that quits the app.
     pub fn press_quit(&mut self) {
-        let os = self.update(|_, cx| cx.platform_info().os);
-        self.press(match os {
-            OperatingSystem::Mac => "cmd-q",
-            _ => "ctrl-shift-q",
-        });
+        self.press_shortcut("q");
     }
 
     /// Presses the shortcut that closes the shown tab.
     pub fn press_close_tab(&mut self) {
-        let os = self.update(|_, cx| cx.platform_info().os);
-        self.press(match os {
-            OperatingSystem::Mac => "cmd-w",
-            _ => "ctrl-shift-w",
-        });
+        self.press_shortcut("w");
     }
 
     /// The user goes to another app.

@@ -1,9 +1,6 @@
 use gpui_kit::{
     App, ElementId, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
-    assets::IconName,
-    component::{ActiveTheme, Icon},
-    div,
-    prelude::*,
+    assets::IconName, component::Icon, div, prelude::*,
 };
 
 use crate::tokens;
@@ -39,8 +36,7 @@ impl EmptyState {
 }
 
 impl RenderOnce for EmptyState {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .id(self.id)
             .test_support()
@@ -53,11 +49,12 @@ impl RenderOnce for EmptyState {
             .items_center()
             .justify_center()
             .gap(tokens::SPACE_S)
-            .children(
-                self.icon
-                    .map(|icon| Icon::new(icon).size(tokens::SPACE_XL).text_color(muted)),
-            )
+            .children(self.icon.map(|icon| {
+                Icon::new(icon)
+                    .size(tokens::SPACE_XL)
+                    .text_color(tokens::TEXT_MUTED)
+            }))
             .child(div().text_size(tokens::FONT_SIZE_XL).child(self.title))
-            .child(div().text_color(muted).child(self.hint))
+            .child(div().text_color(tokens::TEXT_MUTED).child(self.hint))
     }
 }
