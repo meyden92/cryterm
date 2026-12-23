@@ -63,17 +63,17 @@ impl<S> AnnouncedJob<S> {
     }
 }
 
-/// Counts the jobs of all queues that are not finished.
+/// Counts all jobs that are not finished.
 #[derive(Default)]
 struct UnfinishedJobs(watch::Sender<usize>);
 
 impl Global for UnfinishedJobs {}
 
 /// Counts as one job until it is dropped.
-struct Unfinished(watch::Sender<usize>);
+pub(crate) struct Unfinished(watch::Sender<usize>);
 
 impl Unfinished {
-    fn new(cx: &mut App) -> Self {
+    pub fn new(cx: &mut App) -> Self {
         let count = cx.default_global::<UnfinishedJobs>().0.clone();
         count.send_modify(|count| *count += 1);
         Self(count)

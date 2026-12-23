@@ -9,8 +9,8 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, SuggestedSshConfig,
-    VaultState,
+    AppWindow, AutoLocker, SecretClipboard, SessionState, SessionTab, Sessions, StoredKeys,
+    SuggestedSshConfig, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -30,6 +30,7 @@ use tempfile::TempDir;
 
 use super::{
     clipboard::TestClipboard,
+    key_store::TestKeyStore,
     test_host::TestHost,
     vault_host::{self, VaultHost},
 };
@@ -134,6 +135,21 @@ impl<'a> Window<'a> {
         window.cx.run_until_parked();
         window.draw();
         window
+    }
+
+    /// The same on a system with this credential store. The window does not wait for
+    /// its answers.
+    pub async fn start_with_key_store(
+        data_dir: &Path,
+        store: &TestKeyStore,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        cx.update(|cx| {
+            // Of an earlier window.
+            cx.clear_key_bindings();
+            cx.set_global(StoredKeys::new(Box::new(store.clone())));
+        });
+        Self::start(data_dir, cx).await
     }
 
     /// Unlocks the Vault with the password of the tests.

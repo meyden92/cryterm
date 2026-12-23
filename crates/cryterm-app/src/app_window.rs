@@ -33,7 +33,7 @@ use crate::{
     secret_clipboard::ClipboardProblem,
     setup::Setup,
     side_panel::{SidePanel, Subject},
-    vault_state::explain,
+    vault_state::{KeyProblem, explain},
 };
 
 /// Draws an element above the dialogs, of which at most two are open at a time.
@@ -161,10 +161,11 @@ impl AppWindow {
         }
     }
 
-    /// Whether a new Recovery Code or the outcome of a Backup is about to come.
+    /// Whether a new Recovery Code is about to come, or the outcome of a Backup or of
+    /// deleting the key in the credential store.
     fn has_to_wait(&self, cx: &App) -> bool {
         let vault = self.vault.read(cx);
-        vault.is_setting_password() || vault.is_saving_backup()
+        vault.is_setting_password() || vault.is_saving_backup() || vault.is_deleting_key()
     }
 
     fn change_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,6 +282,13 @@ impl AppWindow {
                     window.activate_window();
                 }
                 return cx.notify();
+            }
+            VaultEvent::KeyNotDeleted => {
+                if self.closing.take().is_some() {
+                    // In a closed window, nobody could read the warning.
+                    window.activate_window();
+                }
+                return;
             }
             VaultEvent::Replaced => {
                 self.sessions
@@ -447,8 +455,8 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Closes the window, with which the app ends. Waits for a new Recovery Code or
-    /// the outcome of a Backup, but not forever.
+    /// Closes the window, with which the app ends. Waits for what
+    /// [`Self::has_to_wait`] names, but not forever.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_question.is_some() || self.closing.is_some() {
             return;
@@ -842,6 +850,7 @@ impl AppWindow {
             .children(self.unsaved_notice(cx))
             .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
+            .children(self.key_notice(cx))
             .child(div().flex_1().min_h_0().children(screen))
             .into_any_element()
     }
@@ -879,6 +888,7 @@ impl AppWindow {
             .children(self.unsaved_notice(cx))
             .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
+            .children(self.key_notice(cx))
             .child(
                 div()
                     .flex_1()
@@ -911,6 +921,32 @@ impl AppWindow {
         ));
         let message = self.failed_backup.clone()?;
         Some(notice("failed-backup-notice", message, dismiss))
+    }
+
+    /// Tells what has gone wrong with the key in the credential store.
+    fn key_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let message = match self.vault.read(cx).key_problem()? {
+            KeyProblem::NotStored => {
+                "The credential store of the system has not taken the key of the vault. After a \
+                 restart, CryTerm asks for the master password."
+            }
+            KeyProblem::OpensAfterRestart => {
+                "The key of the vault may still be in the credential store of the system. If you \
+                 restart CryTerm, the vault may open without the master password. To prevent \
+                 that, delete the entry of CryTerm there."
+            }
+            KeyProblem::LeftBehind => {
+                "An old key of the vault may still be in the credential store of the system. \
+                 Delete the entry of CryTerm there."
+            }
+        };
+        let dismiss =
+            Button::new("dismiss-key-notice").on_click(cx.listener(|app_window, _, _, cx| {
+                app_window
+                    .vault
+                    .update(cx, |vault, cx| vault.dismiss_key_problem(cx));
+            }));
+        Some(notice("key-notice", message, dismiss))
     }
 }
 

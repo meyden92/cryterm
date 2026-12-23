@@ -2,7 +2,9 @@
 
 mod support;
 
-use cryterm_vault::{KdfCost, Password, Vault, VaultError, VaultKey, VaultStatus, status};
+use cryterm_vault::{
+    KdfCost, Password, SecretText, Vault, VaultError, VaultKey, VaultStatus, status,
+};
 use support::{PASSWORD, contents, create, password};
 
 #[test]
@@ -23,6 +25,24 @@ fn opens_with_the_password_and_with_the_key() {
     drop(vault);
     let vault = Vault::unlock_with_key(dir.path(), &key).unwrap();
     assert_eq!(vault.contents(), &written);
+}
+
+#[test]
+fn reads_only_whole_keys_from_text() {
+    let mut bytes = [0xa5; 32];
+    bytes[..3].copy_from_slice(&[0, 0x1f, 0xff]);
+    let text = VaultKey::from_bytes(&bytes).to_hex();
+    assert!(text.as_str().starts_with("001fffa5"));
+    assert_eq!(VaultKey::from_hex(&text).unwrap().as_bytes(), &bytes);
+    let text = text.as_str();
+    for wrong in [
+        "",
+        &text[1..],
+        &format!("{text}00"),
+        &text.replace("1f", "1g"),
+    ] {
+        assert!(VaultKey::from_hex(&SecretText::new(wrong.to_owned())).is_none());
+    }
 }
 
 #[test]

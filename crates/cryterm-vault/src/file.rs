@@ -22,6 +22,7 @@
 //! changes the header can fix it.
 
 use std::{
+    fmt,
     fs::{self, File},
     io::{self, Read, Write},
     path::Path,
@@ -187,6 +188,15 @@ impl Header {
 impl VaultId {
     pub(crate) fn random() -> Self {
         Self(*random())
+    }
+}
+
+/// 32 hexadecimal digits.
+impl fmt::Display for VaultId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0
+            .iter()
+            .try_for_each(|byte| write!(formatter, "{byte:02x}"))
     }
 }
 

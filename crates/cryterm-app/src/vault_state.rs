@@ -15,6 +15,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::background::BackgroundQueue;
 
+mod stored_key;
+
+use stored_key::StoredKey;
+pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
+
 /// How often the Trash is looked through while the Vault stays open.
 const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -51,6 +56,8 @@ pub enum VaultEvent {
     /// The user may be anywhere in the app by now, or on the lock screen. After an
     /// error there is no new Backup to rely on.
     BackupFinished(Result<(), VaultError>),
+    /// The key of a Vault may still be in the credential store of the system.
+    KeyNotDeleted,
 }
 
 /// The Recovery Code that the user has not confirmed yet, readable only with the
@@ -76,11 +83,13 @@ pub struct VaultState {
     /// Writes the Backups.
     backups: BackgroundQueue<()>,
     daily_purge: Task<()>,
+    stored_key: StoredKey,
     finished: mpsc::UnboundedSender<Finish>,
 }
 
 impl VaultState {
-    /// Finds out whether there is a Vault in this folder.
+    /// Finds out whether there is a Vault in this folder, and opens it if its key is
+    /// in the credential store of the system.
     pub fn new(dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let (finished, mut waiting) = mpsc::unbounded_channel::<Finish>();
         cx.spawn(async move |state, cx| {
@@ -108,11 +117,16 @@ impl VaultState {
             jobs: BackgroundQueue::new(None, cx),
             backups: BackgroundQueue::new((), cx),
             daily_purge: Self::purge_daily(cx),
+            stored_key: StoredKey::new(cx),
             finished,
         };
-        state
-            .enqueue(move |_| closed_phase(&dir), Self::set_phase, cx)
-            .detach();
+        let find = |state: &mut Self, status, cx: &mut Context<Self>| {
+            state.set_phase(closed_phase(status), cx);
+            if let Ok(VaultStatus::Present(vault)) = status {
+                state.ask_for_key(vault, cx);
+            }
+        };
+        state.enqueue(move |_| status(&dir), find, cx).detach();
         state
     }
 
@@ -211,7 +225,7 @@ impl VaultState {
     ) -> Task<Result<(), VaultError>> {
         let replaces = matches!(self.phase, VaultPhase::Locked(_));
         self.is_setting_password = true;
-        self.set_phase(VaultPhase::Busy, cx);
+        self.set_busy(cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
@@ -223,13 +237,14 @@ impl VaultState {
                     (VaultPhase::Open(contents), Ok(recovery_code))
                 }
                 // Another CryTerm may have created one.
-                Err(error) => (closed_phase(&dir), Err(error)),
+                Err(error) => (closed_phase(status(&dir)), Err(error)),
             },
             move |state, (phase, result), cx| {
                 state.is_setting_password = false;
                 state.set_phase(phase, cx);
                 state.code_to_show = Some(result?);
                 if replaces {
+                    state.discard_former_key(cx);
                     cx.emit(VaultEvent::Replaced);
                 }
                 cx.emit(VaultEvent::Opened);
@@ -244,7 +259,7 @@ impl VaultState {
         password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.set_phase(VaultPhase::Busy, cx);
+        self.set_busy(cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
@@ -277,7 +292,7 @@ impl VaultState {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         self.is_setting_password = true;
-        self.set_phase(VaultPhase::Busy, cx);
+        self.set_busy(cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
@@ -293,6 +308,7 @@ impl VaultState {
                 state.is_setting_password = false;
                 match result {
                     Ok((contents, new_code)) => {
+                        state.discard_former_key(cx);
                         state.open(contents, Some(new_code), cx);
                         Ok(())
                     }
@@ -339,6 +355,9 @@ impl VaultState {
                 cx.notify();
                 // It may have been locked since the call.
                 let is_open = state.contents().is_some();
+                if result.is_ok() {
+                    state.discard_former_key(cx);
+                }
                 match result {
                     Ok((contents, new_code)) if is_open => {
                         state.code_to_show = Some(new_code);
@@ -361,7 +380,7 @@ impl VaultState {
 
     /// Deletes the locked Vault, also one that cannot be opened.
     pub fn start_over(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.set_phase(VaultPhase::Busy, cx);
+        self.set_busy(cx);
         let dir = self.dir.clone();
         self.enqueue(
             move |_| match cryterm_vault::delete(&dir) {
@@ -373,6 +392,7 @@ impl VaultState {
                 let phase = match result {
                     Ok(()) => {
                         state.confirm_recovery_code();
+                        state.discard_former_key(cx);
                         cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
                     }
@@ -387,8 +407,9 @@ impl VaultState {
 
     /// Forgets the contents at once, and the key as soon as the changes made
     /// before are written. Without an open Vault, it only ends the restoring of a
-    /// Backup.
+    /// Backup. The key in the credential store of the system goes in any case.
     pub fn lock(&mut self, cx: &mut Context<Self>) {
+        self.delete_key_for_locking(cx);
         if self.contents().is_none() {
             if self.is_restoring() {
                 cx.emit(VaultEvent::RestoringStopped);
@@ -418,7 +439,7 @@ impl VaultState {
         change: impl FnOnce(&mut Contents) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.write(|vault| vault.change(change), |_, _| {}, cx)
+        self.write(|vault| vault.change(change), |_, _, _| {}, cx)
     }
 
     fn purge_daily(cx: &Context<Self>) -> Task<()> {
@@ -445,7 +466,7 @@ impl VaultState {
             }
             vault.change(|current| *current = contents)
         };
-        self.write(purge, |_, _| {}, cx).detach();
+        self.write(purge, |_, _, _| {}, cx).detach();
     }
 
     /// Adds the key without its passphrase. If there is one with the same
@@ -470,7 +491,7 @@ impl VaultState {
         backup: Backup,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        let tell = |event, cx: &mut Context<Self>| {
+        let tell = |_: &mut Self, event, cx: &mut Context<Self>| {
             if event == VaultEvent::Changed {
                 cx.emit(VaultEvent::Changed);
                 cx.emit(VaultEvent::Restored);
@@ -485,14 +506,14 @@ impl VaultState {
         edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<R, VaultError>> {
-        self.write(edit, |event, cx| cx.emit(event), cx)
+        self.write(edit, |_, event, cx| cx.emit(event), cx)
     }
 
     /// Runs `edit` and passes what has come of it to `tell`.
     fn write<R: Send + 'static>(
         &mut self,
         edit: impl FnOnce(&mut Vault) -> Result<R, VaultError> + Send + 'static,
-        tell: impl FnOnce(VaultEvent, &mut Context<Self>) + Send + 'static,
+        tell: impl FnOnce(&mut Self, VaultEvent, &mut Context<Self>) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<R, VaultError>> {
         if self.contents().is_none() {
@@ -512,12 +533,12 @@ impl VaultState {
                     // It may have been locked since the call.
                     if state.contents().is_some() {
                         state.set_phase(VaultPhase::Open(contents), cx);
-                        tell(VaultEvent::Changed, cx);
+                        tell(state, VaultEvent::Changed, cx);
                     }
                     Ok(answer)
                 }
                 Err(error) => {
-                    tell(VaultEvent::ChangeFailed(error), cx);
+                    tell(state, VaultEvent::ChangeFailed(error), cx);
                     Err(error)
                 }
             },
@@ -596,6 +617,14 @@ impl VaultState {
         self.set_phase(VaultPhase::Open(contents), cx);
         cx.emit(VaultEvent::Opened);
         self.purge_expired(cx);
+        self.follow_auto_lock(cx);
+    }
+
+    /// Whatever the user has begun takes the place of opening the Vault with the key
+    /// in the credential store.
+    fn set_busy(&mut self, cx: &mut Context<Self>) {
+        self.stop_asking_for_key();
+        self.set_phase(VaultPhase::Busy, cx);
     }
 
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {
@@ -756,8 +785,8 @@ pub(crate) fn fingerprint(key: &PrivateKey) -> String {
 }
 
 /// How things stand before anybody has entered a password.
-fn closed_phase(dir: &Path) -> VaultPhase {
-    match status(dir) {
+fn closed_phase(status: Result<VaultStatus, VaultError>) -> VaultPhase {
+    match status {
         Ok(VaultStatus::Missing) => VaultPhase::Missing,
         Ok(VaultStatus::Present(_)) => VaultPhase::Locked(None),
         Err(error) => VaultPhase::Locked(Some(error)),

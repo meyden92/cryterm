@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
 
 ## Download a test build
 
@@ -127,7 +127,7 @@ A newer version of CryTerm restores old backups. An older one refuses a backup o
 
 ## Keyboard shortcuts
 
-They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup.
+They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
 
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
@@ -139,11 +139,21 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-The vault also locks by itself after 10 minutes without a key press or a movement of the mouse in CryTerm, and when the computer goes to sleep. What a host writes does not count. Settings > Lock the vault sets another time, from 1 to 60 minutes, or leaves the vault open until CryTerm quits, also while the computer sleeps. After every start it is locked.
-
-Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end.
-
 Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+
+## Locking
+
+Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end. Settings > Lock the vault chooses when the vault locks by itself:
+
+- **After inactivity**, the default: after 10 minutes without a key press or a movement of the mouse in CryTerm, or another time from 1 to 60 minutes, and when the computer goes to sleep. What a host writes does not count.
+- **When CryTerm quits**: it stays open until then, also while the computer sleeps.
+- **Only when I lock it**: it stays open, also after a restart of CryTerm or the computer, until you lock it yourself.
+
+With the first two, the vault is locked after every start. For the last one, CryTerm puts the key of the vault into the credential store of the system: the login keychain on macOS, the Credential Manager on Windows, or the Secret Service on Linux, such as GNOME Keyring or KDE Wallet. **The vault is then only as safe as your user account and the disk encryption of the device.** Without a credential store, this choice is not available. CryTerm never puts the key into a file instead.
+
+If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then.
+
+If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 
 ## Prerequisites
 

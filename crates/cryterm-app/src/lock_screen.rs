@@ -158,6 +158,11 @@ impl LockScreen {
             )
             .children(error.map(|error| problem(explain(error))))
             .when(is_busy, |form| form.child(progress("Unlocking…")))
+            .when(self.vault.read(cx).is_asking_for_key(), |form| {
+                form.child(progress(
+                    "Looking for the key in the credential store of the system…",
+                ))
+            })
             .child(
                 div()
                     .flex()

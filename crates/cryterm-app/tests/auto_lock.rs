@@ -304,7 +304,8 @@ async fn locks_only_when_quitting_if_the_user_wants_that(cx: &mut TestAppContext
     assert!(window.is_locked());
 }
 
-/// The settings cannot choose it yet, but a Vault may already say so.
+/// Without a credential store, as here, the settings cannot choose it, but a Vault
+/// may already say so.
 #[gpui_kit::test]
 async fn leaves_alone_that_only_the_user_locks(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;

@@ -19,6 +19,8 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui-kit = "=1.1.0"
 hkdf = "0.13"
 hmac = "0.13"
+keyring = "4.2"
+keyring-core = "1.1"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
 secmem-proc = "0.3"
 serde = { version = "1", features = ["derive"] }

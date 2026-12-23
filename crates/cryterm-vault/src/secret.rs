@@ -14,6 +14,8 @@ const MIN_PASSWORD_CHARS: usize = 12;
 const RECOVERY_CODE_DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const RECOVERY_CODE_LENGTH: usize = 32;
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PasswordError {
     #[error("the password needs at least {MIN_PASSWORD_CHARS} characters")]
@@ -104,6 +106,32 @@ impl VaultKey {
 
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// The key as text, for a store that takes nothing else.
+    pub fn to_hex(&self) -> SecretText {
+        // A String that grows would leave a part of the key behind.
+        let mut digits = Zeroizing::new(String::with_capacity(64));
+        for byte in self.as_bytes() {
+            for digit in [byte >> 4, byte & 0xf] {
+                digits.push(char::from(HEX_DIGITS[usize::from(digit)]));
+            }
+        }
+        SecretText(digits)
+    }
+
+    /// `None` if the text does not come from [`VaultKey::to_hex`].
+    pub fn from_hex(text: &SecretText) -> Option<Self> {
+        let value = |digit: &u8| HEX_DIGITS.iter().position(|known| known == digit);
+        let digits = text.as_str().as_bytes();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut key = Self::zeros();
+        for (byte, pair) in key.0.iter_mut().zip(digits.chunks(2)) {
+            *byte = (value(&pair[0])? << 4 | value(&pair[1])?) as u8;
+        }
+        Some(key)
     }
 
     pub(crate) fn random() -> Self {

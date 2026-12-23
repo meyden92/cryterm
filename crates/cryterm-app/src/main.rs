@@ -5,7 +5,7 @@ use std::{
     process::exit,
 };
 
-use cryterm_app::{SuggestedSshConfig, logging};
+use cryterm_app::{CredentialStore, StoredKeys, SuggestedSshConfig, logging};
 use gpui_kit::{QuitMode, platform::application};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -35,6 +35,7 @@ fn main() {
             if let Some(home) = dirs::home_dir() {
                 cx.set_global(SuggestedSshConfig(home.join(".ssh/config")));
             }
+            cx.set_global(StoredKeys::new(Box::new(CredentialStore)));
             let window = cryterm_app::open_main_window(data_dir, cx);
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => tracing::info!("main window opened"),

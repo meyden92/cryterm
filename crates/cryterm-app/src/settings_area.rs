@@ -28,8 +28,8 @@ const SECTIONS: &[Section] = &[
         hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \
                on.",
         view: |context, window, cx| {
-            let vault = context.vault.clone();
-            cx.new(|cx| LockSettings::new(vault, window, cx)).into()
+            let context = context.clone();
+            cx.new(|cx| LockSettings::new(context, window, cx)).into()
         },
     },
     Section {
