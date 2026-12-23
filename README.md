@@ -221,46 +221,7 @@ Release builds do not contain the hosts and ignore the variable.
 
 ## Run the sync server
 
-The sync server is configured through environment variables:
-
-| Variable | Meaning |
-| :-- | :-- |
-| `DATABASE_URL` | Required. The Postgres database, as `postgres://user:password@host:port/database`. Characters with a meaning in URLs have to be percent-encoded in the password. |
-| `CRYTERM_PUBLIC_URL` | Required. The address where devices and browsers reach the sync server. |
-| `CRYTERM_OIDC_ISSUER` | Required. The address of the sign-in service, any OpenID Connect provider such as Pocket ID. |
-| `CRYTERM_OIDC_CLIENT_ID` | Required. The client created for the sync server at the sign-in service. |
-| `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
-| `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
-
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
-
-Every release publishes an image for x64 and arm64:
-
-```sh
-docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
-    --env CRYTERM_OIDC_CLIENT_ID --env CRYTERM_OIDC_CLIENT_SECRET \
-    --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
-```
-
-This passes the variables on from the shell. The process in the image does not run as root.
-
-The tag `X.Y.Z` stays on one version, `X.Y` and `latest` move with every release. A pre-release gets only its full version, such as `1.2.0-rc.1`. Until the first release, build the image from the root of the repository:
-
-```sh
-docker build --file crates/cryterm-sync-server/Dockerfile \
-    --tag ghcr.io/meyden92/cryterm-sync-server:latest .
-```
-
-The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front of it that handles HTTPS, and keep the connection to Postgres on a private network.
-
-`GET /health` tells whether it is ready:
-
-| Status | Body | Meaning |
-| :-- | :-- | :-- |
-| `200` | `{"status":"ok"}` | Postgres answers |
-| `503` | `{"status":"database_unavailable"}` | Postgres did not answer within 2 seconds, or refused the login. The reason is in the log. |
-
-It starts without Postgres as well and recovers on its own once Postgres is back. It creates its tables as soon as Postgres answers; until then everything but `/health` and `/info` answers with `503`.
+The sync server runs in Docker, with Postgres and a sign-in service such as Pocket ID. [`docs/sync-server.md`](docs/sync-server.md) explains how to set it up, back it up and update it.
 
 ## Documentation
 
