@@ -1428,8 +1428,9 @@ async fn stays_usable_with_monitors_of_ten_sessions(cx: &mut TestAppContext) {
             window.toggle_palette();
             assert!(window.palette().is_some());
         },
+        // Few keys, because the palette is drawn after each of them.
         |window| {
-            window.choose("atlas 10");
+            window.choose("10");
             assert_eq!(window.shown_tab(), "atlas 10");
         },
         // An idle one.

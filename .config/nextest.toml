@@ -1,0 +1,10 @@
+# These tests fail when the app takes too long. On their own, so that they
+# measure the app and not the tests beside them.
+[[profile.default.overrides]]
+filter = '''
+test(=stays_usable_while_two_sessions_flood_it)
+| test(=finds_everything_while_two_sessions_flood_it)
+| test(=shares_the_time_for_output_among_all_sessions)
+| test(=stays_usable_with_monitors_of_ten_sessions)
+'''
+threads-required = "num-test-threads"
