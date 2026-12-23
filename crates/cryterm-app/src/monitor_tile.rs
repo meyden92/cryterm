@@ -20,7 +20,12 @@ pub fn monitor_tile(
         live_for(session, cx)?,
         picture,
     )
-    .on_click(move |_, window, cx| {
+    .on_click(move |click, window, cx| {
+        // The second click of a double click was meant for the tile that was
+        // here before the first one.
+        if click.click_count() > 1 {
+            return;
+        }
         sessions.update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
     });
     Some(tile)

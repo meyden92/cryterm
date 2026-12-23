@@ -145,6 +145,12 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    pub fn double_click_tile(&mut self, list: &'static str, position: usize) {
+        let id = self.tiles(list)[position].path().last().unwrap().clone();
+        self.update(|window, cx| window.double_click(id, cx));
+        self.cx.run_until_parked();
+    }
+
     /// Clicks the tab at this position. The Vault is the first one.
     pub fn click_tab(&mut self, position: usize) {
         self.click_tab_with(position, MouseButton::Left);

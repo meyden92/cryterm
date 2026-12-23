@@ -1,15 +1,17 @@
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, Pixels,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, MouseButton, Pixels,
     RenderOnce, SharedString, Window, div, prelude::*, px,
 };
 
-use crate::{LiveDot, TruncatedText, choice::Choice, tokens};
+use crate::{
+    LiveDot, TruncatedText,
+    choice::{Choice, ClickHandler, focus_ring},
+    tokens,
+};
 
 /// The width of the picture in proportion to its height.
 const PICTURE_ASPECT_RATIO: f32 = 1.5;
 const COMPACT_PICTURE_WIDTH: Pixels = px(72.);
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A connected Session with a live picture of its terminal. The element around
 /// the tiles has to have the role [`Role::ListBox`](gpui_kit::Role::ListBox).
@@ -99,7 +101,10 @@ impl RenderOnce for MonitorTile {
             .flex()
             .rounded(tokens::RADIUS_L)
             .border_color(tokens::BORDER)
-            .bg(Hsla::from(tokens::SURFACE));
+            .bg(Hsla::from(tokens::SURFACE))
+            // Otherwise the second press of a double click takes the keyboard
+            // away from the terminal that the first click has shown.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let tile = if self.compact {
             tile.items_center()
                 .gap(tokens::SPACE_S)
@@ -120,7 +125,6 @@ impl RenderOnce for MonitorTile {
                 )
                 .child(text.p(tokens::SPACE_M))
         };
-        let ring = BoxShadow::new(px(0.), px(0.), Hsla::from(tokens::TEXT)).spread_radius(px(2.));
-        choice.apply(tile, ring)
+        choice.apply(tile, focus_ring())
     }
 }

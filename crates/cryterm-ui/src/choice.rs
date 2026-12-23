@@ -1,11 +1,16 @@
 use gpui_kit::{
     App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, Hsla, IntoElement, Role, SharedString,
-    TestSupportExt, Window, base::A11yDisabledExt, prelude::*,
+    TestSupportExt, Window, base::A11yDisabledExt, prelude::*, px,
 };
 
 use crate::tokens;
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The usual ring around the choice that has the keyboard.
+pub(crate) fn focus_ring() -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), Hsla::from(tokens::TEXT)).spread_radius(px(2.))
+}
 
 /// What everything has in common that the user can choose out of several,
 /// however it looks.

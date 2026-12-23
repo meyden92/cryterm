@@ -1,9 +1,13 @@
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla,
-    IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement, RenderOnce,
+    Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
 };
 
-use crate::{TruncatedText, choice::Choice, tokens};
+use crate::{
+    TruncatedText,
+    choice::{Choice, focus_ring},
+    tokens,
+};
 
 /// A column of a list. The header and all rows of a list take the same columns,
 /// so that these stay aligned.
@@ -99,9 +103,7 @@ impl RenderOnce for ListRow {
             .border_color(gpui_kit::transparent_black())
             .text_size(tokens::FONT_SIZE_M);
         // Inside, because the next row would cover it.
-        let ring = BoxShadow::new(px(0.), px(0.), Hsla::from(tokens::TEXT))
-            .spread_radius(px(2.))
-            .inset();
+        let ring = focus_ring().inset();
         self.choice.apply(row, ring)
     }
 }

@@ -1,9 +1,12 @@
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, RenderOnce,
+    SharedString, Window, div, prelude::*,
 };
 
-use crate::{choice::Choice, tokens};
+use crate::{
+    choice::{Choice, focus_ring},
+    tokens,
+};
 
 /// Something the user can choose out of several. The element around the cards
 /// has to have the role [`Role::ListBox`](gpui_kit::Role::ListBox).
@@ -59,7 +62,6 @@ impl RenderOnce for Card {
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
             .children(self.children);
-        let ring = BoxShadow::new(px(0.), px(0.), Hsla::from(tokens::TEXT)).spread_radius(px(2.));
-        self.choice.apply(card, ring)
+        self.choice.apply(card, focus_ring())
     }
 }

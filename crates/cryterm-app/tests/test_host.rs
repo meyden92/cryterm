@@ -1213,6 +1213,18 @@ async fn leads_from_a_monitor_to_its_tab(cx: &mut TestAppContext) {
     assert_eq!(window.screen().matches("dev@test-host:~$").count(), 1);
 }
 
+/// The first click already puts another tile below the pointer.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn stays_with_the_session_whose_monitor_is_double_clicked(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = open_sessions(3, &host, cx).await;
+    window.click_tab(1);
+    window.double_click_tile("also-live", 0);
+    assert_eq!(window.shown_tab(), "atlas 2");
+    assert_eq!(window.terminal_focused(), Some(true));
+}
+
 /// The areas filled with this color in the current frame.
 fn filled(window: &mut Window, color: u32) -> Vec<Bounds<Pixels>> {
     window.draw();
