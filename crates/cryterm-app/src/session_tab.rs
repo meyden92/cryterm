@@ -6,7 +6,7 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, HostKeyPrompt, Login, PrivateKey, SessionEvent, SessionEvents,
+    EndReason, Hop, HostKey, HostKeyPrompt, Login, PrivateKey, SessionEvent, SessionEvents,
     SessionHandle, SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
@@ -362,14 +362,17 @@ impl SessionTab {
             return None;
         };
         let options = SessionOptions {
-            host: self.host.address.clone(),
-            port: self.host.port,
-            login: Login {
-                user,
-                key: Some(key),
-                password: None,
+            jump_hosts: Vec::new(),
+            target: Hop {
+                host: self.host.address.clone(),
+                port: self.host.port,
+                login: Login {
+                    user,
+                    key: Some(key),
+                    password: None,
+                },
+                known_host_keys,
             },
-            known_host_keys,
             forwarded_keys: Vec::new(),
             size: window_size(self.terminal.read(cx).reported_size()),
             timings: self.timings,
@@ -396,7 +399,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionEvent::HostKey(prompt) => {
+            SessionEvent::HostKey { prompt, .. } => {
                 self.state = SessionState::AwaitingHostKey;
                 self.question = Some(Question {
                     prompt,
@@ -406,7 +409,7 @@ impl SessionTab {
                 self.review_question(window, cx);
             }
             // Without an answer the login is rejected.
-            SessionEvent::LoginQuestion(_) => {}
+            SessionEvent::LoginQuestion { .. } => {}
             // No keys are forwarded.
             SessionEvent::ForwardingRefused | SessionEvent::SignatureRequest(_) => {}
             SessionEvent::Connected => {
@@ -426,8 +429,8 @@ impl SessionTab {
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             // The tab has given the reason for the end itself.
-            SessionEvent::Ended(_) if self.has_ended() => {}
-            SessionEvent::Ended(reason) => {
+            SessionEvent::Ended { .. } if self.has_ended() => {}
+            SessionEvent::Ended { reason, .. } => {
                 self.take_prompt(window, cx);
                 self.state = SessionState::Ended(reason);
                 self.running = None;
@@ -555,6 +558,12 @@ impl SessionTab {
             } => format!("The host closed the session with exit status {status}."),
             EndReason::Unreachable => {
                 format!("Cannot reach an SSH server at {address}, port {port}.")
+            }
+            EndReason::JumpRefused => {
+                "The jump host does not allow connections to the next host.".to_owned()
+            }
+            EndReason::UnreachableFromJumpHost => {
+                "The jump host cannot reach the next host.".to_owned()
             }
             EndReason::TimedOut => "The host did not answer in time.".to_owned(),
             EndReason::NegotiationFailed => {

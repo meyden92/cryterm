@@ -1,4 +1,5 @@
-//! An SSH session with a Host: a shell in a terminal, and nothing on screen.
+//! An SSH session with a Host, over Jump Hosts if need be: a shell in a terminal, and
+//! nothing on screen.
 //! Also reads and writes the files of OpenSSH: keys, its config and known hosts.
 //!
 //! The crate knows no user interface. Its owner answers for the host key, what the
@@ -27,8 +28,8 @@ pub use known_hosts::{KnownHostsFile, read_known_hosts};
 pub use login::{HostPrompt, Login, LoginPrompt, LoginQuestion, PasswordReason};
 pub use russh::keys::PublicKey;
 pub use session::{
-    EndReason, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,
-    WindowSize, open,
+    EndReason, Hop, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,
+    Stop, WindowSize, open,
 };
 pub use ssh_config::{
     ConfiguredHost, Note, Problem, ProblemKind, SshConfigError, SshConfigHosts, read_ssh_config,
