@@ -14,9 +14,10 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 
 | Attacker | Protection |
 | :-- | :-- |
-| Has the device, its disk or a copy of it | Full: cannot read anything without the **Master Password** or the **Recovery Code**. As strong as the password, because guessing can go on offline; the code is too long to guess. The exception is a **Vault** that is kept open across restarts, see below. |
+| Has the device, its disk or a copy of it | Full: cannot read anything without the **Master Password** or the **Recovery Code**. As strong as the password, because guessing can go on offline; the code is too long to guess. A synced **Vault** has no password to guess: it takes signing in, which the **Sync Server** refuses to a device that was removed. The exception is a **Vault** that is kept open across restarts, see below. |
 | Has a **Backup** | Full, as strong as the password chosen for it |
-| Controls the **Sync Server** or the network to it | Full for the content: cannot read it, and changed data is rejected. |
+| Controls the **Sync Server** or the network to it | Full for the content: cannot read it, and changed data is rejected. Sees which devices there are, when they sync and roughly how large the **Vault** is. Can hold back changes or delete the **Vault** there, but every device keeps its **Local Copy** and notices when it is shown an older state than before. |
+| Controls the **Sign-in Service** | Full for the content, as long as the user approves no device they did not sign in themselves: can sign in as the user and ask for **Device Approval**, but gets nothing before it, not even the encrypted **Vault**. Can delete the **Vault** on the **Sync Server**, but every device keeps its **Local Copy**. Together with a stolen device that was not removed, they can open it. |
 | Uses the unattended, unlocked computer | Full once the **Vault** has locked itself, none before. The user can switch this lock off, or keep the **Vault** open across restarts, and then has no protection here. |
 | Reads the clipboard, logs, crash reports or swapped-out memory | Reduced: secrets stay there as briefly and as rarely as possible. |
 | Runs malware under the user's account | Reduced: nothing while the **Vault** is locked, but malware that is present while it is open or being opened can take everything. |
@@ -28,7 +29,8 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - If a device was infected while the **Vault** was open, every key in it counts as stolen and has to be replaced on the **Hosts**. Changing the **Master Password** does not help.
 - The **Vault** protects a private key only while it is inside. Once the user has copied it or exported it without a passphrase, whoever can read the clipboard or the file has it.
 - A **Vault** that is kept open across restarts is only as safe as the operating system account. If the device is stolen, only its disk encryption and login protect the keys. See [ADR 0005](adr/0005-unlocking-without-the-master-password.md).
+- If a device is lost, every SSH key counts as stolen if the **Vault** was open there. Reporting it lost keeps newer changes from whoever has it, but does not replace the keys on the **Hosts**. See [ADR 0014](adr/0014-a-lost-device-costs-a-new-key.md).
 - **Agent Forwarding** is only as safe as the **Host** it is turned on for. See [ADR 0007](adr/0007-cryterm-answers-forwarded-agent-requests.md).
 - Keys bound to one device's hardware (Secure Enclave, TPM, FIDO2) would limit what malware can take. They are left out, because the keys are meant to follow the user to every device.
 
-_Decided 2026-12-22 · meyden92_
+_Decided 2026-12-22, sync added 2026-12-23 · meyden92_
