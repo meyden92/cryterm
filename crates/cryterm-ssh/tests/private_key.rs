@@ -3,8 +3,8 @@ mod support;
 use std::{fs, path::Path};
 
 use cryterm_ssh::{
-    KeyError, generate_private_key, load_private_key, parse_private_key, private_key_text,
-    read_key_file,
+    KeyError, generate_private_key, load_private_key, parse_private_key, private_key_fingerprint,
+    private_key_text, read_key_file,
 };
 use support::{generate_key, public_key_of, unused_path};
 
@@ -39,6 +39,8 @@ fn tells_apart_why_a_key_cannot_be_used() {
 
     let pem = generate_key("pem", &["-t", "rsa", "-b", "2048", "-m", "PEM", "-N", ""]);
     assert_eq!(error(&pem), KeyError::Unsupported);
+    let text = fs::read_to_string(&pem).unwrap();
+    assert_eq!(private_key_fingerprint(&text), None);
     let public = generate_key("public", &["-t", "ed25519", "-N", ""]).with_extension("pub");
     assert_eq!(error(&public), KeyError::Unsupported);
     let binary = unused_path("binary");
@@ -57,6 +59,9 @@ fn reads_text_with_the_right_passphrase_only() {
         let text = fs::read_to_string(&path).unwrap();
         let error = |passphrase| parse_private_key(&text, passphrase).expect_err(name);
         assert_eq!(error(None), KeyError::PassphraseNeeded);
+        let key = parse_private_key(&text, Some("a passphrase")).unwrap();
+        let fingerprint = key.fingerprint(Default::default()).to_string();
+        assert_eq!(private_key_fingerprint(&text), Some(fingerprint));
         assert_eq!(error(Some("another one")), KeyError::WrongPassphrase);
         assert_eq!(error(Some("")), KeyError::WrongPassphrase);
 

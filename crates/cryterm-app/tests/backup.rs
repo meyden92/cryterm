@@ -243,6 +243,35 @@ async fn names_unsaved_input_before_it_closes_the_form(cx: &mut TestAppContext) 
     }
 }
 
+/// The import belongs to what has been in the vault before as well.
+#[gpui_kit::test]
+async fn names_an_unfinished_import_before_it_ends_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let kept = host("kept", &key("import"));
+    backup_of(vec![kept.clone()], &path);
+    let mut window = Window::open_with(vec![kept], cx).await;
+    window.connect_screen_reader();
+    fs::write(window.ssh_dir.path().join("config"), "Host atlas\n").unwrap();
+    for has_changes in [false, true] {
+        window.click_area("Hosts");
+        window.click("import-hosts");
+        if has_changes {
+            window.focus("import-group");
+            window.input("Homelab");
+        }
+        window.click_area("Settings");
+        begin_restoring(&mut window, &path);
+        let tree = window.accessibility_tree();
+        let unfinished = "The import of hosts is not finished.";
+        assert_eq!(tree.contains(unfinished), has_changes);
+        press_button(&mut window, "answer-yes");
+        window.click_area("Hosts");
+        assert!(!window.is_there("import-heading"));
+        assert_eq!(names(&mut window).0, ["kept"]);
+    }
+}
+
 #[gpui_kit::test]
 async fn says_nothing_about_a_deleted_host_once_it_is_gone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

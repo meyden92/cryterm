@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::SystemTime};
 use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, SecretText, VaultError};
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
-use crate::{KnownHosts, VaultState, host_form::HostForm};
+use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
 
@@ -11,8 +11,7 @@ pub(crate) const DEFAULT_PORT: u16 = 22;
 /// those in the Trash. The window tells if a change cannot be written.
 pub struct Hosts {
     vault: Entity<VaultState>,
-    /// The form that was opened last.
-    form: Option<WeakEntity<HostForm>>,
+    area: Option<WeakEntity<HostsArea>>,
     _vault_changes: Subscription,
 }
 
@@ -38,20 +37,17 @@ impl Hosts {
         Self {
             _vault_changes: cx.observe(&vault, |_, _, cx| cx.notify()),
             vault,
-            form: None,
+            area: None,
         }
     }
 
-    pub(crate) fn set_form(&mut self, form: &Entity<HostForm>) {
-        self.form = Some(form.downgrade());
+    pub(crate) fn set_area(&mut self, area: WeakEntity<HostsArea>) {
+        self.area = Some(area);
     }
 
-    /// Whether the form for a Host is open and something typed in it is not saved,
-    /// for whoever does not know the Area. A form that has just closed may still
-    /// count.
-    pub(crate) fn has_unsaved_input(&self, cx: &App) -> bool {
-        let form = self.form.as_ref().and_then(WeakEntity::upgrade);
-        form.is_some_and(|form| form.read(cx).has_changes(cx))
+    /// See [`HostsArea::unsaved_input`], for whoever does not know the Area.
+    pub(crate) fn unsaved_input(&self, cx: &App) -> Option<&'static str> {
+        self.area.as_ref()?.upgrade()?.read(cx).unsaved_input(cx)
     }
 
     pub fn list<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Host> + use<'a> {

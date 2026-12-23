@@ -2,7 +2,9 @@
 
 use std::{mem, path::Path};
 
-use cryterm_ssh::{KeyError, PrivateKey, parse_private_key, read_key_file};
+use cryterm_ssh::{
+    KeyError, PrivateKey, parse_private_key, private_key_fingerprint, read_key_file,
+};
 use cryterm_ui::tokens;
 use cryterm_vault::SecretText;
 use gpui_kit::{
@@ -23,6 +25,8 @@ pub(crate) struct KeyText {
     pub text: SecretText,
     /// `None` if it needs a passphrase.
     pub key: Option<PrivateKey>,
+    /// What the text says about it, also before it is opened.
+    pub fingerprint: Option<String>,
 }
 
 impl KeyText {
@@ -33,7 +37,11 @@ impl KeyText {
             Err(KeyError::PassphraseNeeded) => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { text, key })
+        Ok(Self {
+            fingerprint: private_key_fingerprint(text.as_str()),
+            text,
+            key,
+        })
     }
 
     /// Not for the UI thread either.

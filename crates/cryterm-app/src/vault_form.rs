@@ -15,6 +15,9 @@ use gpui_kit::{
     px,
 };
 
+/// Some desktops on Linux have none.
+pub(crate) const NO_FILE_DIALOG: &str = "The system cannot show a dialog to choose files.";
+
 pub(crate) const WIDTH: Pixels = px(380.);
 
 /// A column in the middle of its flex container, for the parts of the form.

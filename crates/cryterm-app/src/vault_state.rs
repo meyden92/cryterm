@@ -684,31 +684,63 @@ pub(crate) fn add_key(
     name: String,
     key: &PrivateKey,
 ) -> Result<KeyId, VaultError> {
-    let fingerprint = fingerprint(key);
-    let mut keys = vault.contents().keys.iter();
-    if let Some(known) = keys.find(|known| known.fingerprint == fingerprint) {
-        let id = known.id;
-        if known.deleted_at.is_some() {
-            vault.change(|contents| contents.restore_key(id))?;
-        }
-        return Ok(id);
+    let mut keys = UsedKeys::default();
+    let id = keys.add(vault, name, key);
+    let mut known = vault.contents().keys.iter();
+    if !known.any(|known| known.id == id && known.deleted_at.is_none()) {
+        vault.change(|contents| keys.put_into(contents))?;
     }
-    let added = sealed_key(vault, name, key);
-    let id = added.id;
-    vault.change(|contents| contents.keys.push(added))?;
     Ok(id)
 }
 
-/// A new key for this Vault, which has to get it before its Master Password
-/// changes.
-pub(crate) fn sealed_key(vault: &Vault, name: String, key: &PrivateKey) -> SshKey {
+/// Keys that a single change of the Vault brings in or takes out of the Trash.
+#[derive(Default)]
+pub(crate) struct UsedKeys {
+    new: Vec<SshKey>,
+    ids: Vec<KeyId>,
+}
+
+impl UsedKeys {
+    /// If there is a key with the same fingerprint, that one is the answer.
+    /// Otherwise the new one is sealed for this Vault, which has to get it before
+    /// its Master Password changes.
+    pub fn add(&mut self, vault: &Vault, name: String, key: &PrivateKey) -> KeyId {
+        let fingerprint = fingerprint(key);
+        let mut known = vault.contents().keys.iter().chain(&self.new);
+        let id = match known.find(|known| known.fingerprint == fingerprint) {
+            Some(known) => known.id,
+            None => {
+                let key = sealed_key(vault, name, key, fingerprint);
+                let id = key.id;
+                self.new.push(key);
+                id
+            }
+        };
+        self.add_known(id);
+        id
+    }
+
+    /// Adds one that is in the Vault, maybe in the Trash.
+    pub fn add_known(&mut self, id: KeyId) {
+        self.ids.push(id);
+    }
+
+    pub fn put_into(self, contents: &mut Contents) {
+        contents.keys.extend(self.new);
+        for id in self.ids {
+            contents.restore_key(id);
+        }
+    }
+}
+
+fn sealed_key(vault: &Vault, name: String, key: &PrivateKey, fingerprint: String) -> SshKey {
     let text = SecretText::new(mem::take(&mut *private_key_text(key)));
     let public_key = key.public_key().to_openssh();
     SshKey {
         id: KeyId::random(),
         name,
         algorithm: key.algorithm().as_str().to_owned(),
-        fingerprint: fingerprint(key),
+        fingerprint,
         public_key: public_key.expect("a key that has been read can be written"),
         private_key: vault.seal(&text),
         created_at: SystemTime::now(),

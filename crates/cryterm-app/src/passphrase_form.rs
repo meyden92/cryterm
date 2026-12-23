@@ -28,7 +28,7 @@ use crate::{
 /// the dialog was taken away.
 pub(crate) async fn open_key(
     name: &str,
-    KeyText { text, key }: KeyText,
+    KeyText { text, key, .. }: KeyText,
     sessions: &Entity<Sessions>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Option<PrivateKey>> {

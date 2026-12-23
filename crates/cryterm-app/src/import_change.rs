@@ -1,17 +1,14 @@
 //! Taking over what the user has chosen, in a single change of the Vault.
 
 use cryterm_ssh::{HostKey, PrivateKey};
-use cryterm_vault::{Host, HostLogin, KeyId, SshKey, Vault, VaultError};
+use cryterm_vault::{Host, HostLogin, KeyId, Vault, VaultError};
 
-use crate::{
-    known_hosts::add_known_keys,
-    vault_state::{fingerprint, sealed_key},
-};
+use crate::{known_hosts::add_known_keys, vault_state::UsedKeys};
 
 pub(crate) struct ImportChange {
     pub hosts: Vec<ImportedHost>,
-    /// Each file once, with its name.
-    pub keys: Vec<(String, PrivateKey)>,
+    /// Each file once.
+    pub keys: Vec<ImportedKey>,
 }
 
 pub(crate) struct ImportedHost {
@@ -22,44 +19,51 @@ pub(crate) struct ImportedHost {
     pub known_keys: Vec<HostKey>,
 }
 
+/// For every Host of a change, what was left out of what the user has chosen.
+pub(crate) type LeftOut = Vec<Vec<String>>;
+
+pub(crate) enum ImportedKey {
+    /// It was in the Vault when its file was read, maybe in the Trash.
+    Known(KeyId),
+    Opened {
+        name: String,
+        key: Box<PrivateKey>,
+    },
+}
+
 impl ImportChange {
-    /// Writes everything or nothing. A key with a known fingerprint is not added,
-    /// but taken out of the Trash if it is there.
-    pub fn apply(self, vault: &mut Vault) -> Result<(), VaultError> {
-        let mut added: Vec<SshKey> = Vec::new();
-        let mut ids: Vec<KeyId> = Vec::new();
-        for (name, key) in self.keys {
-            let fingerprint = fingerprint(&key);
-            let mut known = vault.contents().keys.iter().chain(&added);
-            let id = match known.find(|known| known.fingerprint == fingerprint) {
-                Some(known) => known.id,
-                None => {
-                    let key = sealed_key(vault, name, &key);
-                    let id = key.id;
-                    added.push(key);
-                    id
-                }
-            };
-            ids.push(id);
-        }
+    /// Writes everything or nothing.
+    pub fn apply(self, vault: &mut Vault) -> Result<LeftOut, VaultError> {
+        let mut keys = UsedKeys::default();
+        let ids = self.keys.into_iter().map(|key| match key {
+            ImportedKey::Known(id) => {
+                keys.add_known(id);
+                id
+            }
+            ImportedKey::Opened { name, key } => keys.add(vault, name, &key),
+        });
+        let ids: Vec<KeyId> = ids.collect();
         let hosts = self.hosts;
         vault.change(move |contents| {
-            contents.keys.extend(added);
-            for id in &ids {
-                contents.restore_key(*id);
-            }
-            for ImportedHost {
-                mut host,
-                key,
-                known_keys,
-            } in hosts
-            {
-                if let HostLogin::Own(login) = &mut host.login {
-                    login.key = key.map(|position| ids[position]);
+            keys.put_into(contents);
+            let hosts = hosts.into_iter().map(|imported| {
+                let mut host = imported.host;
+                let mut left_out =
+                    add_known_keys(contents, &host.address, host.port, &imported.known_keys);
+                let id = imported.key.map(|position| ids[position]);
+                // The user may have deleted it for good meanwhile.
+                let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+                let key = id.filter(is_there);
+                if key != id {
+                    left_out.push("its key is not in the vault any more".to_owned());
                 }
-                add_known_keys(contents, &host.address, host.port, &known_keys);
+                if let HostLogin::Own(login) = &mut host.login {
+                    login.key = key;
+                }
                 contents.hosts.push(host);
-            }
+                left_out
+            });
+            hosts.collect()
         })
     }
 }

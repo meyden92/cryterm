@@ -25,7 +25,7 @@ use crate::{
     name_form::NameForm,
     passphrase_form::open_key,
     row_selection::RowSelection,
-    vault_form::progress,
+    vault_form::{NO_FILE_DIALOG, progress},
     vault_state::{explain, fingerprint},
 };
 
@@ -230,8 +230,7 @@ impl KeysArea {
                 Ok(Ok(paths)) => paths.unwrap_or_default(),
                 // Some desktops on Linux have no dialog for files.
                 Ok(Err(_)) | Err(_) => {
-                    let note = "The system cannot show a dialog to choose files.";
-                    let _ = area.update(cx, |area, cx| area.note(note.to_owned(), cx));
+                    let _ = area.update(cx, |area, cx| area.note(NO_FILE_DIALOG.to_owned(), cx));
                     Vec::new()
                 }
             };

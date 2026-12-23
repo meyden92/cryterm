@@ -55,10 +55,10 @@ The app reads a private key from the vault each time it connects and lets go of 
 
 "Import" reads `~/.ssh/config`, or another file you choose, and shows the hosts it names with their address, user, port and key file. Includes and defaults from patterns such as `Host *` count, the patterns themselves do not become hosts. Nothing is taken over before you choose "Import … hosts":
 
-- Hosts that are in the vault already, with the same address, port and user, are marked and not chosen. "Group" puts all chosen hosts into one group.
-- The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once. If you skip it, or the key cannot be read, the host comes without a key.
-- Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay.
-- `ProxyJump`, `ProxyCommand` and `Match` are not supported. The hosts they concern say so, and the host key of a host behind a proxy is not taken over.
+- Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
+- The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
+- Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy or with a `HostKeyAlias` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
@@ -143,7 +143,7 @@ The vault also locks by itself after 10 minutes without a key press or a movemen
 
 Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end.
 
-Quitting and closing the window ask first if sessions are connected or a recovery code is not confirmed yet. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
 ## Prerequisites
 

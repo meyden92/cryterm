@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::{
     backup_texts::{log_failed_dialog, why_not_opened},
     form_dialog::{DialogForm, OnResult},
-    vault_form::{password_field, problem, progress, typed_secret},
+    vault_form::{NO_FILE_DIALOG, password_field, problem, progress, typed_secret},
 };
 
 /// Lets the user choose a Backup and opens it. Everything it has begun ends
@@ -104,8 +104,7 @@ impl OpenBackupForm {
                     // Some desktops on Linux have no dialog for files.
                     failed => {
                         log_failed_dialog(failed);
-                        let problem = "The system cannot show a dialog to choose files.";
-                        form.problem = Some(problem.into());
+                        form.problem = Some(NO_FILE_DIALOG.into());
                     }
                 }
             });

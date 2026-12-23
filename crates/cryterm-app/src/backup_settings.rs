@@ -14,7 +14,6 @@ use crate::{
     backup_password_form::BackupPasswordForm,
     backup_texts::{describe, log_failed_dialog, suggested_name, why_not_restored},
     form_dialog::open_form,
-    hosts_area::UNSAVED_HOST,
     open_backup_form::OpenBackupForm,
     question::{Question, answer, ask},
     vault_form::{named_problem, progress},
@@ -172,8 +171,8 @@ impl BackupSettings {
              the trash. Your master password and the settings stay, and sessions go on.",
             describe(&backup)
         );
-        if self.context.hosts.read(cx).has_unsaved_input(cx) {
-            description = format!("{description} {UNSAVED_HOST}");
+        if let Some(unsaved) = self.context.hosts.read(cx).unsaved_input(cx) {
+            description = format!("{description} {unsaved}");
         }
         let question = Question {
             title: "Replace everything in the vault?".into(),

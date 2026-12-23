@@ -129,6 +129,8 @@ Host command
 Host direct
     ProxyJump none
     ProxyCommand none
+Host aliased
+    HostKeyAlias other-name
 Host matched
     Port 2200
 Match host matched exec \"touch /never/run\"
@@ -148,13 +150,14 @@ Match all
             &[Note::ProxyJump][..],
             &[Note::ProxyCommand],
             &[Note::Match],
+            &[Note::HostKeyAlias],
             &[Note::Match],
         ]
     );
     // What needs no command and no network is taken over.
     assert_eq!(target(&config.hosts[2]), "somebody@direct:2222");
     assert_eq!(
-        target(&config.hosts[3]),
+        target(&config.hosts[4]),
         format!("{}@matched:2200", local_user())
     );
 }

@@ -26,7 +26,7 @@ use crate::{
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette,
-    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT, UNSAVED_HOST},
+    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
     recovery_code_view::{Confirmed, RecoveryCodeView},
@@ -43,8 +43,8 @@ const ABOVE_DIALOGS: usize = 2500;
 /// The question whether to close the window.
 struct CloseQuestion {
     dialog: DialogId,
-    /// Of every tab and of the Area "Hosts", whose form may be saved. While the
-    /// question is open, no tab can be added.
+    /// Of every tab and of the Area "Hosts", whose form may be saved and whose
+    /// import may be finished. While the question is open, no tab can be added.
     _changes: Vec<Subscription>,
 }
 
@@ -467,14 +467,14 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected, or a Recovery Code, a half filled form or an
-    /// unfinished Backup would be lost.
+    /// Whether a Session is connected, or a Recovery Code, a half filled form, an
+    /// unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         let (_, hosts_area) = self.find_area::<HostsArea>();
         self.sessions.read(cx).live(cx).next().is_some()
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
-            || hosts_area.read(cx).has_unsaved_input(cx)
+            || hosts_area.read(cx).unsaved_input(cx).is_some()
     }
 
     /// Asks before closing if there is a reason to.
@@ -488,7 +488,7 @@ impl AppWindow {
             window.activate_window();
         }
         let (_, hosts_area) = self.find_area::<HostsArea>();
-        let form_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+        let area_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
         let tabs = self.sessions.read(cx).tabs().to_vec();
@@ -498,7 +498,7 @@ impl AppWindow {
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.chain([form_changes]).collect(),
+            _changes: changes.chain([area_changes]).collect(),
             dialog: ask_to_close(self, hosts_area, window, cx),
         });
         cx.notify();
@@ -1007,15 +1007,12 @@ fn ask_to_close(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",
         );
-        let form = hosts_area
-            .read(cx)
-            .has_unsaved_input(cx)
-            .then_some(UNSAVED_HOST);
+        let input = hosts_area.read(cx).unsaved_input(cx);
         let backup = vault
             .read(cx)
             .is_saving_backup()
             .then_some("Your backup is not finished yet. If you quit now, you may not have it.");
-        let losses: Vec<_> = code.into_iter().chain(form).chain(backup).collect();
+        let losses: Vec<_> = code.into_iter().chain(input).chain(backup).collect();
         alert
             .title(title)
             .when(!losses.is_empty(), |alert| {

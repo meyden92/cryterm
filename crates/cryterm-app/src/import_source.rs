@@ -19,8 +19,9 @@ pub(crate) struct ImportSource {
 pub(crate) struct FoundHost {
     pub host: ConfiguredHost,
     pub key_file: KeyFile,
-    /// None for a Host that is reached through another one: the key belongs to
-    /// the way there, which CryTerm does not know.
+    /// None for a Host that is reached through another one, because the key belongs
+    /// to the way there, which CryTerm does not know. Neither for one with a
+    /// `HostKeyAlias`, whose key belongs to another name.
     pub known_keys: Vec<HostKey>,
 }
 
@@ -60,11 +61,11 @@ pub(crate) fn read_source(config: &Path) -> Result<ImportSource, SshConfigError>
         }
     };
     let hosts = found.hosts.into_iter().map(|host| {
-        let is_direct = !host
-            .notes
-            .iter()
-            .any(|note| matches!(note, Note::ProxyJump | Note::ProxyCommand));
-        let known_hosts = known_hosts.as_ref().filter(|_| is_direct);
+        let has_other_key = host.notes.iter().any(|note| match note {
+            Note::ProxyJump | Note::ProxyCommand | Note::HostKeyAlias => true,
+            Note::Match => false,
+        });
+        let known_hosts = known_hosts.as_ref().filter(|_| !has_other_key);
         FoundHost {
             key_file: KeyFile::first_of(&host.identity_files),
             known_keys: known_hosts

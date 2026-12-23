@@ -4,8 +4,8 @@ use std::{
 };
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
-use russh::keys::Algorithm;
 pub use russh::keys::PrivateKey;
+use russh::keys::{Algorithm, HashAlg};
 use ssh_key::{Cipher, Kdf, LineEnding};
 use tempfile::NamedTempFile;
 use zeroize::{Zeroize, Zeroizing};
@@ -87,6 +87,14 @@ pub fn parse_private_key(text: &str, passphrase: Option<&str>) -> Result<Private
     key.decrypt(passphrase)
         .map(with_plain_comment)
         .map_err(|_| KeyError::WrongPassphrase)
+}
+
+/// The SHA-256 fingerprint of a private key in OpenSSH format, in the notation of
+/// OpenSSH. The text tells it without the passphrase, but nothing proves it before
+/// the key is opened.
+pub fn private_key_fingerprint(text: &str) -> Option<String> {
+    let key = PrivateKey::from_openssh(text.trim()).ok()?;
+    Some(key.fingerprint(HashAlg::Sha256).to_string())
 }
 
 /// The file may hold any bytes there, but a line break in the public key would

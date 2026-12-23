@@ -5,11 +5,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use cryterm_ssh::{ConfiguredHost, Note, PrivateKey, SshConfigError};
+use cryterm_ssh::{ConfiguredHost, Note, SshConfigError};
 use cryterm_ui::{
     EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Host, HostLogin, Login, VaultError};
+use cryterm_vault::{Contents, Host, HostLogin, Login, VaultError};
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Global,
     IntoElement, KeyDownEvent, PathPromptOptions, Pixels, Render, Role, ScrollStrategy,
@@ -29,11 +29,12 @@ use gpui_kit::{
 use crate::{
     AreaContext, Sessions,
     hosts::{DEFAULT_PORT, blank_host},
-    import_change::{ImportChange, ImportedHost},
+    import_change::{ImportChange, ImportedHost, ImportedKey, LeftOut},
     import_source::{FoundHost, ImportSource, KeyFile, read_source},
     key_import::KeyText,
+    known_hosts::{OfferedKeys, compare_known_keys},
     passphrase_form::open_key,
-    vault_form::{named_problem, progress},
+    vault_form::{NO_FILE_DIALOG, named_problem, progress},
 };
 
 const COLUMNS: [ListColumn; 5] = [
@@ -62,8 +63,6 @@ const COLUMNS: [ListColumn; 5] = [
 const STOPPED: &str = "The import has stopped. Nothing has been imported.";
 const NOT_SAVED: &str = "The vault could not be written. Nothing has been imported.";
 
-const NO_DIALOG: &str = "The system cannot show a dialog to choose files.";
-
 const GROUP_WIDTH: Pixels = px(240.);
 
 const PROBLEM_HEIGHT: Pixels = px(20.);
@@ -80,7 +79,8 @@ impl Global for SuggestedSshConfig {}
 pub(crate) struct ImportClosed;
 
 /// Shows what an SSH config offers and takes over what the user chooses. Until
-/// then, and if it is dropped before, nothing changes in the Vault.
+/// then nothing changes in the Vault. Dropping it ends the import, unless the Vault
+/// has accepted it already.
 pub(crate) struct HostImport {
     context: AreaContext,
     /// The config that is read or shown.
@@ -116,23 +116,20 @@ struct Row {
     found: FoundHost,
     /// Whether the Vault has a Host with the same address, port and user.
     is_present: bool,
+    /// What the Vault keeps from being taken over of its host keys.
+    left_out: Vec<String>,
     is_chosen: bool,
     focus: FocusHandle,
 }
 
-/// Taking over what was chosen. Dropping it stops that, unless the Vault is being
-/// written already.
+/// Taking over what was chosen. Dropping it ends the reading of the keys, but not
+/// what the Vault has accepted.
 struct Run {
-    /// Set once all keys are there. The job that writes the Vault takes it out.
+    /// Set once all keys are there. The job that writes the Vault takes it out, and
+    /// so does [`HostImport::stop`].
     change: Arc<Mutex<Option<ImportChange>>>,
     is_saving: bool,
     _task: Task<()>,
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        *self.change.lock().unwrap() = None;
-    }
 }
 
 /// What has come of an import.
@@ -140,6 +137,8 @@ struct Summary {
     imported: usize,
     /// The name of each Host, and why it has no key.
     without_key: Vec<(String, String)>,
+    /// The name of each Host, and what is not taken over of it.
+    notes: Vec<(String, Vec<String>)>,
     skipped: Vec<String>,
 }
 
@@ -147,7 +146,7 @@ struct Summary {
 type KeyFiles = Vec<(PathBuf, PathBuf)>;
 
 /// What has come of a key file: the key, or why there is none.
-type ReadKey = Result<PrivateKey, String>;
+type ReadKey = Result<ImportedKey, String>;
 
 impl HostImport {
     pub fn new(context: AreaContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -165,8 +164,9 @@ impl HostImport {
                 // the dialog for a passphrase.
                 cx.observe(&context.vault, |import, vault, cx| {
                     if !vault.read(cx).is_usable() {
-                        import.stop(STOPPED, cx);
+                        import.stop(cx);
                     }
+                    import.compare_with_vault(cx);
                 }),
             ],
             context,
@@ -195,7 +195,12 @@ impl HostImport {
             || preview
                 .rows
                 .iter()
-                .any(|row| row.is_chosen == row.is_present)
+                .any(|row| row.is_chosen != row.is_suggested())
+    }
+
+    /// Whether only the summary is left.
+    pub fn is_done(&self) -> bool {
+        matches!(self.step, Step::Done(_))
     }
 
     /// Until it is known what has come of it, the import has to stay.
@@ -235,25 +240,16 @@ impl HostImport {
             Ok(source) => source,
             Err(error) => return self.go_to(Step::NoFile(Some(error)), window, cx),
         };
-        let hosts = self.context.hosts.read(cx);
-        let present: HashSet<_> = hosts
-            .list(cx)
-            .map(|host| target(&host.address, host.port, &hosts.user(host, cx)))
-            .collect();
         let rows = source.hosts.into_iter().map(|found| {
-            let ConfiguredHost {
-                address,
-                port,
-                user,
-                ..
-            } = &found.host;
-            let is_present = present.contains(&target(address, *port, user));
-            Row {
+            let mut row = Row {
                 found,
-                is_present,
-                is_chosen: !is_present,
+                is_present: false,
+                left_out: Vec::new(),
+                is_chosen: false,
                 focus: cx.focus_handle(),
-            }
+            };
+            row.is_chosen = row.is_suggested();
+            row
         });
         let preview = Preview {
             rows: rows.collect(),
@@ -263,6 +259,30 @@ impl HostImport {
         };
         self.scroll = UniformListScrollHandle::new();
         self.go_to(Step::Preview(preview), window, cx);
+        self.compare_with_vault(cx);
+    }
+
+    /// Marks what is in the Vault. A Host for which that has changed is chosen as if
+    /// the preview were new. While it runs, everything stays as it was chosen.
+    fn compare_with_vault(&mut self, cx: &mut Context<Self>) {
+        let Step::Preview(preview) = &mut self.step else {
+            return;
+        };
+        let Some(contents) = self.context.vault.read(cx).contents() else {
+            return;
+        };
+        if preview.run.is_some() {
+            return;
+        }
+        let hosts = self.context.hosts.read(cx);
+        let present: HashSet<_> = hosts
+            .list(cx)
+            .map(|host| target(&host.address, host.port, &hosts.user(host, cx)))
+            .collect();
+        for row in &mut preview.rows {
+            row.compare_with_vault(&present, contents);
+        }
+        cx.notify();
     }
 
     /// Shows the next step. If the keyboard was in the last one, it gets to where
@@ -302,8 +322,7 @@ impl HostImport {
                             import.read(path, window, cx);
                         }
                     }
-                    // Some desktops on Linux have no dialog for files.
-                    Ok(Err(_)) | Err(_) => import.failure = Some(NO_DIALOG),
+                    Ok(Err(_)) | Err(_) => import.failure = Some(NO_FILE_DIALOG),
                 }
             });
         }));
@@ -349,7 +368,7 @@ impl HostImport {
     }
 
     /// Ends the run and shows the preview again, unless it is too late for that.
-    fn stop(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
         let Step::Preview(preview) = &mut self.step else {
             return;
         };
@@ -359,9 +378,7 @@ impl HostImport {
         if run.is_saving && run.change.lock().unwrap().take().is_none() {
             return;
         }
-        preview.run = None;
-        self.failure = Some(reason);
-        cx.notify();
+        self.fail(STOPPED, cx);
     }
 
     /// Reads the keys of the chosen Hosts, and then takes over everything at once.
@@ -399,6 +416,7 @@ impl HostImport {
         if let Step::Preview(preview) = &mut self.step {
             preview.run = None;
             self.failure = Some(reason);
+            self.compare_with_vault(cx);
             cx.notify();
         }
     }
@@ -418,42 +436,68 @@ impl HostImport {
                 async move { KeyText::read(&path) }
             });
             keys.push(match read.await {
-                Ok(text) => {
-                    let name = format!("“{}”", file_name(path));
-                    let opened = open_key(&name, text, sessions, cx).await?;
-                    opened.ok_or_else(|| "its passphrase was skipped".to_owned())
-                }
+                Ok(text) => match import.read_with(cx, |import, cx| import.known_key(&text, cx))? {
+                    Some(known) => Ok(known),
+                    None => {
+                        let name = file_name(path);
+                        let opened = open_key(&format!("“{name}”"), text, sessions, cx).await?;
+                        opened
+                            .map(|key| ImportedKey::Opened {
+                                name,
+                                key: Box::new(key),
+                            })
+                            .ok_or_else(|| "its passphrase was skipped".to_owned())
+                    }
+                },
                 Err(error) => Err(error.to_string()),
             });
         }
-        let (summary, saved) = import.update(cx, |import, cx| import.save(files, keys, cx))?;
-        Ok(saved.await.map(|()| summary))
+        let (mut summary, saved) = import.update(cx, |import, cx| import.save(files, keys, cx))?;
+        Ok(saved.await.map(|left_out| {
+            for ((_, notes), left_out) in summary.notes.iter_mut().zip(left_out) {
+                notes.extend(left_out);
+            }
+            summary
+        }))
     }
 
-    /// Writes the chosen Hosts with everything that belongs to them. The task does
-    /// not have to be kept for that.
+    /// The key in the Vault for one that needs a passphrase, so that nobody has to
+    /// enter it. Also one in the Trash.
+    fn known_key(&self, text: &KeyText, cx: &App) -> Option<ImportedKey> {
+        if text.key.is_some() {
+            return None;
+        }
+        let fingerprint = text.fingerprint.as_ref()?;
+        let mut keys = self.context.vault.read(cx).contents()?.keys.iter();
+        let known = keys.find(|key| key.fingerprint == *fingerprint)?;
+        Some(ImportedKey::Known(known.id))
+    }
+
+    /// Writes the chosen Hosts with everything that belongs to them, and tells for
+    /// each one what was left out. The task does not have to be kept for that.
     fn save(
         &mut self,
         files: KeyFiles,
         keys: Vec<ReadKey>,
         cx: &mut Context<Self>,
-    ) -> (Summary, Task<Result<(), VaultError>>) {
+    ) -> (Summary, Task<Result<LeftOut, VaultError>>) {
         let group = self.group.read(cx).value().trim().to_owned();
         let group = Some(group).filter(|group| !group.is_empty());
         let Step::Preview(preview) = &mut self.step else {
             unreachable!("the run belongs to the preview");
         };
-        let mut opened = Vec::new();
-        // The position of each key among those that have been opened.
+        let mut read = Vec::new();
+        // The position of each key among those that can be used.
         let mut positions = Vec::new();
-        for ((path, canonical), key) in files.into_iter().zip(keys) {
+        for ((_, canonical), key) in files.into_iter().zip(keys) {
             let position = key.map(|key| {
-                opened.push((file_name(&path), key));
-                opened.len() - 1
+                read.push(key);
+                read.len() - 1
             });
             positions.push((canonical, position));
         }
         let mut without_key = Vec::new();
+        let mut notes = Vec::new();
         let hosts = preview.chosen().map(|row| {
             let found = &row.found;
             let key = match &found.key_file {
@@ -468,6 +512,7 @@ impl HostImport {
                 }
             };
             let name = found.host.alias.clone();
+            notes.push((name.clone(), row.unsupported()));
             ImportedHost {
                 host: new_host(&found.host, group.clone()),
                 known_keys: found.known_keys.clone(),
@@ -479,20 +524,18 @@ impl HostImport {
         let summary = Summary {
             imported: hosts.len(),
             without_key,
+            notes,
             skipped: skipped.map(|row| row.found.host.alias.clone()).collect(),
         };
         let run = preview.run.as_mut().expect("this is a part of it");
         run.is_saving = true;
         let change = run.change.clone();
-        *change.lock().unwrap() = Some(ImportChange {
-            hosts,
-            keys: opened,
-        });
+        *change.lock().unwrap() = Some(ImportChange { hosts, keys: read });
         cx.notify();
         let write = move |vault: &mut _| {
             // Whoever takes it out first decides whether it counts.
             let change = change.lock().unwrap().take();
-            change.map_or(Ok(()), |change| change.apply(vault))
+            change.map_or(Ok(Vec::new()), |change| change.apply(vault))
         };
         let vault = &self.context.vault;
         (summary, vault.update(cx, |vault, cx| vault.edit(write, cx)))
@@ -648,9 +691,10 @@ impl HostImport {
                 .child(TruncatedText::new("key-file", row.found.key_file.label()))
                 .child(TruncatedText::new(
                     "host-key",
-                    match row.found.known_keys.is_empty() {
-                        true => "",
-                        false => "Known",
+                    match (row.found.known_keys.is_empty(), row.left_out.is_empty()) {
+                        (true, _) => "",
+                        (false, true) => "Known",
+                        (false, false) => "Left out",
                     },
                 ))
                 .child(TruncatedText::new("notes", row.notes()))
@@ -746,8 +790,8 @@ impl Preview {
         );
         let shown = self.problems.len().min(SHOWN_PROBLEMS);
         let title = match self.problems.len() {
-            1 => "1 line cannot be used".to_owned(),
-            count => format!("{count} lines cannot be used"),
+            1 => "1 problem in these files".to_owned(),
+            count => format!("{count} problems in these files"),
         };
         let problems = div()
             .id("config-problems")
@@ -763,15 +807,50 @@ impl Preview {
 }
 
 impl Row {
+    /// Whether it is chosen before the user has decided anything. Nobody can log in
+    /// without a user.
+    fn is_suggested(&self) -> bool {
+        !self.is_present && !self.found.host.user.is_empty()
+    }
+
+    /// See [`HostImport::compare_with_vault`].
+    fn compare_with_vault(
+        &mut self,
+        present: &HashSet<(String, u16, String)>,
+        contents: &Contents,
+    ) {
+        let FoundHost {
+            host, known_keys, ..
+        } = &self.found;
+        let was_present = self.is_present;
+        self.is_present = present.contains(&target(&host.address, host.port, &host.user));
+        let OfferedKeys { left_out, .. } =
+            compare_known_keys(contents, &host.address, host.port, known_keys);
+        self.left_out = left_out;
+        if self.is_present != was_present {
+            self.is_chosen = self.is_suggested();
+        }
+    }
+
     fn notes(&self) -> String {
-        let present = self.is_present.then_some("Already in the vault");
-        let notes = self.found.host.notes.iter().map(|note| match note {
+        let present = self.is_present.then(|| "Already in the vault".to_owned());
+        let left_out = self.left_out.iter().cloned();
+        let notes = present.into_iter().chain(self.unsupported());
+        notes.chain(left_out).collect::<Vec<_>>().join(", ")
+    }
+
+    /// What the config lacks, or says without CryTerm taking it over.
+    fn unsupported(&self) -> Vec<String> {
+        let host = &self.found.host;
+        let no_user = host.user.is_empty().then_some("No user");
+        let notes = host.notes.iter().map(|note| match note {
             Note::ProxyJump => "ProxyJump is not supported",
             Note::ProxyCommand => "ProxyCommand is not supported",
+            Note::HostKeyAlias => "HostKeyAlias is not supported",
             Note::Match => "Match blocks may be left out",
         });
-        let notes: Vec<_> = present.into_iter().chain(notes).collect();
-        notes.join(", ")
+        let notes = no_user.into_iter().chain(notes);
+        notes.map(str::to_owned).collect()
     }
 }
 
@@ -792,6 +871,13 @@ impl Summary {
             lines.push(format!("Without a key: {}", self.without_key.len()));
             let hosts = self.without_key.iter();
             lines.extend(hosts.map(|(name, reason)| format!("{name}: {reason}")));
+        }
+        let mut notes = self.notes.clone();
+        notes.retain(|(_, notes)| !notes.is_empty());
+        if !notes.is_empty() {
+            lines.push(format!("With notes: {}", notes.len()));
+            let hosts = notes.iter();
+            lines.extend(hosts.map(|(name, notes)| format!("{name}: {}", notes.join(", "))));
         }
         if !self.skipped.is_empty() {
             let names = self.skipped.join(", ");
@@ -893,7 +979,10 @@ impl Render for HostImport {
             .on_key_down(cx.listener(|import, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    import.close(cx);
+                    // It may be meant for a dialog that has just closed.
+                    if import.run().is_none() {
+                        import.close(cx);
+                    }
                 }
             }))
             .size_full()

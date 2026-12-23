@@ -10,11 +10,14 @@ use std::{
 };
 
 use cryterm_app::SessionState;
+use cryterm_ssh::parse_private_key;
 use cryterm_vault::{
     Contents, Host, HostId, HostLogin, KeyId, KnownHost, Login, Password, SshKey, Vault,
 };
 use gpui_kit::{
-    Role, ScrollDelta, TestAppContext, point, px,
+    Role, ScrollDelta, TestAppContext,
+    component::WindowExt,
+    point, px,
     test::{ElementSnapshot, TestWindowExt},
 };
 use support::{
@@ -210,6 +213,8 @@ async fn reads_every_key_once_and_goes_on_without_those_it_cannot_open(cx: &mut 
             window.ssh_dir.path().file_name().unwrap().display(),
         ),
     );
+    let known_hosts = format!("one {}\n", host_key("import-unchanged"));
+    fs::write(window.ssh_dir.path().join("known_hosts"), known_hosts).unwrap();
     let before = files(window.ssh_dir.path());
     open_import(&mut window);
     let shown = preview(&mut window);
@@ -257,17 +262,27 @@ async fn reads_every_key_once_and_goes_on_without_those_it_cannot_open(cx: &mut 
     let (first, second) = (Some(first.id), Some(second.id));
     let expected = [first, first, None, None, second, second, None, None];
     assert_eq!(hosts, expected);
+    let has_known_host = contents(&mut window, |contents| !contents.known_hosts.is_empty());
+    assert!(has_known_host);
     assert_eq!(files(window.ssh_dir.path()), before);
 }
 
 #[gpui_kit::test]
 async fn uses_the_keys_that_are_in_the_vault(cx: &mut TestAppContext) {
+    for passphrase in ["", PASSPHRASE] {
+        uses_known_keys(passphrase, cx).await;
+        cx.update(|cx| cx.clear_key_bindings());
+    }
+}
+
+/// Without asking for the passphrase of their files.
+async fn uses_known_keys(passphrase: &str, cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     let dir = window.ssh_dir.path().to_owned();
     for name in ["known", "deleted"] {
-        let key = VaultKey::new(
-            cryterm_ssh::load_private_key(&key_file(&window.ssh_dir, name, "ed25519", "")).unwrap(),
-        );
+        let file = key_file(&window.ssh_dir, name, "ed25519", passphrase);
+        let text = fs::read_to_string(file).unwrap();
+        let key = VaultKey::new(parse_private_key(&text, Some(passphrase)).unwrap());
         let id = window.vault(|vault, cx| vault.add_key(format!("my {name}"), key.key, cx));
         let id = id.await.unwrap();
         let delete = move |contents: &mut Contents| {
@@ -296,13 +311,55 @@ async fn uses_the_keys_that_are_in_the_vault(cx: &mut TestAppContext) {
         assert_eq!((keys.len(), &keys), (2, &used));
         assert!(contents.keys.iter().all(|key| key.deleted_at.is_none()));
     });
+    window.close();
 }
+
+/// It goes for good while the import asks for the passphrase of another one.
+#[gpui_kit::test]
+async fn tells_that_a_known_key_is_gone_by_then(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    let known = key_file(&window.ssh_dir, "known", "ed25519", PASSPHRASE);
+    let other = key_file(&window.ssh_dir, "other", "ed25519", PASSPHRASE);
+    let text = fs::read_to_string(&known).unwrap();
+    let key = parse_private_key(&text, Some(PASSPHRASE)).unwrap();
+    let id = window.vault(|vault, cx| vault.add_key("my known".to_owned(), key, cx));
+    let id = id.await.unwrap();
+    write_config(
+        &window,
+        &format!(
+            "Host one\n  IdentityFile {}\nHost two\n  IdentityFile {}\n",
+            known.display(),
+            other.display()
+        ),
+    );
+    open_import(&mut window);
+    start(&mut window);
+    let asked = window.form_dialog();
+    assert_eq!(asked.as_deref(), Some("Passphrase for “other”"));
+    let purge = move |contents: &mut Contents| contents.purge_key(id);
+    let purged = window.vault(|vault, cx| vault.change(purge, cx));
+    purged.await.unwrap();
+    window.input(PASSPHRASE);
+    window.press("enter");
+    let summary = "Imported: 2\nWith notes: 1\none: its key is not in the vault any more";
+    assert_eq!(window.label("import-summary").as_deref(), Some(summary));
+    contents(&mut window, |contents| {
+        let keys: Vec<_> = contents.hosts.iter().map(|host| login(host).key).collect();
+        assert_eq!(keys, [None, Some(contents.keys[0].id)]);
+    });
+}
+
+const OTHER_HOST_KEY: &str = "ssh-ed25519 host key left out: it differs from the confirmed one";
+const UNREADABLE_HOST_KEY: &str = "host keys left out: the confirmed one cannot be read";
 
 #[gpui_kit::test]
 async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     let key = |name: &str| host_key(&format!("import-{name}"));
     let [first, second, confirmed, revoked] = ["first", "second", "confirmed", "revoked"].map(key);
+    let ecdsa = key_file(&window.ssh_dir, "host-ecdsa", "ecdsa", "");
+    let ecdsa = public_key_of(&ecdsa, "").unwrap();
+    let ecdsa = ecdsa.strip_suffix(" host-ecdsa").unwrap();
     let known = |address: &str, port, jump_host, keys: &[&str]| KnownHost {
         address: address.to_owned(),
         port,
@@ -327,6 +384,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
         format!(
             "atlas.example.com {first}\n\
              atlas.example.com {confirmed}\n\
+             atlas.example.com {ecdsa}\n\
              [harbor.example.com]:2222 {first}\n\
              [harbor.example.com]:2222 {second}\n"
         ),
@@ -344,6 +402,8 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
          quarry.example.com {first}\n\
          inner.example.com {first}\n\
          proxied.example.com {first}\n\
+         aliased.example.com {first}\n\
+         other-name {first}\n\
          git {first}\n\
          @revoked lost.example.com {revoked}\n\
          lost.example.com {revoked}\n\
@@ -358,8 +418,10 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
          Host quarry\n  HostName quarry.example.com\n\
          Host inner\n  HostName inner.example.com\n  ProxyJump atlas\n\
          Host proxied\n  HostName proxied.example.com\n  ProxyCommand nc %h %p\n\
+         Host aliased\n  HostName aliased.example.com\n  HostKeyAlias other-name\n\
          Host git\n  HostName git.example.com\n\
          Host lost\n  HostName lost.example.com\n\
+         Match host git.example.com exec \"false\"\n  Port 2200\n\
          Host *\n  User alice\n",
     );
     open_import(&mut window);
@@ -371,21 +433,36 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
     });
     let known_and_notes: Vec<_> = known_and_notes.collect();
     let expected = [
+        ("Left out", OTHER_HOST_KEY),
+        ("Left out", OTHER_HOST_KEY),
         ("Known", ""),
-        ("Known", ""),
-        ("Known", ""),
-        ("Known", ""),
+        ("Left out", UNREADABLE_HOST_KEY),
         ("", "ProxyJump is not supported"),
         ("", "ProxyCommand is not supported"),
-        ("", ""),
+        ("", "HostKeyAlias is not supported"),
+        ("", "Match blocks may be left out"),
         ("", ""),
     ];
     assert_eq!(known_and_notes, expected);
     start(&mut window);
 
-    assert_eq!(host_names(&mut window).len(), 8);
+    // The summary names it once more.
+    let summary = window.label("import-summary").unwrap();
+    let (_, notes) = summary.split_once("With notes: 7\n").unwrap();
+    let expected = format!(
+        "atlas: {OTHER_HOST_KEY}\n\
+         atlas-root: {OTHER_HOST_KEY}\n\
+         quarry: {UNREADABLE_HOST_KEY}\n\
+         inner: ProxyJump is not supported\n\
+         proxied: ProxyCommand is not supported\n\
+         aliased: HostKeyAlias is not supported\n\
+         git: Match blocks may be left out"
+    );
+    assert_eq!(notes, expected);
+
+    assert_eq!(host_names(&mut window).len(), 9);
     let expected = [
-        known("Atlas.Example.com", 22, None, &[&confirmed, &first]),
+        known("Atlas.Example.com", 22, None, &[&confirmed, ecdsa]),
         stored[1].clone(),
         stored[2].clone(),
         known("harbor.example.com", 2222, None, &[&first, &second]),
@@ -433,6 +510,51 @@ async fn marks_the_hosts_that_are_in_the_vault(cx: &mut TestAppContext) {
     assert_eq!(host_names(&mut window).len(), 3);
 }
 
+/// The vault changes while the preview is open.
+#[gpui_kit::test]
+async fn follows_the_vault_with_its_marks(cx: &mut TestAppContext) {
+    let mut deleted = VaultHost::new("atlas", 22, "alice", VaultKey::generate("import-follows"));
+    deleted.deleted_at = Some(SystemTime::now());
+    let mut window = Window::open_with(vec![deleted], cx).await;
+    write_config(&window, "Host atlas\nHost harbor\nHost *\n  User alice\n");
+    open_import(&mut window);
+    assert_eq!(chosen(&mut window), [true, true]);
+    window.press("down");
+    window.press("space");
+    let set_deleted = |window: &mut Window, deleted_at| {
+        let change = move |contents: &mut Contents| contents.hosts[0].deleted_at = deleted_at;
+        window.vault(|vault, cx| vault.change(change, cx))
+    };
+    set_deleted(&mut window, None).await.unwrap();
+    let marked = "- | atlas | alice@atlas |  |  | Already in the vault";
+    // What the user has chosen stays.
+    let harbor = "- | harbor | alice@harbor |  |  | ";
+    assert_eq!(preview(&mut window), [marked, harbor]);
+    set_deleted(&mut window, Some(SystemTime::now()))
+        .await
+        .unwrap();
+    let atlas = "x | atlas | alice@atlas |  |  | ";
+    assert_eq!(preview(&mut window), [atlas, harbor]);
+}
+
+#[gpui_kit::test]
+async fn does_not_choose_a_host_without_a_user(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config(
+        &window,
+        "Host atlas\n  User \"\"\nHost harbor\n  User alice\n",
+    );
+    open_import(&mut window);
+    let shown = [
+        "- | atlas | @atlas |  |  | No user",
+        "x | harbor | alice@harbor |  |  | ",
+    ];
+    assert_eq!(preview(&mut window), shown);
+    // Nothing has been changed yet.
+    window.press_quit();
+    assert!(!window.is_open());
+}
+
 #[gpui_kit::test]
 async fn tells_what_it_cannot_read_and_offers_the_rest(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
@@ -458,7 +580,7 @@ async fn tells_what_it_cannot_read_and_offers_the_rest(cx: &mut TestAppContext) 
     window.choose_file(Some(config.clone()));
     let (path, dir) = (config.display(), dir.display());
     assert_eq!(window.label("config-path"), Some(path.to_string()));
-    let title = "4 lines cannot be used";
+    let title = "4 problems in these files";
     assert_eq!(window.label("config-problems").as_deref(), Some(title));
     let mut lines = window.elements(Role::Label);
     lines.retain(|line| line.path().contains(&"problem-lines".into()));
@@ -617,37 +739,167 @@ async fn takes_over_everything_or_nothing(cx: &mut TestAppContext) {
     assert_eq!((outcomes[0], outcomes[11]), (false, true));
 }
 
-/// The import has given everything to the vault, which has not begun to write it.
+/// Starts the import of a single Host and stops when it has given everything to
+/// the vault, which has not begun to write it.
+fn start_until_it_saves(window: &mut Window) {
+    write_config(window, "Host atlas\n");
+    open_import(window);
+    window.focus("start-import");
+    window.update(|window, cx| window.press("enter", cx));
+    go_on_until_it_saves(window);
+}
+
+fn go_on_until_it_saves(window: &mut Window) {
+    let is_saving = |window: &mut Window| {
+        window.draw();
+        window.update(|window, _| window.find("cancel-import").disabled() == Some(true))
+    };
+    while !is_saving(window) {
+        window.go_on(1);
+    }
+}
+
 #[gpui_kit::test]
-async fn writes_nothing_once_it_is_locked_or_closed(cx: &mut TestAppContext) {
-    for closes in [false, true] {
-        let dir = data_dir_with_vault();
-        let file = || fs::read(dir.path().join("vault.cryterm")).unwrap();
-        let mut window = Window::start(dir.path(), cx).await;
-        window.unlock();
-        write_config(&window, "Host atlas\n");
+async fn writes_nothing_once_it_is_locked(cx: &mut TestAppContext) {
+    let dir = data_dir_with_vault();
+    let file = || fs::read(dir.path().join("vault.cryterm")).unwrap();
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    let before = file();
+    start_until_it_saves(&mut window);
+    window.vault(|vault, cx| vault.lock(cx));
+    window.advance_clock(Duration::ZERO);
+    window.close();
+    assert!(file() == before);
+}
+
+/// The question whether to stop it is answered in the last moment.
+#[gpui_kit::test]
+async fn writes_nothing_once_the_user_stops_it(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config(&window, "Host atlas\n");
+    open_import(&mut window);
+    window.focus("start-import");
+    let is_mac = cfg!(target_os = "macos");
+    // Nothing in the background gets its turn in between.
+    window.update(|window, cx| {
+        window.press("enter", cx);
+        window.press(if is_mac { "cmd-k" } else { "ctrl-shift-k" }, cx);
+    });
+    window.input("New host");
+    window.update(|window, cx| window.press("enter", cx));
+    go_on_until_it_saves(&mut window);
+    window.click("answer-yes");
+    assert!(window.is_there("host-form-title"));
+    assert_eq!(counts(&mut window), [0; 3]);
+}
+
+/// What the vault has accepted is safe, whatever happens to the window.
+#[gpui_kit::test]
+async fn is_written_although_the_window_is_gone(cx: &mut TestAppContext) {
+    let dir = data_dir_with_vault();
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    start_until_it_saves(&mut window);
+    window.close_and_quit();
+    let contents = contents_of_file(dir.path());
+    assert_eq!(contents.hosts.len(), 1);
+}
+
+/// What is in the file. The folder itself is still locked by this process.
+fn contents_of_file(dir: &Path) -> Contents {
+    let left = tempfile::tempdir().unwrap();
+    let file = "vault.cryterm";
+    fs::copy(dir.join(file), left.path().join(file)).unwrap();
+    let vault = Vault::unlock(left.path(), &Password::new(PASSWORD).unwrap()).unwrap();
+    vault.contents().clone()
+}
+
+const UNFINISHED: &str = "The import of hosts is not finished.";
+
+#[gpui_kit::test]
+async fn asks_before_it_quits_with_an_import(cx: &mut TestAppContext) {
+    for is_running in [false, true] {
+        let mut window = Window::open_with(Vec::new(), cx).await;
+        window.connect_screen_reader();
+        write_config_with_keys(&window);
         open_import(&mut window);
-        window.focus("start-import");
-        let before = file();
-        window.update(|window, cx| window.press("enter", cx));
-        let is_saving = |window: &mut Window| {
-            window.draw();
-            window.update(|window, _| window.find("cancel-import").disabled() == Some(true))
-        };
-        while !is_saving(&mut window) {
-            window.go_on(1);
+        match is_running {
+            // Changes the choice.
+            false => window.press("space"),
+            true => start(&mut window),
         }
-        match closes {
-            false => {
-                window.vault(|vault, cx| vault.lock(cx));
-                window.advance_clock(Duration::ZERO);
-                window.close();
+        window.press_quit();
+        assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+        let tree = window.accessibility_tree();
+        assert!(tree.contains(UNFINISHED) && !tree.contains("about the host"));
+        window.press("escape");
+        assert!(window.dialogs().is_empty());
+        match is_running {
+            false => window.press("space"),
+            true => {
+                window.input(PASSPHRASE);
+                window.press("enter");
+                assert_eq!(counts(&mut window), [2; 3]);
             }
-            true => window.close_and_quit(),
         }
-        assert!(file() == before, "closes: {closes}");
+        // Now there is nothing to lose.
+        window.press_quit();
+        assert!(!window.is_open());
         cx.update(|cx| cx.clear_key_bindings());
     }
+}
+
+/// The import goes on behind the question.
+#[gpui_kit::test]
+async fn takes_the_question_back_when_the_import_is_finished(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config(&window, "Host atlas\n");
+    open_import(&mut window);
+    window.focus("start-import");
+    let is_mac = cfg!(target_os = "macos");
+    // Nothing in the background gets its turn in between.
+    window.update(|window, cx| {
+        window.press("enter", cx);
+        window.press(if is_mac { "cmd-q" } else { "ctrl-shift-q" }, cx);
+    });
+    assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+    window.advance_clock(Duration::ZERO);
+    assert!(window.is_open() && window.dialogs().is_empty());
+    assert!(window.label("import-summary").is_some());
+}
+
+/// Between two questions for a passphrase, one press too many must not end it.
+#[gpui_kit::test]
+async fn goes_on_after_escape_while_it_runs(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write_config_with_keys(&window);
+    open_import(&mut window);
+    window.focus("start-import");
+    window.update(|window, cx| {
+        window.press("enter", cx);
+        window.press("escape", cx);
+    });
+    window.advance_clock(Duration::ZERO);
+    assert!(window.form_dialog().is_some());
+    window.press("escape");
+    assert_eq!(counts(&mut window)[0], 2);
+    window.press("escape");
+    assert!(!window.is_there("import-heading"));
+
+    // "Cancel" ends it at any time.
+    window.click("import-hosts");
+    window.press("down");
+    window.press("space");
+    window.focus("start-import");
+    window.update(|window, cx| {
+        window.press("space", cx);
+        window.render_frame(cx);
+        window.click("cancel-import", cx);
+    });
+    window.advance_clock(Duration::ZERO);
+    assert!(!window.is_there("import-heading") && window.form_dialog().is_none());
+    assert_eq!(counts(&mut window)[0], 2);
 }
 
 fn change_password(window: &mut Window) {
@@ -744,13 +996,7 @@ async fn takes_over_nothing_if_the_app_quits(cx: &mut TestAppContext) {
             }
         }
         cx.update(|cx| cx.clear_key_bindings());
-        // The folder itself is still locked by this process.
-        let left = tempfile::tempdir().unwrap();
-        let file = "vault.cryterm";
-        fs::copy(dir.path().join(file), left.path().join(file)).unwrap();
-        let password = Password::new(PASSWORD).unwrap();
-        let vault = Vault::unlock(left.path(), &password).unwrap();
-        let contents = vault.contents();
+        let contents = contents_of_file(dir.path());
         assert!(contents.hosts.is_empty() && contents.keys.is_empty());
     }
 }
@@ -815,6 +1061,23 @@ async fn asks_before_another_command_ends_the_import(cx: &mut TestAppContext) {
     assert_eq!(window.dialogs(), ["Discard your changes?"]);
     window.click("answer-yes");
     assert!(window.is_there("import-heading") && !window.is_there("host-form-title"));
+
+    // A finished one makes room for the next without a question.
+    let import = |window: &mut Window| {
+        window.toggle_palette();
+        window.choose("Import hosts");
+    };
+    window.press("space");
+    window.press("space");
+    start(&mut window);
+    assert!(window.label("import-summary").is_some());
+    import(&mut window);
+    assert_eq!(chosen(&mut window), [false]);
+    // Any other stays as it is.
+    window.press("space");
+    import(&mut window);
+    assert!(window.dialogs().is_empty());
+    assert_eq!(chosen(&mut window), [true]);
 }
 
 #[gpui_kit::test]

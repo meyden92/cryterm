@@ -60,6 +60,8 @@ pub struct ConfiguredHost {
 pub enum Note {
     ProxyJump,
     ProxyCommand,
+    /// The host key is known by another name than the address.
+    HostKeyAlias,
     /// Settings that apply under a condition. They are taken over if it can be
     /// checked without a command or the network, and is met.
     Match,
@@ -478,6 +480,9 @@ fn configured_host(
         Some([]) => notes.push(Note::ProxyCommand),
         Some(jumps) if jumps.iter().all(|jump| is_none(jump)) => {}
         Some(_) => notes.push(Note::ProxyJump),
+    }
+    if params.host_key_alias.is_some() {
+        notes.push(Note::HostKeyAlias);
     }
     if depends_on_match {
         notes.push(Note::Match);

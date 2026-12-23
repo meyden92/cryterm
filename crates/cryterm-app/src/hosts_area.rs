@@ -43,7 +43,9 @@ pub(crate) const NO_HOSTS: &str = "No hosts yet";
 pub(crate) const NO_HOSTS_HINT: &str = "Add the first one to connect to it.";
 
 /// What the user reads before the changes in the form are lost.
-pub(crate) const UNSAVED_HOST: &str = "What you have typed about the host is not saved.";
+const UNSAVED_HOST: &str = "What you have typed about the host is not saved.";
+/// The same for an import, which may be running.
+const UNFINISHED_IMPORT: &str = "The import of hosts is not finished.";
 
 const LIST_COLUMNS: [ListColumn; 5] = [
     ListColumn {
@@ -84,7 +86,7 @@ pub struct HostsArea {
     /// What the side panel shows instead of the selected Host.
     form: Option<OpenForm>,
     /// What the Area shows instead of the Hosts. Never open together with a form.
-    import: Option<(Entity<HostImport>, Subscription)>,
+    import: Option<(Entity<HostImport>, [Subscription; 2])>,
     deleted_notice: Entity<DeletedNotice>,
     _vault_events: Subscription,
 }
@@ -120,12 +122,14 @@ struct Section {
 
 impl HostsArea {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
+        let area = cx.weak_entity();
+        context.hosts.update(cx, |hosts, _| hosts.set_area(area));
         Self {
             _vault_events: cx.subscribe(&context.vault, |area, _, event, cx| match event {
                 // After restoring, form and import are about Hosts as they were before.
                 VaultEvent::Locked | VaultEvent::Restored => {
                     area.form = None;
-                    area.import = None;
+                    area.end_import(cx);
                     cx.notify();
                 }
                 _ => {}
@@ -152,10 +156,22 @@ impl HostsArea {
         self.form.as_ref().map(|open| &open.form)
     }
 
-    /// Whether something that the user has typed would be lost with the window.
-    pub(crate) fn has_unsaved_input(&self, cx: &App) -> bool {
-        self.form()
-            .is_some_and(|form| form.read(cx).has_changes(cx))
+    /// Tells the user what would be lost with the window or with the contents of the
+    /// Vault: the changes in the form, or an import that is changed or running.
+    pub(crate) fn unsaved_input(&self, cx: &App) -> Option<&'static str> {
+        if let Some((import, _)) = &self.import {
+            let has_changes = import.read(cx).has_changes(cx);
+            return has_changes.then_some(UNFINISHED_IMPORT);
+        }
+        let has_changes = self.form()?.read(cx).has_changes(cx);
+        has_changes.then_some(UNSAVED_HOST)
+    }
+
+    /// Nothing of it is written any more, unless it is too late for that.
+    fn end_import(&mut self, cx: &mut Context<Self>) {
+        if let Some((import, _)) = self.import.take() {
+            import.update(cx, |import, cx| import.stop(cx));
+        }
     }
 
     /// Takes the hint about the deleted Host away.
@@ -215,7 +231,7 @@ impl HostsArea {
     fn go_to(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some((import, _)) = &self.import {
             let import = import.read(cx);
-            if next == Next::Import || import.is_saving() {
+            if next == Next::Import && !import.is_done() || import.is_saving() {
                 return false;
             }
             if import.has_changes(cx) {
@@ -245,7 +261,7 @@ impl HostsArea {
 
     fn discard_form(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
-        self.import = None;
+        self.end_import(cx);
         match next {
             Next::Select(id) => self.selected = Some(id),
             Next::NewHost => self.open_form(None, window, cx),
@@ -282,9 +298,6 @@ impl HostsArea {
         let form = cx.new(|cx| HostForm::new(self.context.clone(), host, window, cx));
         let events = cx.subscribe_in(&form, window, Self::handle_form_event);
         form.update(cx, |form, cx| form.focus(window, cx));
-        self.context
-            .hosts
-            .update(cx, |hosts, _| hosts.set_form(&form));
         self.form = Some(OpenForm {
             form,
             next: None,
@@ -295,11 +308,15 @@ impl HostsArea {
 
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let import = cx.new(|cx| HostImport::new(self.context.clone(), window, cx));
-        let closed = cx.subscribe(&import, |area, _, _: &ImportClosed, cx| {
-            area.import = None;
-            cx.notify();
-        });
-        self.import = Some((import, closed));
+        let subscriptions = [
+            cx.subscribe(&import, |area, _, _: &ImportClosed, cx| {
+                area.import = None;
+                cx.notify();
+            }),
+            // A question about quitting has to know when it is finished.
+            cx.observe(&import, |_, _, cx| cx.notify()),
+        ];
+        self.import = Some((import, subscriptions));
         cx.notify();
     }
 
