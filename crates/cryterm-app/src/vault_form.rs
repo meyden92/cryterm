@@ -1,7 +1,7 @@
 //! What the forms about the Vault are made of.
 
 use cryterm_ui::tokens;
-use cryterm_vault::SecretText;
+use cryterm_vault::{Password, PasswordError, SecretText};
 use gpui_kit::{
     App, Div, Entity, FontWeight, IntoElement, Pixels, Role, SharedString, TestSupportExt,
     assets::IconName,
@@ -70,6 +70,23 @@ pub(crate) fn password_field(
 /// cleared, which only GPUI Kit could change.
 pub(crate) fn typed_secret(field: &Entity<InputState>, cx: &App) -> SecretText {
     SecretText::new(field.read(cx).text().to_string())
+}
+
+/// The new password that has been typed twice, or what is wrong with it. `name`
+/// tells which password it is.
+pub(crate) fn typed_new_password(
+    name: &str,
+    password: &Entity<InputState>,
+    repeated: &Entity<InputState>,
+    cx: &App,
+) -> Result<Password, String> {
+    let typed = typed_secret(password, cx);
+    let password = Password::new(typed.as_str())
+        .map_err(|PasswordError::TooShort| format!("The {name} needs at least 12 characters."))?;
+    match typed.as_str() == typed_secret(repeated, cx).as_str() {
+        true => Ok(password),
+        false => Err("The two passwords are not the same.".to_owned()),
+    }
 }
 
 pub(crate) fn problem(message: impl Into<SharedString>) -> impl IntoElement {

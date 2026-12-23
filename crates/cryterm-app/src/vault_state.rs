@@ -7,8 +7,8 @@ use std::{
 
 use cryterm_ssh::{PrivateKey, private_key_text};
 use cryterm_vault::{
-    Contents, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText, SshKey, Vault,
-    VaultError, VaultStatus, status,
+    Backup, Contents, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText, SshKey,
+    Vault, VaultError, VaultStatus, status,
 };
 use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -35,12 +35,18 @@ pub enum VaultPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultEvent {
     Opened,
+    /// Comes before `Opened` if this is another Vault than the locked one, which
+    /// nobody has opened.
+    Replaced,
     Locked,
     Changed,
     /// A change could not be written, so the contents have stayed the same.
     ChangeFailed(VaultError),
     /// The Vault has locked meanwhile, so no form can tell it any more.
     PasswordNotChanged(VaultError),
+    /// The user may be anywhere in the app by now, or on the lock screen. After an
+    /// error there is no new Backup to rely on.
+    BackupFinished(Result<(), VaultError>),
 }
 
 /// The Recovery Code that the user has not confirmed yet, readable only with the
@@ -145,15 +151,49 @@ impl VaultState {
         password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let fill = fill_new_vault(cx);
+        self.open_new_vault(
+            move |dir| {
+                let (mut created, code) = Vault::create(dir, &password, KdfCost::calibrate())?;
+                fill(&mut created);
+                Ok((created, code))
+            },
+            cx,
+        )
+    }
+
+    /// Like [`Self::create`], but with the contents of the Backup. If there is a
+    /// locked Vault, it takes its place.
+    pub fn create_from_backup(
+        &mut self,
+        backup: Backup,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let create = match self.phase {
+            VaultPhase::Locked(_) => Vault::replace_with_backup,
+            _ => Vault::create_from_backup,
+        };
+        self.open_new_vault(
+            move |dir| create(dir, backup, &password, KdfCost::calibrate()),
+            cx,
+        )
+    }
+
+    /// Opens the Vault that `create` makes in the folder.
+    fn open_new_vault(
+        &mut self,
+        create: impl FnOnce(&Path) -> Result<(Vault, RecoveryCode), VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let replaces = matches!(self.phase, VaultPhase::Locked(_));
         self.is_setting_password = true;
         self.set_phase(VaultPhase::Busy, cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
-        let fill = fill_new_vault(cx);
         self.enqueue(
-            move |vault| match Vault::create(&dir, &password, KdfCost::calibrate()) {
-                Ok((mut created, recovery_code)) => {
-                    fill(&mut created);
+            move |vault| match create(&dir) {
+                Ok((created, recovery_code)) => {
                     keep(&unconfirmed_code, &recovery_code, &created);
                     let contents = created.contents().clone();
                     *vault = Some(created);
@@ -162,10 +202,13 @@ impl VaultState {
                 // Another CryTerm may have created one.
                 Err(error) => (closed_phase(&dir), Err(error)),
             },
-            |state, (phase, result), cx| {
+            move |state, (phase, result), cx| {
                 state.is_setting_password = false;
                 state.set_phase(phase, cx);
                 state.code_to_show = Some(result?);
+                if replaces {
+                    cx.emit(VaultEvent::Replaced);
+                }
                 cx.emit(VaultEvent::Opened);
                 Ok(())
             },
@@ -379,6 +422,16 @@ impl VaultState {
         self.edit(move |vault| add_key(vault, name, &key), cx)
     }
 
+    /// Replaces the contents with those of the Backup. What opens the Vault stays,
+    /// and so do the settings. `Missing` unless the Vault is open.
+    pub fn restore(
+        &mut self,
+        backup: Backup,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.edit(|vault| vault.restore(backup), cx)
+    }
+
     /// Runs `edit`, which writes what it changes, and tells everyone about it.
     pub(crate) fn edit<R: Send + 'static>(
         &mut self,
@@ -420,6 +473,30 @@ impl VaultState {
                     tell(VaultEvent::ChangeFailed(error), cx);
                     Err(error)
                 }
+            },
+            cx,
+        )
+    }
+
+    /// Writes a Backup that only this password opens, and reads it again to check
+    /// it. Goes on if the Vault locks meanwhile. The window tells about an error.
+    pub fn write_backup(
+        &self,
+        path: PathBuf,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.enqueue(
+            move |vault| {
+                let vault = vault.as_ref().ok_or(VaultError::Missing)?;
+                // When the app quits, nobody is left to be told.
+                vault
+                    .write_backup(&path, &password, KdfCost::calibrate())
+                    .inspect_err(|error| tracing::error!("the backup is not saved: {error}"))
+            },
+            |_, result, cx| {
+                cx.emit(VaultEvent::BackupFinished(result));
+                result
             },
             cx,
         )
@@ -605,14 +682,18 @@ pub(crate) fn explain(error: VaultError) -> String {
         }
         VaultError::WrongSecret => "This is not the master password.".to_owned(),
         VaultError::Damaged => {
-            "The vault file is damaged and cannot be opened. CryTerm leaves it as it is.".to_owned()
+            "The vault file is damaged and cannot be opened. CryTerm leaves it as it is. Restore \
+             a backup to get your hosts and keys back."
+                .to_owned()
         }
         VaultError::NewerVersion => {
             "A newer version of CryTerm has written this vault. Update CryTerm to open it."
                 .to_owned()
         }
         VaultError::WrongKind => {
-            "The vault file is a backup. CryTerm leaves it as it is.".to_owned()
+            "There is a backup in the place of the vault file. CryTerm leaves it as it is. \
+             Restore it like any other backup to use it."
+                .to_owned()
         }
         VaultError::Unreadable(reason) => format!("The vault cannot be read: {reason}."),
         VaultError::NotWritten(reason) => format!("The vault cannot be written: {reason}."),

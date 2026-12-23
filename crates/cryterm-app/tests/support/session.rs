@@ -965,6 +965,20 @@ impl<'a> Window<'a> {
         self.label("vault-progress").is_some()
     }
 
+    /// Chooses the file and locks the Vault after this number of turns. Tells
+    /// whether a Backup was on its way into the file by then.
+    pub fn choose_new_file_and_lock(&mut self, file: PathBuf, turns: usize) -> bool {
+        let is_writing = self.choose_new_file_and_stop(file, turns)
+            && self.label("vault-progress").as_deref() == Some("Saving and checking the backup…");
+        self.vault(|vault, cx| vault.lock(cx));
+        is_writing
+    }
+
+    /// Whether the system asks for a file to read.
+    pub fn asks_for_files(&self) -> bool {
+        self.cx.did_prompt_for_paths()
+    }
+
     /// Whether the system asks where to save a file.
     pub fn asks_for_new_file(&self) -> bool {
         self.cx.did_prompt_for_new_path()

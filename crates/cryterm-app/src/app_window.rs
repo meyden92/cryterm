@@ -23,6 +23,7 @@ use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Run, SecretClipboard, SessionState, Sessions,
     VaultEvent, VaultPhase, VaultState,
     background::QUIT_LIMIT,
+    backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT, UNSAVED_HOST},
@@ -73,6 +74,8 @@ pub struct AppWindow {
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
     sessions: Entity<Sessions>,
+    /// Why the last attempt to make a Backup has failed.
+    failed_backup: Option<String>,
     /// The index of the shown Area in [`AREAS`].
     area: usize,
     /// The view of every Area in [`AREAS`], if it has one.
@@ -133,7 +136,7 @@ impl AppWindow {
                 cx.observe_in(&vault, window, |app_window, _, window, cx| {
                     app_window.follow_vault(window, cx);
                 }),
-                cx.subscribe(&vault, Self::handle_vault_event),
+                cx.subscribe_in(&vault, window, Self::handle_vault_event),
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
             ],
             hosts,
@@ -142,6 +145,7 @@ impl AppWindow {
             vault,
             screen: Screen::Starting,
             unsaved: None,
+            failed_backup: None,
         }
     }
 
@@ -179,7 +183,7 @@ impl AppWindow {
     }
 
     fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|cx| Setup::new(self.vault.clone(), window, cx));
+        let setup = cx.new(|cx| Setup::new(self.vault.clone(), self.sessions.clone(), window, cx));
         self.screen = Screen::Setup(setup);
         cx.notify();
     }
@@ -223,7 +227,8 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
-        let lock_screen = cx.new(|cx| LockScreen::new(self.vault.clone(), window, cx));
+        let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
+        let lock_screen = cx.new(|cx| LockScreen::new(vault, sessions, window, cx));
         // After the dialogs, which give the keyboard back to where it was.
         lock_screen.update(cx, |screen, cx| screen.focus(window, cx));
         self.screen = Screen::Locked(lock_screen);
@@ -245,8 +250,9 @@ impl AppWindow {
 
     fn handle_vault_event(
         &mut self,
-        _: Entity<VaultState>,
+        _: &Entity<VaultState>,
         event: &VaultEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.unsaved = match event {
@@ -263,6 +269,15 @@ impl AppWindow {
                     error => explain(*error),
                 };
                 Some(format!("The master password has not changed. {reason}"))
+            }
+            VaultEvent::BackupFinished(result) => {
+                self.failed_backup = result.err().map(why_not_saved);
+                return cx.notify();
+            }
+            VaultEvent::Replaced => {
+                self.sessions
+                    .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                None
             }
             VaultEvent::Changed => None,
             VaultEvent::Opened => return,
@@ -814,6 +829,7 @@ impl AppWindow {
             .flex_col()
             .child(Self::empty_title_bar(cx))
             .children(self.unsaved_notice(cx))
+            .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
             .child(div().flex_1().min_h_0().children(screen))
             .into_any_element()
@@ -850,6 +866,7 @@ impl AppWindow {
                 this.child(above_dialogs(title_bar.id("window-buttons")))
             })
             .children(self.unsaved_notice(cx))
+            .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
             .child(
                 div()
@@ -870,6 +887,18 @@ impl AppWindow {
                 cx.notify();
             }));
         Some(notice("unsaved-notice", self.unsaved.clone()?, dismiss))
+    }
+
+    /// Tells that there is no new Backup, until the user has seen it.
+    fn failed_backup_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let dismiss = Button::new("dismiss-failed-backup-notice").on_click(cx.listener(
+            |app_window, _, _, cx| {
+                app_window.failed_backup = None;
+                cx.notify();
+            },
+        ));
+        let message = self.failed_backup.clone()?;
+        Some(notice("failed-backup-notice", message, dismiss))
     }
 }
 

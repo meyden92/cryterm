@@ -6,6 +6,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext,
+    backup_settings::BackupSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
     vault_form::{WIDTH, hint},
@@ -40,6 +41,13 @@ const SECTIONS: &[Section] = &[
             cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
                 .into()
         },
+    },
+    Section {
+        title: "Backup",
+        hint: "A backup is one encrypted file with everything in the vault, also the trash, but \
+               not the settings. Keep it on another device: it brings all of it back if this one \
+               is lost or the vault is damaged.",
+        view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
     },
 ];
 

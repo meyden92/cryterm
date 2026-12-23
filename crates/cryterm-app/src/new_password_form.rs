@@ -1,7 +1,7 @@
 use cryterm_ui::tokens;
-use cryterm_vault::{Password, PasswordError, RecoveryCode, VaultError};
+use cryterm_vault::{Backup, Password, PasswordError, RecoveryCode, VaultError};
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, SharedString, Subscription, Task, Window,
+    Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Task, Window,
     component::{
         Disableable,
         button::{Button, ButtonVariants},
@@ -13,7 +13,8 @@ use gpui_kit::{
 
 use crate::{
     VaultEvent, VaultState,
-    vault_form::{password_field, problem, progress, typed_secret},
+    backup_texts::why_not_opened,
+    vault_form::{password_field, problem, progress, typed_new_password, typed_secret},
     vault_state::explain,
 };
 
@@ -22,6 +23,8 @@ use crate::{
 pub(crate) enum Purpose {
     /// For a new Vault.
     Create,
+    /// For a new Vault with the contents of a Backup.
+    Restore,
     /// For the open Vault, with the current password.
     Change,
     /// For the locked Vault, with the Recovery Code.
@@ -58,6 +61,14 @@ impl Purpose {
                 button: "Create vault",
                 progress: "Creating the vault…",
             },
+            Self::Restore => Texts {
+                proof: None,
+                password: "New master password",
+                repeated: "Repeat the new master password",
+                button_id: "restore-vault",
+                button: "Restore backup",
+                progress: "Restoring the backup…",
+            },
             Self::Change => set("Current master password"),
             Self::Reset => set("Recovery code"),
         }
@@ -67,15 +78,21 @@ impl Purpose {
 /// All that has been typed, ready for the Vault.
 enum Typed {
     Create(Password),
+    Restore(Password),
     Change { current: Password, new: Password },
     Reset { code: RecoveryCode, new: Password },
 }
+
+/// Why no Vault has come of the Backup. It has to be opened again.
+pub(crate) struct NotRestored(pub SharedString);
 
 /// Sets a Master Password. After that, the window shows the Recovery Code that
 /// comes with it.
 pub(crate) struct NewPasswordForm {
     vault: Entity<VaultState>,
     purpose: Purpose,
+    /// Only for [`Purpose::Restore`], until it has been submitted.
+    backup: Option<Backup>,
     /// Not used for a new Vault.
     proof: Entity<InputState>,
     password: Entity<InputState>,
@@ -132,6 +149,7 @@ impl NewPasswordForm {
             ],
             vault,
             purpose,
+            backup: None,
             proof,
             password,
             repeated,
@@ -140,10 +158,23 @@ impl NewPasswordForm {
         }
     }
 
+    /// The form for [`Purpose::Restore`]. It is of no use after [`NotRestored`].
+    pub fn for_backup(
+        vault: Entity<VaultState>,
+        backup: Backup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            backup: Some(backup),
+            ..Self::new(vault, Purpose::Restore, window, cx)
+        }
+    }
+
     /// Gives the first field the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.purpose {
-            Purpose::Create => &self.password,
+            Purpose::Create | Purpose::Restore => &self.password,
             Purpose::Change | Purpose::Reset => &self.proof,
         };
         focus(first, window, cx);
@@ -160,11 +191,16 @@ impl NewPasswordForm {
                 return cx.notify();
             }
         };
+        let backup = self.backup.take();
         self.problem = None;
         // Nothing of it stays on the screen, whatever comes of it.
         self.clear(window, cx);
         let set = self.vault.update(cx, |vault, cx| match typed {
             Typed::Create(password) => vault.create(password, cx),
+            Typed::Restore(password) => {
+                let backup = backup.expect("the form is gone after its first attempt");
+                vault.create_from_backup(backup, password, cx)
+            }
             Typed::Change { current, new } => vault.change_password(current, new, cx),
             Typed::Reset { code, new } => vault.reset_password(code, new, cx),
         });
@@ -174,7 +210,11 @@ impl NewPasswordForm {
             let _ = form.update_in(cx, |form, window, cx| {
                 form.setting = None;
                 if let Err(error) = result {
-                    form.problem = Some(form.explain(error).into());
+                    let problem = SharedString::from(form.explain(error));
+                    if form.purpose == Purpose::Restore {
+                        cx.emit(NotRestored(problem.clone()));
+                    }
+                    form.problem = Some(problem);
                     form.focus(window, cx);
                 }
                 cx.notify();
@@ -187,6 +227,7 @@ impl NewPasswordForm {
         let proof = typed_secret(&self.proof, cx);
         match self.purpose {
             Purpose::Create => Ok(Typed::Create(self.new_password(cx)?)),
+            Purpose::Restore => Ok(Typed::Restore(self.new_password(cx)?)),
             Purpose::Change => {
                 let current = Password::new(proof.as_str())
                     .map_err(|PasswordError::TooShort| self.explain(VaultError::WrongSecret))?;
@@ -202,15 +243,8 @@ impl NewPasswordForm {
         }
     }
 
-    fn new_password(&self, cx: &Context<Self>) -> Result<Password, &'static str> {
-        let typed = typed_secret(&self.password, cx);
-        let password = Password::new(typed.as_str()).map_err(
-            |PasswordError::TooShort| "The master password needs at least 12 characters.",
-        )?;
-        match typed.as_str() == typed_secret(&self.repeated, cx).as_str() {
-            true => Ok(password),
-            false => Err("The two passwords are not the same."),
-        }
+    fn new_password(&self, cx: &Context<Self>) -> Result<Password, String> {
+        typed_new_password("master password", &self.password, &self.repeated, cx)
     }
 
     fn explain(&self, error: VaultError) -> String {
@@ -218,6 +252,8 @@ impl NewPasswordForm {
             (VaultError::WrongSecret, Purpose::Reset) => {
                 "This is not the recovery code of this vault.".to_owned()
             }
+            // The Vault that it would replace has not even been read.
+            (VaultError::Damaged, Purpose::Restore) => why_not_opened(error),
             _ => explain(error),
         }
     }
@@ -234,6 +270,8 @@ fn focus(field: &Entity<InputState>, window: &mut Window, cx: &mut Context<NewPa
     field.update(cx, |field, cx| field.focus(window, cx));
 }
 
+impl EventEmitter<NotRestored> for NewPasswordForm {}
+
 impl Render for NewPasswordForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_busy = self.setting.is_some();
@@ -241,7 +279,7 @@ impl Render for NewPasswordForm {
         let proof = texts.proof.map(|label| {
             let field = match self.purpose {
                 Purpose::Reset => Input::new(&self.proof).aria_label(label).readonly(is_busy),
-                Purpose::Create | Purpose::Change => {
+                Purpose::Create | Purpose::Restore | Purpose::Change => {
                     password_field(label, &self.proof, InputContentType::Password, is_busy)
                 }
             };

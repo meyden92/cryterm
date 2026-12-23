@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, and can import them from an SSH config. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
 
 ## Download a test build
 
@@ -101,6 +101,7 @@ The master password or the recovery code opens the file. If both are lost, nobod
 
 - **Change the master password** under Settings > Master password. This needs the current one.
 - **Forgot your password?** on the lock screen sets a new master password with the recovery code.
+- **Restore a backup** in the setup and on the lock screen makes a new vault from a [backup](#backup).
 - **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged.
 
 With every new master password there is a new recovery code, and the old one stops working. The app shows it until you have typed a part of it back. If the vault locks before that, it comes back after the next unlocking.
@@ -108,6 +109,19 @@ With every new master password there is a new recovery code, and the old one sto
 "Copy" puts the recovery code in the clipboard and asks clipboard histories to leave it out. The app takes it away again after 30 seconds, when the vault locks and when the app quits, unless something else has been copied since.
 
 The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
+
+## Backup
+
+A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
+
+- **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app reads the finished file again and compares it with the vault before it says that the backup is saved. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. The master password, the recovery code and the settings stay, and sessions go on.
+- **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
+- **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
+
+Keep a backup on another device or drive, because beside the vault it is lost together with it. A drive that is pulled out while the app writes may keep a file `cryterm-backup.<letters>.tmp`. It is encrypted as well and can be deleted.
+
+A newer version of CryTerm restores old backups. An older one refuses a backup of a newer version and asks for an update.
 
 ## Keyboard shortcuts
 

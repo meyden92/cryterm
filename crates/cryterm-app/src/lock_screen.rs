@@ -11,8 +11,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    VaultPhase, VaultState,
+    Sessions, VaultPhase, VaultState,
     new_password_form::{NewPasswordForm, Purpose},
+    restore_form::RestoreForm,
     start_over_form::StartOverForm,
     vault_form::{hint, password_field, problem, progress, typed_secret, vault_form},
     vault_state::explain,
@@ -22,12 +23,14 @@ use crate::{
 enum Form {
     Unlock,
     ResetPassword(Entity<NewPasswordForm>),
+    Restore(Entity<RestoreForm>),
     StartOver(Entity<StartOverForm>),
 }
 
 /// All that the window shows while the Vault is locked.
 pub(crate) struct LockScreen {
     vault: Entity<VaultState>,
+    sessions: Entity<Sessions>,
     form: Form,
     password: Entity<InputState>,
     /// What was entered last cannot be a Master Password.
@@ -36,7 +39,12 @@ pub(crate) struct LockScreen {
 }
 
 impl LockScreen {
-    pub fn new(vault: Entity<VaultState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vault: Entity<VaultState>,
+        sessions: Entity<Sessions>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -52,6 +60,7 @@ impl LockScreen {
                 }),
             ],
             vault,
+            sessions,
             form: Form::Unlock,
             password,
             too_short: false,
@@ -65,6 +74,7 @@ impl LockScreen {
                 .password
                 .update(cx, |password, cx| password.focus(window, cx)),
             Form::ResetPassword(form) => form.update(cx, |form, cx| form.focus(window, cx)),
+            Form::Restore(form) => form.update(cx, |form, cx| form.focus(window, cx)),
             Form::StartOver(form) => form.update(cx, |form, cx| form.focus(window, cx)),
         }
     }
@@ -79,6 +89,12 @@ impl LockScreen {
         let vault = self.vault.clone();
         let form = cx.new(|cx| NewPasswordForm::new(vault, Purpose::Reset, window, cx));
         self.show(Form::ResetPassword(form), window, cx);
+    }
+
+    fn show_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
+        let form = cx.new(|cx| RestoreForm::new(vault, sessions, window, cx));
+        self.show(Form::Restore(form), window, cx);
     }
 
     fn show_start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,6 +167,15 @@ impl LockScreen {
                             })),
                     )
                     .child(
+                        Button::new("restore-backup")
+                            .link()
+                            .label("Restore a backup")
+                            .disabled(is_busy)
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                screen.show_restore(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("start-over")
                             .link()
                             .label("Start over")
@@ -181,6 +206,9 @@ impl Render for LockScreen {
                     "Choose a new master password with at least 12 characters. You also get a \
                      new recovery code, and this one stops working.",
                 ))
+                .child(form.clone())
+                .child(self.back_button(cx)),
+            Form::Restore(form) => vault_form(form.read(cx).title())
                 .child(form.clone())
                 .child(self.back_button(cx)),
             Form::StartOver(form) => vault_form("Start over")
