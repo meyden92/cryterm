@@ -89,6 +89,8 @@ pub struct HostsArea {
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
     filter: Filter,
+    /// Around all the Hosts, so that the keyboard can get to the first control there.
+    results: FocusHandle,
     /// The Host that has just been saved, which the filter may hide.
     just_saved: Option<HostId>,
     /// What the side panel shows instead of the selected Host.
@@ -145,8 +147,8 @@ impl HostsArea {
                         area.form = None;
                         area.end_import(cx);
                         if *event == VaultEvent::Locked {
-                            // A new one, because the old one could undo the clearing.
-                            area.filter = Filter::new(window, cx);
+                            let filter = &area.filter.field;
+                            filter.update(cx, |filter, cx| filter.clear(window, cx));
                             area.just_saved = None;
                         }
                         cx.notify();
@@ -162,6 +164,7 @@ impl HostsArea {
             // Correct for the size in which the window opens.
             columns: Columns { cards: 4, tiles: 3 },
             filter: Filter::new(window, cx),
+            results: cx.focus_handle(),
             just_saved: None,
             form: None,
             import: None,
@@ -387,12 +390,13 @@ impl HostsArea {
         cx.notify();
     }
 
-    /// Gives the keyboard to the Host, or to the filter if that hides it.
+    /// Gives the keyboard to the Host, or takes it to where the Host would be if the
+    /// filter hides it. In the filter, Enter would connect to another one.
     fn focus_host(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
         let is_shown = self.matching(cx).any(|host| host.id == id);
         let focus = match is_shown {
             true => self.focus_handle(id, true, cx),
-            false => self.filter.field.focus_handle(cx),
+            false => self.results.clone(),
         };
         focus.focus(window, cx);
     }
@@ -425,6 +429,13 @@ impl HostsArea {
         if self.go_to(Next::Select(id), window, cx) {
             window.dispatch_action(Box::new(Run(Command::Connect(id))), cx);
         }
+    }
+
+    /// Moves the keyboard from the filter to what it leaves, which begins with the menu
+    /// of a Group.
+    fn enter_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.results.focus(window, cx);
+        window.focus_next(cx);
     }
 
     /// Moves the keyboard from the filter to the Hosts, if there are any.
@@ -924,9 +935,11 @@ impl Render for HostsArea {
             return import.clone().into_any_element();
         }
         let is_empty = self.context.hosts.read(cx).list(cx).next().is_none();
-        self.filter
-            .field
-            .update(cx, |field, cx| field.set_disabled(is_empty, cx));
+        self.filter.field.update(cx, |field, cx| {
+            // A filter that is left over can still be cleared.
+            let is_disabled = is_empty && field.is_empty(cx);
+            field.set_disabled(is_disabled, cx);
+        });
         let hosts = if is_empty {
             EmptyState::new("no-hosts", NO_HOSTS, NO_HOSTS_HINT)
                 .icon(IconName::Server)
@@ -943,6 +956,7 @@ impl Render for HostsArea {
                 .flex()
                 .flex_col()
                 .gap(tokens::SPACE_L)
+                .track_focus(&self.results)
                 .child(SectionHeading::new("all-hosts", "All hosts"))
                 .child(self.hosts(cx))
                 .into_any_element()
@@ -990,7 +1004,7 @@ impl Render for HostsArea {
                     .flex_1()
                     .min_w(FILTER_MIN_WIDTH)
                     .on_action(cx.listener(|area, _: &IndentInline, window, cx| {
-                        area.leave_filter(window, cx);
+                        area.enter_results(window, cx);
                     }))
                     .on_action(cx.listener(|area, _: &MoveDown, window, cx| {
                         area.leave_filter(window, cx);

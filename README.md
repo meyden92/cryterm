@@ -41,6 +41,7 @@ The area "Hosts" holds the hosts in the vault:
 - **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
