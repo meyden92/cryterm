@@ -119,7 +119,7 @@ impl SidePanel {
             // In its own tab, a Session that is being connected needs nothing.
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
-                Subject::Session(tab) => matches!(tab.read(cx).state(), SessionState::Ended(_)),
+                Subject::Session(tab) => tab.read(cx).has_ended(),
             };
             if can_connect {
                 let connect =

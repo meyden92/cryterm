@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::{
     AREAS, AreaContext, Command, Host, Hosts, LaunchTarget, Run, SessionState, Sessions,
     command_palette,
-    hosts_area::HostsArea,
+    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     side_panel::{SidePanel, Subject},
 };
 
@@ -147,7 +147,7 @@ impl AppWindow {
                         command_palette::commands(self, cx),
                     ],
                     placeholder: command_palette::PLACEHOLDER,
-                    nothing_found: "Nothing found",
+                    nothing_found: "Nothing found".into(),
                 };
                 self.open_palette(offer, window, cx);
             }
@@ -157,8 +157,8 @@ impl AppWindow {
                     groups: vec![command_palette::hosts(hosts)],
                     placeholder: "Find a host",
                     nothing_found: match hosts.list() {
-                        [] => "No hosts yet. Your hosts will come with the vault.",
-                        _ => "No host found",
+                        [] => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
+                        _ => "No host found".into(),
                     },
                 };
                 self.open_palette(offer, window, cx);
@@ -200,7 +200,7 @@ impl AppWindow {
 
     /// Closes the window, with which the app ends. Asks before that if a Session
     /// is connected.
-    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_question.is_some() {
             return;
         }
@@ -271,7 +271,7 @@ impl AppWindow {
         sessions.has_session(host.id, cx).then_some(host)
     }
 
-    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+    fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
         self.side_panel_open = !self.side_panel_open;
         cx.notify();
     }

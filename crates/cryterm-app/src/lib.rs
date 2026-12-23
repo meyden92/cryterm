@@ -19,9 +19,7 @@ mod sessions;
 mod side_panel;
 
 pub use app_window::AppWindow;
-pub use areas::{AREAS, Area, AreaContext};
-pub use command::{COMMANDS, Command, CommandEntry, Run, Shortcut};
-pub use host::{Host, HostId, Hosts};
+pub use host::{Host, Hosts};
 pub use launch::{LaunchError, LaunchTarget, USAGE};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
@@ -29,6 +27,12 @@ pub use sessions::Sessions;
 use gpui_kit::{
     App, AppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
     WindowOptions, base::Root, component::TitleBar, px, size,
+};
+
+use crate::{
+    areas::{AREAS, AreaContext},
+    command::{COMMANDS, Command, Run},
+    host::HostId,
 };
 
 /// Prepares the user interface and the commands, and ends all sessions when the

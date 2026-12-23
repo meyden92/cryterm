@@ -16,7 +16,7 @@ use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
     Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
-        ActiveTheme, Sizable, WindowExt,
+        Sizable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::{DialogEntrance, DialogFooter, DialogId},
     },
@@ -417,12 +417,11 @@ impl Render for SessionTab {
         let title = self
             .program_title
             .clone()
-            .unwrap_or_else(|| format!("{}@{}", self.host.target.user, self.host.target.host));
+            .unwrap_or_else(|| self.host.target.user_at_host());
         let connecting = matches!(
             self.state,
             SessionState::Connecting | SessionState::AwaitingHostKey
         );
-        let border = cx.theme().border;
         let row = || {
             div()
                 .flex()
@@ -431,7 +430,7 @@ impl Render for SessionTab {
                 .px(tokens::SPACE_S)
                 .py(tokens::SPACE_XS)
                 .border_b_1()
-                .border_color(border)
+                .border_color(tokens::BORDER)
         };
 
         let bar = row()
@@ -443,7 +442,7 @@ impl Render for SessionTab {
             )
             .child(
                 div()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(tokens::TEXT_MUTED)
                     .child(self.state.label()),
             )
             .when(connecting, |bar| {

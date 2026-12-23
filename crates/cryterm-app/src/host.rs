@@ -14,7 +14,6 @@ pub struct HostId(u64);
 
 impl HostId {
     /// An ID that no other Host has.
-    #[expect(clippy::new_without_default, reason = "every ID is different")]
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
