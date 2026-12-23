@@ -176,7 +176,7 @@ pub struct SessionTab {
     /// Whether the terminal processes output. The input it sends meanwhile are
     /// replies to the program, because the user acts at other times.
     feeding: bool,
-    /// `None` until the private key is there.
+    /// `None` until the private key and the password are there.
     session: Option<Rc<SessionHandle>>,
     question: Option<Question>,
     /// The user wants to save it once the Host has accepted it.
@@ -187,7 +187,7 @@ pub struct SessionTab {
     forwarding_refused: bool,
     /// Set as long as the session is connected.
     running: Option<Running>,
-    /// Gets the private key first.
+    /// Gets the private key and the password first.
     session_events: Task<()>,
     _subscriptions: [Subscription; 3],
 }
@@ -317,7 +317,7 @@ impl SessionTab {
         }
     }
 
-    /// Ends the session, also if it still waits for the private key.
+    /// Ends the session, also if it still waits for the private key or the password.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.session.is_none() && self.state == SessionState::Connecting {
             self.session_events = Task::ready(());

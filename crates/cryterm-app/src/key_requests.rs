@@ -4,6 +4,7 @@
 use std::{
     collections::{HashSet, VecDeque},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use cryterm_ssh::{PublicKey, SignaturePrompt, SignaturePurpose, parse_private_key};
@@ -18,7 +19,12 @@ use gpui_kit::{
 };
 use tracing::warn;
 
-use crate::Hosts;
+use crate::{Hosts, app_window::leave_keyboard};
+
+/// How long a question has to be there before a click answers it. The click may
+/// have been meant for the terminal or for the question before, and the Host
+/// decides when they change.
+const TIME_TO_READ: Duration = Duration::from_millis(500);
 
 /// Approvals and open questions of one session after the other. Shows the oldest
 /// question, or nothing.
@@ -33,6 +39,8 @@ pub(crate) struct KeyRequests {
     /// At most one for each key.
     open: VecDeque<KeyRequest>,
     last_number: usize,
+    /// The question that has been drawn last, and when it was new.
+    drawn: Option<(usize, Instant)>,
     /// Gets the keyboard back after an answer.
     terminal: FocusHandle,
     bar: FocusHandle,
@@ -56,6 +64,7 @@ impl KeyRequests {
             allowed: HashSet::new(),
             open: VecDeque::new(),
             last_number: 0,
+            drawn: None,
             terminal,
             bar: cx.focus_handle(),
             deny: cx.focus_handle(),
@@ -127,12 +136,17 @@ impl KeyRequests {
         self.keep(|_| false, window, cx);
     }
 
-    /// Refuses what needs a key that is gone by now.
+    /// Refuses what needs a key that is gone by now, and forgets that it was
+    /// allowed. It is not gone while the Vault is locked.
     pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = self.open.iter().map(|request| request.key);
+        if !self.hosts.read(cx).is_open(cx) {
+            return;
+        }
+        let keys = self.forwarded.iter().map(|(id, _)| *id);
         let usable: HashSet<_> = keys
             .filter(|key| self.usable_key(*key, cx).is_some())
             .collect();
+        self.allowed.retain(|key| usable.contains(key));
         self.keep(|request| usable.contains(&request.key), window, cx);
     }
 
@@ -179,17 +193,23 @@ impl KeyRequests {
         }
     }
 
-    fn sign(&self, key: KeyId, prompt: SignaturePrompt, cx: &mut Context<Self>) {
-        let key = self
-            .hosts
-            .update(cx, |hosts, cx| hosts.private_key(key, cx));
-        cx.background_spawn(async move {
-            let text = key.await.ok();
-            let key = text.and_then(|text| parse_private_key(text.as_str(), None).ok());
-            match key {
-                Some(key) => prompt.sign_with(Arc::new(key)),
-                None => warn!("refused a signature, because the vault has not given the key away"),
-            }
+    fn sign(&self, id: KeyId, prompt: SignaturePrompt, cx: &mut Context<Self>) {
+        let text = self.hosts.update(cx, |hosts, cx| hosts.private_key(id, cx));
+        cx.spawn(async move |requests, cx| {
+            let text = text.await;
+            // The Vault may have deleted the key just before it has read it.
+            let is_usable =
+                |requests: &mut Self, cx: &mut Context<Self>| requests.usable_key(id, cx).is_some();
+            let is_usable = requests.update(cx, is_usable).unwrap_or_default();
+            let text = text.ok().filter(|_| is_usable);
+            cx.background_spawn(async move {
+                let key = text.and_then(|text| parse_private_key(text.as_str(), None).ok());
+                match key {
+                    Some(key) => prompt.sign_with(Arc::new(key)),
+                    None => warn!("refused a signature, because the vault has no such key now"),
+                }
+            })
+            .await;
         })
         .detach();
     }
@@ -216,12 +236,19 @@ impl KeyRequests {
 
 impl Render for KeyRequests {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = cx.background_executor().now();
+        let shown = self.shown();
+        if self.drawn.map(|(number, _)| number) != shown {
+            self.drawn = shown.map(|number| (number, now));
+        }
         let bar = self.open.front().map(|request| {
             let question = self.question(request, cx);
             let answer = |allow| {
                 cx.listener(move |requests: &mut Self, event: &ClickEvent, window, cx| {
-                    // The second click of a double click may meet the next question.
-                    if event.click_count() == 1 {
+                    let now = cx.background_executor().now();
+                    let is_new = |(_, since)| now.duration_since(since) < TIME_TO_READ;
+                    // A question that is new never has the keyboard.
+                    if event.is_keyboard() || !requests.drawn.is_none_or(is_new) {
                         requests.answer(allow, window, cx);
                     }
                 })
@@ -238,8 +265,9 @@ impl Render for KeyRequests {
                         requests.terminal.focus(window, cx);
                     }
                 }))
-                // The terminal below gets no clicks.
+                // The terminal below gets no clicks, but keeps the keyboard.
                 .occlude()
+                .capture_any_mouse_down(leave_keyboard)
                 .flex()
                 .items_center()
                 .gap(tokens::SPACE_S)

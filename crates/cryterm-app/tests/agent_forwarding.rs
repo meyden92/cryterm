@@ -22,6 +22,9 @@ const LOG_IN: &str = "ssh -o StrictHostKeyChecking=no -o LogLevel=ERROR dev@loca
 const SIGN: &str =
     "ssh-add -L | tail -1 > k.pub; echo text | ssh-keygen -q -Y sign -n git -f k.pub";
 
+/// A click on a question that is newer than this answers nothing.
+const TIME_TO_READ: Duration = Duration::from_millis(500);
+
 const LOG_IN_QUESTION: &str = "“atlas” wants to use the key “github” to log in as dev";
 const SIGN_QUESTION: &str = "“atlas” wants to use the key “work” to sign data for git";
 
@@ -68,6 +71,7 @@ fn question(window: &mut Window) -> Option<String> {
 fn wait_for_question(window: &mut Window, text: &str) {
     window.wait_until("the host wants a key", |window| question(window).is_some());
     assert_eq!(question(window).unwrap(), text);
+    window.advance_clock(TIME_TO_READ);
 }
 
 /// Runs a command and waits for how it ends. `number` tells it from others.
@@ -295,6 +299,24 @@ async fn takes_neither_the_keyboard_nor_space_from_the_terminal(cx: &mut TestApp
     assert_eq!(window.size(), size);
     assert_eq!(question(&mut window).unwrap(), LOG_IN_QUESTION);
 
+    // The same goes for a program that fills the screen.
+    window.run_command("vim -u NONE");
+    window.wait_until("the program is there", |window| {
+        window.screen().contains("\n~\n")
+    });
+    window.input("i");
+    window.input("a line");
+    window.press("enter");
+    window.input("another");
+    window.wait_until("the text is there", |window| {
+        window.screen().starts_with("a line\nanother")
+    });
+    assert_eq!(window.size(), size);
+    window.press("escape");
+    assert!(question(&mut window).is_some());
+    window.run_command(":q!");
+    window.wait_for_prompt();
+
     // Escape gives the keyboard back without an answer.
     let answer = |window: &mut Window| {
         window.toggle_palette();
@@ -316,6 +338,40 @@ async fn takes_neither_the_keyboard_nor_space_from_the_terminal(cx: &mut TestApp
     window.wait_until("the login works", |window| {
         window.screen().contains("from-42:0")
     });
+}
+
+/// The Host decides when a question appears, so a click may have been meant for
+/// what was there before.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn ignores_a_click_on_a_question_that_has_just_appeared(cx: &mut TestAppContext) {
+    let test_host = TestHost::shared();
+    let mut window = connected(&test_host, "just-appeared", cx).await;
+    window.run_command(&format!("({LOG_IN} true; echo from-$((40 + 2)):$?) &"));
+    window.wait_until("the host wants a key", |window| question(window).is_some());
+    window.click("allow-key-request");
+    assert_eq!(question(&mut window).unwrap(), LOG_IN_QUESTION);
+    // The next one waits behind it.
+    window.run_command(&format!(
+        "({SIGN} > signature; echo signed-$((3 + 4)):$?) &"
+    ));
+    window.watch(Duration::from_secs(1));
+    assert_eq!(question(&mut window).unwrap(), LOG_IN_QUESTION);
+    window.click("allow-key-request");
+    assert_eq!(question(&mut window).unwrap(), SIGN_QUESTION);
+    window.click("allow-key-request");
+    assert_eq!(question(&mut window).unwrap(), SIGN_QUESTION);
+    // A click beside the buttons takes the keyboard from nobody.
+    window.click("key-request");
+    assert_eq!(window.terminal_focused(), Some(true));
+    window.advance_clock(TIME_TO_READ);
+    window.click("deny-key-request");
+    assert_eq!(question(&mut window), None);
+    window.wait_until("both have ended", |window| {
+        let screen = window.screen();
+        screen.contains("from-42:0") && screen.contains("signed-7:")
+    });
+    assert!(!window.screen().contains("signed-7:0"));
 }
 
 #[gpui_kit::test]
@@ -376,6 +432,11 @@ async fn lends_nothing_while_the_vault_is_locked_or_the_key_is_gone(cx: &mut Tes
     wait_for_question(&mut window, SIGN_QUESTION);
     set_deleted(&mut window, work, Some(SystemTime::now()));
     assert_ne!(wait_for_result(&mut window, 5), 0);
+    // A key that comes back is not allowed any more.
+    set_deleted(&mut window, github, None);
+    window.run_command("clear");
+    window.run_command(&log_in);
+    wait_for_question(&mut window, LOG_IN_QUESTION);
 }
 
 #[gpui_kit::test]

@@ -23,6 +23,7 @@ use crate::{
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
+    panel_form::labelled,
     question::{Question, answer, ask},
     running_time::live_for,
     session_tab::JUMP_HOST,
@@ -338,12 +339,19 @@ impl RenderOnce for SidePanel {
         let keys = host.forwarded_keys.iter();
         let keys = keys.filter_map(|key| Some(key_name(contents?, Some(*key))));
         let keys: Vec<_> = keys.collect();
-        let forwarding = DetailList::new("agent-forwarding").row(
+        let keys = match keys.is_empty() {
+            true => "Off".to_owned(),
+            false => keys.join(", "),
+        };
+        // Its name is too long for a row of the list above.
+        let forwarding = labelled(
             "Agent forwarding",
-            match keys.is_empty() {
-                true => "Off".to_owned(),
-                false => keys.join(", "),
-            },
+            div()
+                .id("agent-forwarding")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(format!("Agent forwarding: {keys}"))
+                .child(keys),
         );
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {

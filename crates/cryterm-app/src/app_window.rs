@@ -1112,10 +1112,11 @@ fn ask_to_close(
     })
 }
 
-/// A press on a tab leaves the keyboard with the terminal, because it may end as
-/// a drag or with another button. GPUI Kit's tab takes it before any handler of
-/// ours gets the press, unless this happens in the capture phase.
-fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+/// Leaves the keyboard with the terminal, for a press on a tab, which may end as a
+/// drag or with another button, and on what lies above the terminal. GPUI Kit's
+/// tab takes the keyboard before any handler of ours gets the press, unless this
+/// happens in the capture phase.
+pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
 }
 

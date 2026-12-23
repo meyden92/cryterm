@@ -679,6 +679,32 @@ async fn asks_once_for_each_key_at_a_time_while_the_shell_goes_on() {
 }
 
 #[tokio::test]
+async fn refuses_what_waits_together_with_the_request_that_is_refused() {
+    let (one, two) = (ed25519("waiting-1"), ed25519("waiting-2"));
+    let mut connection = Connection::open("waiting", &[&one, &two], true).await;
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        waiting.push(connection.request(&one, None, b"data").await);
+    }
+    let prompt = connection.asked().await;
+    let other = connection.request(&two, None, b"data").await;
+    let other_prompt = connection.asked().await;
+    // All have arrived by now.
+    connection.asks_nothing().await;
+    prompt.refuse();
+    for requested in waiting {
+        assert_eq!(result(requested).await, None);
+    }
+    connection.asks_nothing().await;
+    other_prompt.sign_with(Arc::clone(&two));
+    assert!(result(other).await.is_some());
+
+    let requested = connection.request(&one, None, b"data").await;
+    connection.asked().await.sign_with(Arc::clone(&one));
+    assert!(result(requested).await.is_some());
+}
+
+#[tokio::test]
 async fn withdraws_the_request_when_the_host_closes_the_channel() {
     let key = ed25519("withdrawn");
     let mut connection = Connection::open("withdrawn-host", &[&key], true).await;

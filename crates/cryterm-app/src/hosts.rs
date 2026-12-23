@@ -117,6 +117,10 @@ impl Hosts {
         }
     }
 
+    pub(crate) fn is_open(&self, cx: &App) -> bool {
+        self.contents(cx).is_some()
+    }
+
     /// The key, unless it is gone or in the Trash or the Vault is locked.
     pub(crate) fn usable_key<'a>(&self, id: KeyId, cx: &'a App) -> Option<&'a SshKey> {
         let mut keys = self.contents(cx)?.keys.iter();
