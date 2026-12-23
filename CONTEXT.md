@@ -5,7 +5,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts**, **Identities** and SSH keys. There is exactly one per user. The **Master Password** opens it, and so do the **Recovery Code** and **Quick Unlock**.
+The user's encrypted collection of **Hosts**, **Identities** and SSH keys. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
 _Avoid_: Account, keychain, store
 
 **Host**:
@@ -45,15 +45,15 @@ Opening a **Session** by typing user and address instead of choosing a **Host** 
 _Avoid_: Ad-hoc connection, temporary host
 
 **Master Password**:
-The secret only the user knows that opens the **Vault**. It never leaves the device.
+The secret only the user knows that opens a **Vault** without sync. It never leaves the device.
 _Avoid_: Login password, passphrase
 
 **Recovery Code**:
-A random code, shown once when the **Vault** is set up, that opens it when the **Master Password** is forgotten.
+A random code, shown only once, that opens the **Vault** when the **Master Password** is forgotten or, with sync, when neither another device nor signing in can help.
 _Avoid_: Recovery key, backup code, emergency kit
 
 **Quick Unlock**:
-Opening the **Vault** on one device with the fingerprint or face check of its operating system instead of the **Master Password**.
+Opening the **Vault** on one device with the fingerprint or face check of its operating system instead of the **Master Password** or signing in.
 _Avoid_: Biometrics, Touch ID, Windows Hello
 
 **Local Copy**:
@@ -71,6 +71,22 @@ _Avoid_: Export, snapshot, archive
 **Sync Server**:
 The self-hosted service that carries the **Vault** between devices and only ever sees it encrypted. SSH connections never pass through it.
 _Avoid_: Server, backend, cloud
+
+**Sign-in Service**:
+The service, such as Pocket ID, that tells the **Sync Server** who the user is. Signing in there opens the **Vault** only on a device that went through **Device Approval**.
+_Avoid_: Account, login server, identity provider
+
+**Device Approval**:
+Letting a newly signed-in device have the **Vault** by confirming, on it and on a device that already has the Vault, that both show the same number. The first device needs none.
+_Avoid_: Pairing, linking, verification
+
+**Conflict**:
+Two different values for the same detail of an entry in the **Vault**, set on two devices that did not know of each other's change. One applies, and the other is kept until the user chooses.
+_Avoid_: Collision, duplicate, merge error
+
+**History**:
+The past changes of one entry in the **Vault**: what changed, when and on which device. The user can bring back single values from it.
+_Avoid_: Versions, log, audit trail
 
 **Area**:
 One of the parts of the app that the navigation leads to, such as Hosts or Keys. An Area whose feature does not exist yet is shown as upcoming.
