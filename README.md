@@ -82,7 +82,7 @@ Importing changes no files. Once a pasted key is saved, the app takes it out of 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
 
 - **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -154,7 +154,7 @@ Locking hides everything behind the lock screen and closes the command palette, 
 
 With the first two, the vault is locked after every start. For the last one, CryTerm puts the key of the vault into the credential store of the system: the login keychain on macOS, the Credential Manager on Windows, or the Secret Service on Linux, such as GNOME Keyring or KDE Wallet. **The vault is then only as safe as your user account and the disk encryption of the device.** Without a credential store, this choice is not available. CryTerm never puts the key into a file instead.
 
-If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then.
+If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. "Start over" cannot find the key of a vault whose file is already damaged when CryTerm starts. If the credential store does not delete the key, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then.
 
 If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 

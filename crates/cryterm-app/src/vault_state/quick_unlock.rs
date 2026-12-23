@@ -3,10 +3,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use cryterm_vault::{Password, RecoveryCode, Vault, VaultError, VaultId, VaultKey};
+use cryterm_vault::{Password, Vault, VaultError, VaultId, VaultKey};
 use gpui_kit::{Context, Task};
 
-use super::{Contents, VaultPhase, VaultState, explain, note_entered_password, reveal};
+use super::{OpenedVault, VaultPhase, VaultState, explain, note_entered_password, reveal};
 use crate::quick_unlock::{
     Availability, QuickUnlockError, QuickUnlocker, delete_envelope, read_envelope, write_envelope,
 };
@@ -276,18 +276,18 @@ impl VaultState {
             }
             let opened = vault.insert(opened);
             let code = reveal(&unconfirmed_code, opened);
-            Ok((opened.contents().clone(), code))
+            Ok(OpenedVault::new(opened, code))
         };
         self.enqueue(unlock, Self::finish_quick_unlock, cx).detach();
     }
 
     fn finish_quick_unlock(
         &mut self,
-        result: Result<(Contents, Option<RecoveryCode>), Refusal>,
+        result: Result<OpenedVault, Refusal>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok((contents, code)) => self.open(contents, code, cx),
+            Ok(opened) => self.open(opened, cx),
             Err(Refusal::Vault(error)) => self.set_phase(VaultPhase::Locked(Some(error)), cx),
             Err(Refusal::Problem(problem)) => {
                 self.set_phase(VaultPhase::Locked(None), cx);
@@ -321,8 +321,9 @@ impl VaultState {
         self.end_quick_unlock(cx);
         if self.has_quick_unlock() {
             self.quick_unlock.is_offered = true;
-            self.delete_useless_envelope(cx);
         }
+        // Nobody has looked for the envelope of a damaged Vault.
+        self.delete_useless_envelope(cx);
     }
 
     /// If that fails, it opens nothing all the same once the key is replaced.

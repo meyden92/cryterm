@@ -8,7 +8,7 @@ use std::{
 use cryterm_ssh::{PrivateKey, private_key_text};
 use cryterm_vault::{
     Backup, Contents, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText, SshKey,
-    Vault, VaultError, VaultStatus, status,
+    Vault, VaultError, VaultId, VaultStatus, status,
 };
 use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -43,7 +43,8 @@ pub enum VaultPhase {
 pub enum VaultEvent {
     Opened,
     /// The locked Vault is gone, without anybody having opened it: the user has
-    /// started over, or there is another one, for which `Opened` comes next.
+    /// started over, or there is another one, for which `Opened` comes next. It may
+    /// have been put there from outside.
     Replaced,
     /// Comes after `Changed` if a Backup has taken the place of all contents.
     Restored,
@@ -75,6 +76,9 @@ type UnconfirmedCode = Arc<Mutex<Option<SealedSecret>>>;
 pub struct VaultState {
     dir: PathBuf,
     phase: VaultPhase,
+    /// The one that was open last. Only who opens this one gets back what the window
+    /// has kept while it was locked.
+    last_open: Option<VaultId>,
     unconfirmed_code: UnconfirmedCode,
     /// The same one to read, until the window takes it to show it. Only while the
     /// Vault is open.
@@ -124,6 +128,7 @@ impl VaultState {
         let state = Self {
             dir: dir.clone(),
             phase: VaultPhase::Busy,
+            last_open: None,
             unconfirmed_code: UnconfirmedCode::default(),
             code_to_show: None,
             is_setting_password: false,
@@ -254,22 +259,24 @@ impl VaultState {
             move |vault| match create(&dir) {
                 Ok((created, recovery_code)) => {
                     keep(&unconfirmed_code, &recovery_code, &created);
-                    let contents = created.contents().clone();
-                    *vault = Some(created);
-                    (VaultPhase::Open(contents), Ok(recovery_code))
+                    let created = vault.insert(created);
+                    Ok(OpenedVault::new(created, Some(recovery_code)))
                 }
                 // Another CryTerm may have created one.
-                Err(error) => (closed_phase(status(&dir)), Err(error)),
+                Err(error) => Err((status(&dir), error)),
             },
-            move |state, (phase, result), cx| {
+            move |state, result, cx| {
                 state.is_setting_password = false;
-                state.set_phase(phase, cx);
-                state.code_to_show = Some(result?);
-                if replaces {
-                    cx.emit(VaultEvent::Replaced);
+                match result {
+                    Ok(created) => {
+                        state.show(created, cx);
+                        Ok(())
+                    }
+                    Err((status, error)) => {
+                        state.set_phase(closed_phase(status), cx);
+                        Err(error)
+                    }
                 }
-                cx.emit(VaultEvent::Opened);
-                Ok(())
             },
             cx,
         )
@@ -288,11 +295,11 @@ impl VaultState {
                 let opened = vault.insert(Vault::unlock(&dir, &password)?);
                 note_entered_password(opened);
                 let code = reveal(&unconfirmed_code, opened);
-                Ok((opened.contents().clone(), code))
+                Ok(OpenedVault::new(opened, code))
             },
             |state, result, cx| match result {
-                Ok((contents, code)) => {
-                    state.open(contents, code, cx);
+                Ok(opened) => {
+                    state.open(opened, cx);
                     Ok(())
                 }
                 Err(error) => {
@@ -323,14 +330,14 @@ impl VaultState {
                 keep(&unconfirmed_code, &new_code, &opened);
                 let opened = vault.insert(opened);
                 note_entered_password(opened);
-                Ok((opened.contents().clone(), new_code))
+                Ok(OpenedVault::new(opened, Some(new_code)))
             },
             |state, result, cx| {
                 state.is_setting_password = false;
                 match result {
-                    Ok((contents, new_code)) => {
+                    Ok(opened) => {
                         state.discard_former_key(cx);
-                        state.open(contents, Some(new_code), cx);
+                        state.open(opened, cx);
                         Ok(())
                     }
                     Err(error) => {
@@ -630,20 +637,23 @@ impl VaultState {
         )
     }
 
-    /// Shows the contents of the Vault, which has just been unlocked. What is due in
-    /// the Trash goes right after that, unlike when a Backup becomes the Vault.
-    fn open(
-        &mut self,
-        contents: Contents,
-        code_to_show: Option<RecoveryCode>,
-        cx: &mut Context<Self>,
-    ) {
-        self.code_to_show = code_to_show;
+    /// Shows the Vault, which has just been unlocked. What is due in the Trash goes
+    /// right after that, unlike when a Backup becomes the Vault.
+    fn open(&mut self, opened: OpenedVault, cx: &mut Context<Self>) {
         self.end_quick_unlock(cx);
-        self.set_phase(VaultPhase::Open(contents), cx);
-        cx.emit(VaultEvent::Opened);
+        self.show(opened, cx);
         self.purge_expired(cx);
         self.follow_auto_lock(cx);
+    }
+
+    fn show(&mut self, opened: OpenedVault, cx: &mut Context<Self>) {
+        let last_open = self.last_open.replace(opened.id);
+        if last_open.is_some_and(|id| id != opened.id) {
+            cx.emit(VaultEvent::Replaced);
+        }
+        self.code_to_show = opened.code_to_show;
+        self.set_phase(VaultPhase::Open(opened.contents), cx);
+        cx.emit(VaultEvent::Opened);
     }
 
     /// Whatever the user has begun takes the place of opening the Vault with the key
@@ -687,6 +697,23 @@ impl VaultState {
 }
 
 impl EventEmitter<VaultEvent> for VaultState {}
+
+/// What a job tells about the Vault that it has opened.
+struct OpenedVault {
+    id: VaultId,
+    contents: Contents,
+    code_to_show: Option<RecoveryCode>,
+}
+
+impl OpenedVault {
+    fn new(vault: &Vault, code_to_show: Option<RecoveryCode>) -> Self {
+        Self {
+            id: vault.id(),
+            contents: vault.contents().clone(),
+            code_to_show,
+        }
+    }
+}
 
 /// Adds what development builds want a new Vault to start with.
 #[cfg(debug_assertions)]
