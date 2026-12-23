@@ -63,16 +63,9 @@ impl Contents {
     }
 
     /// Purges what has been in the Trash for more than 30 days. A deletion
-    /// after `now` comes from a clock that was set back since, and is moved to
-    /// `now`.
+    /// after `now` counts as a new one, but keeps its time: if the clock is
+    /// wrong only now, that time is the right one.
     pub fn purge_expired(&mut self, now: SystemTime) {
-        let hosts = self.hosts.iter_mut().map(|host| &mut host.deleted_at);
-        let identities = self.identities.iter_mut().map(|i| &mut i.deleted_at);
-        let keys = self.keys.iter_mut().map(|key| &mut key.deleted_at);
-        for deleted_at in hosts.chain(identities).chain(keys).flatten() {
-            *deleted_at = now.min(*deleted_at);
-        }
-
         let expired = |deleted_at: Option<SystemTime>| {
             deleted_at
                 .and_then(|time| now.duration_since(time).ok())

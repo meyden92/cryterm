@@ -139,30 +139,20 @@ fn the_trash_keeps_everything_for_30_days() {
 }
 
 #[test]
-fn a_deletion_in_the_future_counts_as_now() {
+fn a_clock_that_is_wrong_for_a_while_purges_nothing_too_early() {
     let dir = tempfile::tempdir().unwrap();
     let (vault, _) = create(dir.path());
-    let now = SystemTime::UNIX_EPOCH + 20_000 * DAY;
-    let mut contents = all_deleted(&vault, now + 400 * DAY);
+    let deleted_at = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+    let mut contents = all_deleted(&vault, deleted_at);
+    let before = contents.clone();
 
-    contents.purge_expired(now);
-    assert!(contents == all_deleted_like(&contents, now));
+    contents.purge_expired(deleted_at - 400 * DAY);
+    assert!(contents == before, "with the clock set back");
+    contents.purge_expired(deleted_at + 29 * DAY);
+    assert!(contents == before, "with the right clock again");
 
-    // The 30 days start there, and not only once the clock has caught up.
-    contents.purge_expired(now + 29 * DAY);
-    assert_eq!(contents.hosts.len(), 2);
-    contents.purge_expired(now + 31 * DAY);
+    contents.purge_expired(deleted_at + 31 * DAY);
     assert!(contents.hosts.is_empty());
     assert!(contents.identities.is_empty());
     assert!(contents.keys.is_empty());
-}
-
-fn all_deleted_like(contents: &Contents, deleted_at: SystemTime) -> Contents {
-    let mut contents = contents.clone();
-    for host in &mut contents.hosts {
-        host.deleted_at = Some(deleted_at);
-    }
-    contents.identities[0].deleted_at = Some(deleted_at);
-    contents.keys[0].deleted_at = Some(deleted_at);
-    contents
 }
