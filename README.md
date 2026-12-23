@@ -99,7 +99,7 @@ Importing changes no files. Once a pasted key is saved, the app takes it out of 
 Programs on a host, such as `git` or `ssh`, can use keys from the vault without having them. This is off for every host until you turn it on in its form and choose the keys. Do that only for hosts you trust: whoever controls the host can use a key as soon as you have allowed it. A change counts from the next connection on.
 
 - The host sees the public part of the chosen keys, never their names, and gets signatures but no private key. CryTerm answers it itself and leaves the agent of your system alone, see [ADR 0007](docs/adr/0007-cryterm-answers-forwarded-agent-requests.md).
-- The first time a host wants to use a key, a bar above the terminal asks, and says what for. "Allow" applies until the session ends, "Deny" only to this request. The bar never takes the keyboard. To answer without the mouse, choose "Answer key request" in the command palette; Escape goes back to the terminal.
+- The first time a host wants to use a key, a bar above the terminal asks, and says what for. "Allow" applies until the session ends, "Deny" to this request and those that already wait for the same key. The bar never takes the keyboard. To answer without the mouse, choose "Answer key request" in the command palette; Escape goes back to the terminal.
 - While the vault is locked, the host gets no signature, not even with a key you have allowed, so long work that needs one fails then. After unlocking, what you have allowed applies again.
 
 If the host does not allow agent forwarding, the tab says so.

@@ -21,7 +21,7 @@ use tracing::warn;
 
 use crate::{Hosts, app_window::leave_keyboard};
 
-/// How long a question has to be there before a click answers it. The click may
+/// How long a question has to be there before a click can begin on it. It may
 /// have been meant for the terminal or for the question before, and the Host
 /// decides when they change.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
@@ -243,12 +243,11 @@ impl Render for KeyRequests {
         }
         let bar = self.open.front().map(|request| {
             let question = self.question(request, cx);
+            let number = request.number;
             let answer = |allow| {
-                cx.listener(move |requests: &mut Self, event: &ClickEvent, window, cx| {
-                    let now = cx.background_executor().now();
-                    let is_new = |(_, since)| now.duration_since(since) < TIME_TO_READ;
-                    // A question that is new never has the keyboard.
-                    if event.is_keyboard() || !requests.drawn.is_none_or(is_new) {
+                cx.listener(move |requests: &mut Self, _: &ClickEvent, window, cx| {
+                    // The next question may be there already, but not drawn yet.
+                    if requests.shown() == Some(number) {
                         requests.answer(allow, window, cx);
                     }
                 })
@@ -267,7 +266,15 @@ impl Render for KeyRequests {
                 }))
                 // The terminal below gets no clicks, but keeps the keyboard.
                 .occlude()
-                .capture_any_mouse_down(leave_keyboard)
+                .capture_any_mouse_down(cx.listener(|requests, event, window, cx| {
+                    leave_keyboard(event, window, cx);
+                    let now = cx.background_executor().now();
+                    let is_new = |(_, since)| now.duration_since(since) < TIME_TO_READ;
+                    if requests.drawn.is_none_or(is_new) {
+                        // The buttons do not get to know of the press.
+                        cx.stop_propagation();
+                    }
+                }))
                 .flex()
                 .items_center()
                 .gap(tokens::SPACE_S)
