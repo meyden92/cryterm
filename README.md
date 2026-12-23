@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts and SSH keys. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced, and the app forgets which host keys were trusted when it closes. The sync server only reports its health.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password. It keeps hosts, SSH keys and the host keys you trust. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash that cannot be opened yet. The other areas say what they will be for. Nothing is synced. The sync server only reports its health.
 
 ## Download a test build
 
@@ -44,7 +44,9 @@ The area "Hosts" holds the hosts in the vault:
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
 
-Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". It keeps the key in the vault and from then on insists on it for this address and port, whichever host in the vault uses them. If it cannot save your answer, it does not log in.
+
+If a host shows another key, the app does not log in and offers no way around it: someone may be intercepting the connection. If you know that the host was reinstalled, choose "Forget host key" in the side panel. The app then asks again at the next connection. The side panel also shows the type and fingerprint of the trusted keys, in the area "Hosts" and beside a session that is not connected.
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 

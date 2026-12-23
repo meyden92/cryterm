@@ -48,7 +48,7 @@ pub fn options(port: u16, key: &Path) -> SessionOptions {
         port,
         user: "test".to_owned(),
         key: Arc::new(load_private_key(key).unwrap()),
-        expected_host_key: None,
+        known_host_keys: Vec::new(),
         size: WindowSize {
             columns: 80,
             rows: 24,

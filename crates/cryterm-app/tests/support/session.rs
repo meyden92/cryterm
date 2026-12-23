@@ -623,6 +623,13 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Clicks before anything in the background gets its turn, so that whatever the
+    /// click begins is still going on afterwards.
+    pub fn click_and_go_on(&mut self, id: &'static str) {
+        self.draw();
+        self.update(|window, cx| window.click(id, cx));
+    }
+
     pub fn press(&mut self, key: &str) {
         self.draw();
         self.update(|window, cx| window.press(key, cx));

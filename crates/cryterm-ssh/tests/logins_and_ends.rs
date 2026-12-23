@@ -5,13 +5,15 @@ mod support;
 
 use std::{
     borrow::Cow,
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
     time::Duration,
 };
 
 use cryterm_ssh::{
-    EndReason, PrivateKey, SessionEvent, SessionEvents, SessionHandle, load_private_key, open,
+    EndReason, HostKey, PrivateKey, SessionEvent, SessionEvents, SessionHandle, load_private_key,
+    open,
 };
 use russh::{
     Channel, ChannelId, Pty, cipher,
@@ -117,6 +119,16 @@ impl Connection {
     async fn open(name: &str, key: &Path, refuses: Option<Step>, mut config: Config) -> Self {
         let host_key = generate_key(&format!("{name}-host"), &["-t", "ed25519", "-N", ""]);
         config.keys = vec![load_private_key(&host_key).unwrap()];
+        Self::open_with(key, refuses, config, Vec::new()).await
+    }
+
+    /// The Host has the keys in `config`, of which `known` are confirmed.
+    async fn open_with(
+        key: &Path,
+        refuses: Option<Step>,
+        config: Config,
+        known: Vec<HostKey>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (login_sender, logins) = mpsc::unbounded_channel();
@@ -133,7 +145,8 @@ impl Connection {
             // Fails when either side hangs up.
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut near).await;
         });
-        let options = options(port, key);
+        let mut options = options(port, key);
+        options.known_host_keys = known;
         let key = Arc::downgrade(&options.key);
         let (handle, events) = open(options, &Handle::current());
         Self {
@@ -306,4 +319,74 @@ async fn ends_when_the_host_hangs_up_while_the_owner_decides() {
         "{event:?}"
     );
     assert!(connection.handle.is_ended());
+}
+
+/// The keys of a Host, one of each type.
+fn host_keys(name: &str) -> [PathBuf; 3] {
+    [
+        ["-t", "ed25519", "-b", "256"],
+        ["-t", "ecdsa", "-b", "256"],
+        ["-t", "rsa", "-b", "2048"],
+    ]
+    .map(|kind| {
+        let name = format!("{name}-{}", kind[1]);
+        generate_key(&name, &[kind.as_slice(), &["-N", ""]].concat())
+    })
+}
+
+fn known(key: &Path) -> HostKey {
+    HostKey::from_openssh(&fs::read_to_string(key.with_extension("pub")).unwrap()).unwrap()
+}
+
+fn config_with(keys: &[PathBuf]) -> Config {
+    Config {
+        keys: keys
+            .iter()
+            .map(|key| load_private_key(key).unwrap())
+            .collect(),
+        ..Config::default()
+    }
+}
+
+#[tokio::test]
+async fn recognizes_a_host_by_any_of_its_keys() {
+    let key = generate_key("recognized", &["-t", "ed25519", "-N", ""]);
+    let host_keys = host_keys("recognized-host");
+    let all = host_keys.each_ref().map(|key| known(key));
+    let [ed25519, ecdsa, rsa] = all.clone();
+    for known in [vec![ed25519], vec![ecdsa], vec![rsa], all.to_vec()] {
+        let types: Vec<_> = known.iter().map(|key| key.key_type().to_owned()).collect();
+        let config = config_with(&host_keys);
+        let mut connection = Connection::open_with(&key, None, config, known).await;
+        let event = connection.next().await;
+        assert!(
+            matches!(event, SessionEvent::Connected),
+            "{types:?}: {event:?}"
+        );
+    }
+}
+
+/// Whichever type it is of: a Host that has none of the known keys any more is not
+/// asked about.
+#[tokio::test]
+async fn does_not_log_in_to_a_host_without_a_known_key() {
+    let key = generate_key("replaced", &["-t", "ed25519", "-N", ""]);
+    let old = host_keys("replaced-old").map(|key| known(&key));
+    let new = host_keys("replaced-new");
+    let [old_ed25519, ..] = old.clone();
+    for (known, host_keys) in [
+        (old.to_vec(), new.as_slice()),
+        (vec![old_ed25519.clone()], &new[..1]),
+        // Another type only.
+        (vec![old_ed25519], &new[2..]),
+    ] {
+        let config = config_with(host_keys);
+        let mut connection = Connection::open_with(&key, None, config, known).await;
+        let event = connection.next().await;
+        assert!(
+            matches!(event, SessionEvent::Ended(EndReason::HostKeyChanged)),
+            "{event:?}"
+        );
+        assert!(connection.logins.try_recv().is_err());
+    }
 }

@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::SystemTime};
 use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, SecretText, VaultError};
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task};
 
-use crate::VaultState;
+use crate::{KnownHosts, VaultState};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
 
@@ -53,6 +53,11 @@ impl Hosts {
     /// that is in the Trash or gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {
         self.get(host.id, cx).unwrap_or(host)
+    }
+
+    /// The confirmed host keys, which belong to addresses instead of Hosts.
+    pub fn known_hosts(&self) -> KnownHosts {
+        KnownHosts::new(self.vault.clone())
     }
 
     /// The names of all Groups, sorted.

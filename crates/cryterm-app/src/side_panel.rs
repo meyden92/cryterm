@@ -1,3 +1,4 @@
+use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
     DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
 };
@@ -14,9 +15,15 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, SessionState, SessionTab, first_click::first_click,
-    hosts_area::HostsArea, key_details::key_details, keys_area::KeysArea,
-    monitor_tile::monitor_tile, running_time::live_for,
+    AreaContext, Command, Run, SessionState, SessionTab,
+    first_click::first_click,
+    hosts_area::HostsArea,
+    key_details::key_details,
+    keys_area::KeysArea,
+    monitor_tile::monitor_tile,
+    question::{Question, ask},
+    running_time::live_for,
+    session_tab::JUMP_HOST,
 };
 
 /// What the side panel is about.
@@ -118,6 +125,33 @@ impl SidePanel {
             .child(SectionHeading::new("also-live-heading", "Also live").nested())
             .child(scroll_area);
         Some(section)
+    }
+
+    fn forget_button(&self, host: &Host) -> Button {
+        let context = self.context.clone();
+        let (address, port) = (host.address.clone(), host.port);
+        let ask_to_forget = move |window: &mut Window, cx: &mut App| {
+            let question = Question {
+                title: "Forget the host key?".into(),
+                description: format!(
+                    "The next time you connect to {address}, port {port}, CryTerm shows you the \
+                     key of the host and asks whether you trust it. Do this only if you know why \
+                     the host has another key, for example because it was reinstalled."
+                )
+                .into(),
+                yes: "Forget host key",
+            };
+            let known_hosts = context.hosts.read(cx).known_hosts();
+            let address = address.clone();
+            // If it fails, the window tells.
+            let forget = move |_: &mut Window, cx: &mut App| {
+                known_hosts.forget(&address, port, JUMP_HOST, cx).detach();
+            };
+            ask(question, forget, context.sessions.clone(), window, cx);
+        };
+        Button::new("forget-host-key")
+            .label("Forget host key")
+            .on_click(first_click(ask_to_forget))
     }
 
     fn actions(
@@ -253,6 +287,15 @@ impl RenderOnce for SidePanel {
             Subject::Host(area) => Some(edit_buttons(area)),
             Subject::Session(_) | Subject::Key(_) => None,
         };
+        // Beside a connected Session the other ones need the space, and there is
+        // nothing to decide about its key.
+        let connected_tab = matches!(self.subject, Subject::Session(_)) && live.is_some();
+        let known = (!connected_tab).then(|| {
+            let known_hosts = hosts.known_hosts();
+            known_hosts.keys(&host.address, host.port, JUMP_HOST, cx)
+        });
+        let known = known.filter(|known| !known.as_ref().is_ok_and(Vec::is_empty));
+        let forget = known.is_some().then(|| self.forget_button(&host));
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
                 .label("Open another session")
@@ -278,6 +321,7 @@ impl RenderOnce for SidePanel {
                     .row("Key", hosts.key_name(&host, cx))
                     .truncated(),
             )
+            .children(known.map(known_host_keys))
             .child(
                 div()
                     .flex()
@@ -286,10 +330,49 @@ impl RenderOnce for SidePanel {
                     .children(self.actions(host, live, window, cx))
                     .children(open_another)
                     .children(obstacle)
-                    .children(edit.into_iter().flatten()),
+                    .children(edit.into_iter().flatten())
+                    .children(forget),
             )
             .children(also_live)
     }
+}
+
+/// What the user has confirmed for the address of the Host.
+fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoElement {
+    let content = match known {
+        Ok(keys) => {
+            let list = DetailList::new("known-host-keys").truncated();
+            let list = keys.iter().fold(list, |list, key| {
+                list.row("Key type", key.key_type().to_owned())
+                    .row("Fingerprint", key.fingerprint())
+            });
+            // Gives way to the buttons in a small window.
+            div()
+                .id("known-host-keys-scroll")
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list)
+                .into_any_element()
+        }
+        Err(UnusableHostKey) => {
+            let text = "The trusted host key cannot be read.";
+            div()
+                .id("unreadable-host-key")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text)
+                .text_color(tokens::DANGER)
+                .child(text)
+                .into_any_element()
+        }
+    };
+    div()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_XS)
+        .child(SectionHeading::new("host-key-heading", "Trusted host key").nested())
+        .child(content)
 }
 
 fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {

@@ -39,8 +39,8 @@ pub struct SessionOptions {
     /// Dropped as soon as the login is over. Behind a pointer, because moving a
     /// key would leave copies in memory that nothing overwrites.
     pub key: Arc<PrivateKey>,
-    /// The key to insist on. Without one, the session asks.
-    pub expected_host_key: Option<HostKey>,
+    /// The keys of which the Host has to show one. Without any, the session asks.
+    pub known_host_keys: Vec<HostKey>,
     pub size: WindowSize,
     pub timings: SessionTimings,
 }
@@ -98,7 +98,7 @@ pub enum EndReason {
     /// The Host speaks SSH, but there is no secure way to talk to it.
     NegotiationFailed,
     HostKeyRejected,
-    /// The Host has another key than the expected one.
+    /// The Host has none of the known keys.
     HostKeyChanged,
     AuthenticationRejected,
     /// The Host accepts the login, but opens no shell in a terminal.
@@ -281,13 +281,14 @@ async fn connect(
         }
         let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
         let (transport, lease) = Transport::new(stream, write_timeout);
+        let config = config(timings, &options.known_host_keys);
         let client = Client {
-            trusted: options.expected_host_key,
+            known_host_keys: options.known_host_keys,
             events: events.clone(),
             asking: asking.clone(),
             connection: transport.connection(),
         };
-        let mut connection = client::connect_stream(Arc::new(config(timings)), transport, client)
+        let mut connection = client::connect_stream(Arc::new(config), transport, client)
             .await
             .map_err(|error| match error {
                 ClientError::HostKeyRejected => EndReason::HostKeyRejected,

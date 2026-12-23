@@ -18,6 +18,7 @@ mod key_details;
 mod key_export;
 mod key_import;
 mod keys_area;
+mod known_hosts;
 mod last_used;
 mod lock_screen;
 pub mod logging;
@@ -41,6 +42,7 @@ mod vault_state;
 
 pub use app_window::AppWindow;
 pub use hosts::{Hosts, host_element_id};
+pub use known_hosts::KnownHosts;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;

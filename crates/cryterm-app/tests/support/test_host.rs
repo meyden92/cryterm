@@ -57,6 +57,13 @@ impl TestHost {
         line.split(' ').nth(1).expect("a fingerprint").to_owned()
     }
 
+    /// The public key in the format of OpenSSH.
+    pub fn host_key(&self) -> String {
+        in_container(&format!("cut -d ' ' -f 1,2 {HOST_KEY}.pub"))
+            .trim()
+            .to_owned()
+    }
+
     /// What sshd has written so far.
     pub fn log(&self) -> String {
         compose(&["logs", "--no-log-prefix", "test-host"])

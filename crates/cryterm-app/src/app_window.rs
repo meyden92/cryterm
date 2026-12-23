@@ -958,7 +958,11 @@ fn state_mark(state: SessionState) -> AnyElement {
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
             .into_any_element(),
-        SessionState::Connecting | SessionState::Ended(_) | SessionState::WithoutKey => mark
+        SessionState::Connecting
+        | SessionState::Ended(_)
+        | SessionState::WithoutKey
+        | SessionState::UnreadableHostKey
+        | SessionState::UnsavedHostKey(_) => mark
             .aria_label(state.label())
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))
