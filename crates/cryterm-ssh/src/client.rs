@@ -5,7 +5,8 @@ use russh::{
 };
 
 use crate::{
-    HostKey, HostKeyPrompt, SessionEvent, SessionTimings, owner::Owner, transport::SharedConnection,
+    HostKey, HostKeyPrompt, SessionEvent, SessionTimings, agent::Agent, owner::Owner,
+    transport::SharedConnection,
 };
 
 /// How much the Host may send before the app has to catch up. All of it is
@@ -62,13 +63,15 @@ pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Co
 }
 
 /// Answers russh's question about the host key and keeps the Host from opening
-/// channels.
+/// channels other than those for its agent.
 pub(crate) struct Client {
     /// The keys to insist on. Without any, the owner of the session is asked.
     pub(crate) known_host_keys: Vec<HostKey>,
     pub(crate) owner: Owner,
     /// russh reads nothing while it waits for the answer.
     pub(crate) connection: SharedConnection,
+    /// For a Host with agent forwarding.
+    pub(crate) agent: Option<Agent>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -117,8 +120,8 @@ impl client::Handler for Client {
         Ok(true)
     }
 
-    // CryTerm never asks a Host to open a channel. Dropping the reply rejects
-    // it, while russh accepts by default and keeps it until the Host closes it.
+    // CryTerm asks a Host for no channels but those for its agent. Dropping the
+    // reply rejects it, while russh accepts by default and keeps it until the Host closes it.
     // Only channels of an unknown type are rejected by russh itself.
 
     async fn server_channel_open_session(
@@ -132,10 +135,15 @@ impl client::Handler for Client {
 
     async fn server_channel_open_agent_forward(
         &mut self,
-        _channel: Channel<Msg>,
-        _reply: ChannelOpenHandle,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), ClientError> {
+        if let Some(agent) = &self.agent
+            && agent.serve(channel)
+        {
+            reply.accept().await;
+        }
         Ok(())
     }
 

@@ -1,8 +1,9 @@
-use std::{future::pending, pin::pin, sync::Arc, time::Duration};
+use std::{future::pending, mem, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
     Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
     client::{self, Handle, Msg},
+    keys::PublicKey,
 };
 use tokio::{
     net::TcpStream,
@@ -12,7 +13,8 @@ use tokio::{
 };
 
 use crate::{
-    HostKey, HostKeyPrompt, Login, LoginPrompt,
+    HostKey, HostKeyPrompt, Login, LoginPrompt, SignaturePrompt,
+    agent::Agent,
     client::{Client, ClientError, config},
     login::log_in,
     owner::Owner,
@@ -40,6 +42,9 @@ pub struct SessionOptions {
     pub login: Login,
     /// The keys of which the Host has to show one. Without any, the session asks.
     pub known_host_keys: Vec<HostKey>,
+    /// The keys that the Host may use through agent forwarding, which is off
+    /// without any.
+    pub forwarded_keys: Vec<PublicKey>,
     pub size: WindowSize,
     pub timings: SessionTimings,
 }
@@ -83,6 +88,11 @@ pub enum SessionEvent {
     LoginQuestion(LoginPrompt),
     /// The shell runs.
     Connected,
+    /// The Host does not allow agent forwarding.
+    ForwardingRefused,
+    /// The Host wants a signature from a forwarded key. There is one request at a
+    /// time for each key, and the session goes on meanwhile.
+    SignatureRequest(SignaturePrompt),
     Output(Vec<u8>),
     /// Always the last event.
     Ended(EndReason),
@@ -110,9 +120,13 @@ pub enum EndReason {
 
 /// What the owner wants, of which only the latest state counts.
 #[derive(Clone, Copy)]
-struct Wishes {
+pub(crate) struct Wishes {
     size: WindowSize,
     closed: bool,
+    /// Whether agent forwarding rests.
+    pub(crate) paused: bool,
+    /// How often that has begun, so that nobody misses a short pause.
+    pub(crate) pauses: u64,
 }
 
 /// Controls a session. Dropping it closes the session.
@@ -144,6 +158,15 @@ impl SessionHandle {
 
     pub fn close(&self) {
         self.wishes.send_modify(|wishes| wishes.closed = true);
+    }
+
+    /// While this is on, the Host cannot use any key, nor see which there are, and
+    /// open requests are refused.
+    pub fn pause_forwarding(&self, paused: bool) {
+        self.wishes.send_modify(|wishes| {
+            wishes.pauses += u64::from(paused);
+            wishes.paused = paused;
+        });
     }
 
     /// Whether the session is over and the Host has been told.
@@ -180,6 +203,8 @@ pub fn open(options: SessionOptions, runtime: &runtime::Handle) -> (SessionHandl
     let (wishes, wishes_receiver) = watch::channel(Wishes {
         size: options.size,
         closed: false,
+        paused: false,
+        pauses: 0,
     });
     let (events, event_receiver) = mpsc::channel(EVENT_BUFFER);
     runtime.spawn(async move {
@@ -231,7 +256,7 @@ async fn run(
     let end = select! {
         biased;
         () = &mut closed => End::Closed(EndReason::ClosedByUser),
-        end = forward_output(&mut output, events) => end,
+        end = forward_output(&mut output, shell.forwarding_refused, events) => end,
         () = forward_input(&channel, &mut input, &mut replies) => unreachable!("runs until it is dropped"),
         () = forward_size(&channel, shell.size, wishes) => unreachable!("runs until it is dropped"),
     };
@@ -260,6 +285,7 @@ struct Shell {
     channel: Channel<Msg>,
     /// The size the Host knows.
     size: WindowSize,
+    forwarding_refused: bool,
     _lease: Lease,
 }
 
@@ -288,10 +314,13 @@ async fn connect(
         let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
         let (transport, lease) = Transport::new(stream, write_timeout);
         let config = config(timings, &options.known_host_keys);
+        let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());
+        let forwards_agent = agent.is_some();
         let client = Client {
             known_host_keys: options.known_host_keys,
             owner: owner.clone(),
             connection: transport.connection(),
+            agent,
         };
         let shared = transport.connection();
         let connection = client::connect_stream(Arc::new(config), transport, client)
@@ -312,20 +341,20 @@ async fn connect(
                 }
             })?;
         let connection = log_in(connection, options.login, &owner, shared).await?;
-        let (channel, size) =
-            start_shell(&connection, wishes)
-                .await
-                .map_err(|error| match error {
-                    russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
-                        tracing::warn!(%error, "the host refuses the shell");
-                        EndReason::ShellRefused
-                    }
-                    error => lost(error),
-                })?;
+        let (channel, size, forwarding_refused) = start_shell(&connection, forwards_agent, wishes)
+            .await
+            .map_err(|error| match error {
+                russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
+                    tracing::warn!(%error, "the host refuses the shell");
+                    EndReason::ShellRefused
+                }
+                error => lost(error),
+            })?;
         Ok(Shell {
             connection,
             channel,
             size,
+            forwarding_refused,
             _lease: lease,
         })
     };
@@ -364,12 +393,18 @@ async fn without_pauses<T>(
     }
 }
 
+/// The shell, the size that the Host knows, and whether it has refused to forward
+/// the agent.
 async fn start_shell(
     connection: &Handle<Client>,
+    forwards_agent: bool,
     wishes: &watch::Receiver<Wishes>,
-) -> Result<(Channel<Msg>, WindowSize), russh::Error> {
+) -> Result<(Channel<Msg>, WindowSize, bool), russh::Error> {
     let mut channel = connection.channel_open_session().await?;
     let size = wishes.borrow().size;
+    if forwards_agent {
+        channel.agent_forward(true).await?;
+    }
     channel
         .request_pty(
             true,
@@ -382,17 +417,25 @@ async fn start_shell(
         )
         .await?;
     channel.request_shell(true).await?;
+    let forwarding_refused = forwards_agent && !is_granted(&mut channel).await?;
     for _ in ["the terminal", "the shell"] {
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Success) => break,
-                Some(ChannelMsg::WindowAdjusted { .. }) => {}
-                Some(_) => return Err(russh::Error::RequestDenied),
-                None => return Err(russh::Error::Disconnect),
-            }
+        if !is_granted(&mut channel).await? {
+            return Err(russh::Error::RequestDenied);
         }
     }
-    Ok((channel, size))
+    Ok((channel, size, forwarding_refused))
+}
+
+/// What the Host answers to the next request that was sent.
+async fn is_granted(channel: &mut Channel<Msg>) -> Result<bool, russh::Error> {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(true),
+            Some(ChannelMsg::WindowAdjusted { .. }) => {}
+            Some(_) => return Ok(false),
+            None => return Err(russh::Error::Disconnect),
+        }
+    }
 }
 
 enum End {
@@ -402,12 +445,20 @@ enum End {
     Vanished { exit_status: Option<u32> },
 }
 
-async fn forward_output(output: &mut ChannelReadHalf, events: &mpsc::Sender<SessionEvent>) -> End {
+async fn forward_output(
+    output: &mut ChannelReadHalf,
+    mut forwarding_refused: bool,
+    events: &mpsc::Sender<SessionEvent>,
+) -> End {
     let mut exit_status = None;
     let mut event = SessionEvent::Connected;
     loop {
         if events.send(event).await.is_err() {
             return End::Closed(EndReason::ClosedByUser);
+        }
+        if mem::take(&mut forwarding_refused) {
+            event = SessionEvent::ForwardingRefused;
+            continue;
         }
         event = loop {
             match output.wait().await {

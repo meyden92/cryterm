@@ -52,6 +52,7 @@ pub fn options(port: u16, key: &Path) -> SessionOptions {
             password: None,
         },
         known_host_keys: Vec::new(),
+        forwarded_keys: Vec::new(),
         size: WindowSize {
             columns: 80,
             rows: 24,

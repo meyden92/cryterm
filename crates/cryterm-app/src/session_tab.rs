@@ -370,6 +370,7 @@ impl SessionTab {
                 password: None,
             },
             known_host_keys,
+            forwarded_keys: Vec::new(),
             size: window_size(self.terminal.read(cx).reported_size()),
             timings: self.timings,
         };
@@ -406,6 +407,8 @@ impl SessionTab {
             }
             // Without an answer the login is rejected.
             SessionEvent::LoginQuestion(_) => {}
+            // No keys are forwarded.
+            SessionEvent::ForwardingRefused | SessionEvent::SignatureRequest(_) => {}
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
                 self.program_title = None;
