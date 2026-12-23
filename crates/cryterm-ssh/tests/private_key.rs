@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 
 use cryterm_ssh::{
     KeyError, generate_private_key, load_private_key, parse_private_key, private_key_text,
+    read_key_file,
 };
 use support::{generate_key, public_key_of, unused_path};
 
@@ -101,4 +102,20 @@ fn refuses_a_file_that_is_too_large_for_a_key() {
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, text + &" ".repeat(1 << 20)).unwrap();
     assert_eq!(error(&path), KeyError::Unsupported);
+}
+
+#[test]
+fn hands_out_the_text_of_a_key_file_for_a_passphrase() {
+    let path = generate_key("file-text", &["-t", "ed25519", "-N", "a passphrase"]);
+    let text = read_key_file(&path).unwrap();
+    assert!(parse_private_key(&text, Some("a passphrase")).is_ok());
+
+    assert_eq!(
+        read_key_file(&unused_path("file-text-missing")),
+        Err(KeyError::NotFound)
+    );
+    fs::write(&path, [0xff, 0x00, 0xfe]).unwrap();
+    assert_eq!(read_key_file(&path), Err(KeyError::Unsupported));
+    fs::write(&path, " ".repeat((1 << 20) + 1)).unwrap();
+    assert_eq!(read_key_file(&path), Err(KeyError::Unsupported));
 }

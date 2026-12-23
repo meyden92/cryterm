@@ -8,7 +8,7 @@ use russh::keys::Algorithm;
 pub use russh::keys::PrivateKey;
 use ssh_key::{Cipher, LineEnding};
 use tempfile::NamedTempFile;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::file;
 
@@ -32,14 +32,26 @@ pub enum KeyError {
 
 /// Reads a private key in OpenSSH format that has no passphrase.
 pub fn load_private_key(path: &Path) -> Result<PrivateKey, KeyError> {
+    parse_private_key(&read_key_file(path)?, None)
+}
+
+/// Reads the text of a key file for `parse_private_key`, which can then be
+/// tried with several passphrases. Refuses pipes, devices and files that are
+/// too large for a key.
+pub fn read_key_file(path: &Path) -> Result<Zeroizing<String>, KeyError> {
     let content = file::read(path, MAX_KEY_SIZE).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => KeyError::NotFound,
         io::ErrorKind::FileTooLarge => KeyError::Unsupported,
         _ => KeyError::Unreadable,
     })?;
-    let content = Zeroizing::new(content);
-    let text = str::from_utf8(&content).map_err(|_| KeyError::Unsupported)?;
-    parse_private_key(text, None)
+    match String::from_utf8(content) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(error) => {
+            // It may be a key all the same.
+            error.into_bytes().zeroize();
+            Err(KeyError::Unsupported)
+        }
+    }
 }
 
 /// Reads the text of a private key in OpenSSH format. A passphrase makes this
