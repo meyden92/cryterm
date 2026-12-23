@@ -81,6 +81,29 @@ impl KnownHosts {
         let change = |contents: &mut Contents| contents.known_hosts.retain(is_other);
         self.vault.update(cx, |vault, cx| vault.change(change, cx))
     }
+
+    /// Takes away only this key, which is given as it is in the Vault. If it was the
+    /// last one, the next connection asks again.
+    pub fn forget_key(
+        &self,
+        address: &str,
+        port: u16,
+        jump_host: Option<HostId>,
+        key: &str,
+        cx: &mut App,
+    ) -> Task<Result<(), VaultError>> {
+        let (address, key) = (address.to_owned(), key.to_owned());
+        let change = move |contents: &mut Contents| {
+            contents.known_hosts.retain_mut(|known| {
+                if !is_for(known, &address, port, jump_host) {
+                    return true;
+                }
+                known.keys.retain(|other| *other != key);
+                !known.keys.is_empty()
+            });
+        };
+        self.vault.update(cx, |vault, cx| vault.change(change, cx))
+    }
 }
 
 /// The host keys that an import offers for a direct connection.

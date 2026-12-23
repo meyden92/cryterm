@@ -453,6 +453,16 @@ impl AppWindow {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);
                 area.update(cx, |area, cx| area.new_identity(window, cx));
             }
+            Command::ShowHostKeys {
+                address,
+                port,
+                jump_host,
+            } => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| {
+                    area.show_host_keys(&address, port, jump_host, window, cx);
+                });
+            }
             Command::Connect(id) => {
                 let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
                     return;
