@@ -31,6 +31,14 @@ pub struct Approved {
     pub device: DeviceId,
 }
 
+/// A device that waits for its approval or has it.
+#[derive(Clone, Copy, Debug)]
+pub struct NotRemoved {
+    pub user: UserId,
+    pub device: DeviceId,
+    pub state: DeviceState,
+}
+
 /// A device in any state, even a removed one.
 #[derive(Clone, Copy, Debug)]
 pub struct AnyDevice {
@@ -64,6 +72,27 @@ impl FromRequestParts<SyncServer> for Approved {
         };
         let AnyDevice { user, device, .. } = identify(&parts.headers, server, allowed).await?;
         Ok(Self { user, device })
+    }
+}
+
+impl FromRequestParts<SyncServer> for NotRemoved {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, server: &SyncServer) -> Result<Self, Refusal> {
+        let allowed = |state| match state {
+            DeviceState::Waiting | DeviceState::Approved => Ok(()),
+            DeviceState::Removed => Err(ErrorCode::Removed),
+        };
+        let AnyDevice {
+            user,
+            device,
+            state,
+        } = identify(&parts.headers, server, allowed).await?;
+        Ok(Self {
+            user,
+            device,
+            state,
+        })
     }
 }
 

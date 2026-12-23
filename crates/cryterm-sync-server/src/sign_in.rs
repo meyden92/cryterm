@@ -22,6 +22,7 @@ use url::Url;
 use crate::{
     SyncServer,
     body::Body,
+    random,
     refusal::{Refusal, in_time},
     sign_in_service::Attempt,
 };
@@ -403,12 +404,6 @@ fn page(status: StatusCode, text: &str) -> Response {
          <p>{text}</p></html>"
     );
     (status, Html(html)).into_response()
-}
-
-fn random<const N: usize>() -> [u8; N] {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).expect("the operating system has randomness");
-    bytes
 }
 
 /// 256 random bits that need no escaping in a URL.

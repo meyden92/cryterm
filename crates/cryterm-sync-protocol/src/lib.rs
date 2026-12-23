@@ -37,6 +37,10 @@ pub const MAX_SEALED_VAULT: usize = 16 * 1024 * 1024;
 /// The most bytes the body of a request without a Vault may have.
 pub const MAX_BODY: usize = 64 * 1024;
 
+/// The most bytes the body of a request with a Vault may have: the Vault in
+/// Base64, and beside it as much as any other request.
+pub const MAX_VAULT_BODY: usize = MAX_SEALED_VAULT.div_ceil(3) * 4 + MAX_BODY;
+
 /// The most bytes [`SignInStart::state`] may have.
 pub const MAX_STATE: usize = 256;
 

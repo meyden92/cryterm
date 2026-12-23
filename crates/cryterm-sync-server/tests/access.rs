@@ -7,13 +7,13 @@ use axum::{Router, routing::get};
 use cryterm_sync_protocol::{
     DeviceState, DeviceToken, ErrorBody, ErrorCode, Info, PROTOCOL, PROTOCOL_HEADER,
 };
-use cryterm_sync_server::{AnyDevice, Approved, UserId, Waiting};
+use cryterm_sync_server::{AnyDevice, Approved, NotRemoved, UserId, Waiting};
 use cryterm_sync_testing::{TestCredentials, TestServer};
 use reqwest::{StatusCode, header::AUTHORIZATION};
 use sqlx::{Connection, PgConnection};
 use tokio::net::TcpListener;
 
-const ROUTES: [&str; 3] = ["waiting", "approved", "any"];
+const ROUTES: [&str; 4] = ["waiting", "approved", "not-removed", "any"];
 
 /// Serves a route for each kind of access that answers with who sent the
 /// request, and returns its URL.
@@ -29,6 +29,12 @@ async fn serve_routes(server: &TestServer) -> String {
         .route(
             "/approved",
             get(async |access: Approved| who(access.user, access.device)),
+        )
+        .route(
+            "/not-removed",
+            get(async |access: NotRemoved| {
+                format!("{} {:?}", who(access.user, access.device), access.state)
+            }),
         )
         .route(
             "/any",
@@ -149,8 +155,15 @@ async fn only_the_allowed_states_get_past_each_kind_of_access() {
             let answer = ask(&format!("{url}/{route}"), &device).await;
             assert_eq!(answer, expected.map(|()| who.clone()), "{state:?} {route}");
         }
+        let with_state = format!("{who} {state:?}");
+        let answer = ask(&format!("{url}/not-removed"), &device).await;
+        let expected = match state {
+            Waiting | Approved => Ok(with_state.clone()),
+            Removed => Err((StatusCode::FORBIDDEN, ErrorCode::Removed)),
+        };
+        assert_eq!(answer, expected);
         let answer = ask(&format!("{url}/any"), &device).await;
-        assert_eq!(answer, Ok(format!("{who} {state:?}")));
+        assert_eq!(answer, Ok(with_state));
     }
 }
 
