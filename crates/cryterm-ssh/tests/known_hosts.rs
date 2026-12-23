@@ -2,7 +2,7 @@ mod support;
 
 use std::{fs, path::PathBuf, process::Command};
 
-use cryterm_ssh::{HostKey, KnownHostsFile, read_known_hosts};
+use cryterm_ssh::{HostKey, KnownHostsFile, SkipReason, read_known_hosts};
 use support::{generate_key, unused_path};
 
 const SSH_PORT: u16 = 22;
@@ -104,6 +104,10 @@ fn finds_entries_that_openssh_has_hashed() {
         [custom.fingerprint]
     );
     assert!(file.keys("harbor.example.com", SSH_PORT).is_empty());
+    assert!(file.entries().is_empty());
+    let mut skipped = file.skipped().iter();
+    assert!(skipped.all(|skipped| skipped.reason == SkipReason::Hashed));
+    assert_eq!(file.skipped().len(), 2);
 }
 
 #[test]
@@ -136,6 +140,65 @@ fn leaves_out_marked_and_unreadable_lines_only() {
     );
     assert!(file.keys("harbor.example.com", SSH_PORT).is_empty());
     assert!(file.keys("quarry.example.com", SSH_PORT).is_empty());
+}
+
+#[test]
+fn lists_every_address_and_every_other_line() {
+    let good = key("listed-good", "ed25519");
+    let revoked = key("listed-revoked", "ed25519");
+    let content = format!(
+        "# a comment\r\n\r\n\
+         atlas.example.com,192.0.2.1,[2001:db8::1]:2222 {good}\r\n\
+         harbor.example.com not-a-key\r\n\
+         *.example.com {good}\r\n\
+         quarry.example.com,!ferry.example.com {good}\r\n\
+         @cert-authority ember.example.com {good}\r\n\
+         [ember.example.com]:ssh {good}\r\n\
+         ember.example.com,birch.example.com {revoked}\r\n\
+         willow.example.com {revoked}\r\n\
+         |1|bm90IGEgc2FsdA==|bm90IGEgaGFzaCBhdCBhbGw= {good}\r\n\
+         @revoked ember.example.com,willow.example.com {revoked}\r\n\
+         birch.example.com {good}",
+        good = good.line,
+        revoked = revoked.line
+    );
+    let file = read_known_hosts(&file("known-listed", content)).unwrap();
+    let entries = file.entries().iter();
+    let entries: Vec<_> = entries
+        .map(|entry| (entry.line, entry.address.as_str(), entry.port))
+        .collect();
+    let expected = [
+        (3, "atlas.example.com", 22),
+        (3, "192.0.2.1", 22),
+        (3, "2001:db8::1", 2222),
+        // Revoked for the other address only.
+        (9, "birch.example.com", 22),
+        (13, "birch.example.com", 22),
+    ];
+    assert_eq!(entries, expected);
+    let skipped = file.skipped().iter();
+    let skipped: Vec<_> = skipped
+        .map(|skipped| (skipped.line, skipped.reason))
+        .collect();
+    let expected = [
+        (4, SkipReason::Unreadable),
+        (5, SkipReason::Pattern),
+        (6, SkipReason::Pattern),
+        (7, SkipReason::CertAuthority),
+        (8, SkipReason::Unreadable),
+        (10, SkipReason::Revoked),
+        (11, SkipReason::Hashed),
+        (12, SkipReason::Revoked),
+    ];
+    assert_eq!(skipped, expected);
+
+    // A pattern can still be for an address.
+    let lines = |address| {
+        let entries = file.entries_for(address, SSH_PORT).into_iter();
+        entries.map(|entry| entry.line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("Atlas.example.com"), [3, 5]);
+    assert_eq!(lines("ferry.example.com"), [5]);
 }
 
 #[test]

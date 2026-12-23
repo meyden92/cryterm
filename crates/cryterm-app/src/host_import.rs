@@ -11,7 +11,7 @@ use cryterm_ui::{
 };
 use cryterm_vault::{Contents, Host, HostLogin, Login, VaultError};
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, Global,
+    AnyElement, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, Global,
     IntoElement, KeyDownEvent, PathPromptOptions, Pixels, Render, Role, ScrollStrategy,
     Subscription, Task, TestSupportExt, UniformListScrollHandle, WeakEntity, Window,
     assets::IconName,
@@ -32,7 +32,7 @@ use crate::{
     import_change::{ImportChange, ImportedHost, ImportedKey, LeftOut},
     import_source::{FoundHost, ImportSource, KeyFile, read_source},
     key_import::KeyText,
-    known_hosts::{OfferedKeys, compare_known_keys},
+    known_hosts::{KnownPlace, OfferedKeys, compare_known_keys},
     passphrase_form::open_key,
     vault_form::{NO_FILE_DIALOG, named_problem, progress},
 };
@@ -61,11 +61,11 @@ const COLUMNS: [ListColumn; 5] = [
 ];
 
 const STOPPED: &str = "The import has stopped. Nothing has been imported.";
-const NOT_SAVED: &str = "The vault could not be written. Nothing has been imported.";
+pub(crate) const NOT_SAVED: &str = "The vault could not be written. Nothing has been imported.";
 
 const GROUP_WIDTH: Pixels = px(240.);
 
-const PROBLEM_HEIGHT: Pixels = px(20.);
+pub(crate) const PROBLEM_HEIGHT: Pixels = px(20.);
 /// The others can be scrolled to.
 const SHOWN_PROBLEMS: usize = 4;
 
@@ -75,7 +75,7 @@ pub struct SuggestedSshConfig(pub PathBuf);
 
 impl Global for SuggestedSshConfig {}
 
-/// The user is done with the import, or does not want it any more.
+/// The user is done with an import, or does not want it any more.
 pub(crate) struct ImportClosed;
 
 /// Shows what an SSH config offers and takes over what the user chooses. Until
@@ -310,12 +310,7 @@ impl HostImport {
         if self.choosing.is_some() || self.run().is_some() {
             return;
         }
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
+        let chosen = cx.prompt_for_paths(one_file());
         self.choosing = Some(cx.spawn_in(window, async move |import, cx| {
             let paths = chosen.await;
             // Fails when the window is gone.
@@ -545,7 +540,6 @@ impl HostImport {
     }
 
     fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let path = self.path.as_ref().map(|path| path.display().to_string());
         let is_running = self.run().is_some();
         let choose = Button::new("choose-config")
             .label(match self.path {
@@ -558,23 +552,7 @@ impl HostImport {
             .label("Cancel")
             .disabled(self.is_saving())
             .on_click(cx.listener(|import, _, _, cx| import.close(cx)));
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(tokens::SPACE_M)
-            .px(tokens::SPACE_XL)
-            .py(tokens::SPACE_M)
-            .border_b_1()
-            .border_color(tokens::BORDER)
-            .child(SectionHeading::new("import-heading", "Import hosts"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(tokens::TEXT_MUTED)
-                    .children(path.map(|path| TruncatedText::new("config-path", path))),
-            )
+        import_head("Import hosts", self.path.as_deref())
             .when(!matches!(self.step, Step::Done(_)), |head| {
                 head.child(choose).child(cancel)
             })
@@ -827,8 +805,12 @@ impl Row {
         } = &self.found;
         let was_present = self.is_present;
         self.is_present = present.contains(&target(&host.address, host.port, &host.user));
-        let OfferedKeys { left_out, .. } =
-            compare_known_keys(contents, &host.address, host.port, known_keys);
+        let place = KnownPlace {
+            address: host.address.clone(),
+            port: host.port,
+            jump_host: None,
+        };
+        let OfferedKeys { left_out, .. } = compare_known_keys(contents, &place, known_keys);
         self.left_out = left_out;
         if self.is_present != was_present {
             self.is_chosen = self.is_suggested();
@@ -889,6 +871,38 @@ impl Summary {
         }
         lines
     }
+}
+
+/// What the user chooses for an import.
+pub(crate) fn one_file() -> PathPromptOptions {
+    PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Open".into()),
+    }
+}
+
+/// The head of an import, still without its buttons.
+pub(crate) fn import_head(title: &'static str, path: Option<&Path>) -> Div {
+    let path = path.map(|path| path.display().to_string());
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(tokens::SPACE_M)
+        .px(tokens::SPACE_XL)
+        .py(tokens::SPACE_M)
+        .border_b_1()
+        .border_color(tokens::BORDER)
+        .child(SectionHeading::new("import-heading", title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(tokens::TEXT_MUTED)
+                .children(path.map(|path| TruncatedText::new("config-path", path))),
+        )
 }
 
 /// What tells Hosts apart.

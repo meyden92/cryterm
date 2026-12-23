@@ -18,6 +18,7 @@ mod first_click;
 mod form_dialog;
 mod host_form;
 mod host_import;
+mod host_key_import;
 mod host_keys_view;
 mod hosts;
 mod hosts_area;

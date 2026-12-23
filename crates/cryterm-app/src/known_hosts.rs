@@ -1,5 +1,5 @@
 use cryterm_ssh::{HostKey, UnusableHostKey};
-use cryterm_vault::{Contents, HostId, KnownHost, VaultError};
+use cryterm_vault::{Contents, Host, HostId, KnownHost, VaultError};
 use gpui_kit::{App, Entity, Task};
 
 use crate::VaultState;
@@ -106,43 +106,89 @@ impl KnownHosts {
     }
 }
 
-/// The host keys that an import offers for a direct connection.
+/// What a host key counts for.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct KnownPlace {
+    pub address: String,
+    pub port: u16,
+    pub jump_host: Option<HostId>,
+}
+
+impl KnownPlace {
+    pub fn of(host: &Host) -> Self {
+        Self {
+            address: host.address.clone(),
+            port: host.port,
+            jump_host: host.jump_host,
+        }
+    }
+}
+
+/// How a host key from a file relates to the confirmed ones of the same place, which
+/// an outdated line must not weaken.
+pub(crate) enum Comparison {
+    /// The place has no key of this kind.
+    New,
+    Known,
+    /// The place has another key of this kind.
+    Differs,
+    /// The place has a key that cannot be read.
+    Unreadable,
+}
+
+pub(crate) fn compare_known_key(
+    known_hosts: &[KnownHost],
+    place: &KnownPlace,
+    key: &HostKey,
+) -> Comparison {
+    let KnownPlace {
+        address,
+        port,
+        jump_host,
+    } = place;
+    let stored = known_hosts.iter();
+    let stored = stored.filter(|known| is_for(known, address, *port, *jump_host));
+    let stored = stored.flat_map(|known| &known.keys);
+    let stored: Result<Vec<_>, _> = stored.map(|key| HostKey::from_openssh(key)).collect();
+    match stored {
+        Err(_) => Comparison::Unreadable,
+        Ok(stored) if stored.contains(key) => Comparison::Known,
+        Ok(stored) if stored.iter().any(|k| k.key_type() == key.key_type()) => Comparison::Differs,
+        Ok(_) => Comparison::New,
+    }
+}
+
+/// The host keys that an import offers for one place.
 pub(crate) struct OfferedKeys<'a> {
     pub new: Vec<&'a HostKey>,
     /// Why the others are not taken over, except for those that are there already.
     pub left_out: Vec<String>,
 }
 
-/// Compares them with the confirmed ones, which an outdated line must not weaken:
-/// only a kind of key that the address has none of is new.
 pub(crate) fn compare_known_keys<'a>(
     contents: &Contents,
-    address: &str,
-    port: u16,
+    place: &KnownPlace,
     offered: &'a [HostKey],
 ) -> OfferedKeys<'a> {
-    let known_hosts = contents.known_hosts.iter();
-    let stored = known_hosts.filter(|known| is_for(known, address, port, None));
-    let stored = stored.flat_map(|known| &known.keys);
-    let stored: Result<Vec<_>, _> = stored.map(|key| HostKey::from_openssh(key)).collect();
     let mut keys = OfferedKeys {
         new: Vec::new(),
         left_out: Vec::new(),
     };
-    let Ok(stored) = stored else {
-        if !offered.is_empty() {
-            let reason = "host keys left out: the confirmed one cannot be read";
-            keys.left_out.push(reason.to_owned());
-        }
-        return keys;
-    };
-    for key in offered.iter().filter(|key| !stored.contains(key)) {
-        let kind = key.key_type();
-        if stored.iter().all(|stored| stored.key_type() != kind) {
-            keys.new.push(key);
-            continue;
-        }
-        let reason = format!("{kind} host key left out: it differs from the confirmed one");
+    for key in offered {
+        let reason = match compare_known_key(&contents.known_hosts, place, key) {
+            Comparison::Known => continue,
+            Comparison::New => {
+                keys.new.push(key);
+                continue;
+            }
+            Comparison::Differs => {
+                let kind = key.key_type();
+                format!("{kind} host key left out: it differs from the confirmed one")
+            }
+            Comparison::Unreadable => {
+                "host keys left out: the confirmed one cannot be read".to_owned()
+            }
+        };
         if !keys.left_out.contains(&reason) {
             keys.left_out.push(reason);
         }
@@ -153,20 +199,24 @@ pub(crate) fn compare_known_keys<'a>(
 /// Adds those that are new and tells why others are left out.
 pub(crate) fn add_known_keys(
     contents: &mut Contents,
-    address: &str,
-    port: u16,
+    place: &KnownPlace,
     offered: &[HostKey],
 ) -> Vec<String> {
-    let OfferedKeys { new, left_out } = compare_known_keys(contents, address, port, offered);
+    let OfferedKeys { new, left_out } = compare_known_keys(contents, place, offered);
     let new: Vec<_> = new.into_iter().map(HostKey::to_openssh).collect();
+    let KnownPlace {
+        address,
+        port,
+        jump_host,
+    } = place;
     let mut known_hosts = contents.known_hosts.iter_mut();
-    match known_hosts.find(|known| is_for(known, address, port, None)) {
+    match known_hosts.find(|known| is_for(known, address, *port, *jump_host)) {
         Some(known) => known.keys.extend(new),
         None if new.is_empty() => {}
         None => contents.known_hosts.push(KnownHost {
-            address: address.to_owned(),
-            port,
-            jump_host: None,
+            address: address.clone(),
+            port: *port,
+            jump_host: *jump_host,
             keys: new,
         }),
     }

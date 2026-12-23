@@ -24,6 +24,8 @@ use crate::{
     delete_key_dialog::{KeyUsers, ask_to_delete},
     deleted_notice::DeletedNotice,
     form_dialog::open_form,
+    host_import::ImportClosed,
+    host_key_import::HostKeyImport,
     host_keys_view::HostKeysView,
     hosts_area::FILTER_MIN_WIDTH,
     key_export::{ExportEvent, KeyExport},
@@ -65,6 +67,8 @@ pub struct KeysArea {
     context: AreaContext,
     view: KeysView,
     host_keys: Entity<HostKeysView>,
+    /// Takes the place of the Area.
+    host_key_import: Option<(Entity<HostKeyImport>, Subscription)>,
     rows: RowSelection<KeyId>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,
@@ -85,6 +89,7 @@ impl KeysArea {
                 cx.subscribe(&context.vault, |area, _, event, _| {
                     if let VaultEvent::Locked | VaultEvent::Replaced = event {
                         area.importing = None;
+                        area.host_key_import = None;
                         area.notes.clear();
                     }
                 }),
@@ -110,6 +115,7 @@ impl KeysArea {
             deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             view: KeysView::MyKeys,
             host_keys: cx.new(|cx| HostKeysView::new(context.clone(), window, cx)),
+            host_key_import: None,
             context,
             rows: RowSelection::default(),
             importing: None,
@@ -132,6 +138,7 @@ impl KeysArea {
 
     pub(crate) fn show_my_keys(&mut self, cx: &mut Context<Self>) {
         self.view = KeysView::MyKeys;
+        self.host_key_import = None;
         cx.notify();
     }
 
@@ -144,9 +151,24 @@ impl KeysArea {
         cx: &mut Context<Self>,
     ) {
         self.view = KeysView::HostKeys;
+        self.host_key_import = None;
         self.host_keys.update(cx, |host_keys, cx| {
             host_keys.show(address, port, jump_host, window, cx);
         });
+        cx.notify();
+    }
+
+    pub(crate) fn is_importing_host_keys(&self) -> bool {
+        self.view == KeysView::HostKeys && self.host_key_import.is_some()
+    }
+
+    fn import_host_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let import = cx.new(|cx| HostKeyImport::new(self.context.clone(), window, cx));
+        let closed = cx.subscribe(&import, |area, _, _: &ImportClosed, cx| {
+            area.host_key_import = None;
+            cx.notify();
+        });
+        self.host_key_import = Some((import, closed));
         cx.notify();
     }
 
@@ -573,20 +595,31 @@ fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host>
 
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((import, _)) = &self.host_key_import {
+            return import.clone().into_any_element();
+        }
         let shows_my_keys = self.view == KeysView::MyKeys;
-        let tools = match self.view {
-            KeysView::MyKeys => self.key_buttons(cx).into_any_element(),
-            KeysView::HostKeys => {
-                let filter = self
-                    .host_keys
-                    .update(cx, |host_keys, cx| host_keys.filter(cx));
-                div()
-                    .flex_1()
-                    .min_w(FILTER_MIN_WIDTH)
-                    .child(filter)
-                    .into_any_element()
-            }
-        };
+        let tools =
+            match self.view {
+                KeysView::MyKeys => self.key_buttons(cx).into_any_element(),
+                KeysView::HostKeys => {
+                    let filter = self
+                        .host_keys
+                        .update(cx, |host_keys, cx| host_keys.filter(cx));
+                    div()
+                        .flex_1()
+                        .min_w(FILTER_MIN_WIDTH)
+                        .flex()
+                        .gap(tokens::SPACE_M)
+                        .child(div().flex_1().child(filter))
+                        .child(Button::new("import-host-keys").label("Import").on_click(
+                            cx.listener(|area, _, window, cx| {
+                                area.import_host_keys(window, cx);
+                            }),
+                        ))
+                        .into_any_element()
+                }
+            };
         let head = div()
             .flex()
             .flex_wrap()
@@ -617,5 +650,6 @@ impl Render for KeysArea {
                 area.child(self.deleted_notice.clone())
             })
             .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }

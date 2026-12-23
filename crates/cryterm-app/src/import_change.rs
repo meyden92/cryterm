@@ -3,7 +3,10 @@
 use cryterm_ssh::{HostKey, PrivateKey};
 use cryterm_vault::{Host, HostLogin, KeyId, Vault, VaultError};
 
-use crate::{known_hosts::add_known_keys, vault_state::UsedKeys};
+use crate::{
+    known_hosts::{KnownPlace, add_known_keys},
+    vault_state::UsedKeys,
+};
 
 pub(crate) struct ImportChange {
     pub hosts: Vec<ImportedHost>,
@@ -48,8 +51,8 @@ impl ImportChange {
             keys.put_into(contents);
             let hosts = hosts.into_iter().map(|imported| {
                 let mut host = imported.host;
-                let mut left_out =
-                    add_known_keys(contents, &host.address, host.port, &imported.known_keys);
+                let place = KnownPlace::of(&host);
+                let mut left_out = add_known_keys(contents, &place, &imported.known_keys);
                 let id = imported.key.map(|position| ids[position]);
                 // The user may have deleted it for good meanwhile.
                 let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
