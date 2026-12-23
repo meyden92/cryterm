@@ -1,14 +1,16 @@
 use cryterm_ui::{SectionHeading, tokens};
 use gpui_kit::{
-    AnyView, App, Context, IntoElement, Render, Window, component::scroll::ScrollableElement, div,
-    prelude::*,
+    AnyView, App, Context, Entity, IntoElement, Render, Window,
+    component::scroll::ScrollableElement, div, prelude::*,
 };
 
 use crate::{
-    AreaContext,
+    AreaContext, VaultState,
     backup_settings::BackupSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
+    quick_unlock::Availability,
+    quick_unlock_settings::QuickUnlockSettings,
     vault_form::{WIDTH, hint},
 };
 
@@ -17,6 +19,8 @@ struct Section {
     title: &'static str,
     /// What the user should know before changing it.
     hint: &'static str,
+    /// Whether this system has it at all.
+    is_there: fn(&VaultState) -> bool,
     /// Creates its view, once for every window.
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
 }
@@ -27,15 +31,32 @@ const SECTIONS: &[Section] = &[
         title: "Lock the vault",
         hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \
                on.",
+        is_there: |_| true,
         view: |context, window, cx| {
             let context = context.clone();
             cx.new(|cx| LockSettings::new(context, window, cx)).into()
         },
     },
     Section {
+        title: "Quick Unlock",
+        hint: "Opens the vault with your fingerprint, also after a restart. After 14 days, CryTerm \
+               asks for the master password again. Other programs of your user account can ask for \
+               your fingerprint as well, so cancel every request that you have not caused.",
+        is_there: |vault| {
+            let availability = vault.quick_unlock_availability();
+            availability.is_some_and(|it| it != Availability::Unsupported)
+        },
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| QuickUnlockSettings::new(vault, window, cx))
+                .into()
+        },
+    },
+    Section {
         title: "Master password",
         hint: "With a new master password you also get a new recovery code, and the old one stops \
                working. Backups keep the password they were made with.",
+        is_there: |_| true,
         view: |context, window, cx| {
             let vault = context.vault.clone();
             cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
@@ -47,6 +68,7 @@ const SECTIONS: &[Section] = &[
         hint: "A backup is one encrypted file with everything in the vault, also the trash, but \
                not the settings. Keep it on another device: it brings all of it back if this one \
                is lost or the vault is damaged.",
+        is_there: |_| true,
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
     },
 ];
@@ -55,6 +77,7 @@ const SECTIONS: &[Section] = &[
 pub struct SettingsArea {
     /// The view of every section in [`SECTIONS`].
     views: Vec<AnyView>,
+    vault: Entity<VaultState>,
 }
 
 impl SettingsArea {
@@ -62,13 +85,17 @@ impl SettingsArea {
         let views = SECTIONS.iter().map(|it| (it.view)(context, window, cx));
         Self {
             views: views.collect(),
+            vault: context.vault.clone(),
         }
     }
 }
 
 impl Render for SettingsArea {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = SECTIONS.iter().zip(&self.views).map(|(section, view)| {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vault = self.vault.read(cx);
+        let sections = SECTIONS.iter().zip(&self.views);
+        let sections = sections.filter(|(section, _)| (section.is_there)(vault));
+        let sections = sections.map(|(section, view)| {
             div()
                 .id(section.title)
                 .w(WIDTH)

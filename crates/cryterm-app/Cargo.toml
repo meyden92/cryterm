@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arboard.workspace = true
+cryterm-quick-unlock = { path = "../cryterm-quick-unlock" }
 cryterm-ssh = { path = "../cryterm-ssh" }
 cryterm-terminal = { path = "../cryterm-terminal" }
 cryterm-ui = { path = "../cryterm-ui" }
