@@ -100,7 +100,7 @@ In addition:
 
 `docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores.
 
-The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On `main` it also runs `just test` on macOS, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
+The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs every night in a workflow of its own, which can also be started by hand, so test there yourself before you open a pull request. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
