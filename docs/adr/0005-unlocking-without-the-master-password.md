@@ -10,6 +10,7 @@ Typing the master password at every start would push the user towards a short on
 ## Consequences
 
 - While the vault is kept open, its protection on that device is no better than that of the operating system account. Malware running there can read the key at any time.
+- Any program under the user's account can ask for the finger with the envelope of quick unlock, also while the vault is locked. The user's confirmation is all that protects the vault key then.
 - Without a credential store, as on some Linux desktops, the vault cannot be kept open across restarts.
 
 _Decided 2026-12-22 · meyden92_

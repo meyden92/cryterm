@@ -1638,6 +1638,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cryterm-quick-unlock"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "cryterm-ssh"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,17 @@
+[package]
+name = "cryterm-quick-unlock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zeroize.workspace = true
+
+# Those of the workspace, but calling the system needs unsafe code.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "warn"
