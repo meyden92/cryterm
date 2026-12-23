@@ -83,6 +83,10 @@ impl SyncServer {
         let _ = self.0.ready.subscribe().wait_for(|ready| *ready).await;
     }
 
+    fn is_ready(&self) -> bool {
+        *self.0.ready.borrow()
+    }
+
     fn set_ready(&self) {
         self.0.ready.send_replace(true);
     }
@@ -123,8 +127,8 @@ pub fn router(server: SyncServer) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/info", get(info::info))
-        // For the browser. Without the tables they send it to the app with an
-        // error.
+        // For the browser. They look for the tables themselves, because they
+        // send it to the app with the error.
         .route("/sign-in", get(sign_in::begin))
         .route("/sign-in/callback", get(sign_in::callback))
         .merge(for_the_app)
@@ -172,7 +176,7 @@ async fn require_tables(
     request: Request,
     next: Next,
 ) -> Result<Response, Refusal> {
-    if !*server.0.ready.borrow() {
+    if !server.is_ready() {
         return Err(Refusal(ErrorCode::DatabaseUnavailable));
     }
     Ok(next.run(request).await)

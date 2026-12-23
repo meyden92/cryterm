@@ -49,6 +49,9 @@ pub async fn begin(
 }
 
 async fn authorization_url(server: &SyncServer, start: &SignInStart) -> Result<Url, Refusal> {
+    if !server.is_ready() {
+        return Err(Refusal(ErrorCode::DatabaseUnavailable));
+    }
     let has_refresh_token = in_time(async {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (
@@ -134,6 +137,9 @@ pub async fn callback(
         return page(StatusCode::BAD_REQUEST, "This link is not valid.");
     };
     let begun = in_time(async {
+        if !server.is_ready() {
+            return Err(Refusal(ErrorCode::DatabaseUnavailable));
+        }
         Ok(sqlx::query_as::<_, Begun>(
             // Taken out, so that a second callback cannot use the code of the
             // Sign-in Service once more: that may revoke the refresh token.
