@@ -142,6 +142,12 @@ async fn leads_to_the_matches_by_keyboard(cx: &mut TestAppContext) {
         assert_eq!(window.shown_tab(), "Vault");
     }
 
+    // Then Tab leads on to what lies between, such as the live Sessions.
+    filter_by(&mut window, "");
+    window.press("tab");
+    assert_eq!(focused_host(&mut window), None);
+    assert!(!has_focus(&mut window));
+
     for way_in in ["down", "tab"] {
         filter_by(&mut window, "web");
         window.press(way_in);
