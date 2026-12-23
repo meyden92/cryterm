@@ -115,8 +115,10 @@ impl LockScreen {
     fn unlock_form(&self, cx: &mut Context<Self>) -> Div {
         let is_busy = self.is_busy(cx);
         let error = match self.vault.read(cx).phase() {
-            _ if self.too_short => Some(VaultError::WrongSecret),
-            VaultPhase::Locked(error) => *error,
+            // What keeps the Vault from opening matters more.
+            VaultPhase::Locked(error) => {
+                error.or(self.too_short.then_some(VaultError::WrongSecret))
+            }
             _ => None,
         };
         vault_form("CryTerm is locked")

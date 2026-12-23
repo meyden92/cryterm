@@ -6,11 +6,11 @@
 
 mod support;
 
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path, thread, time::Duration};
 
-use cryterm_app::{Host, SessionState};
+use cryterm_app::{Host, LaunchTarget, SessionState};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{AutoLock, Password, Vault, VaultError};
+use cryterm_vault::{AutoLock, KeyId, Password, SecretText, SshKey, Vault, VaultError};
 use gpui_kit::{
     OperatingSystem, Role, TestAppContext,
     test::{TestQueryExt, TestWindowExt},
@@ -184,8 +184,12 @@ async fn tells_why_the_vault_cannot_be_opened(cx: &mut TestAppContext) {
         cx.update(|cx| cx.clear_key_bindings());
     }
 
-    // What can be told without the password is told before.
+    // What can be told without the password is told before, and a password that
+    // is too short changes nothing about it.
     let mut window = start(dir.path(), cx).await;
+    assert_eq!(window.problem().as_deref(), Some(update));
+    window.input("short");
+    window.press("enter");
     assert_eq!(window.problem().as_deref(), Some(update));
 }
 
@@ -267,12 +271,17 @@ async fn shows_nothing_but_the_lock_screen(cx: &mut TestAppContext) {
         },
     ];
     window.sessions(|sessions, window, cx| sessions.connect(&hosts[0], window, cx));
+    window.connect_screen_reader();
     for prepare in preparations {
         prepare(&mut window);
+        assert!(window.accessibility_tree().contains("hidden-atlas"));
         window.press_lock();
-        window.draw();
         window.assert_only_the_lock_screen_is_there();
-        assert!(window.texts().iter().all(|text| !text.contains("hidden")));
+        let tree = window.accessibility_tree();
+        assert!(
+            tree.contains("CryTerm is locked") && !tree.contains("hidden"),
+            "{tree}"
+        );
         assert_eq!(window.terminal_focused(), None);
 
         // Only quitting still works.
@@ -289,6 +298,18 @@ async fn shows_nothing_but_the_lock_screen(cx: &mut TestAppContext) {
     window.press_lock();
     window.press_quit();
     assert!(!window.is_open());
+}
+
+/// A tab hangs on the pointer until the mouse button is released.
+#[gpui_kit::test]
+async fn lets_go_of_a_tab_that_is_being_moved(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let mut window = Window::open(target("vault-drag", port), cx).await;
+    window.start_dragging_tab(1);
+    assert!(window.is_dragging());
+    window.press_lock();
+    assert!(window.is_locked());
+    assert!(!window.is_dragging());
 }
 
 #[gpui_kit::test]
@@ -378,6 +399,38 @@ async fn keeps_changes_in_their_order_even_if_it_locks_right_after(cx: &mut Test
     window.unlock();
     assert_ne!(before, Some(7));
     assert_eq!(minutes(&mut window), Some(7));
+}
+
+#[gpui_kit::test]
+async fn gives_no_private_key_away_once_it_is_locked(cx: &mut TestAppContext) {
+    let dir = data_dir_with_vault();
+    let id = KeyId::random();
+    let mut vault = Vault::unlock(dir.path(), &Password::new(PASSWORD).unwrap()).unwrap();
+    let key = SshKey {
+        id,
+        name: "invented".to_owned(),
+        algorithm: "ssh-ed25519".to_owned(),
+        fingerprint: String::new(),
+        public_key: String::new(),
+        private_key: vault.seal(&SecretText::new("an invented key".to_owned())),
+        created_at: std::time::SystemTime::now(),
+        last_used: None,
+        deleted_at: None,
+    };
+    vault.change(|contents| contents.keys.push(key)).unwrap();
+    drop(vault);
+
+    let mut window = start(dir.path(), cx).await;
+    window.unlock();
+    let key = window.vault(|vault, cx| vault.private_key(id, cx)).await;
+    assert_eq!(key.unwrap().as_str(), "an invented key");
+    let key = window.vault(|vault, cx| {
+        let key = vault.private_key(id, cx);
+        // The key is still being read.
+        vault.lock(cx);
+        key
+    });
+    assert_eq!(key.await.err(), Some(VaultError::Missing));
 }
 
 #[cfg(unix)]
@@ -498,6 +551,39 @@ async fn does_not_log_in_to_a_host_nobody_has_confirmed(cx: &mut TestAppContext)
     assert!(window.dialogs().is_empty());
     let log = host.wait_for_log(before, "Connection closed by", 1);
     assert!(!log.contains("Accepted publickey"), "{log}");
+}
+
+/// What a session has reported just before the end, but the window only gets to
+/// know while it is locked.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn neither_asks_nor_takes_input_for_late_news_of_a_session(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    // By this address, the host is not trusted yet.
+    let second = Host::from(LaunchTarget {
+        host: "localhost".to_owned(),
+        ..host.target()
+    });
+    let known = Host::from(host.target());
+    for (host, late) in [
+        (&second, SessionState::AwaitingHostKey),
+        (&known, SessionState::Connected),
+    ] {
+        window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
+        window.look_at_shown();
+        // Only the network goes on meanwhile.
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(window.state(), SessionState::Connecting);
+        let news = window.lock_and_watch_the_tab();
+        window.wait_for_end(EndReason::ClosedByUser);
+        let news = news.borrow();
+        assert!(news.iter().any(|(state, ..)| *state == late), "{news:?}");
+        for (state, has_dialog, takes_input) in news.iter() {
+            assert!(!has_dialog && !takes_input, "{state:?}");
+        }
+        window.unlock();
+    }
 }
 
 #[gpui_kit::test]

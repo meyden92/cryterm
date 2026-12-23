@@ -1079,6 +1079,28 @@ async fn highlights_the_selection(cx: &mut TestAppContext) {
     }
 }
 
+/// Something else may take the place of the view while the button is held.
+#[gpui_kit::test]
+async fn stops_selecting_when_it_loses_the_keyboard(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.feed(hundred_lines(), cx);
+    terminal.update(cx, |_, window, cx| {
+        window.pointer_down(right_of(1, 2), MouseButton::Left, cx);
+        window.pointer_move(point(px(2.), px(-1.)), Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+    });
+    terminal.settle(cx);
+    let line = terminal.first_line(cx);
+    assert_ne!(line, "77", "it scrolls");
+    terminal.update(cx, |_, window, cx| {
+        window.blur(cx);
+        window.render_frame(cx);
+    });
+    let line = terminal.first_line(cx);
+    terminal.settle(cx);
+    assert_eq!(terminal.first_line(cx), line);
+}
+
 #[gpui_kit::test]
 async fn scrolls_while_dragging_beyond_the_edge(cx: &mut TestAppContext) {
     let terminal = Fixture::open(cx).await;

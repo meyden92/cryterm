@@ -79,6 +79,8 @@ impl TerminalView {
             cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus_handle, window, |view, _, cx| {
                 view.marked_text = None;
+                // The release of the button may go elsewhere.
+                view.selecting = None;
                 cx.notify();
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),

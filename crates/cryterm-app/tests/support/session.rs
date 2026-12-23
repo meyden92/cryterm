@@ -1,7 +1,9 @@
 //! Drives the main window of the app against a real network.
 
 use std::{
+    cell::RefCell,
     path::Path,
+    rc::Rc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -14,10 +16,11 @@ use cryterm_terminal::TerminalSize;
 use cryterm_vault::{KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
-    ElementInputHandler, Entity, InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem,
-    Pixels, PlatformInfo, PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling,
-    VisualTestContext, WindowHandle,
+    ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
+    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
     base::Root,
+    component::WindowExt,
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
@@ -124,17 +127,60 @@ impl<'a> Window<'a> {
         self.press_shortcut("l");
     }
 
-    /// Neither elements with a meaning for assistive technologies nor dialogs.
+    /// Besides the lock screen, there are only the title bar and the buttons of
+    /// the window.
     #[track_caller]
     pub fn assert_only_the_lock_screen_is_there(&mut self) {
         self.draw();
         let elements = self.update(|window, _| window.elements());
         assert!(!elements.is_empty());
+        let has = |element: &ElementSnapshot, id: &'static str| element.path().contains(&id.into());
         for element in elements {
-            let path = format!("{:?}", element.path());
-            let is_expected = ["lock-screen", "title-bar"].map(|id| path.contains(id));
-            assert!(is_expected.contains(&true), "{element:?}");
+            let is_title_bar = element.path().last() == Some(&"title-bar".into());
+            let is_expected =
+                is_title_bar || has(&element, "lock-screen") || has(&element, "window-controls");
+            assert!(is_expected, "{element:?}");
         }
+    }
+
+    /// Makes the window describe itself to assistive technologies from now on.
+    pub fn connect_screen_reader(&mut self) {
+        VisualTestContext::from_window(self.handle.into(), self.cx)
+            .simulate_accessibility_activation();
+    }
+
+    /// All that assistive technologies get to know about the window.
+    pub fn accessibility_tree(&mut self) -> String {
+        self.draw();
+        self.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a screen reader is connected")
+    }
+
+    /// Presses the mouse button on a tab and moves the tab, without letting go.
+    pub fn start_dragging_tab(&mut self, position: usize) {
+        let from = self.tab_bounds(position).center();
+        let pressed_button = Some(MouseButton::Left);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..Default::default()
+        };
+        self.update(|window, cx| window.dispatch_event(down.to_platform_input(), cx));
+        for distance in [10., 40.] {
+            let moved = MouseMoveEvent {
+                position: from + point(px(distance), px(0.)),
+                pressed_button,
+                ..Default::default()
+            };
+            self.update(|window, cx| window.dispatch_event(moved.to_platform_input(), cx));
+        }
+    }
+
+    /// Whether something hangs on the pointer. GPUI draws it above everything
+    /// else, but no element of the test shows it.
+    pub fn is_dragging(&mut self) -> bool {
+        self.update(|_, cx| cx.has_active_drag())
     }
 
     /// Presses the shortcut that locks the Vault and types on so fast that the
@@ -163,6 +209,28 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Locks the Vault. From then on, every change of the tab adds its state,
+    /// whether a dialog is open and whether its terminal takes input.
+    pub fn lock_and_watch_the_tab(&mut self) -> Rc<RefCell<Vec<(SessionState, bool, bool)>>> {
+        let news = Rc::new(RefCell::new(Vec::new()));
+        let tab = self.tab();
+        self.vault(|vault, cx| vault.lock(cx));
+        self.update(|window, cx| {
+            let news = news.clone();
+            window
+                .observe(&tab, cx, move |tab, window, cx| {
+                    let has_dialog = window.has_active_dialog(cx);
+                    let terminal = tab.read(cx).terminal().clone();
+                    let takes_input =
+                        terminal.update(cx, |terminal, cx| terminal.accepts_text_input(window, cx));
+                    let state = tab.read(cx).state();
+                    news.borrow_mut().push((state, has_dialog, takes_input));
+                })
+                .detach();
+        });
+        news
+    }
+
     /// The title of the form that sets up or unlocks the Vault.
     pub fn form_title(&mut self) -> String {
         self.label("vault-form-title").expect("a form is shown")
@@ -171,15 +239,6 @@ impl<'a> Window<'a> {
     /// What the form says is wrong.
     pub fn problem(&mut self) -> Option<String> {
         self.label("vault-problem")
-    }
-
-    /// Everything that components of GPUI Kit draw as text.
-    pub fn texts(&mut self) -> Vec<String> {
-        self.draw();
-        self.update(|window, _| {
-            let texts = gpui_kit::base::test_support::texts(window).into_iter();
-            texts.map(|text| text.text().to_owned()).collect()
-        })
     }
 
     /// Does something with the Vault of the window.

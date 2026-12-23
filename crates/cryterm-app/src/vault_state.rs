@@ -306,7 +306,11 @@ impl VaultState {
                 let vault = vault.as_ref().ok_or(VaultError::Missing)?;
                 vault.private_key(id)
             },
-            |_, result, _| result,
+            |state, result, _| {
+                // It may have been locked since the call.
+                state.contents().ok_or(VaultError::Missing)?;
+                result
+            },
             cx,
         )
     }

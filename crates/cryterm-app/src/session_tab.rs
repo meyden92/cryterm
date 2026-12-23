@@ -129,6 +129,8 @@ pub struct SessionTab {
     state: SessionState,
     /// Whether the window shows this tab. Another one may have the keyboard.
     shown: bool,
+    /// Whether the Vault is locked, so that nobody can type.
+    locked: bool,
     /// The title that the program on the Host has set.
     program_title: Option<String>,
     terminal: Entity<TerminalView>,
@@ -166,6 +168,7 @@ impl SessionTab {
             hosts,
             state: SessionState::Connecting,
             shown: false,
+            locked: false,
             program_title: None,
             terminal,
             feeding: false,
@@ -243,6 +246,7 @@ impl SessionTab {
     /// one that still needs the user ends without a login.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_shown(false, window, cx);
+        self.locked = true;
         // The system hands typed text to the terminal until the next frame.
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
@@ -253,6 +257,7 @@ impl SessionTab {
     }
 
     pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
+        self.locked = false;
         let enabled = self.state == SessionState::Connected;
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(enabled, cx));
@@ -292,7 +297,7 @@ impl SessionTab {
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.
                     terminal.restart(cx);
-                    terminal.set_input_enabled(true, cx);
+                    terminal.set_input_enabled(!self.locked, cx);
                 });
                 let since = cx.background_executor().now();
                 self.running = Some(Running {

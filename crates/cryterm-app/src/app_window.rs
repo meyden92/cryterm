@@ -203,7 +203,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_dialogs(window, cx);
+        self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.hide(window, cx));
         let view = cx.new(|cx| RecoveryCodeView::new(code, window, cx));
@@ -219,16 +219,18 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// They are drawn beside the content of the window. One with an animated exit
-    /// would stay a moment longer, so none may have it.
-    fn close_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Dialogs are drawn beside the content of the window. One with an animated
+    /// exit would stay a moment longer, so none may have it.
+    fn close_dialogs_and_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.close_question = None;
         window.close_all_dialogs(cx);
+        // Hangs on the pointer above everything else, such as a tab with its name.
+        cx.stop_active_drag(window);
     }
 
     fn show_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_dialogs(window, cx);
+        self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         let lock_screen = cx.new(|cx| LockScreen::new(self.vault.clone(), window, cx));
