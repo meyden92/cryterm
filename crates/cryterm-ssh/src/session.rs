@@ -291,6 +291,9 @@ async fn run(
                 _ => None,
             };
             leave(path).await;
+            if reason == EndReason::ClosedByUser {
+                return by_user;
+            }
             return match broken {
                 Some(stop) => (stop, EndReason::ConnectionLost),
                 None => (stop, reason),
@@ -388,16 +391,17 @@ async fn connect(
     let forwards_agent = agent.is_some();
     let connecting = async {
         let connection = log_in_to(options.target, path, timings, owner(stop), agent).await?;
-        let shell = start_shell(&connection.handle, forwards_agent, wishes).await;
-        let shell = shell.map_err(|error| match error {
+        // Before the shell runs, so that the goodbye is not left out if it never does.
+        path.push(connection);
+        let target = &path.last().expect("has just been added").handle;
+        let shell = start_shell(target, forwards_agent, wishes).await;
+        shell.map_err(|error| match error {
             russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
                 tracing::warn!(%error, "the host refuses the shell");
                 (stop, EndReason::ShellRefused)
             }
             error => (stop, lost(error)),
-        });
-        path.push(connection);
-        shell
+        })
     };
     let result = without_pauses(timings.connect_timeout, asked, connecting).await;
     result.unwrap_or(Err((stop, EndReason::TimedOut)))

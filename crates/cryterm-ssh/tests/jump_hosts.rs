@@ -4,7 +4,9 @@
 mod support;
 
 use std::{
+    future::pending,
     io::{self, Write},
+    pin::pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,6 +20,7 @@ use russh::{
     server::{self, Auth, ChannelOpenHandle, Config, Msg, Session, VerifiedPublicKey},
 };
 use tokio::{
+    io::AsyncWriteExt as _,
     net::{TcpListener, TcpStream},
     runtime::Handle,
     sync::watch,
@@ -81,7 +84,7 @@ struct Machine {
     record: Arc<Mutex<Vec<String>>>,
     /// Loses the connection when it is aborted.
     connection: AbortHandle,
-    /// Whether a connection was there and is gone.
+    /// Whether a connection was there and the client has hung up.
     is_left: watch::Receiver<bool>,
 }
 
@@ -110,10 +113,22 @@ impl Machine {
             let (mut stream, _) = listener.accept().await.unwrap();
             // The server runs in a task that cannot be aborted, but losing its
             // connection ends it.
-            let (mut near, far) = tokio::io::duplex(64 * 1024);
+            let (near, far) = tokio::io::duplex(64 * 1024);
             tokio::spawn(server::run_stream(Arc::new(config), far, host));
-            // Fails when either side hangs up.
-            let _ = tokio::io::copy_bidirectional(&mut stream, &mut near).await;
+            let (mut from_server, mut to_server) = tokio::io::split(near);
+            let (mut from_client, mut to_client) = stream.split();
+            let mut incoming = pin!(tokio::io::copy(&mut from_client, &mut to_server));
+            let outgoing = async {
+                let result = tokio::io::copy(&mut from_server, &mut to_client).await;
+                // The server has hung up. The client may still be there.
+                if result.is_ok() && to_client.shutdown().await.is_ok() {
+                    pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = &mut incoming => {}
+                () = outgoing => {}
+            }
             left.send_replace(true);
         });
         Self {
@@ -552,6 +567,20 @@ async fn asks_for_the_login_of_every_host() {
 }
 
 #[tokio::test]
+async fn closes_the_session_with_the_question_for_a_login() {
+    let mut path = Path::new("cancelled", [Behavior::default(); 2]).await;
+    path.options().jump_hosts[0].login.password = None;
+    let mut session = path.open();
+    let event = session.next().await;
+    let SessionEvent::LoginQuestion { prompt, .. } = event else {
+        panic!("expected a question, got {event:?}");
+    };
+    prompt.cancel();
+    session.ends(Stop::Target, EndReason::ClosedByUser).await;
+    path.wait_until_left(1).await;
+}
+
+#[tokio::test]
 async fn does_not_log_in_to_a_target_with_another_key() {
     let mut path = Path::new("changed", [Behavior::default(); 2]).await;
     let other = path.machines[0].key.clone();
@@ -672,8 +701,7 @@ async fn closes_every_connection_while_it_logs_in() {
         let started = Instant::now();
         session.ends(Stop::Target, EndReason::ClosedByUser).await;
         assert!(started.elapsed() < Duration::from_secs(1));
-        // The slow one notices only after its check.
-        path.wait_until_left(slow).await;
+        path.wait_until_left(slow + 1).await;
     }
 }
 
@@ -708,7 +736,7 @@ struct Log(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
+        Write::write(&mut *self.0.lock().unwrap(), bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {

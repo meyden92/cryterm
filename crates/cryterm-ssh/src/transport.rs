@@ -29,8 +29,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// How many bytes to read ahead at most while a write waits. Has to be more than a Host
 /// may send before it hears from this side, which are the receive windows of its
-/// channels and what the packets add to them.
-const READ_AHEAD_OF_WRITE: usize = 1024 * 1024;
+/// channels, also those to the agent, and what the packets add to them.
+const READ_AHEAD_OF_WRITE: usize = 4 * 1024 * 1024;
 
 /// The connection russh runs on. It fails in two cases in which russh, whose
 /// task cannot be aborted, would otherwise wait for a silent Host forever:
@@ -39,7 +39,8 @@ const READ_AHEAD_OF_WRITE: usize = 1024 * 1024;
 ///
 /// russh does not read either while it waits for a write. Through a Jump Host that
 /// would be forever: the connection to it cannot go on with the write until what it has
-/// received is read. So this reads ahead meanwhile.
+/// received is read. So this reads ahead meanwhile. The same goes for hanging up, which is
+/// a write as well.
 pub(crate) struct Transport {
     connection: SharedConnection,
     lease: oneshot::Receiver<Infallible>,
@@ -56,6 +57,7 @@ impl Transport {
             connection: SharedConnection(Arc::new(Mutex::new(Connection {
                 stream: Box::new(stream),
                 ahead: VecDeque::new(),
+                has_ended: false,
             }))),
             lease: receiver,
             released: false,
@@ -76,28 +78,61 @@ impl Transport {
         }
         Ok(())
     }
+
+    /// Writes, or whatever else waits for the Host, but not forever. Is `None` if it would
+    /// wait for a Host that has hung up: nobody gets it any more, and what the Host has
+    /// sent before still has to be read.
+    fn poll_waiting<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        write: impl FnOnce(Pin<&mut dyn Stream>, &mut Context<'_>) -> Poll<Result<T>>,
+    ) -> Poll<Result<Option<T>>> {
+        self.check_lease(cx)?;
+        let mut connection = self.connection.lock();
+        let written = match write(Pin::new(&mut *connection.stream), cx) {
+            Poll::Ready(result) => Poll::Ready(result.map(Some)),
+            Poll::Pending => {
+                let hung_up = connection.poll_read_ahead(cx, READ_AHEAD_OF_WRITE);
+                hung_up.map(|()| Ok(None))
+            }
+        };
+        drop(connection);
+        if written.is_ready() {
+            self.write_deadline = None;
+            return written;
+        }
+        let timeout = self.write_timeout;
+        let deadline = self
+            .write_deadline
+            .get_or_insert_with(|| Box::pin(sleep(timeout)));
+        ready!(deadline.as_mut().poll(cx));
+        Poll::Ready(Err(ErrorKind::TimedOut.into()))
+    }
 }
 
 struct Connection {
     stream: Box<dyn Stream>,
     /// What has been read, but not by russh yet.
     ahead: VecDeque<u8>,
+    /// Whether the Host has hung up behind that.
+    has_ended: bool,
 }
 
 impl Connection {
     /// Reads until `limit` bytes wait for russh. Is ready when the Host has hung up.
     fn poll_read_ahead(&mut self, cx: &mut Context<'_>, limit: usize) -> Poll<()> {
         let mut bytes = [0; READ_AHEAD];
-        while self.ahead.len() < limit {
+        while !self.has_ended && self.ahead.len() < limit {
             let room = bytes.len().min(limit - self.ahead.len());
             let mut buffer = ReadBuf::new(&mut bytes[..room]);
             let result = ready!(Pin::new(&mut self.stream).poll_read(cx, &mut buffer));
-            if result.is_err() || buffer.filled().is_empty() {
-                return Poll::Ready(());
-            }
+            self.has_ended = result.is_err() || buffer.filled().is_empty();
             self.ahead.extend(buffer.filled());
         }
-        Poll::Pending
+        match self.has_ended {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
     }
 }
 
@@ -125,8 +160,12 @@ impl AsyncRead for Transport {
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<Result<()>> {
         self.check_lease(cx)?;
-        let Connection { stream, ahead } = &mut *self.connection.lock();
-        if ahead.is_empty() {
+        let Connection {
+            stream,
+            ahead,
+            has_ended,
+        } = &mut *self.connection.lock();
+        if ahead.is_empty() && !*has_ended {
             return Pin::new(stream).poll_read(cx, buffer);
         }
         let (bytes, _) = ahead.as_slices();
@@ -143,32 +182,17 @@ impl AsyncWrite for Transport {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<Result<usize>> {
-        self.check_lease(cx)?;
-        let mut connection = self.connection.lock();
-        let written = Pin::new(&mut connection.stream).poll_write(cx, bytes);
-        if written.is_pending() {
-            // When the Host has hung up, the write fails as well.
-            let _ = connection.poll_read_ahead(cx, READ_AHEAD_OF_WRITE);
-        }
-        drop(connection);
-        if let Poll::Ready(result) = written {
-            self.write_deadline = None;
-            return Poll::Ready(result);
-        }
-        let timeout = self.write_timeout;
-        let deadline = self
-            .write_deadline
-            .get_or_insert_with(|| Box::pin(sleep(timeout)));
-        ready!(deadline.as_mut().poll(cx));
-        Poll::Ready(Err(ErrorKind::TimedOut.into()))
+        let written = self.poll_waiting(cx, |stream, cx| stream.poll_write(cx, bytes));
+        written.map_ok(|written| written.unwrap_or(bytes.len()))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
         Pin::new(&mut self.connection.lock().stream).poll_flush(cx)
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        Pin::new(&mut self.connection.lock().stream).poll_shutdown(cx)
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        let hung_up = self.poll_waiting(cx, |stream, cx| stream.poll_shutdown(cx));
+        hung_up.map_ok(|_| ())
     }
 }
 
@@ -203,5 +227,67 @@ mod tests {
         let mut received = Vec::new();
         transport.read_to_end(&mut received).await.unwrap();
         assert!(received == sent);
+    }
+
+    /// The way through a Jump Host that takes nothing more.
+    struct Full {
+        /// What the Host has sent before it hung up, or `None` if it is still there.
+        sent: Option<&'static [u8]>,
+    }
+
+    impl AsyncRead for Full {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<Result<()>> {
+            let Some(sent) = &mut self.sent else {
+                return Poll::Pending;
+            };
+            buffer.put_slice(std::mem::take(sent));
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Full {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_wait_for_a_host_that_has_hung_up() {
+        let full = Full {
+            sent: Some(b"exit status"),
+        };
+        let (mut transport, _lease) = Transport::new(full, Duration::from_secs(20));
+        let written = timeout(Duration::from_secs(1), transport.write_all(b"input")).await;
+        written.expect("the write does not wait").unwrap();
+        let hung_up = timeout(Duration::from_secs(1), transport.shutdown()).await;
+        hung_up.expect("nor does hanging up").unwrap();
+        let mut received = Vec::new();
+        transport.read_to_end(&mut received).await.unwrap();
+        assert_eq!(received, b"exit status");
+    }
+
+    #[tokio::test]
+    async fn hangs_up_at_the_latest_when_the_lease_is_gone() {
+        let full = Full { sent: None };
+        let (mut transport, lease) = Transport::new(full, Duration::from_secs(20));
+        let hanging_up = tokio::spawn(async move { transport.shutdown().await });
+        tokio::task::yield_now().await;
+        assert!(!hanging_up.is_finished());
+        drop(lease);
+        let hung_up = timeout(Duration::from_secs(1), hanging_up).await;
+        let error = hung_up.expect("it does not wait").unwrap().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
     }
 }
