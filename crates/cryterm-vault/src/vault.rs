@@ -8,8 +8,8 @@ use crate::{
     backup::{self, Backup},
     contents::{Contents, KeyId, Settings},
     crypto::{KdfCost, SealedSecret},
-    file::{self, Header, VaultFile, VaultId},
-    hide_in_debug,
+    file::{Header, VaultFile, VaultId},
+    folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
 };
 
@@ -43,7 +43,7 @@ pub enum VaultStatus {
 
 /// Whether there is a Vault in this folder. Opens nothing.
 pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
-    match VaultFile::read_vault(dir) {
+    match folder::read(dir) {
         Ok(file) => Ok(VaultStatus::Present(file.header.vault_id)),
         Err(VaultError::Missing) => Ok(VaultStatus::Missing),
         Err(error) => Err(error),
@@ -53,8 +53,8 @@ pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
 /// Deletes the Vault in this folder without opening it, and everything that is
 /// kept beside it. `InUse` as long as somebody has it open, also this app.
 pub fn delete(dir: &Path) -> Result<(), VaultError> {
-    let _lock = file::lock(dir)?;
-    file::delete(dir).map_err(not_written)
+    let _lock = folder::lock(dir)?;
+    folder::delete(dir).map_err(not_written)
 }
 
 /// The open Vault.
@@ -76,7 +76,7 @@ impl Vault {
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = lock_without_vault(dir)?;
-        Self::write_new(dir, lock, password, cost, file::write, |_| {
+        Self::write_new(dir, lock, password, cost, folder::write, |_| {
             Ok(Contents::empty())
         })
     }
@@ -91,7 +91,7 @@ impl Vault {
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = lock_without_vault(dir)?;
-        Self::write_new(dir, lock, password, cost, file::write, |key| {
+        Self::write_new(dir, lock, password, cost, folder::write, |key| {
             backup.into_contents(key, Settings::new())
         })
     }
@@ -108,8 +108,8 @@ impl Vault {
         password: &Password,
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
-        let lock = file::lock(dir)?;
-        Self::write_new(dir, lock, password, cost, file::replace, |key| {
+        let lock = folder::lock(dir)?;
+        Self::write_new(dir, lock, password, cost, folder::replace, |key| {
             backup.into_contents(key, Settings::new())
         })
     }
@@ -138,8 +138,8 @@ impl Vault {
     }
 
     pub fn unlock(dir: &Path, password: &Password) -> Result<Self, VaultError> {
-        let lock = file::lock(dir)?;
-        let file = VaultFile::read_vault(dir)?;
+        let lock = folder::lock(dir)?;
+        let file = folder::read(dir)?;
         let key = file
             .header
             .open_with_password(password)
@@ -153,8 +153,8 @@ impl Vault {
     /// Also answers `WrongSecret` if the content was changed but kept its length.
     /// [`Vault::unlock`] tells that apart.
     pub fn unlock_with_key(dir: &Path, key: &VaultKey) -> Result<Self, VaultError> {
-        let lock = file::lock(dir)?;
-        let file = VaultFile::read_vault(dir)?;
+        let lock = folder::lock(dir)?;
+        let file = folder::read(dir)?;
         let contents = file.decrypt(key).ok_or(VaultError::WrongSecret)??;
         let key = VaultKey::from_bytes(key.as_bytes());
         Ok(Self::open(dir, lock, file, key, contents))
@@ -167,8 +167,8 @@ impl Vault {
         recovery_code: &RecoveryCode,
         new_password: &Password,
     ) -> Result<(Self, RecoveryCode), VaultError> {
-        let lock = file::lock(dir)?;
-        let file = VaultFile::read_vault(dir)?;
+        let lock = folder::lock(dir)?;
+        let file = folder::read(dir)?;
         let key = file
             .header
             .open_with_recovery_code(recovery_code)
@@ -180,7 +180,7 @@ impl Vault {
     }
 
     fn open(dir: &Path, lock: File, file: VaultFile, key: VaultKey, contents: Contents) -> Self {
-        file::remove_old(dir);
+        folder::remove_old(dir);
         Self {
             dir: dir.to_owned(),
             header: file.header,
@@ -230,7 +230,7 @@ impl Vault {
         {
             return Err(VaultError::WrongSecret);
         }
-        file::write(&self.dir, &self.header, &self.key, &contents)?;
+        folder::write(&self.dir, &self.header, &self.key, &contents)?;
         self.contents = contents;
         Ok(result)
     }
@@ -245,7 +245,7 @@ impl Vault {
         let (header, recovery_code) =
             Header::for_vault(self.header.vault_id, self.header.cost, &key, new_password)
                 .map_err(not_written)?;
-        file::write(&self.dir, &header, &key, &contents)?;
+        folder::write(&self.dir, &header, &key, &contents)?;
         self.header = header;
         self.key = key;
         self.contents = contents;
@@ -297,9 +297,9 @@ hide_in_debug!(Vault);
 
 /// Locks a folder that holds no Vault yet, and creates it if it is missing.
 fn lock_without_vault(dir: &Path) -> Result<File, VaultError> {
-    file::create_folder(dir).map_err(not_written)?;
-    let lock = file::lock(dir)?;
-    if file::exists(dir).map_err(unreadable)? {
+    folder::create(dir).map_err(not_written)?;
+    let lock = folder::lock(dir)?;
+    if folder::exists(dir).map_err(unreadable)? {
         return Err(not_written(io::ErrorKind::AlreadyExists.into()));
     }
     Ok(lock)

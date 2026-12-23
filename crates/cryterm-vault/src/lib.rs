@@ -9,6 +9,7 @@ mod backup;
 mod contents;
 mod crypto;
 mod file;
+mod folder;
 mod hex;
 mod secret;
 mod trash;
