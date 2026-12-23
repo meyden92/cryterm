@@ -1,7 +1,7 @@
 use cryterm_ui::{EmptyState, LiveDot, tokens};
 use gpui_kit::{
     AnyElement, AnyView, App, ClickEvent, Context, Entity, EntityId, Focusable, Hsla, IntoElement,
-    Render, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window,
+    MouseDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -97,24 +97,29 @@ impl AppWindow {
             close_question: None,
             revealed: None,
             side_panel_open: true,
-            _focus_lost: cx.on_focus_lost(window, Self::focus_terminal),
+            _focus_lost: cx.on_focus_lost(window, Self::restore_focus),
             hosts,
             sessions,
         }
     }
 
     /// Gives the shown terminal the keyboard when the element that had it is
-    /// gone, for example the button that cancels connecting.
-    fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// gone, for example the button that cancels connecting. In the Vault nothing
+    /// has it then, so that Tab begins from the start.
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // GPUI Kit keeps the keyboard in an open dialog itself.
-        if !window.has_active_dialog(cx)
-            && let Some(tab) = self.sessions.read(cx).active()
-        {
-            let terminal = tab.read(cx).terminal().focus_handle(cx);
-            terminal.focus(window, cx);
-            // A change at this point is not drawn by itself.
-            window.defer(cx, |window, _| window.refresh());
+        if window.has_active_dialog(cx) {
+            return;
         }
+        match self.sessions.read(cx).active() {
+            Some(tab) => {
+                let terminal = tab.read(cx).terminal().focus_handle(cx);
+                terminal.focus(window, cx);
+            }
+            None => window.blur(cx),
+        }
+        // A change at this point is not drawn by itself.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     pub fn hosts(&self) -> &Entity<Hosts> {
@@ -298,7 +303,8 @@ impl AppWindow {
         let vault = Tab::new()
             .label("Vault")
             .prefix(Icon::new(IconName::Lock).size(tokens::FONT_SIZE_L))
-            .on_click(self.show_on_click(None));
+            .on_click(self.show_on_click(None))
+            .capture_any_mouse_down(leave_keyboard);
         let tabs = sessions.tabs().iter().map(|tab| {
             let session = tab.read(cx);
             let id = tab.entity_id();
@@ -315,6 +321,7 @@ impl AppWindow {
                 )
                 .tooltip(title_tooltip(session.title()))
                 .on_click(self.show_on_click(Some(id)))
+                .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
                     let close = self.close_on_click(id);
                     move |event, window, cx| {
@@ -350,13 +357,8 @@ impl AppWindow {
             .max_width(tokens::TAB_MAX_WIDTH)
             .when_some(shown_position, TabBar::selected_index)
             .children(tabs.map(|tab| tab.text_size(tokens::FONT_SIZE_M)))
-            .on_reorder(move |from, to, window, cx| {
-                sessions.update(cx, |sessions, cx| {
-                    sessions.reorder(from + 1, to + 1, cx);
-                    // The press on the tab has taken the keyboard.
-                    let shown = sessions.active().map(Entity::entity_id);
-                    sessions.show(shown, window, cx);
-                });
+            .on_reorder(move |from, to, _, cx| {
+                sessions.update(cx, |sessions, cx| sessions.reorder(from + 1, to + 1, cx));
             });
         let new_session = Button::new("new-session")
             .small()
@@ -574,6 +576,13 @@ fn ask_to_close(
                     ),
             )
     })
+}
+
+/// A press on a tab leaves the keyboard with the terminal, because it may end as
+/// a drag or with another button. GPUI Kit's tab takes it before any handler of
+/// ours gets the press, unless this happens in the capture phase.
+fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
 }
 
 /// Tells the whole title of a tab, which may be too long for it.
