@@ -302,6 +302,9 @@ impl LockScreen {
                 .label("Use Quick Unlock")
                 .disabled(is_busy || is_asking)
                 .on_click(cx.listener(|screen, _, window, cx| {
+                    if matches!(screen.signing_in, SigningIn::Failed(_)) {
+                        screen.signing_in = SigningIn::No;
+                    }
                     screen.ask_for_quick_unlock(cx);
                     // The button has it now.
                     screen.focus(window, cx);
@@ -469,17 +472,27 @@ impl Render for LockScreen {
                 .child(form.clone())
                 .child(self.back_button(cx)),
             Form::StartOver(form) => vault_form("Start over")
-                .child(hint(
-                    "This deletes the vault with all hosts, keys and passwords in it for good, \
-                     and ends all sessions. After that you create a new vault.",
-                ))
+                .child(hint(match self.is_synced(cx) {
+                    true => {
+                        "This deletes the vault on this computer and ends all sessions. The sync \
+                         server and your other devices keep it."
+                    }
+                    false => {
+                        "This deletes the vault with all hosts, keys and passwords in it for \
+                         good, and ends all sessions. After that you create a new vault."
+                    }
+                }))
                 .child(form.clone())
                 .child(self.back_button(cx)),
         };
+        let has_no_field = matches!(self.form, Form::Unlock) && self.is_synced(cx);
         div()
             .id("lock-screen")
             .test_support()
-            .track_focus(&self.focus_handle)
+            // Otherwise a click beside the field would take the keyboard from it.
+            .when(has_no_field, |screen| {
+                screen.track_focus(&self.focus_handle)
+            })
             .size_full()
             .flex()
             .child(form)

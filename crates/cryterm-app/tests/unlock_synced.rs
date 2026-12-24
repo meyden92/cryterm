@@ -47,7 +47,7 @@ fn as_text(code: &RecoveryCode) -> String {
 }
 
 /// A synced Vault for which Quick Unlock is on, whose server does not exist.
-fn switched_on(server: &str) -> (TempDir, TestQuickUnlock) {
+fn switched_on(server: &str) -> (TempDir, TestQuickUnlock, RecoveryCode) {
     let (dir, code) = data_dir_with_synced_vault(server);
     let quick_unlock = TestQuickUnlock::default();
     let mut vault = Vault::unlock_with_recovery_code(dir.path(), &code).unwrap();
@@ -57,7 +57,7 @@ fn switched_on(server: &str) -> (TempDir, TestQuickUnlock) {
         .change(|contents| contents.settings.password_entered_at = long_ago)
         .unwrap();
     quick_unlock.switch_on(&vault);
-    (dir, quick_unlock)
+    (dir, quick_unlock, code)
 }
 
 #[gpui_kit::test]
@@ -99,7 +99,7 @@ async fn opens_with_the_recovery_code_without_a_server(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 async fn opens_with_quick_unlock_without_a_server_and_after_14_days(cx: &mut TestAppContext) {
     let (_, port) = silent_host();
-    let (dir, quick_unlock) = switched_on(&format!("http://127.0.0.1:{port}"));
+    let (dir, quick_unlock, code) = switched_on(&format!("http://127.0.0.1:{port}"));
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
     window.wait_until("it asks", |_| quick_unlock.is_asking());
     let question = "Confirm with your fingerprint, or sign in.";
@@ -115,12 +115,23 @@ async fn opens_with_quick_unlock_without_a_server_and_after_14_days(cx: &mut Tes
     window.activate();
     window.settle();
     assert_eq!(quick_unlock.questions(), 1);
+
+    // Why signing in has failed no longer matters then.
+    let other = Vault::unlock_with_recovery_code(dir.path(), &code).unwrap();
+    window.click("quick-unlock");
+    window.wait_until("it asks", |_| quick_unlock.is_asking());
+    quick_unlock.confirm();
+    let in_use = "The vault is already open in another CryTerm. Quit that one first.";
+    window.wait_until("it says why", |window| {
+        window.problem().as_deref() == Some(in_use)
+    });
+    drop(other);
 }
 
 #[gpui_kit::test]
-async fn stops_signing_in_once_a_finger_opens_the_vault(cx: &mut TestAppContext) {
+async fn opens_with_a_finger_while_signing_in(cx: &mut TestAppContext) {
     let (listener, port) = silent_host();
-    let (dir, quick_unlock) = switched_on(&format!("http://127.0.0.1:{port}"));
+    let (dir, quick_unlock, _) = switched_on(&format!("http://127.0.0.1:{port}"));
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
     window.wait_until("it asks", |_| quick_unlock.is_asking());
     window.click("sign-in-to-unlock");

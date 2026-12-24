@@ -160,14 +160,21 @@ impl<V: SyncedVault> Synchronizer<V> {
             events => events?,
         };
         surroundings.set_peer(events.peer());
-        self.exchange(&connection).await?;
+        let ancestor = self.fetch(&connection).await?;
+        self.push(&connection, ancestor).await?;
 
         let mut push_at = None;
         loop {
             let push_time = push_at.unwrap_or_else(Instant::now);
             select! {
                 event = events.next() => match event? {
-                    Event::Vault { .. } => self.exchange(&connection).await?,
+                    Event::Vault { .. } => {
+                        let ancestor = self.fetch(&connection).await?;
+                        // Otherwise the user is still changing something.
+                        if push_at.is_none() && matches!(changed.has_changed(), Ok(false)) {
+                            self.push(&connection, ancestor).await?;
+                        }
+                    }
                     // Nobody has to listen.
                     Event::Approval { device } => {
                         let _ = self.approvals.send(ApprovalRequest { device }).await;
@@ -181,11 +188,6 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
             }
         }
-    }
-
-    async fn exchange(&mut self, connection: &Connection) -> Result<(), Failure> {
-        let ancestor = self.fetch(connection).await?;
-        self.push(connection, ancestor).await
     }
 
     /// Creates the Vault on the Sync Server, which approves this device as the
