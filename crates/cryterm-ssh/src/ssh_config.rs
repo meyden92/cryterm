@@ -453,12 +453,18 @@ impl Reader {
         let mut found = HashMap::new();
         let mut index = 0;
         while index < hosts.len() {
-            let texts = mem::take(&mut jumps[index]);
-            let way = texts.into_iter().map(|text| {
+            let texts = mem::take(&mut jumps[index]).into_iter();
+            let targets = texts.map(|text| JumpTarget::parse(&text).map(|target| (text, target)));
+            let Some(targets) = targets.collect::<Option<Vec<_>>>() else {
+                hosts[index].notes.insert(0, Note::ProxyJump);
+                index += 1;
+                continue;
+            };
+            let way = targets.into_iter().map(|(text, target)| {
                 if let Some(position) = found.get(&text) {
-                    return Some(*position);
+                    return *position;
                 }
-                let (host, further_jumps) = look_up(JumpTarget::parse(&text)?);
+                let (host, further_jumps) = look_up(target);
                 let same = |other: &&ConfiguredHost| is_same_target(other, &host);
                 let by_name = hosts
                     .iter()
@@ -471,19 +477,15 @@ impl Reader {
                     hosts.len() - 1
                 });
                 found.insert(text, position);
-                Some(position)
+                position
             });
-            match way.collect::<Option<Vec<_>>>() {
-                None => hosts[index].notes.insert(0, Note::ProxyJump),
-                Some(mut way) => {
-                    // A `ProxyJump` for all Hosts counts for the Jump Hosts as well.
-                    let itself = |jump: &usize| is_same_target(&hosts[*jump], &hosts[index]);
-                    if let Some(end) = way.iter().position(itself) {
-                        way.truncate(end);
-                    }
-                    hosts[index].jump_hosts = way;
-                }
+            let mut way: Vec<_> = way.collect();
+            // A `ProxyJump` for all Hosts counts for the Jump Hosts as well.
+            let itself = |jump: &usize| is_same_target(&hosts[*jump], &hosts[index]);
+            if let Some(end) = way.iter().position(itself) {
+                way.truncate(end);
             }
+            hosts[index].jump_hosts = way;
             index += 1;
         }
         SshConfigHosts {

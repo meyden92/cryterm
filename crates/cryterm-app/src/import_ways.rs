@@ -1,7 +1,7 @@
 //! The ways to the Hosts of an import. A config can reach a Jump Host in another way
 //! for every Host behind it, but in CryTerm it has one way of its own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cryterm_vault::{Contents, Host, HostId};
 
@@ -35,19 +35,19 @@ pub(crate) struct Way {
 
 /// For Hosts that are not chosen, as if nobody needed them.
 pub(crate) fn find_ways(contents: &Contents, offered: &[Offered]) -> Vec<Way> {
-    let mut chosen: Vec<_> = offered.iter().map(|host| host.is_chosen).collect();
+    let mut taken: Vec<_> = offered.iter().map(|host| host.is_chosen).collect();
     loop {
         let mut ways = Ways::new(contents, offered);
-        ways.link(&chosen);
-        let needed_by = ways.needed_by(&chosen);
+        ways.link(&taken);
+        let needed_by = ways.needed_by();
         let mut is_complete = true;
-        for (is_chosen, needed_by) in chosen.iter_mut().zip(&needed_by) {
-            if needed_by.is_some() && !*is_chosen {
-                *is_chosen = true;
+        for (is_taken, needed_by) in taken.iter_mut().zip(&needed_by) {
+            if needed_by.is_some() && !*is_taken {
+                *is_taken = true;
                 is_complete = false;
             }
         }
-        // More chosen Hosts can mean other ways.
+        // More Hosts can mean other ways.
         if is_complete {
             return ways.finish(needed_by);
         }
@@ -80,7 +80,7 @@ impl<'a> Ways<'a> {
         }
     }
 
-    fn link(&mut self, chosen: &[bool]) {
+    fn link(&mut self, taken: &[bool]) {
         let offered = self.offered;
         let ways: Vec<Vec<HostId>> = offered
             .iter()
@@ -91,20 +91,24 @@ impl<'a> Ways<'a> {
             .collect();
         // As in OpenSSH, this comes before what the config says about a Jump Host.
         for (index, way) in ways.iter().enumerate() {
-            if chosen[index] {
+            if taken[index] {
                 self.link_jump_hosts(index, way);
+            }
+            if self.notes[index].is_none() {
+                self.notes[index] = self.other_way_in_vault(index, &ways);
             }
         }
         for (index, way) in ways.iter().enumerate() {
-            let (Some(last), false) = (way.last(), self.loops[index]) else {
+            let Some(last) = way.last() else {
                 continue;
             };
             let id = offered[index].id;
             match self.links.get(&id) {
                 Some(jump_host) if jump_host == last => {}
                 Some(jump_host) => {
-                    self.notes[index] = Some(self.other_way(Some(*jump_host), *last));
+                    self.notes[index] = Some(self.other_way(Some(*jump_host), Some(*last)));
                 }
+                None if self.loops[index] => {}
                 None if self.leads_over(*last, id) => self.loops[index] = true,
                 None => {
                     self.links.insert(id, *last);
@@ -125,7 +129,7 @@ impl<'a> Ways<'a> {
             match known {
                 Some(jump_host) if jump_host == Some(before) => {}
                 Some(jump_host) => {
-                    let note = self.other_way(jump_host, before);
+                    let note = self.other_way(jump_host, Some(before));
                     self.notes[index].get_or_insert(note);
                 }
                 None if self.leads_over(before, host) => {
@@ -144,16 +148,41 @@ impl<'a> Ways<'a> {
         }
     }
 
-    fn other_way(&self, jump_host: Option<HostId>, wanted: HostId) -> String {
-        let wanted = self.name(wanted);
-        match jump_host {
-            Some(jump_host) => {
-                format!(
-                    "Reached through {} instead of {wanted}",
-                    self.name(jump_host)
-                )
+    /// The first Jump Host has a way of its own. If it is in the Vault, that may be
+    /// another one than in the config, and nothing else tells the user.
+    fn other_way_in_vault(&self, index: usize, ways: &[Vec<HostId>]) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut index = index;
+        while let Some(first) = self.offered[index].jump_hosts.first()
+            && seen.insert(*first)
+        {
+            let first_id = ways[index][0];
+            let mut before = ways[*first].first().copied();
+            for host in ways[*first].iter().skip(1).chain([&first_id]) {
+                if let Some(stored) = self.stored.get(host)
+                    && stored.jump_host != before
+                {
+                    return Some(self.other_way(stored.jump_host, before));
+                }
+                before = Some(*host);
             }
-            None => format!("Reached without {wanted}"),
+            // Otherwise its own row tells.
+            if !self.stored.contains_key(&first_id) {
+                return None;
+            }
+            index = *first;
+        }
+        None
+    }
+
+    fn other_way(&self, jump_host: Option<HostId>, wanted: Option<HostId>) -> String {
+        let name = |id: Option<HostId>| id.map(|id| self.name(id));
+        match (name(jump_host), name(wanted)) {
+            (Some(jump_host), Some(wanted)) => {
+                format!("Reached through {jump_host} instead of {wanted}")
+            }
+            (Some(jump_host), None) => format!("Reached through {jump_host} as well"),
+            (None, wanted) => format!("Reached without {}", wanted.unwrap_or_default()),
         }
     }
 
@@ -184,14 +213,10 @@ impl<'a> Ways<'a> {
         id == other || self.follow(id).contains(&other)
     }
 
-    fn needed_by(&self, chosen: &[bool]) -> Vec<Option<String>> {
+    /// Only Hosts that the user has chosen need others.
+    fn needed_by(&self) -> Vec<Option<String>> {
         let mut needed_by = vec![None; self.offered.len()];
-        for (host, _) in self
-            .offered
-            .iter()
-            .zip(chosen)
-            .filter(|(_, chosen)| **chosen)
-        {
+        for host in self.offered.iter().filter(|host| host.is_chosen) {
             for jump_host in self.follow(host.id) {
                 if let Some(position) = self.positions.get(&jump_host) {
                     needed_by[*position].get_or_insert_with(|| host.name.to_owned());

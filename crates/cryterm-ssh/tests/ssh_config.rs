@@ -446,7 +446,7 @@ Host url
 Host same
     ProxyJump GATE.example.com
 Host unreadable
-    ProxyJump gate,%h.example.com
+    ProxyJump lonely.example.com,%h.example.com
 Host no-port
     ProxyJump gate:0
 Host none

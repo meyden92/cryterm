@@ -183,6 +183,72 @@ async fn gives_every_host_one_way(cx: &mut TestAppContext) {
     assert_eq!(ways(&mut window), expected);
 }
 
+/// The Jump Host in the Vault keeps its way, whatever the config says.
+#[gpui_kit::test]
+async fn tells_when_a_jump_host_in_the_vault_has_another_way(cx: &mut TestAppContext) {
+    let relay = stored("relay", "10.0.0.9");
+    let direct = stored("direct", "10.0.0.1");
+    let mut behind = stored("behind", "10.0.0.2");
+    behind.jump_host = Some(relay.id);
+    let mut outer = stored("outer", "10.0.0.3");
+    outer.jump_host = Some(direct.id);
+    let user = direct.user().to_owned();
+    let mut window = Window::open_with(vec![relay, direct, behind, outer], cx).await;
+    write(
+        &window,
+        "config",
+        &format!(
+            "User {user}\n\
+             Host one\n  ProxyJump 10.0.0.1\n\
+             Host two\n  ProxyJump 10.0.0.2\n\
+             Host three\n  ProxyJump 10.0.0.3\n\
+             Host four\n  ProxyJump 10.0.0.9\n\
+             Host five\n  ProxyJump 10.0.0.2,a\n\
+             Host a\n\
+             Host gw\n\
+             Host 10.0.0.1\n  ProxyJump gw\n\
+             Host 10.0.0.3\n  ProxyJump 10.0.0.1\n"
+        ),
+    );
+    open_import(&mut window);
+    let shown = preview(&mut window);
+    let expected = [
+        format!("x | one | {user}@one through direct | Reached without gw"),
+        format!("x | two | {user}@two through relay → behind | Reached through relay as well"),
+        format!("x | three | {user}@three through direct → outer | Reached without gw"),
+        format!("x | four | {user}@four through relay | "),
+        format!(
+            "x | five | {user}@five through relay → behind → a | Reached through relay as well"
+        ),
+    ];
+    assert_eq!(shown[..5], expected);
+}
+
+/// `d` is needed at first, but not over `e` once the list for `x` counts.
+#[gpui_kit::test]
+async fn brings_along_only_what_a_chosen_host_needs(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    write(
+        &window,
+        "config",
+        "Host db\n  ProxyJump x\nHost x\n  ProxyJump c,d\nHost c\n\
+         Host d\n  ProxyJump e\nHost e\n  ProxyJump f\nHost f\n\
+         Host *\n  User dev\n",
+    );
+    open_import(&mut window);
+    for row in 1..6 {
+        click_row(&mut window, row);
+    }
+    let shown = preview(&mut window);
+    let chosen = shown.iter().map(|row| row.starts_with("x | "));
+    assert_eq!(
+        chosen.collect::<Vec<_>>(),
+        [true, true, true, true, false, false],
+        "{shown:#?}"
+    );
+    assert_eq!(import(&mut window).lines().next(), Some("Imported: 4"));
+}
+
 /// The same gate for every Host, also in the config for the gate itself.
 #[gpui_kit::test]
 async fn takes_over_host_keys_for_the_way(cx: &mut TestAppContext) {
