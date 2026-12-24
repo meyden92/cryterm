@@ -31,8 +31,8 @@ use crate::{
 
 /// The way of one connection to its Host: the logins and the confirmed host keys, and
 /// what the Hosts on the way ask the user. Whoever owns the connection passes its events
-/// on. Notifies when a question is settled, and emits [`NoStart`] if the connection
-/// ends with it.
+/// on. Notifies when a question is settled, and emits [`HasPlace`] when it is its turn to
+/// connect and [`NoStart`] if the connection ends with it.
 pub(crate) struct LoginWay {
     hosts: Entity<Hosts>,
     /// A sentence for the questions that tells what the connection is for.
@@ -58,6 +58,9 @@ pub(crate) enum HostQuestion {
     HostKey(HostKeyPrompt),
     Login(LoginPrompt),
 }
+
+/// The connection has its place in the queue.
+pub(crate) struct HasPlace;
 
 /// Why a connection is over before the login.
 #[derive(Clone, Copy)]
@@ -128,7 +131,11 @@ impl LoginWay {
             let place = place?.await;
             let logins = way.update(&mut cx, |way, cx| {
                 way.find_way(&host, cx)?;
-                Ok(way.read_logins(cx))
+                let logins = way.read_logins(cx);
+                // Only now, because the Vault does one after the other and writing what
+                // follows from this takes longer.
+                cx.emit(HasPlace);
+                Ok(logins)
             })?;
             let mut read = Vec::new();
             for (stop, login) in logins.into_iter().enumerate() {
@@ -700,6 +707,8 @@ impl LoginWay {
         }
     }
 }
+
+impl EventEmitter<HasPlace> for LoginWay {}
 
 impl EventEmitter<NoStart> for LoginWay {}
 

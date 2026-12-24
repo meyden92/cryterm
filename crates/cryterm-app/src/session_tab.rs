@@ -27,7 +27,7 @@ use crate::{
     Command, Hosts, Run, Start,
     app_window::notice,
     key_requests::KeyRequests,
-    login_way::{HostQuestion, LoginWay, NoStart},
+    login_way::{HasPlace, HostQuestion, LoginWay, NoStart},
     open_connections::{OpenConnection, remember},
     route::ARROW,
     runtime::RUNTIME,
@@ -138,7 +138,7 @@ pub struct SessionTab {
     running: Option<Running>,
     /// Gets the private key and the password first.
     session_events: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl SessionTab {
@@ -162,6 +162,12 @@ impl SessionTab {
                 tab.state = SessionState::Connecting;
             }
             cx.notify();
+        });
+        let begins = cx.subscribe(&login_way, |tab, _, _: &HasPlace, cx| {
+            let hosts = &tab.hosts;
+            hosts
+                .update(cx, |hosts, cx| hosts.mark_used(tab.host.id, cx))
+                .detach();
         });
         let ends = cx.subscribe(&login_way, |tab, _, reason: &NoStart, cx| {
             tab.state = (*reason).into();
@@ -198,6 +204,7 @@ impl SessionTab {
             _subscriptions: [
                 terminal_events,
                 answers,
+                begins,
                 ends,
                 vault_changes,
                 request_changes,
@@ -389,16 +396,7 @@ impl SessionTab {
         }
         self.state = SessionState::Connecting;
         self.session_events = cx.spawn_in(window, async move |tab, cx| {
-            let hops = hops.await;
-            // Only now, because the Vault does one after the other and writing takes
-            // longer. Fails when the tab is gone.
-            let _ = tab.update(cx, |tab, cx| {
-                let hosts = &tab.hosts;
-                hosts
-                    .update(cx, |hosts, cx| hosts.mark_used(tab.host.id, cx))
-                    .detach();
-            });
-            let hops = match hops {
+            let hops = match hops.await {
                 Ok(hops) => hops,
                 Err(reason) => {
                     // Fails when the tab is gone.
