@@ -30,7 +30,7 @@ pub(crate) fn describe(backup: &Backup) -> String {
 }
 
 /// Such as "2026-12-23, 14:05 UTC".
-fn in_utc(time: SystemTime) -> String {
+pub(crate) fn in_utc(time: SystemTime) -> String {
     const DAY: u64 = 24 * 60 * 60;
     let since_1970 = time.duration_since(SystemTime::UNIX_EPOCH);
     let seconds = since_1970.unwrap_or(Duration::ZERO).as_secs();

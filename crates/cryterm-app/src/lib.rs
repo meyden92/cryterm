@@ -16,6 +16,7 @@ mod deleted_notice;
 pub mod example_hosts;
 mod first_click;
 mod form_dialog;
+mod history_section;
 mod host_form;
 mod host_import;
 mod hosts;

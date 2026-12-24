@@ -2,7 +2,7 @@ use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
     DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Host, HostId};
+use cryterm_vault::{EntryId, Host, HostId};
 use gpui_kit::{
     App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
     component::{
@@ -17,6 +17,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run, SessionState, SessionTab,
     first_click::first_click,
+    history_section::history,
     hosts_area::HostsArea,
     key_details::key_details,
     keys_area::KeysArea,
@@ -244,7 +245,13 @@ impl RenderOnce for SidePanel {
             .bg(Hsla::from(tokens::SURFACE))
             .text_size(tokens::FONT_SIZE_M);
         if let Subject::Key(area) = &self.subject {
-            return panel.child(key_details(area, cx));
+            let key = area
+                .read(cx)
+                .selected_key(cx)
+                .map(|key| EntryId::Key(key.id));
+            return panel
+                .child(key_details(area, cx))
+                .children(key.map(|key| history(key, &self.context.vault, window, cx)));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -269,6 +276,10 @@ impl RenderOnce for SidePanel {
                 .child(running_since);
             Some(status)
         });
+        // Only where the Host can be changed as well: the panel of a Session shows
+        // it as it was when the Session began.
+        let history = matches!(self.subject, Subject::Host(_))
+            .then(|| history(EntryId::Host(host.id), &self.context.vault, window, cx));
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -335,6 +346,7 @@ impl RenderOnce for SidePanel {
                     .children(forget),
             )
             .children(also_live)
+            .children(history)
     }
 }
 
