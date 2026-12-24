@@ -55,6 +55,7 @@ mod keys_area;
 mod known_hosts;
 mod last_used;
 mod leave_sync;
+mod local_shell;
 mod lock_screen;
 mod lock_settings;
 pub mod logging;
@@ -68,6 +69,7 @@ mod name_form;
 mod new_password_form;
 mod open_backup_form;
 mod open_connections;
+mod output;
 mod panel_form;
 mod passphrase_form;
 mod programs;
@@ -90,6 +92,7 @@ mod session_pane;
 mod sessions;
 mod settings_area;
 mod setup;
+mod shell_pane;
 mod shortcut_settings;
 mod shortcuts;
 mod side_panel;
@@ -134,6 +137,7 @@ pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_pane::{SessionPane, SessionState};
 pub use sessions::Sessions;
+pub use shell_pane::ShellPane;
 pub use snippets::Snippets;
 pub use sync_state::{SyncEvent, SyncState};
 pub use terminal_pane::{PaneTarget, TerminalPane};
@@ -154,7 +158,7 @@ use crate::{
 };
 
 /// Prepares the user interface and the commands. When the app quits, all sessions
-/// end, and what is still being written is finished. Call it once, before opening
+/// and local shells end, and what is still being written is finished. Call it once, before opening
 /// a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
@@ -163,6 +167,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
+        shell_pane::end_all(cx);
         let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);

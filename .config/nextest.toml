@@ -8,6 +8,7 @@ test(=stays_usable_while_two_sessions_flood_it)
 | test(=stays_usable_with_monitors_of_ten_sessions)
 | test(=takes_typing_with_a_hundred_long_notes)
 | test(=stays_usable_with_a_thousand_host_keys)
+| test(=interrupts_one_of_four_floods)
 | test(=does_not_hold_up_the_clock_while_the_host_writes)
 '''
 threads-required = "num-test-threads"

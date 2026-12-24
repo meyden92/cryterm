@@ -24,10 +24,11 @@ gethostname.workspace = true
 getrandom.workspace = true
 gpui-kit.workspace = true
 keyring.workspace = true
+portable-pty.workspace = true
 secmem-proc.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

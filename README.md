@@ -243,6 +243,21 @@ A change is sent half a second after the last one and appears on the other devic
 
 The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 
+## Workspaces
+
+A tab can hold several terminals side by side. "Split right" and "Split below" ask what comes into the new half: a host, a [local shell](#local-shells), or a target like in [Quick connect](#quick-connect). You can also drag a tab onto a terminal of the shown tab: a mark shows the half it will take. Up to 32 terminals fit into a tab, as long as each has some room.
+
+- Drag the line between two terminals to change their sizes.
+- A click or a shortcut goes to another terminal. What you type goes into that one only, and the side panel is about it.
+- The menu "…" in the head of a terminal splits it, moves it to a new tab or closes it. With its last terminal, the tab closes.
+- Closing a tab with several running terminals asks first.
+
+## Local shells
+
+"New local shell", or "Local shell" behind "+", opens a shell on this computer in a tab. It starts in your home folder with the shell that you have chosen in the system, on Windows with PowerShell.
+
+When the shell ends, the terminal stays with the reason and "Start again". Closing the terminal ends the shell and the program in it, after a second by force. While the vault is locked, the shell goes on unseen and takes no input.
+
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
@@ -250,14 +265,17 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
-| Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
+| Open a local shell | `⌘T` | `Ctrl+Shift+T` |
+| Split right, split below | `⌘D`, `⌘⇧D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
+| Go to the terminal on that side | `⌘⌥` with an arrow key | `Ctrl+Shift` with an arrow key |
+| Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
 The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+Quitting and closing the window ask first if sessions are connected, local shells run, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
 
 ## Locking
 

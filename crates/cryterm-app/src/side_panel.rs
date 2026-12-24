@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, SMALLEST_WINDOW, SessionPane, SessionState,
+    AreaContext, Command, Run, SMALLEST_WINDOW, SessionPane, SessionState, ShellPane,
     conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
@@ -40,6 +40,8 @@ pub enum Subject {
     Host(Entity<HostsArea>),
     /// The Session in the active terminal.
     Session(Entity<SessionPane>),
+    /// The Local Shell there.
+    Shell(Entity<ShellPane>),
     /// The Identity or the key that is selected there, if there is one, or the form
     /// for an Identity.
     Key(Entity<KeysArea>),
@@ -61,7 +63,7 @@ impl SidePanel {
         match &self.subject {
             Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
             Subject::Session(pane) => Some(pane.read(cx).host().clone()),
-            Subject::Key(_) => None,
+            Subject::Shell(_) | Subject::Key(_) => None,
         }
     }
 
@@ -72,7 +74,7 @@ impl SidePanel {
             Subject::Session(pane) => {
                 (pane.read(cx).state() == SessionState::Connected).then(|| pane.clone())
             }
-            Subject::Key(_) => None,
+            Subject::Shell(_) | Subject::Key(_) => None,
         }
     }
 
@@ -92,11 +94,16 @@ impl SidePanel {
 
     /// The connected Sessions besides the one in the active terminal, if there are any.
     fn also_live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let Subject::Session(shown) = &self.subject else {
-            return None;
+        let shown = match &self.subject {
+            Subject::Session(shown) => Some(shown),
+            Subject::Shell(_) => None,
+            Subject::Host(_) | Subject::Key(_) => return None,
         };
         let sessions = &self.context.sessions;
-        let others = sessions.read(cx).live(cx).filter(|pane| *pane != shown);
+        let others = sessions
+            .read(cx)
+            .live(cx)
+            .filter(|pane| Some(*pane) != shown);
         let tiles = others.filter_map(|pane| monitor_tile(pane, sessions, cx));
         let tiles: Vec<_> = tiles.map(MonitorTile::compact).collect();
         if tiles.is_empty() {
@@ -129,7 +136,7 @@ impl SidePanel {
         let tags = host.tags.iter().enumerate();
         let chips = tags.map(|(index, tag)| match &self.subject {
             Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
-            Subject::Session(_) | Subject::Key(_) => {
+            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) => {
                 TagChip::new(("tag", index), tag.clone()).into_any_element()
             }
         });
@@ -187,7 +194,7 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(pane) => pane.read(cx).has_ended(),
-                Subject::Key(_) => false,
+                Subject::Shell(_) | Subject::Key(_) => false,
             };
             if can_connect {
                 let connect = Button::new("connect")
@@ -277,6 +284,17 @@ impl RenderOnce for SidePanel {
             let content = div().child(conflicts).child(details.child(history));
             return panel.child(scrolling(scroll_id(entry), content));
         }
+        if let Subject::Shell(pane) = &self.subject {
+            let shell = pane.read(cx);
+            let state = shell.state_label();
+            let about = div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_XS)
+                .child(SectionHeading::new("side-panel-shell", shell.title()))
+                .child(TruncatedText::new("shell-state", state));
+            return panel.child(about).children(self.also_live(cx));
+        }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
         {
@@ -348,7 +366,7 @@ impl RenderOnce for SidePanel {
         };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
-            Subject::Session(_) | Subject::Key(_) => None,
+            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) => None,
         };
         // Beside a connected Session the other ones need the space, and there is
         // nothing to decide about its key.
@@ -376,12 +394,12 @@ impl RenderOnce for SidePanel {
             }));
         let login = match &self.subject {
             Subject::Session(pane) => pane.read(cx).login(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
+            Subject::Host(_) | Subject::Shell(_) | Subject::Key(_) => hosts.login(&host, cx),
         };
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
         let through = match &self.subject {
             Subject::Session(pane) => pane.read(cx).through(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.through(&host, cx),
+            Subject::Host(_) | Subject::Shell(_) | Subject::Key(_) => hosts.through(&host, cx),
         };
         let contents = self.context.vault.read(cx).contents();
         let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
@@ -446,6 +464,7 @@ impl RenderOnce for SidePanel {
                         .gap(tokens::SPACE_S)
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .child(SectionHeading::new("side-panel-host", host.name.clone())),
                         )

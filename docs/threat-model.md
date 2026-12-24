@@ -31,6 +31,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - A **Vault** that is kept open across restarts is only as safe as the operating system account. If the device is stolen, only its disk encryption and login protect the keys. See [ADR 0005](adr/0005-unlocking-without-the-master-password.md).
 - A request for **Quick Unlock** that the user has not caused has to be cancelled, because the system does not tell reliably which program asks.
 - If a device is lost, every SSH key counts as stolen if the **Vault** was open there. Reporting it lost keeps newer changes from whoever has it, but does not replace the keys on the **Hosts**. See [ADR 0014](adr/0014-a-lost-device-costs-a-new-key.md).
+- A **Local Shell** can do everything the user can do on the computer. Locking the **Vault** hides it and keeps it from input, but the programs in it go on.
 - **Agent Forwarding** is only as safe as the **Host** it is turned on for. See [ADR 0007](adr/0007-cryterm-answers-forwarded-agent-requests.md).
 - Keys bound to one device's hardware (Secure Enclave, TPM, FIDO2) would limit what malware can take. They are left out, because the keys are meant to follow the user to every device.
 
