@@ -3,7 +3,7 @@ use cryterm_sync::{
     remove_unknown_device, synchronize,
 };
 use cryterm_sync_protocol::{DeviceId, DeviceInfo};
-use cryterm_vault::RemovalKind;
+use cryterm_vault::{Contents, RemovalKind};
 use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
 use tokio::sync::{mpsc, watch};
 
@@ -118,20 +118,24 @@ impl SyncState {
         device: DeviceId,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), SyncError>> {
-        self.vault.update(cx, |vault, cx| {
-            let contents = vault.contents();
-            if contents.is_some_and(|it| it.devices.iter().any(|known| known.id == device)) {
-                vault
-                    .change(
-                        move |contents| contents.mark_removed(device, RemovalKind::Removed),
-                        cx,
-                    )
-                    .detach();
-                return Task::ready(Ok(()));
-            }
-            let removed = runtime::spawn(remove_unknown_device(vault.access(cx), device));
-            // The Vault may have locked meanwhile.
-            cx.spawn(async move |_, _| removed.await.unwrap_or(Ok(())))
+        let contents = self.vault.read(cx).contents();
+        if contents.is_some_and(|it| it.devices.iter().any(|known| known.id == device)) {
+            let mark = move |contents: &mut Contents| {
+                contents.mark_removed(device, RemovalKind::Removed);
+            };
+            self.vault
+                .update(cx, |vault, cx| vault.change(mark, cx).detach());
+            return Task::ready(Ok(()));
+        }
+        let access = self.vault.update(cx, |vault, cx| vault.access(cx));
+        let removed = runtime::spawn(remove_unknown_device(access, device));
+        cx.spawn(async move |sync, cx| {
+            // Nothing if the Vault has locked meanwhile.
+            removed.await.unwrap_or(Ok(()))?;
+            // The server tells it only to the other devices. Fails when the state is
+            // gone.
+            let _ = sync.update(cx, Self::refresh_devices);
+            Ok(())
         })
     }
 

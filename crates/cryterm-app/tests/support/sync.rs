@@ -68,9 +68,11 @@ impl TestSync {
         self.first_device()
     }
 
-    /// Lets another device remove this one.
+    /// The server says that another device has removed this one, but cannot prove it.
+    /// Everyone connects anew.
     pub fn remove(&self, device: &TestDevice) {
         self.runtime.block_on(device.is_removed(None));
+        self.server.cut_connections();
     }
 
     /// The device needs another approval, and everyone connects anew.
