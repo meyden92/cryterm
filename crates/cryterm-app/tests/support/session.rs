@@ -861,6 +861,14 @@ impl<'a> Window<'a> {
         })
     }
 
+    /// The same for the active terminal, whatever runs in it.
+    pub fn active_screen(&mut self) -> String {
+        self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.terminal(cx).read(cx).screen_text()
+        })
+    }
+
     pub fn size(&mut self) -> TerminalSize {
         self.session()
             .read_with(self.cx, |session, cx| session.terminal().read(cx).size())
