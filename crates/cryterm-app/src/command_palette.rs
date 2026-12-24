@@ -323,7 +323,7 @@ pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) ->
 
 /// Sorted by name. The hint is there as long as choosing one inserts it.
 pub(crate) fn snippets(app_window: &AppWindow, cx: &App) -> CommandGroup {
-    let takes_input = app_window.terminal_for_input(cx).is_some();
+    let takes_input = app_window.terminal_for_snippet(cx).is_some();
     let mut snippets: Vec<_> = app_window.snippets().read(cx).list(cx).collect();
     snippets.sort_by_cached_key(|snippet| snippet.name.to_lowercase());
     let entries = snippets.into_iter().map(|snippet| {

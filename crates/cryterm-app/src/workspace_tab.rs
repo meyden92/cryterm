@@ -427,6 +427,11 @@ impl WorkspaceTab {
         self.terminals().any(|terminal| terminal.needs_answer(cx))
     }
 
+    /// Whether a question above the terminals waits, which nothing gets past.
+    pub(crate) fn holds_back(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub(crate) fn is_live(&self, cx: &App) -> bool {
         self.terminals().any(|terminal| terminal.is_live(cx))
     }

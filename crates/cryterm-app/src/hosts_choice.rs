@@ -16,6 +16,7 @@ use crate::{
     groups::by_group,
     hosts::is_same_tag,
     hosts_area::{Marks, NO_HOSTS, NO_HOSTS_HINT, filter_in_words, production_mark},
+    risk_bar::ConfirmRisky,
     vault_form::named_problem,
 };
 
@@ -259,6 +260,13 @@ impl HostsChoice {
         hidden.count()
     }
 
+    /// Lets the dialog have the key, unless the filter hides a chosen Host.
+    fn pass_on(&self, cx: &mut Context<Self>) {
+        if self.hidden(cx) == 0 {
+            cx.propagate();
+        }
+    }
+
     fn notices(&self, cx: &App) -> Vec<gpui_kit::AnyElement> {
         let hidden = match self.hidden(cx) {
             0 => None,
@@ -305,11 +313,8 @@ impl Render for HostsChoice {
             // dialog would run the command.
             .child(
                 div()
-                    .on_action(cx.listener(|choice, _: &Enter, _, cx| {
-                        if choice.hidden(cx) == 0 {
-                            cx.propagate();
-                        }
-                    }))
+                    .on_action(cx.listener(|choice, _: &Enter, _, cx| choice.pass_on(cx)))
+                    .on_action(cx.listener(|choice, _: &ConfirmRisky, _, cx| choice.pass_on(cx)))
                     .child(self.filter.clone()),
             )
             .child(self.list(cx))

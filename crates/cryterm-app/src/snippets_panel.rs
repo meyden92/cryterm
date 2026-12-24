@@ -20,8 +20,9 @@ use crate::{
     command_text::command_in_one_line,
     first_click::first_click,
     row_selection::RowSelection,
+    sessions::SnippetObstacle,
     side_panel::scrolling,
-    snippet_dialog::{RUNS_AT_ONCE, SnippetUse, use_snippet},
+    snippet_dialog::{ANSWER_FIRST, RUNS_AT_ONCE, SnippetUse, use_snippet},
     snippets_area::{NO_SNIPPETS, NO_SNIPPETS_HINT},
 };
 
@@ -91,9 +92,10 @@ impl SnippetsPanel {
     }
 
     fn usable(&self, snippet: &Snippet, cx: &App) -> Usable {
-        let terminal = self.terminal(cx).map(|pane| pane.terminal(cx));
-        let terminal = terminal.as_ref().map(|terminal| terminal.read(cx));
-        let terminal = terminal.filter(|terminal| terminal.is_input_enabled());
+        let sessions = self.context.sessions.read(cx);
+        let terminal = sessions.active_terminal(cx);
+        let terminal = terminal.filter(|it| sessions.snippet_obstacle(it, cx).is_none());
+        let terminal = terminal.map(|pane| pane.terminal(cx).read(cx));
         Usable {
             can_run: terminal.is_some(),
             can_insert: terminal.is_some_and(|it| it.can_insert(&snippet.command)),
@@ -240,10 +242,11 @@ impl SnippetsPanel {
     /// Why nothing can be done with any Snippet now.
     fn obstacle(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let pane = self.terminal(cx)?;
-        let text = match pane {
-            _ if pane.terminal(cx).read(cx).is_input_enabled() => return None,
-            TerminalPane::Session(_) => "Connect to use snippets.",
-            TerminalPane::LocalShell(_) => "Start the shell to use snippets.",
+        let obstacle = self.context.sessions.read(cx).snippet_obstacle(&pane, cx)?;
+        let text = match (obstacle, pane) {
+            (SnippetObstacle::OpenQuestion, _) => ANSWER_FIRST,
+            (_, TerminalPane::Session(_)) => "Connect to use snippets.",
+            (_, TerminalPane::LocalShell(_)) => "Start the shell to use snippets.",
         };
         Some(hint("snippets-obstacle", text))
     }

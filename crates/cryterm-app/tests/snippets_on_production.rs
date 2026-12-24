@@ -188,6 +188,13 @@ async fn runs_on_no_host_until_all_are_confirmed(cx: &mut TestAppContext) {
         "Production. This goes to birch. Enter alone does nothing."
     );
     let connections = hosts.each_ref().map(|(host, _)| host.connections());
+    window.update(|window, cx| window.within("choose-hosts").click("filter", cx));
+    window.input("cedar");
+    assert!(window.is_there("hidden-hosts"));
+    window.press(CONFIRM);
+    assert!(window.form_dialog().is_some());
+    window.press("secondary-a");
+    window.press("backspace");
     assert_waits(&mut window, &hosts[0].0, "");
     let now = hosts.each_ref().map(|(host, _)| host.connections());
     assert_eq!(now, connections);
@@ -204,6 +211,51 @@ async fn runs_on_no_host_until_all_are_confirmed(cx: &mut TestAppContext) {
     tick(&mut window, "cedar");
     window.press("enter");
     assert_typed(&mut window, &hosts[2].0, "apt upgrade\r");
+}
+
+#[gpui_kit::test]
+async fn takes_no_held_enter_for_an_answer(cx: &mut TestAppContext) {
+    let host = LoginHost::new("snippets-production-held", PASSWORD);
+    let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
+    window.toggle_palette();
+    window.input("uptime");
+    window.key_down("enter");
+    window.key_down(CONFIRM);
+    window.watch(WHILE);
+    assert_eq!(window.form_dialog().unwrap(), "Insert “load”");
+    window.key_up("enter");
+
+    window.key_down(CONFIRM);
+    assert_eq!(window.form_dialog(), None);
+    window.key_down("enter");
+    assert_typed(&mut window, &host, "uptime");
+    window.key_up("enter");
+    window.press("enter");
+    assert_typed(&mut window, &host, "uptime\r");
+}
+
+#[gpui_kit::test]
+async fn waits_for_the_answer_to_an_open_question(cx: &mut TestAppContext) {
+    let host = LoginHost::new("snippets-production-question", PASSWORD);
+    let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
+    select(&mut window, "load");
+    window.click("run-snippet");
+    window.press("escape");
+    window.click("terminal");
+    window.input("reboot");
+    window.press("enter");
+    assert!(window.is_there("risky-input"));
+    assert_eq!(
+        window.label("snippets-obstacle").unwrap(),
+        "Answer the question above the terminals first."
+    );
+    window.click("run-snippet");
+    assert_eq!(window.form_dialog(), None);
+    window.press("escape");
+    assert!(!window.is_there("snippets-obstacle"));
+    window.click("run-snippet");
+    window.press(CONFIRM);
+    assert_typed(&mut window, &host, "rebootuptime\r");
 }
 
 #[gpui_kit::test]

@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, TerminalPane,
+    AreaContext, Command, Run, Sessions, TerminalPane,
     command_text::whole_command,
     fill,
     form_dialog::{DialogForm, open_form},
@@ -28,6 +28,7 @@ use crate::{
     key_requests::is_new,
     panel_form::labelled,
     risk_bar::{ConfirmRisky, KEY_CONTEXT},
+    sessions::SnippetObstacle,
     snippets_panel::hint,
     variables,
     vault_form::named_problem,
@@ -36,6 +37,9 @@ use crate::{
 /// Why a Snippet can only be run.
 pub(crate) const RUNS_AT_ONCE: &str =
     "The shell would run these lines right away. Use Run instead.";
+
+/// Why a terminal with an open question takes no Snippet.
+pub(crate) const ANSWER_FIRST: &str = "Answer the question above the terminals first.";
 
 const PREVIEW_MAX_HEIGHT: Pixels = px(120.);
 /// What the rest of the dialog and the space around it need of the window.
@@ -163,18 +167,19 @@ impl SnippetUse {
     }
 
     /// Why the terminal does not take the text now.
-    fn obstacle(&self, text: &str, cx: &App) -> Option<&'static str> {
+    fn obstacle(&self, text: &str, sessions: &Sessions, cx: &App) -> Option<&'static str> {
         let (Self::Insert(pane) | Self::Run(pane)) = self else {
             return None;
         };
-        let terminal = pane.terminal(cx);
-        let terminal = terminal.read(cx);
-        if !terminal.is_input_enabled() {
-            return Some(match pane {
-                TerminalPane::Session(_) => "The session is not connected.",
-                TerminalPane::LocalShell(_) => "The shell has ended.",
+        if let Some(obstacle) = sessions.snippet_obstacle(pane, cx) {
+            return Some(match (obstacle, pane) {
+                (SnippetObstacle::OpenQuestion, _) => ANSWER_FIRST,
+                (_, TerminalPane::Session(_)) => "The session is not connected.",
+                (_, TerminalPane::LocalShell(_)) => "The shell has ended.",
             });
         }
+        let terminal = pane.terminal(cx);
+        let terminal = terminal.read(cx);
         let is_insertion = matches!(self, Self::Insert(_));
         (is_insertion && !terminal.can_insert(text)).then_some(RUNS_AT_ONCE)
     }
@@ -306,7 +311,8 @@ impl SnippetDialog {
         match &self.how {
             SnippetUse::Insert(terminal) | SnippetUse::Run(terminal) => {
                 // The form says so all the time.
-                if self.how.obstacle(&command, cx).is_some() {
+                let sessions = self.context.sessions.read(cx);
+                if self.how.obstacle(&command, sessions, cx).is_some() {
                     return;
                 }
                 let (terminal, input) = (terminal.clone(), self.how.input(command));
@@ -403,7 +409,9 @@ impl Render for SnippetDialog {
         });
         let values: Vec<_> = values.collect();
         let filled = self.filled(cx);
-        let obstacle = self.how.obstacle(&filled, cx);
+        let obstacle = self
+            .how
+            .obstacle(&filled, self.context.sessions.read(cx), cx);
         let preview = whole_command(
             "snippet-preview",
             "preview",
@@ -434,13 +442,8 @@ impl Render for SnippetDialog {
                     },
                 ))
             })
-            // In a field, Enter is this action, and no key event comes. `ConfirmRisky`
-            // comes after it.
-            .capture_action(cx.listener(|dialog, enter: &Enter, _, cx| {
-                if !(enter.secondary && dialog.needs_confirmation()) {
-                    dialog.press_enter(cx);
-                }
-            }))
+            // In a field, Enter is this action, and no key event comes.
+            .capture_action(cx.listener(|dialog, _: &Enter, _, cx| dialog.press_enter(cx)))
             .capture_key_down(cx.listener(|dialog, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "enter" {
                     dialog.press_enter(cx);

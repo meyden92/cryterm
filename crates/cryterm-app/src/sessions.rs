@@ -44,6 +44,12 @@ enum Beginning {
     Again(EntityId),
 }
 
+pub(crate) enum SnippetObstacle {
+    NotRunning,
+    /// Nothing gets past the question about a risky input.
+    OpenQuestion,
+}
+
 /// Owns all tabs with their terminals, their order and which of them is shown.
 pub struct Sessions {
     hosts: Entity<Hosts>,
@@ -711,6 +717,21 @@ impl Sessions {
 
     fn session<'a>(&'a self, id: EntityId, cx: &'a App) -> Option<&'a Entity<SessionPane>> {
         self.sessions(cx).find(|pane| pane.entity_id() == id)
+    }
+
+    /// Why this terminal takes no Snippet now.
+    pub(crate) fn snippet_obstacle(
+        &self,
+        terminal: &TerminalPane,
+        cx: &App,
+    ) -> Option<SnippetObstacle> {
+        if !terminal.terminal(cx).read(cx).is_input_enabled() {
+            return Some(SnippetObstacle::NotRunning);
+        }
+        let tab = self.tab_with(terminal.id(), cx)?;
+        tab.read(cx)
+            .holds_back()
+            .then_some(SnippetObstacle::OpenQuestion)
     }
 
     fn tab_with(&self, terminal: EntityId, cx: &App) -> Option<&Entity<WorkspaceTab>> {

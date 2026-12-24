@@ -488,10 +488,11 @@ impl AppWindow {
         &self.snippets
     }
 
-    /// The active terminal if the user can type there.
-    pub(crate) fn terminal_for_input<'a>(&'a self, cx: &'a App) -> Option<&'a TerminalPane> {
-        let terminal = self.sessions.read(cx).active_terminal(cx);
-        terminal.filter(|it| it.terminal(cx).read(cx).is_input_enabled())
+    /// The active terminal if it takes a Snippet.
+    pub(crate) fn terminal_for_snippet<'a>(&'a self, cx: &'a App) -> Option<&'a TerminalPane> {
+        let sessions = self.sessions.read(cx);
+        let terminal = sessions.active_terminal(cx);
+        terminal.filter(|it| sessions.snippet_obstacle(it, cx).is_none())
     }
 
     pub fn port_forwards(&self) -> &Entity<PortForwards> {
@@ -641,7 +642,7 @@ impl AppWindow {
                 let Some(snippet) = self.snippets.read(cx).get(id, cx).cloned() else {
                     return;
                 };
-                match self.terminal_for_input(cx).cloned() {
+                match self.terminal_for_snippet(cx).cloned() {
                     Some(terminal) => {
                         insert_or_offer_to_run(&snippet, terminal, &self.context(), window, cx);
                     }
