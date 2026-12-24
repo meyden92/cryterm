@@ -163,6 +163,10 @@ async fn every_device_keeps_the_vault_that_is_deleted_there(cx: &mut TestAppCont
     window.click("delete-from-server");
     window.click("cancel-leaving");
     delete_from_server(&mut window);
+    window.wait_until("the vault is deleted there", |window| {
+        !window.is_there("vault-progress")
+    });
+    // From here on, nothing looks as if the server could not be reached.
     window.wait_until("it can go there again", |window| {
         assert_eq!(window.problem(), None);
         window.is_there("upload-vault")
