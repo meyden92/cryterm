@@ -10,7 +10,7 @@ use cryterm_ssh::{
     SessionEvents, SessionHandle, SessionOptions, SessionTimings, Stop, UnusableHostKey,
     WindowSize, parse_private_key,
 };
-use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
+use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, UserInput};
 use cryterm_ui::{DetailList, TruncatedText, tokens};
 use cryterm_vault::{self as vault, Host, SecretText, VaultError};
 use gpui_kit::{
@@ -123,7 +123,7 @@ impl SessionState {
 }
 
 /// The user wants to connect again. Whoever owns the tab does that with
-/// [`SessionTab::reconnect`].
+/// [`SessionPane::reconnect`].
 pub(crate) struct ReconnectRequested;
 
 /// The open question of the session.
@@ -150,7 +150,7 @@ struct Running {
 }
 
 /// A terminal that is connected to a Host.
-pub struct SessionTab {
+pub struct SessionPane {
     /// As it was when the session began. The Vault may have changed it since.
     host: Host,
     /// The same for the way there, with the Host itself at the end. Empty if there was
@@ -189,7 +189,7 @@ pub struct SessionTab {
     _subscriptions: [Subscription; 3],
 }
 
-impl SessionTab {
+impl SessionPane {
     /// Connects to the Host at once.
     pub fn new(
         host: Host,
@@ -358,8 +358,8 @@ impl SessionTab {
         &self.terminal
     }
 
-    /// Tells the tab whether the window shows it. When it does, the terminal gets
-    /// the keyboard, unless there is a question to ask.
+    /// Tells whether the window shows the terminal. Only then may a question open a
+    /// dialog.
     pub(crate) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
         if let Some(question) = &mut self.question
@@ -368,7 +368,6 @@ impl SessionTab {
             window.close_dialog_by_id(dialog, cx);
         }
         if shown {
-            self.terminal.focus_handle(cx).focus(window, cx);
             self.review_question(window, cx);
         }
     }
@@ -887,9 +886,18 @@ impl SessionTab {
         }
     }
 
+    /// Sends an input to the Host, in the way that the program there expects it.
+    pub(crate) fn send(&self, input: &UserInput, cx: &App) {
+        if let Some(session) = &self.session
+            && let Some(bytes) = self.terminal.read(cx).bytes_for(input, cx)
+        {
+            session.send(bytes);
+        }
+    }
+
     fn handle_terminal_event(
         &mut self,
-        terminal: Entity<TerminalView>,
+        _: Entity<TerminalView>,
         event: &TerminalViewEvent,
         cx: &mut Context<Self>,
     ) {
@@ -902,15 +910,11 @@ impl SessionTab {
             return;
         };
         match event {
-            TerminalViewEvent::Input(input) => {
-                if let Some(bytes) = terminal.read(cx).bytes_for(input, cx) {
-                    session.send(bytes);
-                }
-            }
             TerminalViewEvent::Scrolled(bytes) => session.send(bytes.clone()),
             TerminalViewEvent::Reply(bytes) => session.reply(bytes.clone()),
             TerminalViewEvent::Resized(size) => session.resize(window_size(*size)),
-            TerminalViewEvent::TitleChanged(_) => {}
+            // Whoever owns the terminal decides where an input goes.
+            TerminalViewEvent::Input(_) | TerminalViewEvent::TitleChanged(_) => {}
         }
     }
 
@@ -987,9 +991,9 @@ impl SessionTab {
     }
 }
 
-impl EventEmitter<ReconnectRequested> for SessionTab {}
+impl EventEmitter<ReconnectRequested> for SessionPane {}
 
-impl Render for SessionTab {
+impl Render for SessionPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self
             .program_title
@@ -1131,7 +1135,7 @@ impl Render for SessionTab {
 fn read_login(
     hosts: &Entity<Hosts>,
     login: &vault::Login,
-    cx: &mut Context<SessionTab>,
+    cx: &mut Context<SessionPane>,
 ) -> Task<Result<Login, SessionState>> {
     let user = login.user.clone();
     let (key, password) = hosts.update(cx, |hosts, cx| {
@@ -1169,7 +1173,7 @@ fn read_login(
 /// the tab is gone.
 fn announce_minutes(
     since: Instant,
-) -> impl AsyncFnOnce(WeakEntity<SessionTab>, &mut AsyncApp) + 'static {
+) -> impl AsyncFnOnce(WeakEntity<SessionPane>, &mut AsyncApp) + 'static {
     async move |tab, cx| {
         loop {
             let executor = cx.background_executor();
@@ -1186,7 +1190,7 @@ fn announce_minutes(
 async fn follow(
     mut events: SessionEvents,
     feed_time: FeedTime,
-    tab: WeakEntity<SessionTab>,
+    tab: WeakEntity<SessionPane>,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
     while let Some(event) = events.next().await {

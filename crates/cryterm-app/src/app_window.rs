@@ -5,8 +5,8 @@ use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use cryterm_vault::{Host, HostLogin, KeyId, Login, RecoveryCode, VaultError};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Entity,
-    EntityId, Focusable, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle,
-    SharedString, Subscription, Task, TestSupportExt, Window,
+    EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
+    Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -21,8 +21,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, QuickTarget, Run, SecretClipboard,
-    SessionState, Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PaneTarget, QuickTarget, Run,
+    SecretClipboard, Sessions, SyncEvent, SyncState, TerminalPane, VaultEvent, VaultPhase,
+    VaultState, WorkspaceTab,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -49,7 +50,7 @@ const ABOVE_DIALOGS: usize = 2500;
 /// The question whether to close the window.
 struct CloseQuestion {
     dialog: DialogId,
-    /// Of every tab and of the Areas whose form may be saved or whose import may be
+    /// Of every terminal and of the Areas whose form may be saved or whose import may be
     /// finished. While the question is open, no tab can be added.
     _changes: Vec<Subscription>,
 }
@@ -414,10 +415,7 @@ impl AppWindow {
             Screen::Open => self.sessions.read(cx).active(),
         };
         match shown_tab {
-            Some(tab) => {
-                let terminal = tab.read(cx).terminal().focus_handle(cx);
-                terminal.focus(window, cx);
-            }
+            Some(tab) => tab.clone().update(cx, |tab, cx| tab.focus(window, cx)),
             None => window.blur(cx),
         }
         // A change at this point is not drawn by itself.
@@ -458,7 +456,7 @@ impl AppWindow {
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).is_asking());
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let form_is_open = window.has_active_dialog(cx) && self.palette.is_none() && !tab_asks;
         if form_is_open && command != Command::Quit {
             return;
@@ -471,7 +469,11 @@ impl AppWindow {
                 let offer = command_palette::Offer {
                     groups: vec![
                         command_palette::sessions(self.sessions.read(cx), cx),
-                        command_palette::hosts(self.hosts.read(cx), cx),
+                        command_palette::hosts(
+                            self.hosts.read(cx),
+                            |host| Command::Connect(host.id),
+                            cx,
+                        ),
                         command_palette::areas(),
                         command_palette::commands(self, cx),
                     ],
@@ -484,7 +486,11 @@ impl AppWindow {
             Command::NewSession => {
                 let hosts = self.hosts.read(cx);
                 let offer = command_palette::Offer {
-                    groups: vec![command_palette::hosts(hosts, cx)],
+                    groups: command_palette::targets(
+                        self,
+                        |PaneTarget::Host(host)| Command::Connect(host.id),
+                        cx,
+                    ),
                     placeholder: "Find a host",
                     nothing_found: match hosts.list(cx).next() {
                         None => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
@@ -510,8 +516,9 @@ impl AppWindow {
                 area.update(cx, |area, cx| area.import_hosts(window, cx));
             }
             Command::AnswerKeyRequest => {
-                if let Some(tab) = self.sessions.read(cx).active().cloned() {
-                    tab.update(cx, |tab, cx| tab.focus_key_request(window, cx));
+                let terminal = self.sessions.read(cx).active_terminal(cx);
+                if let Some(pane) = terminal.and_then(TerminalPane::session).cloned() {
+                    pane.update(cx, |pane, cx| pane.focus_key_request(window, cx));
                 }
             }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
@@ -581,9 +588,9 @@ impl AppWindow {
                 }
             }
             Command::ConnectWith(target, key) => self.connect_with(target, key, window, cx),
-            Command::ShowSession(tab) => self
+            Command::ShowTerminal(id) => self
                 .sessions
-                .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
+                .update(cx, |sessions, cx| sessions.show_terminal(id, window, cx)),
             Command::Lock => unreachable!("has returned above"),
             Command::Quit => self.request_close(window, cx),
         }
@@ -671,9 +678,10 @@ impl AppWindow {
         let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
-        let tabs = self.sessions.read(cx).tabs().to_vec();
-        let changes = tabs.iter().map(|tab| {
-            cx.observe_in(tab, window, |app_window, _, window, cx| {
+        let sessions = self.sessions.read(cx);
+        let sessions: Vec<_> = sessions.sessions(cx).cloned().collect();
+        let changes = sessions.iter().map(|pane| {
+            cx.observe_in(pane, window, |app_window, _, window, cx| {
                 app_window.review_close_question(window, cx);
             })
         });
@@ -691,7 +699,7 @@ impl AppWindow {
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).state().needs_answer());
+            .is_some_and(|tab| tab.read(cx).waits(cx));
         if !tab_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
@@ -726,7 +734,7 @@ impl AppWindow {
     fn close_dialog(&self, dialog: DialogId, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog_by_id(dialog, cx);
         self.sessions
-            .update(cx, |sessions, cx| sessions.review_question(window, cx));
+            .update(cx, |sessions, cx| sessions.review_questions(window, cx));
     }
 
     /// The Host that the window is about, if it has a Session and can have another.
@@ -822,20 +830,21 @@ impl AppWindow {
             .on_click(self.show_on_click(None))
             .capture_any_mouse_down(leave_keyboard);
         let tabs = sessions.tabs().iter().map(|tab| {
-            let session = tab.read(cx);
             let id = tab.entity_id();
+            let tab = tab.read(cx);
+            let title = tab.title(cx);
             Tab::new()
-                .label(session.title())
-                .prefix(state_mark(session.state(), session.needs_answer(cx)))
+                .label(title.clone())
+                .prefix(state_mark(tab, cx))
                 .suffix(
                     Button::new("close")
                         .small()
                         .ghost()
                         .icon(IconName::Close)
-                        .accessibility_label(format!("Close {}", session.title()))
+                        .accessibility_label(format!("Close {title}"))
                         .on_click(self.close_on_click(id)),
                 )
-                .tooltip(TruncatedText::tooltip("tab-title", session.title()))
+                .tooltip(TruncatedText::tooltip("tab-title", title))
                 .on_click(self.show_on_click(Some(id)))
                 .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
@@ -950,8 +959,8 @@ impl AppWindow {
 
     /// The panel for what is shown now, unless it is an Area without one.
     pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
-        let subject = match self.sessions.read(cx).active() {
-            Some(tab) => Subject::Session(tab.clone()),
+        let subject = match self.sessions.read(cx).active_terminal(cx) {
+            Some(TerminalPane::Session(pane)) => Subject::Session(pane.clone()),
             None => {
                 let area = self.area_views[self.area].clone()?;
                 match area.downcast::<HostsArea>() {
@@ -1063,7 +1072,9 @@ impl AppWindow {
     /// What the window shows while the Vault is open.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.sessions.read(cx).active().cloned();
-        let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
+        let asking = active
+            .as_ref()
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let other_dialog = self.palette.is_some() || self.close_question.is_some();
         let content = match active {
             Some(tab) => tab.into_any_element(),
@@ -1396,25 +1407,25 @@ pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut Ap
     window.prevent_default();
 }
 
-/// Shows the state of a Session beside its name, but first of all whether it
-/// needs the user.
-fn state_mark(state: SessionState, needs_answer: bool) -> AnyElement {
+/// Shows the state of the terminals beside the name of their tab, but first of all
+/// whether one needs the user.
+fn state_mark(tab: &WorkspaceTab, cx: &App) -> AnyElement {
     let mark = div()
         .id("state")
         .test_support()
         .role(Role::Image)
         .size(tokens::SPACE_S)
         .rounded_full();
-    if needs_answer {
+    if tab.needs_answer(cx) {
         return mark
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
             .into_any_element();
     }
-    match state {
-        SessionState::Connected => LiveDot::new("state").into_any_element(),
-        _ => mark
-            .aria_label(state.label())
+    match tab.is_live(cx) {
+        true => LiveDot::new("state").into_any_element(),
+        false => mark
+            .aria_label(tab.state_label(cx))
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))
             .into_any_element(),

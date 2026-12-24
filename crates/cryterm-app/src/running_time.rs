@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::App;
 
-use crate::SessionTab;
+use crate::SessionPane;
 
 /// Tells how long the Session has been connected, if it is.
-pub fn live_for(tab: &SessionTab, cx: &App) -> Option<String> {
+pub fn live_for(pane: &SessionPane, cx: &App) -> Option<String> {
     let now = cx.background_executor().now();
-    let elapsed = now.duration_since(tab.connected_since()?);
+    let elapsed = now.duration_since(pane.connected_since()?);
     Some(format!("Live for {}", running_time(elapsed)))
 }
 

@@ -47,8 +47,10 @@ fn hosts(window: &mut Window) -> Vec<Host> {
 
 /// The Host of the shown tab.
 fn shown_host(window: &mut Window) -> Host {
-    let tab = window.sessions(|sessions, _, _| sessions.active().unwrap().clone());
-    window.update(|_, cx| tab.read(cx).host().clone())
+    window.sessions(|sessions, _, cx| {
+        let session = sessions.active_terminal(cx).unwrap().session().unwrap();
+        session.read(cx).host().clone()
+    })
 }
 
 /// With which user, address, port and key the shown tab logs in.
