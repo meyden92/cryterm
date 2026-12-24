@@ -171,7 +171,7 @@ From then on, signing in takes the place of the master password, and the old rec
 - **Use the recovery code** works without the sync server. The code stays valid, and the vault gets no new password.
 - **[Quick Unlock](#quick-unlock)** works without the sync server as well.
 
-A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. Settings > Sync shows how it is going. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
 
 The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 
