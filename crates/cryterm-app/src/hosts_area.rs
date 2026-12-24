@@ -25,6 +25,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Hosts, Run, VaultEvent,
     deleted_notice::DeletedNotice,
+    groups::by_group,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
     hosts::{add_tag, host_element_id, is_same_tag, tag_problem},
@@ -221,22 +222,12 @@ impl HostsArea {
 
     /// The Hosts that match the filter, in the order in which they are shown.
     fn sections(&self, cx: &App) -> Vec<Section> {
-        let mut sections: Vec<Section> = Vec::new();
-        for host in self.matching(cx) {
-            let host = host.clone();
-            match sections.iter_mut().find(|other| other.group == host.group) {
-                Some(section) => section.hosts.push(host),
-                None => sections.push(Section {
-                    group: host.group.clone(),
-                    hosts: vec![host],
-                }),
-            }
-        }
-        sections.sort_by_key(|section| {
-            let name = section.group.as_ref().map(|group| group.to_lowercase());
-            (name.is_none(), name)
+        let groups = by_group(self.matching(cx), |host| host.group.as_deref());
+        let sections = groups.into_iter().map(|(group, hosts)| Section {
+            group: group.map(str::to_owned),
+            hosts: hosts.into_iter().cloned().collect(),
         });
-        sections
+        sections.collect()
     }
 
     /// Shows the Host in the side panel, unless there is a form with changes that

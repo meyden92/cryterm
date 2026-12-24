@@ -150,7 +150,7 @@ pub fn snippets() -> [Snippet; 2] {
         Snippet {
             id: SnippetId::random(),
             name: "harbor log".to_owned(),
-            command: "cd /srv/harbor\ntail -n {{lines}} harbor.log".to_owned(),
+            command: "cd /srv/harbor\ntail -n [[lines]] harbor.log".to_owned(),
             group: Some("harbor group".to_owned()),
             defaults: BTreeMap::from([("lines".to_owned(), "100".to_owned())]),
             deleted_at: None,

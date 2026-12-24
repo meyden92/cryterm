@@ -23,8 +23,8 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PaneTarget, QuickTarget, Run,
-    SecretClipboard, Sessions, SyncEvent, SyncState, TerminalPane, VaultEvent, VaultPhase,
-    VaultState, WorkspaceTab,
+    SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane, VaultEvent,
+    VaultPhase, VaultState, WorkspaceTab,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -83,6 +83,7 @@ pub struct AppWindow {
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
+    snippets: Entity<Snippets>,
     sessions: Entity<Sessions>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
@@ -125,6 +126,7 @@ impl AppWindow {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
+        let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
@@ -146,6 +148,7 @@ impl AppWindow {
             let context = AreaContext {
                 hosts: hosts.clone(),
                 identities: identities.clone(),
+                snippets: snippets.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
@@ -190,6 +193,7 @@ impl AppWindow {
             sync_indicator,
             hosts,
             identities,
+            snippets,
             sessions,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
@@ -1093,6 +1097,7 @@ impl AppWindow {
         AreaContext {
             hosts: self.hosts.clone(),
             identities: self.identities.clone(),
+            snippets: self.snippets.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
