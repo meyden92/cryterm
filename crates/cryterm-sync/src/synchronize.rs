@@ -94,6 +94,7 @@ pub async fn synchronize(
         approvals,
         wait: FIRST_WAIT,
         connected_at: None,
+        ancestor: None,
     };
     loop {
         let failure = select! {
@@ -142,6 +143,8 @@ struct Synchronizer<V> {
     wait: Duration,
     /// When this connection had exchanged everything for the first time.
     connected_at: Option<Instant>,
+    /// What the Sync Server has, if that is an older state than what is here.
+    ancestor: Option<StateId>,
 }
 
 impl<V: SyncedVault> Synchronizer<V> {
@@ -160,8 +163,8 @@ impl<V: SyncedVault> Synchronizer<V> {
             events => events?,
         };
         surroundings.set_peer(events.peer());
-        let ancestor = self.fetch(&connection).await?;
-        self.push(&connection, ancestor).await?;
+        self.fetch(&connection).await?;
+        self.push(&connection).await?;
 
         let mut push_at = None;
         loop {
@@ -169,11 +172,10 @@ impl<V: SyncedVault> Synchronizer<V> {
             select! {
                 event = events.next() => match event? {
                     Event::Vault { .. } => {
-                        let ancestor = self.fetch(&connection).await?;
-                        // Otherwise the user is still changing something.
-                        if push_at.is_none() && matches!(changed.has_changed(), Ok(false)) {
-                            self.push(&connection, ancestor).await?;
-                        }
+                        self.fetch(&connection).await?;
+                        // What only this device has goes out with what the user may
+                        // be changing at this moment.
+                        push_at.get_or_insert_with(|| Instant::now() + SEND_DELAY);
                     }
                     // Nobody has to listen.
                     Event::Approval { device } => {
@@ -187,7 +189,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.push(&connection, None).await?;
+                    self.push(&connection).await?;
                 }
             }
         }
@@ -214,9 +216,10 @@ impl<V: SyncedVault> Synchronizer<V> {
         Ok(())
     }
 
-    /// Merges the latest state of the Sync Server into the Vault. If that is an older
-    /// one, it returns which, and the Vault stays as it is.
-    async fn fetch(&self, connection: &Connection) -> Result<Option<StateId>, Failure> {
+    /// Merges the latest state of the Sync Server into the Vault, unless that is an
+    /// older one.
+    async fn fetch(&mut self, connection: &Connection) -> Result<(), Failure> {
+        self.ancestor = None;
         let base = self.run(|vault| {
             let sync = vault.contents().sync.as_ref();
             Ok(sync.and_then(|sync| Some(sync.base.as_ref()?.state)))
@@ -227,7 +230,7 @@ impl<V: SyncedVault> Synchronizer<V> {
         };
         let stored: Option<StoredVault> = connection.send(Method::GET, &path, None::<&()>).await?;
         let Some(stored) = stored else {
-            return Ok(None);
+            return Ok(());
         };
         self.status.send_replace(SyncStatus::Syncing);
         let ancestor = self.run(move |vault| {
@@ -245,17 +248,16 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Err(error) => Err(error),
             }
         });
-        Ok(ancestor.await??)
+        self.ancestor = ancestor.await??;
+        Ok(())
     }
 
-    /// Sends what the Sync Server lacks. After that, both have the same. `ancestor` is
-    /// what [`Self::fetch`] has returned.
-    async fn push(
-        &mut self,
-        connection: &Connection,
-        mut ancestor: Option<StateId>,
-    ) -> Result<(), Failure> {
-        while let Some(push) = self.run(move |it| it.prepare_push(ancestor)).await? {
+    /// Sends what the Sync Server lacks. After that, both have the same.
+    async fn push(&mut self, connection: &Connection) -> Result<(), Failure> {
+        loop {
+            let ancestor = self.ancestor.take();
+            let push = self.run(move |vault| vault.prepare_push(ancestor));
+            let Some(push) = push.await? else { break };
             self.status.send_replace(SyncStatus::Syncing);
             match connection.send(Method::PUT, "/vault", Some(&push)).await {
                 Ok(Pushed { state }) => {
@@ -263,9 +265,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                     break;
                 }
                 // Another device was faster.
-                Err(SyncError::Refused(ErrorCode::Stale)) => {
-                    ancestor = self.fetch(connection).await?;
-                }
+                Err(SyncError::Refused(ErrorCode::Stale)) => self.fetch(connection).await?,
                 Err(error) => return Err(error.into()),
             }
         }
