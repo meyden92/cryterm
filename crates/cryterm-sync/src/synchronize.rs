@@ -282,18 +282,24 @@ impl<V: SyncedVault> Synchronizer<V> {
             let pushed = if let Some(key_change) = key_change.await? {
                 self.status.send_replace(SyncStatus::Syncing);
                 let sent = connection.send(Method::POST, "/vault/key", Some(&key_change));
-                sent.await.map(|KeyChanged { state, .. }| state)
+                let generation = key_change.generation;
+                let changed = |KeyChanged { state, .. }| (state, Some(generation));
+                sent.await.map(changed)
             } else {
                 let state = older.map(|older| older.state);
                 let push = self.run(move |vault| vault.prepare_push(state));
                 let Some(push) = push.await? else { break };
                 self.status.send_replace(SyncStatus::Syncing);
                 let sent = connection.send(Method::PUT, "/vault", Some(&push));
-                sent.await.map(|Pushed { state }| state)
+                sent.await.map(|Pushed { state }| (state, None))
             };
             match pushed {
-                Ok(state) => {
-                    self.run(move |vault| vault.pushed(state)).await?;
+                Ok((state, new_key)) => {
+                    let settle = move |vault: &mut Vault| match new_key {
+                        Some(generation) => vault.key_changed(generation, state),
+                        None => vault.pushed(state),
+                    };
+                    self.run(settle).await?;
                     break;
                 }
                 // Another device was faster.

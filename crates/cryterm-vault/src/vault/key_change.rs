@@ -26,6 +26,11 @@ impl Vault {
     /// accepted them, see [`Self::prepare_key_change`]. A device that is marked as lost
     /// asks for them as well. `WrongKind` if the Vault is not synced.
     pub fn request_new_key(&mut self) -> Result<(), VaultError> {
+        let sync = self.contents.sync.as_ref();
+        if sync.is_some_and(|sync| sync.pending_key.is_some()) {
+            // One is on its way, and the Sync Server may be about to accept it.
+            return Ok(());
+        }
         let (_, pending) = self.next_key()?;
         let mut contents = self.contents.clone();
         let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
@@ -66,7 +71,7 @@ impl Vault {
     /// if it has the right one. All devices of the Vault that are not removed get the key.
     ///
     /// The Vault keeps the key it has until the Sync Server has accepted this, which
-    /// [`Vault::pushed`] tells it, or else the next state in [`Self::take_over`]. Until
+    /// [`Self::key_changed`] tells it, or else the next state in [`Self::take_over`]. Until
     /// then, every call makes a new key: others may know the one of a former call.
     pub fn prepare_key_change(
         &mut self,
@@ -113,6 +118,27 @@ impl Vault {
         };
         self.write(self.header.clone(), self.key.clone(), contents)?;
         Ok(Some(change))
+    }
+
+    /// The Sync Server has accepted a change to this key. The user may have asked for another
+    /// one meanwhile.
+    pub fn key_changed(
+        &mut self,
+        generation: KeyGeneration,
+        state: StateId,
+    ) -> Result<(), VaultError> {
+        let sync = self.contents.sync.as_ref();
+        let pending = sync.and_then(|sync| sync.pending_key.as_ref());
+        let Some(pending) = pending.filter(|it| it.generation == generation) else {
+            return self.pushed(state);
+        };
+        let joined = JoinedKey {
+            vault_id: self.id(),
+            generation,
+            key: pending.key.clone(),
+        };
+        let (header, contents) = self.with_key(&joined)?;
+        self.settle(header, joined.key, contents, state)
     }
 
     fn joined(&self) -> Result<JoinedKey, VaultError> {
@@ -225,7 +251,7 @@ impl Vault {
 
     /// What is here, sealed with another key of the same Vault. If this device has made it,
     /// the user gets to see the Recovery Code.
-    pub(super) fn with_key(&self, joined: &JoinedKey) -> Result<(Header, Contents), VaultError> {
+    fn with_key(&self, joined: &JoinedKey) -> Result<(Header, Contents), VaultError> {
         let Protection::SignIn { server, device } = self.protection() else {
             return Err(VaultError::WrongKind);
         };

@@ -557,22 +557,20 @@ impl Vault {
         Ok(Some(Push { expected, sealed }))
     }
 
-    /// The Sync Server has accepted what [`Vault::prepare_push`] or
-    /// [`Vault::prepare_key_change`] has returned.
+    /// The Sync Server has accepted what [`Vault::prepare_push`] has returned.
     pub fn pushed(&mut self, state: StateId) -> Result<(), VaultError> {
-        let sync = self.contents.sync.as_ref();
-        let (header, key, mut contents) = match sync.and_then(|sync| sync.pending_key.as_ref()) {
-            Some(pending) => {
-                let joined = JoinedKey {
-                    vault_id: self.id(),
-                    generation: pending.generation,
-                    key: pending.key.clone(),
-                };
-                let (header, contents) = self.with_key(&joined)?;
-                (header, joined.key, contents)
-            }
-            None => (self.header.clone(), self.key.clone(), self.contents.clone()),
-        };
+        let (header, key) = (self.header.clone(), self.key.clone());
+        self.settle(header, key, self.contents.clone(), state)
+    }
+
+    /// What was sent last is now what this device and the Sync Server have in common.
+    fn settle(
+        &mut self,
+        header: Header,
+        key: VaultKey,
+        mut contents: Contents,
+        state: StateId,
+    ) -> Result<(), VaultError> {
         let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
         let shared = sync.sent.take().ok_or(VaultError::WrongKind)?;
         contents.recovery.clone_from(&shared.recovery);

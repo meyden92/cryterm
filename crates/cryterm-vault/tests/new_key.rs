@@ -34,6 +34,11 @@ impl Device {
         self.vault.prepare_key_change(None).unwrap()
     }
 
+    fn key_changed(&mut self, change: &KeyChange, state: u8) {
+        let state = StateId([state; 16]);
+        self.vault.key_changed(change.generation, state).unwrap();
+    }
+
     fn take_over(&mut self, stored: &StoredVault) -> Result<Option<OlderState>, SealedError> {
         self.vault.take_over(stored).unwrap()
     }
@@ -143,7 +148,7 @@ fn a_new_key_reaches_every_device_but_the_lost_one() {
     let change = own.new_key().unwrap();
     let removed: Vec<_> = change.removed.iter().map(|(device, _)| *device).collect();
     assert!(removed.contains(&thief.id()));
-    own.vault.pushed(StateId([9; 16])).unwrap();
+    own.key_changed(&change, 9);
     let new_code = own.vault.contents().unconfirmed_recovery_code.clone();
     let new_code = new_code.unwrap();
     assert!(own.new_key().is_none());
@@ -220,6 +225,39 @@ fn the_new_key_applies_only_once_the_server_has_it() {
     Vault::unlock_with_recovery_code(&folder, &code.unwrap()).unwrap();
 }
 
+/// The user does not know what the app is sending at that moment.
+#[test]
+fn a_new_key_can_be_asked_for_at_any_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other], _, stored) = devices(dir.path());
+    own.change(|contents| contents.hosts[0].port = 2022);
+    own.vault.prepare_push(None).unwrap().unwrap();
+    own.vault.request_new_key().unwrap();
+    own.vault.pushed(StateId([8; 16])).unwrap();
+    assert_eq!(own.vault.generation(), Some(stored.generation));
+
+    let change = own.new_key().unwrap();
+    assert_eq!(change.expected, StateId([8; 16]));
+    own.vault.request_new_key().unwrap();
+    own.key_changed(&change, 9);
+    assert_eq!(own.vault.generation(), Some(change.generation));
+    assert!(own.new_key().is_none());
+
+    // The server has got an old backup, and what replaces it has the key that applies.
+    let older = own.take_over(&stored).unwrap();
+    let again = own.vault.prepare_key_change(older).unwrap().unwrap();
+    own.vault.request_new_key().unwrap();
+    own.key_changed(&again, 10);
+    assert_eq!(own.vault.generation(), Some(change.generation));
+    let next = own.new_key().unwrap();
+    assert_ne!(next.generation, change.generation);
+    assert_eq!(
+        other.take_over(&accepted(&again, 10, &other.vault)),
+        Ok(None)
+    );
+    assert_eq!(port(&other.vault), 2022);
+}
+
 #[test]
 fn takes_a_key_only_from_a_device_it_knows() {
     let dir = tempfile::tempdir().unwrap();
@@ -264,7 +302,7 @@ fn an_earlier_key_is_replaced_by_the_own_one() {
     let ([mut own, mut other], _, old) = devices(dir.path());
     own.vault.request_new_key().unwrap();
     let change = own.new_key().unwrap();
-    own.vault.pushed(StateId([9; 16])).unwrap();
+    own.key_changed(&change, 9);
     let envelope = own.vault.contents().recovery.clone().unwrap().envelope;
     other.change(|contents| contents.hosts[0].port = 2022);
 
@@ -276,7 +314,7 @@ fn an_earlier_key_is_replaced_by_the_own_one() {
     assert_eq!(again.expected, backup.state);
     assert_eq!(again.generation, change.generation);
     assert_eq!(again.recovery_envelope, envelope);
-    own.vault.pushed(StateId([11; 16])).unwrap();
+    own.key_changed(&again, 11);
     assert!(own.new_key().is_none());
 
     assert_eq!(
@@ -294,7 +332,7 @@ fn two_reports_at_once_both_count() {
     second.reports_lost(two.id());
     let faster = first.new_key().unwrap();
     second.new_key().unwrap();
-    first.vault.pushed(StateId([9; 16])).unwrap();
+    first.key_changed(&faster, 9);
 
     // The key that applies now was made for one of the lost devices as well.
     let stored = accepted(&faster, 9, &second.vault);
@@ -304,7 +342,7 @@ fn two_reports_at_once_both_count() {
     let gets_key = |id| again.wraps.iter().any(|(device, _)| *device == id);
     assert!(gets_key(first.id()) && gets_key(second.id()));
     assert!(!gets_key(one.id()) && !gets_key(two.id()));
-    second.vault.pushed(StateId([10; 16])).unwrap();
+    second.key_changed(&again, 10);
     let stored = accepted(&again, 10, &first.vault);
     assert_eq!(first.take_over(&stored), Ok(None));
     assert!(first.new_key().is_none() && second.new_key().is_none());
