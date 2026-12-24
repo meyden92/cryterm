@@ -429,8 +429,13 @@ impl Vault {
         let device = self.device().ok_or(VaultError::WrongKind)?;
         let mut contents = self.contents.clone();
         let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
-        let base = sync.base.as_ref().map(|base| &base.shared);
         let own = self.contents.shared();
+        // What this device has sent last is the newer state that both had, once it is
+        // in what comes back. Otherwise the user would disagree with themselves.
+        let pushes = |shared: &Shared| shared.pushes_of(device);
+        let sent = sync.sent.as_ref();
+        let arrived = sent.filter(|sent| pushes(&server) >= pushes(sent));
+        let base = arrived.or(sync.base.as_ref().map(|base| &base.shared));
         let merged = Shared::merge(base, &own, &server, &self.key, device)?;
         sync.base = Some(Base {
             state,

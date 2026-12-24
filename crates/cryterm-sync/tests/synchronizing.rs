@@ -154,14 +154,14 @@ async fn what_changes_offline_arrives_afterwards() {
 }
 
 /// Whether the app crashes before the Vault is on the Sync Server, or before it
-/// gets to know that it is.
+/// gets to know that it is. What the user has changed since counts.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]
 async fn turning_the_sync_on_goes_on_after_a_crash() {
     for was_created in [false, true] {
         let (_provider, server) = server().await;
         let mut device = TestDevice::before_first_contact(&server).await;
-        device.change(|contents| contents.hosts.push(host("gatehouse")));
+        device.change(|contents| contents.hosts = vec![host("gatehouse"), host("boathouse")]);
         device.crash().await;
         if was_created {
             let upload = device.with_vault(|vault| vault.prepare_upload().unwrap());
@@ -172,12 +172,18 @@ async fn turning_the_sync_on_goes_on_after_a_crash() {
                 .unwrap();
         }
         device.crash().await;
+        device.change(|contents| {
+            contents.hosts[0].port = 2022;
+            contents.purge_host(contents.hosts[1].id);
+        });
         device.start();
         device.wait_until_up_to_date().await;
         let second = TestDevice::another(&device).await;
         second.wait_until_equal(&device).await;
-        assert_eq!(names(&second.contents()), ["gatehouse"]);
-        assert!(second.contents().conflicts.is_empty());
+        let contents = second.contents();
+        assert_eq!(names(&contents), ["gatehouse"]);
+        assert_eq!(contents.hosts[0].port, 2022);
+        assert!(contents.conflicts.is_empty());
     }
 }
 

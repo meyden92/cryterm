@@ -124,20 +124,21 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let sessions = cx.entity();
+        let current: Rc<[_]> = way.current.clone().into();
         let alternative = way.others.clone().map(|others| {
             let (sessions, beginning) = (sessions.clone(), beginning.clone());
+            let current = current.clone();
             Alternative {
                 button: || Button::new("use-others").label("Use this and connect"),
                 on_click: Rc::new(move |window, cx| {
                     let (others, beginning) = (others.clone(), beginning.clone());
                     sessions.update(cx, |sessions, cx| {
-                        sessions.use_others(others, beginning, window, cx);
+                        sessions.use_others(others, &current, beginning, window, cx);
                     });
                 }),
             }
         });
         let question = way.question();
-        let current: Rc<[_]> = way.current.into();
         let on_yes = {
             let sessions = sessions.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -151,16 +152,20 @@ impl Sessions {
     }
 
     /// Begins once the values are in the Vault. If they cannot be written, the window
-    /// tells.
+    /// tells. `current` are all values that the user has read as those that apply.
     fn use_others(
         &self,
         others: Vec<Conflict>,
+        current: &[EntryValue],
         beginning: Beginning,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let hosts = self.hosts.clone();
-        let values: Vec<_> = others.iter().map(|it| it.other.clone()).collect();
+        let values = others.iter().map(|conflict| &conflict.other);
+        let decided = current.iter();
+        let decided = decided.filter(|it| values.clone().all(|other| !other.is_same_detail(it)));
+        let values: Vec<_> = values.clone().chain(decided).cloned().collect();
         let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
         cx.spawn_in(window, async move |sessions, cx| {
             if written.await.is_err() {
