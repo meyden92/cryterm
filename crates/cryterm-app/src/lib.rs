@@ -16,6 +16,7 @@ mod deleted_notice;
 pub mod example_hosts;
 mod first_click;
 mod form_dialog;
+mod history_section;
 mod host_form;
 mod host_import;
 mod host_keys_view;
@@ -89,8 +90,8 @@ pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext, BorrowAppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, base::Root, component::TitleBar, px, size,
+    App, AppContext, BorrowAppContext, Pixels, Size, Task, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, base::Root, component::TitleBar, px, size,
 };
 
 use crate::{
@@ -116,6 +117,8 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+const SMALLEST_WINDOW: Size<Pixels> = size(px(880.), px(540.));
+
 /// Opens the main window with [`AppWindow`] as its content. Once the Vault in
 /// `data_dir` is open, it offers the Hosts in it.
 ///
@@ -127,7 +130,7 @@ pub fn open_main_window(
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
-        window_min_size: Some(size(px(880.), px(540.))),
+        window_min_size: Some(SMALLEST_WINDOW),
         titlebar: Some(TitlebarOptions {
             title: Some("CryTerm".into()),
             ..TitleBar::title_bar_options()
