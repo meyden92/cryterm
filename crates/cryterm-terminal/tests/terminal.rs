@@ -550,7 +550,7 @@ fn wraps_an_earlier_history_for_the_columns_there_are_now() {
         &long[38..78],
         &long[78..],
         &"x".repeat(40),
-        &format!("{}", "x".repeat(39)),
+        &"x".repeat(39),
         "漢字",
         &"f".repeat(40),
         &"f".repeat(40),
