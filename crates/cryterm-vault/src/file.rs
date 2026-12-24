@@ -468,7 +468,7 @@ fn push_generation(bytes: &mut Vec<u8>, generation: KeyGeneration) {
 }
 
 /// What everything authenticates that is the same on all devices.
-fn key_context(vault_id: VaultId, generation: KeyGeneration) -> Vec<u8> {
+pub fn key_context(vault_id: VaultId, generation: KeyGeneration) -> Vec<u8> {
     let mut bytes = vault_id.0.to_vec();
     push_generation(&mut bytes, generation);
     bytes
@@ -648,22 +648,28 @@ pub fn seal_shared(
     Ok(Blob([version.as_slice(), &encrypted].concat()))
 }
 
+/// Before the key, because what a newer version has written must not be replaced,
+/// whatever its key is.
+pub fn check_version(stored: &StoredVault) -> Result<(), SealedError> {
+    let version = stored.sealed.0.first_chunk().ok_or(SealedError::Damaged)?;
+    match u16::from_le_bytes(*version) > VERSION {
+        true => Err(SealedError::NewerVersion),
+        false => Ok(()),
+    }
+}
+
 pub fn open_shared(
     stored: &StoredVault,
     key: &VaultKey,
     vault_id: VaultId,
     generation: KeyGeneration,
 ) -> Result<Shared, SealedError> {
-    let (version, encrypted) = stored
+    check_version(stored)?;
+    let (version, encrypted): (&[u8; 2], _) = stored
         .sealed
         .0
         .split_first_chunk()
         .ok_or(SealedError::Damaged)?;
-    // Before the key, because what a newer version has written must not be
-    // replaced, whatever its key is.
-    if u16::from_le_bytes(*version) > VERSION {
-        return Err(SealedError::NewerVersion);
-    }
     if (stored.vault_id, stored.generation) != (vault_id, generation) {
         return Err(SealedError::OtherKey);
     }
