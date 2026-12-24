@@ -2,8 +2,8 @@ use std::fmt::Debug;
 
 use cryterm_sync_protocol::{
     Blob, DeviceId, DeviceToken, ErrorBody, ErrorCode, Event, KeyGeneration, KeyWrap, PROTOCOL,
-    PublicKey, RecoveryProof, SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn,
-    StateId, StoredVault, UnlockSecret, VaultId,
+    PublicKey, RecoveryProof, ServerAddress, SignInComplete, SignInReturn, SignInStart, SignedIn,
+    SigningIn, StateId, StoredVault, UnlockSecret, VaultId,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -124,13 +124,15 @@ fn rejects_ids_and_secrets_of_the_wrong_length_or_encoding() {
 }
 
 #[test]
-fn debug_output_shows_no_secret() {
+fn debug_output_shows_neither_secrets_nor_addresses() {
     fn debug(value: impl Debug) -> String {
         format!("{value:?}")
     }
     assert_eq!(debug(DeviceToken::new([7; 32])), "DeviceToken");
     assert_eq!(debug(UnlockSecret::new([7; 32])), "UnlockSecret");
     assert_eq!(debug(RecoveryProof::new([7; 32])), "RecoveryProof");
+    let address = ServerAddress::parse("sync.example.org").unwrap();
+    assert_eq!(debug(address), "ServerAddress");
 
     let signing_in = debug(SignInComplete {
         code: "hunter2".to_owned(),

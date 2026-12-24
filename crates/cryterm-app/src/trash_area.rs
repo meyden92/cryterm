@@ -4,7 +4,7 @@ use cryterm_ui::{
     DetailList, EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
 use cryterm_vault::{
-    Contents, DAYS_IN_TRASH, HostId, HostLogin, IdentityId, KeyId, Login, days_left_in_trash,
+    Contents, DAYS_IN_TRASH, EntryId, HostLogin, IdentityId, Login, days_left_in_trash,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, Render, Role, SharedString,
@@ -46,13 +46,6 @@ pub struct TrashArea {
     rows: RowSelection<EntryId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum EntryId {
-    Host(HostId),
-    Identity(IdentityId),
-    Key(KeyId),
-}
-
 /// Something in the Trash.
 struct Entry {
     id: EntryId,
@@ -60,21 +53,19 @@ struct Entry {
     deleted_at: SystemTime,
 }
 
-impl EntryId {
-    fn kind(self) -> &'static str {
-        match self {
-            Self::Host(_) => "Host",
-            Self::Identity(_) => "Identity",
-            Self::Key(_) => "SSH key",
-        }
+fn kind(id: EntryId) -> &'static str {
+    match id {
+        EntryId::Host(_) => "Host",
+        EntryId::Identity(_) => "Identity",
+        EntryId::Key(_) => "SSH key",
     }
+}
 
-    fn restore(self, contents: &mut Contents) {
-        match self {
-            Self::Host(id) => contents.restore_host(id),
-            Self::Identity(id) => contents.restore_identity(id),
-            Self::Key(id) => contents.restore_key(id),
-        }
+fn restore_entry(id: EntryId, contents: &mut Contents) {
+    match id {
+        EntryId::Host(id) => contents.restore_host(id),
+        EntryId::Identity(id) => contents.restore_identity(id),
+        EntryId::Key(id) => contents.restore_key(id),
     }
 }
 
@@ -200,7 +191,7 @@ impl TrashArea {
                 let ids = ids.clone();
                 change(
                     &vault,
-                    move |contents| ids.iter().for_each(|id| id.restore(contents)),
+                    move |contents| ids.iter().for_each(|id| restore_entry(*id, contents)),
                     cx,
                 );
             }
@@ -213,7 +204,7 @@ impl TrashArea {
         let details = used
             .iter()
             .fold(DetailList::new("used-from-trash"), |list, used| {
-                list.row(used.id.kind(), used.name.clone())
+                list.row(kind(used.id), used.name.clone())
             });
         let question = Question {
             title: format!("Restore “{}”?", entry.name).into(),
@@ -281,7 +272,7 @@ impl TrashArea {
         ListRow::new(element_id, entry.name.clone(), &focus, &LIST_COLUMNS)
             .selected(self.rows.selected == Some(id))
             .child(TruncatedText::new("name", entry.name))
-            .child(TruncatedText::new("kind", id.kind()))
+            .child(TruncatedText::new("kind", kind(id)))
             .child(TruncatedText::new("days-left", days_left.to_string()))
             .on_click(cx.listener(move |area, _, _, cx| {
                 area.rows.selected = Some(id);
