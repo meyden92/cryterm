@@ -41,6 +41,7 @@ use crate::{
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
+    snippet_dialog::insert_or_offer_to_run,
     snippets_area::SnippetsArea,
     snippets_panel::SnippetsPanel,
     sync_indicator::SyncIndicator,
@@ -441,6 +442,16 @@ impl AppWindow {
         &self.hosts
     }
 
+    pub(crate) fn snippets(&self) -> &Entity<Snippets> {
+        &self.snippets
+    }
+
+    /// The active terminal if the user can type there.
+    pub(crate) fn terminal_for_input<'a>(&'a self, cx: &'a App) -> Option<&'a TerminalPane> {
+        let terminal = self.sessions.read(cx).active_terminal(cx);
+        terminal.filter(|it| it.terminal(cx).read(cx).is_input_enabled())
+    }
+
     pub fn sessions(&self) -> &Entity<Sessions> {
         &self.sessions
     }
@@ -489,6 +500,7 @@ impl AppWindow {
                             |host| Command::Connect(host.id),
                             cx,
                         ),
+                        command_palette::snippets(self, cx),
                         command_palette::areas(),
                         command_palette::commands(self, cx),
                     ],
@@ -547,6 +559,24 @@ impl AppWindow {
                 let (index, area) = self.find_area::<HostsArea>();
                 self.show_area(index, window, cx);
                 area.update(cx, |area, cx| area.import_hosts(window, cx));
+            }
+            Command::InsertSnippet(id) => {
+                let Some(snippet) = self.snippets.read(cx).get(id, cx).cloned() else {
+                    return;
+                };
+                match self.terminal_for_input(cx).cloned() {
+                    Some(terminal) => {
+                        insert_or_offer_to_run(&snippet, terminal, &self.context(), window, cx);
+                    }
+                    None => {
+                        let area = self.show_with_side_panel::<SnippetsArea>(window, cx);
+                        area.update(cx, |area, cx| area.select(id, window, cx));
+                    }
+                }
+            }
+            Command::NewSnippet => {
+                let area = self.show_with_side_panel::<SnippetsArea>(window, cx);
+                area.update(cx, |area, cx| area.edit_new(window, cx));
             }
             Command::AnswerKeyRequest => {
                 let terminal = self.sessions.read(cx).active_terminal(cx);

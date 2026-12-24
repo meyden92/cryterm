@@ -1,8 +1,11 @@
-use cryterm_ui::{Card, EmptyState, FilterField, FilterFieldEvent, SectionHeading, tokens};
+use cryterm_ui::{
+    Card, EmptyState, FilterField, FilterFieldEvent, SectionHeading, TruncatedText, tokens,
+};
 use cryterm_vault::{Snippet, SnippetId};
 use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, KeyDownEvent, KeyboardButton, Render, Role,
     SharedString, Subscription, TestSupportExt, Window,
+    assets::IconName,
     component::{
         Disableable, Sizable,
         button::Button,
@@ -12,10 +15,8 @@ use gpui_kit::{
     prelude::*,
 };
 
-use cryterm_ui::TruncatedText;
-
 use crate::{
-    AreaContext, TerminalPane, VaultEvent,
+    AreaContext, Command, Run, TerminalPane, VaultEvent,
     command_text::command_in_one_line,
     first_click::first_click,
     row_selection::RowSelection,
@@ -277,7 +278,7 @@ impl SnippetsPanel {
     }
 }
 
-fn hint(id: &'static str, text: &'static str) -> impl IntoElement {
+pub(crate) fn hint(id: &'static str, text: &'static str) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
@@ -295,12 +296,18 @@ impl Render for SnippetsPanel {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_M);
+        let new_snippet = Button::new("panel-new-snippet")
+            .small()
+            .icon(IconName::Plus)
+            .label("New snippet")
+            .on_click(first_click(|window, cx| {
+                window.dispatch_action(Box::new(Run(Command::NewSnippet)), cx);
+            }));
         if self.context.snippets.read(cx).list(cx).next().is_none() {
-            return panel.child(EmptyState::new(
-                "no-panel-snippets",
-                NO_SNIPPETS,
-                NO_SNIPPETS_HINT,
-            ));
+            return panel.child(
+                EmptyState::new("no-panel-snippets", NO_SNIPPETS, NO_SNIPPETS_HINT)
+                    .action(new_snippet),
+            );
         }
         let list = match self.ids(cx).is_empty() {
             true => hint("no-panel-match", "No snippet matches").into_any_element(),
@@ -319,5 +326,6 @@ impl Render for SnippetsPanel {
             )
             .children(self.obstacle(cx))
             .child(list)
+            .child(new_snippet)
     }
 }

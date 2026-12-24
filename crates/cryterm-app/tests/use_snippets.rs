@@ -228,6 +228,66 @@ async fn keeps_the_chosen_half_but_no_dialog_when_it_locks(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn inserts_from_the_palette(cx: &mut TestAppContext) {
+    let host = LoginHost::new("use-snippets-palette", PASSWORD);
+    let mut load = snippet("load", "uptime");
+    load.group = Some("health".to_owned());
+    let snippets = vec![
+        snippet("logs", "tail [[file]]"),
+        snippet("both", "cd /srv\nls"),
+        load,
+    ];
+    let mut window = open(&host, snippets, cx).await;
+    window.toggle_palette();
+    window.input("health");
+    assert_eq!(window.palette().unwrap(), ["load"]);
+    window.press("enter");
+    assert_eq!(window.terminal_focused(), Some(true));
+    wait_for_input(&mut window, &host, "uptime");
+
+    window.toggle_palette();
+    window.choose("tail");
+    window.input("a");
+    window.press("enter");
+    wait_for_input(&mut window, &host, "uptimetail a");
+
+    // The shell would run the first line at once, so the user has to say so.
+    window.toggle_palette();
+    window.choose("both");
+    assert_eq!(window.form_dialog().unwrap(), "Run “both”");
+    let reason = "The shell would run these lines right away.";
+    assert_eq!(window.label("snippet-reason").unwrap(), reason);
+    window.watch(WHILE);
+    assert_eq!(host.typed(), "uptimetail a");
+    window.press("enter");
+    wait_for_input(&mut window, &host, "uptimetail a{\rcd /srv\rls\r}\r");
+
+    // Nothing takes it now, so it leads to where the snippet is.
+    host.hang_up();
+    window.wait_for_end(EndReason::ConnectionLost);
+    window.toggle_palette();
+    window.choose("uptime");
+    assert_eq!(window.shown_area(), "Snippets");
+    assert_eq!(window.label("side-panel-snippet").unwrap(), "load");
+}
+
+#[gpui_kit::test]
+async fn makes_a_snippet_beside_the_session(cx: &mut TestAppContext) {
+    let host = LoginHost::new("use-snippets-new", PASSWORD);
+    let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
+    window.click("panel-new-snippet");
+    assert_eq!(window.shown_area(), "Snippets");
+    assert_eq!(window.label("snippet-form-title").unwrap(), "New snippet");
+    window.input("typed");
+    window.toggle_palette();
+    window.choose("new snippet");
+    assert_eq!(window.dialogs(), ["Discard your changes?"]);
+    window.click("answer-no");
+    window.click_tab(1);
+    assert_eq!(window.state(), SessionState::Connected);
+}
+
+#[gpui_kit::test]
 async fn has_room_for_long_commands_in_the_smallest_window(cx: &mut TestAppContext) {
     let host = LoginHost::new("use-snippets-long", PASSWORD);
     let line = format!("echo [[a]] [[b]] [[c]] [[d]] {}", "x".repeat(9_900));

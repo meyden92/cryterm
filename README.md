@@ -256,6 +256,21 @@ A tab can hold several terminals side by side. "Split right" and "Split below" a
 
 When the shell ends, the terminal stays with the reason and "Start again". Closing the terminal ends the shell and the program in it, after a second by force. While the vault is locked, the shell goes on unseen and takes no input.
 
+## Snippets
+
+A snippet is a saved command with a name. The area "Snippets" holds them, "New snippet" and "Edit" open the form in the side panel. **Groups** come from the snippets, as they do for [hosts](#hosts). **Filter** by typing above the list: every word has to be in the name, command or group.
+
+**Variables** stand in double square brackets, such as `tail -n [[lines]] /var/log/[[file]]`. The app asks for their values each time and shows what comes out. A default value in the form is filled in already. Values go into the command exactly as you type them, without quoting. **They are no place for passwords, and neither is the command:** the app shows both openly, and the host may keep them in its shell history.
+
+Beside a session or a local shell, the side panel switches between the terminal and "Snippets":
+
+- **Insert**, or Enter in the filter, writes the command into the line and leaves the rest to you. It never runs anything. If a command has several lines and the shell would run them right away, only "Run" is possible.
+- **Run** also presses Enter.
+
+The [command palette](#keyboard-shortcuts) finds snippets by name, command and group, and inserts them into the active terminal. If the shell would run the lines right away, it asks first. Without a terminal that takes input, it shows the snippet instead.
+
+"Run on hosts" in the area runs a snippet on several hosts at once, each in a new tab of its own. Up to 4 sessions are set up at a time, the others wait. Filter the hosts in the dialog, for example by a tag for those that you often need together, and tick them one by one or all that are shown in a group. The command runs once, after the first login: a later reconnect does not repeat it. **CryTerm does not know whether it has worked.** Look at the output in the tabs. If a session ends before the command was sent, the tab says so.
+
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
@@ -271,7 +286,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
-The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+The command palette finds hosts, [snippets](#snippets), open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
 Quitting and closing the window ask first if sessions are connected, local shells run, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
 

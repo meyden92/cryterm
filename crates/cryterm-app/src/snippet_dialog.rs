@@ -24,6 +24,7 @@ use crate::{
     form_dialog::{DialogForm, open_form},
     host_choice::HostChoice,
     panel_form::labelled,
+    snippets_panel::hint,
     variables,
     vault_form::named_problem,
 };
@@ -59,13 +60,50 @@ pub(crate) fn use_snippet(
         let input = how.input(snippet.command.clone());
         return enter(terminal, input, window, cx);
     }
+    open(snippet, how, None, context, window, cx);
+}
+
+/// Inserts it. If the terminal would run its lines right away, the user can agree to
+/// that.
+pub(crate) fn insert_or_offer_to_run(
+    snippet: &Snippet,
+    terminal: TerminalPane,
+    context: &AreaContext,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let can_insert = terminal.terminal(cx).read(cx).can_insert(&snippet.command);
+    match can_insert {
+        true => use_snippet(snippet, SnippetUse::Insert(terminal), context, window, cx),
+        false => {
+            let reason = Some("The shell would run these lines right away.");
+            open(
+                snippet,
+                SnippetUse::Run(terminal),
+                reason,
+                context,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+fn open(
+    snippet: &Snippet,
+    how: SnippetUse,
+    reason: Option<&'static str>,
+    context: &AreaContext,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let name = &snippet.name;
     let (title, main) = match &how {
         SnippetUse::Insert(_) => (format!("Insert “{name}”"), "Insert"),
         SnippetUse::Run(_) => (format!("Run “{name}”"), "Run"),
         SnippetUse::RunOnHosts => (format!("Run “{name}” on hosts"), "Run"),
     };
-    let form = cx.new(|cx| SnippetDialog::new(snippet, how, context.clone(), window, cx));
+    let form = cx.new(|cx| SnippetDialog::new(snippet, how, reason, context.clone(), window, cx));
     let sessions = context.sessions.clone();
     open_form(title, (main, "Cancel"), form.clone(), sessions, window, cx);
     form.update(cx, |form, cx| form.focus(window, cx));
@@ -113,6 +151,8 @@ pub(crate) struct SnippetDialog {
     context: AreaContext,
     command: String,
     how: SnippetUse,
+    /// Why there is a dialog, unless the user has asked for just this.
+    reason: Option<&'static str>,
     /// One for each Variable, in the order in which they appear.
     values: Vec<(SharedString, Entity<InputState>)>,
     /// Only to run it on Hosts.
@@ -125,6 +165,7 @@ impl SnippetDialog {
     pub fn new(
         snippet: &Snippet,
         how: SnippetUse,
+        reason: Option<&'static str>,
         context: AreaContext,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -147,6 +188,7 @@ impl SnippetDialog {
             context,
             command: snippet.command.clone(),
             how,
+            reason,
             values,
             hosts,
             missing: None,
@@ -258,6 +300,7 @@ impl Render for SnippetDialog {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_M)
+            .children(self.reason.map(|text| hint("snippet-reason", text)))
             .children(values)
             .child(labelled("Preview", preview))
             .children(obstacle.map(|text| named_problem("snippet-obstacle", text)))

@@ -4,6 +4,7 @@ mod support;
 
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     fs,
     process::Command,
     rc::Rc,
@@ -13,7 +14,9 @@ use std::{
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::UserInput;
-use cryterm_vault::{AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login};
+use cryterm_vault::{
+    AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login, Snippet, SnippetId,
+};
 use gpui_kit::{
     Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
@@ -134,6 +137,57 @@ async fn runs_the_lines_of_a_snippet_after_the_answer_to_the_first(cx: &mut Test
         window.run_command("blue");
         window.wait_until("the other lines have run", |window| {
             window.screen().contains("\ngot blue\nÄPFEL 🍏\n")
+        });
+    }
+}
+
+/// Its lines arrive before the shell has shown its first prompt.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn runs_a_snippet_on_new_sessions_also_behind_a_jump_host(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let atlas = host.named("atlas");
+    let cellar = host.hidden("cellar", &atlas);
+    let mut window = Window::open_with(vec![atlas, cellar], cx).await;
+    window.change_elsewhere(|contents| {
+        contents.snippets.push(Snippet {
+            id: SnippetId::random(),
+            name: "greet".to_owned(),
+            command: "read answer\necho \"got $answer\"\nhostname".to_owned(),
+            group: None,
+            defaults: BTreeMap::new(),
+            deleted_at: None,
+        });
+    });
+    window.click_area("Snippets");
+    let row = window.elements(Role::ListBoxOption).remove(0);
+    let row = row.path().last().unwrap().clone();
+    window.update(|window, cx| window.click(row, cx));
+    window.click("run-on-hosts");
+    for name in ["atlas", "cellar"] {
+        let mut boxes = window.elements(Role::CheckBox).into_iter();
+        let host = boxes.find(|it| it.label().is_some_and(|label| label.starts_with(name)));
+        let host = host.unwrap().path().last().unwrap().clone();
+        window.update(|window, cx| window.click(host, cx));
+        window.settle();
+    }
+    window.click("submit-form");
+    assert_eq!(window.titles(), ["Vault", "atlas", "cellar"]);
+    for (tab, name) in [(1, "test-host"), (2, "hidden-host")] {
+        window.click_tab(tab);
+        window.look_at_shown();
+        while window.state() != SessionState::Connected {
+            window.wait_until("the host goes on", |window| {
+                window.state() != SessionState::Connecting
+            });
+            if window.state() == SessionState::AwaitingHostKey {
+                window.click("accept-host-key");
+            }
+        }
+        window.wait_for_prompt();
+        window.run_command("blue");
+        window.wait_until("the other lines have run", |window| {
+            window.screen().contains(&format!("\ngot blue\n{name}\n"))
         });
     }
 }
