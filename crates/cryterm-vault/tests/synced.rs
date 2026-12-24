@@ -480,7 +480,7 @@ fn a_change_anywhere_in_the_file_is_noticed() {
         let mut changed = bytes.clone();
         changed[position] ^= 1;
         let expected = match position {
-            7 | 8 => Some(VaultError::NewerVersion),
+            8 => Some(VaultError::NewerVersion),
             _ => damaged,
         };
         assert_eq!(unlock(&changed), (expected, expected), "byte {position}");
@@ -533,8 +533,8 @@ fn tells_why_the_vault_of_the_server_does_not_open() {
     {
         changed.sealed.0[position] ^= 1;
         let expected = match position {
-            // It looks like version 3 or 258.
-            0 | 1 => SealedError::NewerVersion,
+            // It looks like version 259.
+            1 => SealedError::NewerVersion,
             _ => SealedError::Damaged,
         };
         assert_eq!(error(&changed), Some(expected), "byte {position}");
@@ -558,7 +558,7 @@ fn tells_why_the_vault_of_the_server_does_not_open() {
     for mut other in [other_vault, other_number, other_id] {
         assert_eq!(error(&other), Some(SealedError::OtherKey));
         // Otherwise this device could replace it.
-        other.sealed.0[0] = 3;
+        other.sealed.0[0] = 4;
         assert_eq!(error(&other), Some(SealedError::NewerVersion));
     }
 

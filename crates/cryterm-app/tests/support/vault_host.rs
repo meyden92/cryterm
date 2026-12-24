@@ -82,6 +82,8 @@ impl VaultHost {
             tags: Vec::new(),
             notes: String::new(),
             jump_host: None,
+            is_production: false,
+            terminal: Default::default(),
             last_used: None,
             deleted_at: None,
         };

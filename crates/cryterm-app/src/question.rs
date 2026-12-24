@@ -15,12 +15,12 @@ use gpui_kit::{
 
 use crate::Sessions;
 
-pub(crate) struct Question {
+pub(crate) struct Question<Yes = fn() -> Button> {
     pub title: SharedString,
     pub description: SharedString,
     pub details: Option<DetailList>,
     /// Makes the main button.
-    pub yes: fn() -> Button,
+    pub yes: Yes,
 }
 
 /// The usual main button.
@@ -32,26 +32,26 @@ type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Another answer than yes and "Cancel".
 #[derive(Clone)]
-pub(crate) struct Alternative {
-    pub button: fn() -> Button,
+pub(crate) struct Alternative<Make = fn() -> Button> {
+    pub button: Make,
     pub on_click: OnAnswer,
 }
 
 /// Asks the question. Only the main button means yes.
 pub(crate) fn ask(
-    question: Question,
+    question: Question<impl Fn() -> Button + 'static>,
     on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
     sessions: Entity<Sessions>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    ask_with_alternative(question, None, on_yes, sessions, window, cx);
+    ask_with_alternative(question, None::<Alternative>, on_yes, sessions, window, cx);
 }
 
 /// The same with a button between "Cancel" and the main one.
 pub(crate) fn ask_with_alternative(
-    question: Question,
-    alternative: Option<Alternative>,
+    question: Question<impl Fn() -> Button + 'static>,
+    alternative: Option<Alternative<impl Fn() -> Button + Clone + 'static>>,
     on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
     sessions: Entity<Sessions>,
     window: &mut Window,

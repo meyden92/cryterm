@@ -3,7 +3,7 @@ use cryterm_ui::{TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId,
-    EventEmitter, Focusable, Hsla, IntoElement, Pixels, Render, Role, SharedString, Subscription,
+    EventEmitter, Focusable, IntoElement, Pixels, Render, Role, SharedString, Subscription,
     TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,

@@ -6,6 +6,7 @@
 mod support;
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::Path,
     time::{Duration, SystemTime},
@@ -120,6 +121,7 @@ fn assert_settings_of_version_1(vault: &Vault) {
     let settings = Settings {
         auto_lock: AutoLock::AfterMinutes(25),
         password_entered_at: time(7),
+        programs: BTreeMap::new(),
     };
     assert_eq!(vault.contents().settings, settings);
 }
@@ -309,7 +311,7 @@ fn a_change_converts_a_vault_of_version_1() {
     assert_eq!(fs::read(&path).unwrap(), VERSION_1);
     for _ in 0..2 {
         vault.change(|_| ()).unwrap();
-        assert_eq!(fs::read(&path).unwrap()[7..9], [2, 0]);
+        assert_eq!(fs::read(&path).unwrap()[7..9], [3, 0]);
         // Until the new one has been opened.
         assert_eq!(old_vaults(dir.path()), [VERSION_1]);
     }
@@ -380,6 +382,18 @@ fn refuses_a_field_it_does_not_know() {
         "/identities/0",
         "/identities/0/login",
         "/keys/0",
+        "/hosts/0/terminal",
+        "/hosts/0/terminal/cursor",
+        "/workspaces/0",
+        "/workspaces/0/layout/Split",
+        "/workspaces/0/layout/Split/parts/0",
+        "/port_forwards/0",
+        "/port_forwards/0/rule/Local",
+        "/port_forwards/0/rule/Local/bind",
+        "/snippets/0",
+        "/terminal",
+        "/terminal/cursor",
+        "/shortcuts",
         "/known_hosts/0",
         "/settings",
         "/devices/1",

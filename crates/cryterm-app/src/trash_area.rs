@@ -59,6 +59,9 @@ fn kind(id: EntryId) -> &'static str {
         EntryId::Host(_) => "Host",
         EntryId::Identity(_) => "Identity",
         EntryId::Key(_) => "SSH key",
+        EntryId::Workspace(_) => "Workspace",
+        EntryId::PortForward(_) => "Port forward",
+        EntryId::Snippet(_) => "Snippet",
     }
 }
 
@@ -67,6 +70,9 @@ fn restore_entry(id: EntryId, contents: &mut Contents) {
         EntryId::Host(id) => contents.restore_host(id),
         EntryId::Identity(id) => contents.restore_identity(id),
         EntryId::Key(id) => contents.restore_key(id),
+        EntryId::Workspace(id) => contents.restore_workspace(id),
+        EntryId::PortForward(id) => contents.restore_port_forward(id),
+        EntryId::Snippet(id) => contents.restore_snippet(id),
     }
 }
 
@@ -79,6 +85,9 @@ fn purge(ids: &[EntryId], contents: &mut Contents) {
                 EntryId::Host(id) => contents.purge_host(id),
                 EntryId::Identity(id) => contents.purge_identity(id),
                 EntryId::Key(id) => contents.purge_key(id),
+                EntryId::Workspace(id) => contents.purge_workspace(id),
+                EntryId::PortForward(id) => contents.purge_port_forward(id),
+                EntryId::Snippet(id) => contents.purge_snippet(id),
             }
         }
     }
@@ -95,7 +104,10 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
         [EntryId::Identity(id)].into_iter().chain(key).collect()
     };
     let used: Vec<_> = match id {
-        EntryId::Key(_) => Vec::new(),
+        // Without its Hosts, a Workspace or a Port Forward still tells which one is missing.
+        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => {
+            Vec::new()
+        }
         EntryId::Identity(id) => identity(id),
         EntryId::Host(id) => {
             let host = contents.hosts.iter().find(|host| host.id == id);
@@ -132,7 +144,28 @@ fn entries(contents: &Contents) -> Vec<Entry> {
     });
     let keys = contents.keys.iter();
     let keys = keys.filter_map(|key| entry(EntryId::Key(key.id), &key.name, key.deleted_at));
-    let mut entries: Vec<_> = hosts.chain(identities).chain(keys).collect();
+    let workspaces = contents.workspaces.iter();
+    let workspaces = workspaces.filter_map(|workspace| {
+        let id = EntryId::Workspace(workspace.id);
+        entry(id, &workspace.name, workspace.deleted_at)
+    });
+    let port_forwards = contents.port_forwards.iter();
+    let port_forwards = port_forwards.filter_map(|port_forward| {
+        let id = EntryId::PortForward(port_forward.id);
+        entry(id, &port_forward.name, port_forward.deleted_at)
+    });
+    let snippets = contents.snippets.iter();
+    let snippets = snippets.filter_map(|snippet| {
+        let id = EntryId::Snippet(snippet.id);
+        entry(id, &snippet.name, snippet.deleted_at)
+    });
+    let mut entries: Vec<_> = hosts
+        .chain(identities)
+        .chain(keys)
+        .chain(workspaces)
+        .chain(port_forwards)
+        .chain(snippets)
+        .collect();
     entries.sort_by_key(|entry| Reverse(entry.deleted_at));
     entries
 }

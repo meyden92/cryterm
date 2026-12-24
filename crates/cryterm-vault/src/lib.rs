@@ -18,6 +18,7 @@ mod layout;
 mod merge;
 mod secret;
 mod sync;
+mod terminal;
 mod trash;
 mod vault;
 
@@ -27,8 +28,9 @@ pub use approval::{
 };
 pub use backup::{Backup, PreparedBackup};
 pub use contents::{
-    AutoLock, Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
-    Settings, SshKey,
+    AutoLock, Contents, Endpoint, ForwardRule, Host, HostId, HostLogin, Identity, IdentityId,
+    KeyId, KnownHost, Login, PortForward, PortForwardId, SavedTerminal, Settings, Snippet,
+    SnippetId, SshKey, Workspace, WorkspaceId, WorkspaceView,
 };
 pub use crypto::{KdfCost, SealedSecret};
 pub use cryterm_sync_protocol::{DeviceId, VaultId};
@@ -36,14 +38,19 @@ pub use device_key::DevicePrivateKey;
 pub use file::{Protection, SealedError};
 pub use history::{
     CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Entry, EntryId, EntryValue,
-    HostValue, IdentityValue, KeyValue, MissingReference,
+    HostValue, IdentityValue, KeyValue, MissingReference, PortForwardValue, SnippetValue,
+    WorkspaceValue,
 };
-pub use layout::{Layout, LayoutPart, Side, SplitAxis, WorkspaceId, WorkspaceView};
+pub use layout::{Layout, LayoutPart, Side, SplitAxis};
 pub use merge::{Merged, Resolution};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
 pub use sync::{
     Base, Device, DeviceKeys, JoinSync, JoinedKey, PendingKey, RecoveryRecord, Removal,
     RemovalKind, Shared, SyncRecord,
+};
+pub use terminal::{
+    Backspace, CursorShape, CursorStyle, FontSize, OwnTerminalSettings, Shortcuts, TerminalFont,
+    TerminalSettings, Theme,
 };
 pub use trash::{DAYS_IN_TRASH, days_left_in_trash};
 pub use vault::{OlderState, Relation, Vault, VaultError, VaultStatus, delete, status};

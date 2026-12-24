@@ -77,7 +77,7 @@ const PASSWORD: u8 = 1;
 const SIGN_IN: u8 = 2;
 
 const MAGIC: [u8; 7] = *b"CRYTERM";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 /// The content is padded to a multiple of this, so that the size of the file
 /// tells little.
 const PADDING: usize = 16 * 1024;

@@ -1,15 +1,13 @@
 use std::rc::Rc;
 
 use cryterm_ssh::SessionTimings;
-use cryterm_vault::{Conflict, EntryValue, Host, HostId, Layout, Side};
-use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, SharedString, Window, component::button::Button,
-};
+use cryterm_vault::{EntryValue, Host, HostId, Layout, Side};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
 use crate::{
     Hosts, PaneTarget, SessionPane, SessionState, TerminalPane, WorkspaceTab,
-    disputed_way::DisputedWay,
-    question::{self, Alternative, Question, ask_with_alternative},
+    disputed_way::{WayWords, ask_about},
+    question::{self, Question},
     route::Obstacle,
     session_pane::ReconnectRequested,
     workspace_tab::TabDropped,
@@ -139,7 +137,23 @@ impl Sessions {
             },
         };
         if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
-            return self.ask_about(way, beginning, window, cx);
+            let words = WayWords {
+                title: "Connect with the current values?",
+                use_current: "Connect with current",
+                use_others: "Use this and connect",
+            };
+            let sessions = cx.entity();
+            let on_decided = {
+                let sessions = sessions.clone();
+                move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+                    let beginning = beginning.clone();
+                    sessions.update(cx, |sessions, cx| {
+                        sessions.begin(beginning, Some(&accepted), window, cx);
+                    });
+                }
+            };
+            let hosts = self.hosts.clone();
+            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
         }
         match beginning {
             Beginning::New(host, place) => self.connect_new(&host, place, window, cx),
@@ -149,72 +163,6 @@ impl Sessions {
                 }
             }
         }
-    }
-
-    fn ask_about(
-        &self,
-        way: DisputedWay,
-        beginning: Beginning,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let sessions = cx.entity();
-        let current: Rc<[_]> = way.current.clone().into();
-        let alternative = way.others.clone().map(|others| {
-            let (sessions, beginning) = (sessions.clone(), beginning.clone());
-            let current = current.clone();
-            Alternative {
-                button: || Button::new("use-others").label("Use this and connect"),
-                on_click: Rc::new(move |window, cx| {
-                    let (others, beginning) = (others.clone(), beginning.clone());
-                    sessions.update(cx, |sessions, cx| {
-                        sessions.use_others(others, &current, beginning, window, cx);
-                    });
-                }),
-            }
-        });
-        let question = way.question();
-        let on_yes = {
-            let sessions = sessions.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let beginning = beginning.clone();
-                sessions.update(cx, |sessions, cx| {
-                    sessions.begin(beginning, Some(&current), window, cx);
-                });
-            }
-        };
-        ask_with_alternative(question, alternative, on_yes, sessions, window, cx);
-    }
-
-    /// Begins once the values are in the Vault. If they cannot be written, the window
-    /// tells. `current` are all values that the user has read as those that apply.
-    fn use_others(
-        &self,
-        others: Vec<Conflict>,
-        current: &[EntryValue],
-        beginning: Beginning,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let hosts = self.hosts.clone();
-        let values = others.iter().map(|conflict| &conflict.other);
-        let decided = current.iter();
-        let decided = decided.filter(|it| values.clone().all(|other| !other.is_same_detail(it)));
-        let values: Vec<_> = values.clone().chain(decided).cloned().collect();
-        let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
-        cx.spawn_in(window, async move |sessions, cx| {
-            if written.await.is_err() {
-                return;
-            }
-            // Fails when the window is gone.
-            let _ = sessions.update_in(cx, |sessions, window, cx| {
-                // The Vault may have locked since.
-                if hosts.read(cx).is_open(cx) {
-                    sessions.begin(beginning, Some(&values), window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     fn connect_new(

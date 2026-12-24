@@ -194,8 +194,8 @@ async fn does_not_replace_what_it_cannot_read() {
     device.change(|contents| contents.hosts.push(host("gatehouse")));
     device.wait_until_up_to_date().await;
     let before = pushes(&device);
-    // The version comes first.
-    for (position, is_newer) in [(0, true), (100, false)] {
+    // The version comes first, in two bytes.
+    for (position, is_newer) in [(1, true), (100, false)] {
         device.crash().await;
         server.flip_byte_of_vaults(position).await;
         device.start();

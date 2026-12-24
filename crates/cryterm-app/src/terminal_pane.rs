@@ -74,7 +74,7 @@ impl TerminalPane {
     /// Whether a dialog above the window asks what this terminal has to know.
     pub(crate) fn is_asking(&self, cx: &App) -> bool {
         match self {
-            Self::Session(session) => session.read(cx).is_asking(),
+            Self::Session(session) => session.read(cx).is_asking(cx),
         }
     }
 

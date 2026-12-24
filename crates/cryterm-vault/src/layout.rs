@@ -1,49 +1,39 @@
-//! Stands in for the module of #173 until it is merged.
+//! How Terminals share the space they have.
 
-/// Terminals and how a tab is divided among them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+use std::{iter, mem};
+
+use serde::{Deserialize, Serialize};
+
+/// What the shares of all parts add up to.
+const WHOLE: u32 = 1000;
+
+/// Terminals and how the space is divided among them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Layout<T> {
     Terminal(T),
+    /// At least two parts, none of them a split along the same axis.
     Split {
         axis: SplitAxis,
         parts: Vec<LayoutPart<T>>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LayoutPart<T> {
+    /// In thousandths. Those of all parts add up to 1000.
     pub share: u16,
     pub layout: Layout<T>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SplitAxis {
+    /// The parts are side by side.
     Horizontal,
+    /// The parts are one below the other.
     Vertical,
 }
-
-impl<T> Layout<T> {
-    pub fn terminals(&self) -> impl Iterator<Item = &T> {
-        let mut found = Vec::new();
-        let mut open = vec![self];
-        while let Some(layout) = open.pop() {
-            match layout {
-                Self::Terminal(terminal) => found.push(terminal),
-                Self::Split { parts, .. } => open.extend(parts.iter().rev().map(|it| &it.layout)),
-            }
-        }
-        found.into_iter()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceView {
-    Split,
-    Focus,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkspaceId(pub [u8; 16]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -53,131 +43,155 @@ pub enum Side {
     Below,
 }
 
-impl Side {
-    fn axis(self) -> SplitAxis {
+impl<T> Layout<T> {
+    /// From left to right and from top to bottom.
+    pub fn terminals(&self) -> impl Iterator<Item = &T> {
+        let mut left = vec![self];
+        iter::from_fn(move || {
+            loop {
+                match left.pop()? {
+                    Self::Terminal(terminal) => return Some(terminal),
+                    Self::Split { parts, .. } => {
+                        left.extend(parts.iter().rev().map(|part| &part.layout));
+                    }
+                }
+            }
+        })
+    }
+
+    pub(crate) fn for_each_mut(&mut self, change: &mut impl FnMut(&mut T)) {
         match self {
-            Self::Left | Self::Right => SplitAxis::Horizontal,
-            Self::Above | Self::Below => SplitAxis::Vertical,
+            Self::Terminal(terminal) => change(terminal),
+            Self::Split { parts, .. } => {
+                for part in parts {
+                    part.layout.for_each_mut(change);
+                }
+            }
         }
     }
 
-    fn is_before(self) -> bool {
-        matches!(self, Self::Left | Self::Above)
-    }
-}
-
-impl<T> Layout<T> {
-    pub fn map<U>(self, mut change: impl FnMut(T) -> U) -> Layout<U> {
-        self.map_with(&mut change)
+    pub fn map<U>(self, mut map: impl FnMut(T) -> U) -> Layout<U> {
+        self.map_with(&mut map)
     }
 
-    fn map_with<U>(self, change: &mut impl FnMut(T) -> U) -> Layout<U> {
+    fn map_with<U>(self, map: &mut impl FnMut(T) -> U) -> Layout<U> {
         match self {
-            Self::Terminal(terminal) => Layout::Terminal(change(terminal)),
+            Self::Terminal(terminal) => Layout::Terminal(map(terminal)),
             Self::Split { axis, parts } => Layout::Split {
                 axis,
                 parts: parts
                     .into_iter()
                     .map(|part| LayoutPart {
                         share: part.share,
-                        layout: part.layout.map_with(change),
+                        layout: part.layout.map_with(map),
                     })
                     .collect(),
             },
         }
     }
 
+    /// `None` when nothing is left.
     pub fn without(self, mut is_gone: impl FnMut(&T) -> bool) -> Option<Self> {
-        self.without_with(&mut is_gone)
+        self.without_these(&mut is_gone)
     }
 
-    fn without_with(self, is_gone: &mut impl FnMut(&T) -> bool) -> Option<Self> {
+    fn without_these(self, is_gone: &mut impl FnMut(&T) -> bool) -> Option<Self> {
         match self {
             Self::Terminal(terminal) => (!is_gone(&terminal)).then_some(Self::Terminal(terminal)),
             Self::Split { axis, parts } => {
-                let parts = parts.into_iter().filter_map(|part| {
-                    let layout = part.layout.without_with(is_gone)?;
+                let left = parts.into_iter().filter_map(|part| {
                     Some(LayoutPart {
                         share: part.share,
-                        layout,
+                        layout: part.layout.without_these(is_gone)?,
                     })
                 });
-                split(axis, parts.collect())
+                Self::divided(axis, left.collect())
             }
         }
     }
 
+    /// Halves the first terminal that is meant and puts `new` on this side of it.
     pub fn insert(&mut self, mut beside: impl FnMut(&T) -> bool, side: Side, new: Self) {
-        self.insert_with(&mut beside, side, &mut Some(new));
+        self.insert_once(&mut beside, side, &mut Some(new));
     }
 
-    fn insert_with(
+    fn insert_once(
         &mut self,
         beside: &mut impl FnMut(&T) -> bool,
         side: Side,
         new: &mut Option<Self>,
     ) {
-        match self {
+        let (axis, parts) = match self {
             Self::Terminal(terminal) => {
-                if beside(terminal)
-                    && let Some(new) = new.take()
-                {
-                    let placeholder = Self::Split {
-                        axis: side.axis(),
-                        parts: Vec::new(),
-                    };
-                    let old = std::mem::replace(self, placeholder);
-                    let layouts = if side.is_before() {
-                        [new, old]
-                    } else {
-                        [old, new]
-                    };
-                    let parts = layouts.map(|layout| LayoutPart { share: 500, layout });
-                    if let Some(both) = split(side.axis(), parts.into()) {
-                        *self = both;
-                    }
-                }
+                let Some(new) = new.take_if(|_| beside(terminal)) else {
+                    return;
+                };
+                let axis = match side {
+                    Side::Left | Side::Right => SplitAxis::Horizontal,
+                    Side::Above | Side::Below => SplitAxis::Vertical,
+                };
+                let old = self.take();
+                let halves = match side {
+                    Side::Left | Side::Above => [new, old],
+                    Side::Right | Side::Below => [old, new],
+                };
+                let halves = halves.map(|layout| LayoutPart { share: 500, layout });
+                (axis, halves.into())
             }
             Self::Split { axis, parts } => {
-                for part in parts.iter_mut() {
-                    part.layout.insert_with(beside, side, new);
+                for part in &mut *parts {
+                    part.layout.insert_once(beside, side, new);
                 }
-                if let Some(layout) = split(*axis, std::mem::take(parts)) {
-                    *self = layout;
+                if new.is_some() {
+                    return;
                 }
+                (*axis, mem::take(parts))
             }
-        }
+        };
+        *self = Self::divided(axis, parts).expect("nothing was taken out");
     }
-}
 
-/// Without a split in one of the same axis, and with shares of 1000 together.
-fn split<T>(axis: SplitAxis, parts: Vec<LayoutPart<T>>) -> Option<Layout<T>> {
-    let mut flat = Vec::new();
-    for LayoutPart { share, layout } in parts {
-        match layout {
-            Layout::Split { axis: inner, parts } if inner == axis => {
-                flat.extend(parts.into_iter().map(|part| {
-                    let share = u32::from(share) * u32::from(part.share) / 1000;
-                    (share.max(1), part.layout)
-                }));
-            }
-            layout => flat.push((u32::from(share).max(1), layout)),
+    fn take(&mut self) -> Self {
+        let nothing = Self::Split {
+            axis: SplitAxis::Horizontal,
+            parts: Vec::new(),
+        };
+        mem::replace(self, nothing)
+    }
+
+    /// Divides everything among the parts in the ratio of their shares. Those that are
+    /// divided along the same axis give theirs to what is in them. `None` without any part.
+    fn divided(axis: SplitAxis, mut parts: Vec<LayoutPart<T>>) -> Option<Self> {
+        if parts.len() < 2 {
+            return parts.pop().map(|part| part.layout);
         }
+        let mut flat = Vec::with_capacity(parts.len());
+        for LayoutPart { share, layout } in parts {
+            let share = u32::from(share);
+            match layout {
+                Self::Split {
+                    axis: inner,
+                    parts: inside,
+                } if inner == axis => {
+                    let inside = inside.into_iter();
+                    flat.extend(inside.map(|part| (share * u32::from(part.share), part.layout)));
+                }
+                layout => flat.push((share * WHOLE, layout)),
+            }
+        }
+        let sum: u64 = flat.iter().map(|(share, _)| u64::from(*share)).sum();
+        // Rounds the borders and not the shares, which would not add up any more.
+        let (mut before, mut border) = (0, 0);
+        let parts = flat.into_iter().map(|(share, layout)| {
+            before += u64::from(share);
+            let next = (before * u64::from(WHOLE) + sum / 2) / sum.max(1);
+            let share = (next - border) as u16;
+            border = next;
+            LayoutPart { share, layout }
+        });
+        Some(Self::Split {
+            axis,
+            parts: parts.collect(),
+        })
     }
-    if flat.len() < 2 {
-        return flat.pop().map(|(_, layout)| layout);
-    }
-    let total: u32 = flat.iter().map(|(share, _)| share).sum();
-    let (mut before, mut end) = (0, 0);
-    let parts = flat.into_iter().map(|(share, layout)| {
-        end += share;
-        let upto = end * 1000 / total;
-        let share = (upto - before) as u16;
-        before = upto;
-        LayoutPart { share, layout }
-    });
-    Some(Layout::Split {
-        axis,
-        parts: parts.collect(),
-    })
 }
