@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -1464,6 +1465,14 @@ fn tab_ids(position: usize) -> (&'static str, usize) {
     match position.checked_sub(1) {
         None => ("vault-tab", 0),
         Some(index) => ("window-tabs", index),
+    }
+}
+
+/// A shell that reads no startup files.
+pub fn shell_program() -> Vec<OsString> {
+    match cfg!(windows) {
+        true => vec!["cmd.exe".into(), "/D".into()],
+        false => vec!["/bin/sh".into()],
     }
 }
 

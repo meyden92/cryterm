@@ -5,6 +5,7 @@
 use std::{
     borrow::Cow,
     collections::BTreeSet,
+    future,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,6 +17,7 @@ use russh::{
     server::{self, Auth, ChannelOpenHandle, Config, Msg, PublicKeyOffer, Response, Session},
 };
 use tokio::{
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     runtime::Runtime,
     sync::watch,
@@ -174,8 +176,8 @@ impl LoginHost {
         let online = is_online.subscribe();
         runtime.spawn(async move {
             loop {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let (mut near, far) = tokio::io::duplex(1024);
+                let (stream, _) = listener.accept().await.unwrap();
+                let (near, far) = tokio::io::duplex(1024);
                 let logins = Arc::clone(&handler.logins);
                 let connection = logins.lock().unwrap().begin();
                 let handler = Handler {
@@ -190,10 +192,18 @@ impl LoginHost {
                 tokio::spawn(server::run_stream(config.clone(), far, handler));
                 let mut hang_up = sender.subscribe();
                 tokio::spawn(async move {
+                    let (mut from_app, mut to_app) = stream.into_split();
+                    let (mut from_host, mut to_host) = tokio::io::split(near);
+                    let answering = async {
+                        let _ = tokio::io::copy(&mut from_host, &mut to_app).await;
+                        let _ = to_app.shutdown().await;
+                        future::pending::<()>().await;
+                    };
                     tokio::select! {
-                        // Fails when either side is gone.
-                        _ = tokio::io::copy_bidirectional(&mut stream, &mut near) => {}
+                        // Ends when the app is gone, also while the Host lets it wait.
+                        _ = tokio::io::copy(&mut from_app, &mut to_host) => {}
                         _ = hang_up.changed() => {}
+                        () = answering => {}
                     }
                     logins.lock().unwrap().end(connection);
                 });

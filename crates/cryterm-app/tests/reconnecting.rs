@@ -108,13 +108,18 @@ async fn waits_longer_from_one_attempt_to_the_next(cx: &mut TestAppContext) {
     host.set_answers(true);
     window.advance_clock(Duration::from_secs(60));
     window.wait_for_state(SessionState::Connected);
+    // The Host could answer before the test looks at the attempt.
+    host.set_answers(false);
     // This one has not lasted.
     lose(&mut window, &host);
     assert_waits(&mut window, 60);
+    host.set_answers(true);
     window.wait_for_state(SessionState::Connected);
     window.advance_clock(Duration::from_secs(10));
+    host.set_answers(false);
     lose(&mut window, &host);
     assert_waits(&mut window, 1);
+    host.set_answers(true);
     window.wait_for_state(SessionState::Connected);
 }
 
