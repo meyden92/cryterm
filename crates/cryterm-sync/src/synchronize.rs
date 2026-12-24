@@ -7,9 +7,9 @@ use std::{
 };
 
 use cryterm_sync_protocol::{
-    DeviceInfo, DeviceState, ErrorCode, Event, OwnDevice, Pushed, StateId, StoredVault,
+    DeviceInfo, DeviceState, ErrorCode, Event, KeyChanged, OwnDevice, Pushed, StoredVault,
 };
-use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
+use cryterm_vault::{OlderState, Protection, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
     select,
@@ -104,7 +104,7 @@ pub async fn synchronize(
         devices,
         wait: FIRST_WAIT,
         connected_at: None,
-        ancestor: None,
+        older: None,
     };
     loop {
         select! {
@@ -133,7 +133,7 @@ struct Synchronizer<V> {
     /// When this connection had exchanged everything for the first time.
     connected_at: Option<Instant>,
     /// What the Sync Server has, if that is an older state than what is here.
-    ancestor: Option<StateId>,
+    older: Option<OlderState>,
 }
 
 impl<V: SyncedVault> Synchronizer<V> {
@@ -258,7 +258,7 @@ impl<V: SyncedVault> Synchronizer<V> {
     /// Merges the latest state of the Sync Server into the Vault, unless that is an
     /// older one.
     async fn fetch(&mut self, connection: &Connection) -> Result<(), Failure> {
-        self.ancestor = None;
+        self.older = None;
         let base = self.run(|vault| {
             let sync = vault.contents().sync.as_ref();
             Ok(sync.and_then(|sync| Some(sync.base.as_ref()?.state)))
@@ -272,34 +272,29 @@ impl<V: SyncedVault> Synchronizer<V> {
             return Ok(());
         };
         self.status.send_replace(SyncStatus::Syncing);
-        let ancestor = self.run(move |vault| {
-            let server = match vault.open_shared(&stored) {
-                Ok(server) => server,
-                Err(error) => return Ok(Err(error)),
-            };
-            if vault.relation(&server) == Relation::Ancestor {
-                return Ok(Ok(Some(stored.state)));
-            }
-            match vault.accept(stored.state, server) {
-                Ok(()) => Ok(Ok(None)),
-                // Not of the file here, but of what has come.
-                Err(VaultError::Damaged) => Ok(Err(SealedError::Damaged)),
-                Err(error) => Err(error),
-            }
-        });
-        self.ancestor = ancestor.await??;
+        self.older = self.run(move |vault| vault.take_over(&stored)).await??;
         Ok(())
     }
 
     /// Sends what the Sync Server lacks. After that, both have the same.
     async fn push(&mut self, connection: &Connection) -> Result<(), Failure> {
         loop {
-            let ancestor = self.ancestor.take();
-            let push = self.run(move |vault| vault.prepare_push(ancestor));
-            let Some(push) = push.await? else { break };
-            self.status.send_replace(SyncStatus::Syncing);
-            match connection.send(Method::PUT, "/vault", Some(&push)).await {
-                Ok(Pushed { state }) => {
+            let older = self.older.take();
+            let key_change = self.run(move |vault| vault.prepare_key_change(older));
+            let pushed = if let Some(key_change) = key_change.await? {
+                self.status.send_replace(SyncStatus::Syncing);
+                let sent = connection.send(Method::POST, "/vault/key", Some(&key_change));
+                sent.await.map(|KeyChanged { state, .. }| state)
+            } else {
+                let state = older.map(|older| older.state);
+                let push = self.run(move |vault| vault.prepare_push(state));
+                let Some(push) = push.await? else { break };
+                self.status.send_replace(SyncStatus::Syncing);
+                let sent = connection.send(Method::PUT, "/vault", Some(&push));
+                sent.await.map(|Pushed { state }| state)
+            };
+            match pushed {
+                Ok(state) => {
                     self.run(move |vault| vault.pushed(state)).await?;
                     break;
                 }
