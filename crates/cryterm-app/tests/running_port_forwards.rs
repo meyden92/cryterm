@@ -764,7 +764,9 @@ async fn counts_what_goes_through(cx: &mut TestAppContext) {
     assert_eq!(activity(&mut window), nothing);
     let log = log.text();
     assert!(log.contains("port forward ended"), "{log}");
-    assert!(!log.contains("5432"), "{log}");
+    // The time at the beginning can have these digits as well.
+    let mut entries = log.lines().filter_map(|line| line.split_once(' '));
+    assert!(!entries.any(|(_, entry)| entry.contains("5432")), "{log}");
 }
 
 #[gpui_kit::test]
