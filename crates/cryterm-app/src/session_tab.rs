@@ -44,8 +44,9 @@ use crate::{
 /// few bytes can ask the terminal to do a lot of work.
 const FEED_SIZE: usize = 256;
 
-/// How many pieces one step shows at most. Tests see the screen only between two
-/// steps, and would miss what scrolls away within one.
+/// How many pieces one step shows at most, so that the sessions take turns often.
+/// Tests also see the screen only between two steps, and would miss what scrolls
+/// away within one.
 const FEED_STEP: usize = 4;
 
 /// How long all sessions together show output at a stretch before the rest of the
