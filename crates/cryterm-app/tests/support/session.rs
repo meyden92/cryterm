@@ -809,6 +809,10 @@ impl<'a> Window<'a> {
 
     /// See [`Window::click_and_go_on`].
     pub fn click_area_and_go_on(&mut self, name: &str) {
+        if name == "Settings" {
+            // All sections are in view, so that the tests need not scroll.
+            self.resize(1280., 5000.);
+        }
         self.draw();
         self.update(|window, cx| {
             let item = window.within("navigation").find_by_label(name);
@@ -981,6 +985,19 @@ impl<'a> Window<'a> {
             _ => other,
         };
         self.press(keys);
+    }
+
+    /// Holds a key down until it has repeated twice.
+    pub fn hold(&mut self, keys: &'static str) {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        for is_held in [false, true, true] {
+            self.dispatch(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        self.dispatch(KeyUpEvent { keystroke });
     }
 
     pub fn press_shortcut(&mut self, letter: &str) {

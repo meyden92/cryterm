@@ -112,6 +112,8 @@ impl TerminalView {
                 view.marked_text = None;
                 // The release of the button may go elsewhere.
                 view.selecting = None;
+                // Without the keyboard it may not be drawn, and then come back hidden.
+                view.restart_blinking(cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -262,6 +264,10 @@ impl TerminalView {
 
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    pub(crate) fn is_input_enabled(&self) -> bool {
+        self.input_enabled
     }
 
     pub(crate) fn blink(&self) -> &Entity<Blink> {

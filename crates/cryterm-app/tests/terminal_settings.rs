@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cryterm_app::host_element_id;
 use cryterm_terminal::{self as terminal, TerminalSettings};
@@ -31,12 +31,6 @@ fn own_theme(theme: Theme) -> OwnTerminalSettings {
         theme: Some(theme),
         ..Default::default()
     }
-}
-
-/// Shows the settings, with room for all of them.
-fn open_settings(window: &mut Window) {
-    window.resize(1200., 4000.);
-    window.click_area("Settings");
 }
 
 /// Opens a menu and takes the first entry with this text.
@@ -131,7 +125,7 @@ async fn applies_every_choice_to_all_open_sessions(cx: &mut TestAppContext) {
         assert_eq!(settings(&mut window, tab), default);
     }
 
-    open_settings(&mut window);
+    window.click_area("Settings");
     choose(&mut window, "choose-theme", "solarized light");
     type_size(&mut window, "24");
     window.click("Underline");
@@ -181,7 +175,7 @@ async fn follows_another_device_and_leaves_the_keyboard_alone(cx: &mut TestAppCo
 
     // The open settings follow as well.
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     assert_eq!(
         chosen(&mut window, "choose-theme").as_deref(),
         Some("Dracula")
@@ -206,7 +200,7 @@ async fn keeps_the_name_of_a_font_that_is_not_installed(cx: &mut TestAppContext)
     assert_eq!(settings(&mut window, 1).font, cryterm_ui::TERMINAL_FONT);
 
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     let label = chosen(&mut window, "choose-font").unwrap();
     assert!(label.contains("Font of Another Device (not installed on this device)"));
     type_size(&mut window, "19");
@@ -226,9 +220,9 @@ async fn takes_only_sizes_that_a_font_can_have(cx: &mut TestAppContext) {
     let size = |window: &mut Window| contents(window, |contents| contents.terminal.font_size.get());
     // Otherwise a field does not notice when it loses the keyboard.
     window.activate();
+    window.click_area("Settings");
     // As small as the window can be.
     window.resize(880., 540.);
-    window.click_area("Settings");
     window.focus("choose-font");
     window.press("tab");
     let is_mac = cfg!(target_os = "macos");
@@ -254,7 +248,7 @@ async fn shows_the_old_value_again_if_it_cannot_be_saved(cx: &mut TestAppContext
     let dir = data_dir_with_vault();
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
-    open_settings(&mut window);
+    window.click_area("Settings");
     let set_mode = |mode| {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -411,6 +405,45 @@ async fn keeps_what_another_device_changes_meanwhile(cx: &mut TestAppContext) {
     });
     window.advance_clock(Duration::ZERO);
     assert!(stored(&mut window, "own-merge") == expected);
+}
+
+#[gpui_kit::test]
+async fn treats_a_host_that_changes_behind_the_dialog_like_the_form_does(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let host = host("own-behind", port, own_theme(Theme::Nord));
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
+    window.resize(1200., 2000.);
+    let choose_dracula = |window: &mut Window| {
+        choose(window, "choose-theme", "dracula");
+        window.click("submit-form");
+        window.click("save-host");
+        window.advance_clock(Duration::ZERO);
+    };
+    edit(&mut window, &host);
+    window.click("change-terminal");
+    window.change_elsewhere(|contents| contents.hosts[0].terminal.theme = Some(Theme::OneDark));
+    choose_dracula(&mut window);
+    contents(&mut window, |contents| {
+        assert_eq!(contents.hosts[0].terminal, own_theme(Theme::Dracula));
+        assert_eq!(contents.conflicts.len(), 1);
+    });
+
+    edit(&mut window, &host);
+    window.click("change-terminal");
+    window.change_elsewhere(|contents| {
+        contents.hosts[0].deleted_at = Some(SystemTime::now());
+        contents.hosts[0].terminal = OwnTerminalSettings::default();
+    });
+    window.click("Bar");
+    choose_dracula(&mut window);
+    contents(&mut window, |contents| {
+        let [deleted, added] = &contents.hosts[..] else {
+            panic!("the host is not added again");
+        };
+        assert!(deleted.deleted_at.is_some() && added.deleted_at.is_none());
+        assert_eq!(added.terminal.theme, Some(Theme::Dracula));
+        assert_eq!(added.terminal.cursor.unwrap().shape, CursorShape::Bar);
+    });
 }
 
 /// All of it with the keyboard, in the smallest window.

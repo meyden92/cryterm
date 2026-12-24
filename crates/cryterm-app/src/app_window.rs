@@ -41,7 +41,7 @@ use crate::{
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     save_workspace::save_workspace,
     secret_clipboard::ClipboardProblem,
-    settings_area::SettingsArea,
+    settings_area::{self, SettingsArea},
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
@@ -905,11 +905,11 @@ impl AppWindow {
         area
     }
 
-    /// Shows the settings of the sync.
-    fn show_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the settings at the section with this title.
+    fn show_settings(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (index, settings) = self.find_area::<SettingsArea>();
         self.show_area(index, window, cx);
-        settings.read(cx).show_sync(cx);
+        settings.read(cx).show(section, cx);
         cx.notify();
     }
 
@@ -1026,10 +1026,7 @@ impl AppWindow {
             .ghost()
             .small()
             .icon(IconName::PanelRight)
-            .tooltip(match Command::ToggleSidePanel.keys(cx) {
-                Some(keys) => format!("{action} ({})", Kbd::format(&keys)),
-                None => action.to_owned(),
-            })
+            .tooltip(with_keys(action, &Command::ToggleSidePanel, cx))
             .disabled(!has_side_panel)
             .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
         // In a bar of its own the Vault stays when the others scroll.
@@ -1048,7 +1045,7 @@ impl AppWindow {
             .ghost()
             .icon(IconName::Plus)
             .accessibility_label("New session")
-            .tooltip("New session")
+            .tooltip(with_keys("New session", &Command::NewSession, cx))
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
@@ -1185,7 +1182,7 @@ impl AppWindow {
                     item.text_color(Hsla::from(tokens::DANGER))
                 })
                 .on_click(cx.listener(|app_window, _, window, cx| {
-                    app_window.show_sync(window, cx);
+                    app_window.show_settings(settings_area::SYNC, window, cx);
                 }))
         });
         let top = SidebarMenu::new().children(areas(false));
@@ -1417,8 +1414,7 @@ impl AppWindow {
         }
         let show_settings =
             Button::new("show-quick-unlock").on_click(cx.listener(|app_window, _, window, cx| {
-                let (index, _) = app_window.find_area::<SettingsArea>();
-                app_window.show_area(index, window, cx);
+                app_window.show_settings(settings_area::QUICK_UNLOCK, window, cx);
             }));
         let dismiss = Button::new("dismiss-quick-unlock-notice").on_click(cx.listener(
             |app_window, _, _, cx| {
@@ -1440,6 +1436,14 @@ fn open_host(host: &Host, side: Option<Side>) -> Command {
     match side {
         Some(side) => Command::Split(side, PaneTarget::Host(Box::new(host.clone()))),
         None => Command::Connect(host.id),
+    }
+}
+
+/// A tooltip that also tells the shortcut of the command, if it has one.
+fn with_keys(text: &str, command: &Command, cx: &App) -> String {
+    match command.keys(cx) {
+        Some(keys) => format!("{text} ({})", Kbd::format(&keys)),
+        None => text.to_owned(),
     }
 }
 

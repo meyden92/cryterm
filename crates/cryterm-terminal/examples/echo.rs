@@ -6,28 +6,11 @@
 use cryterm_terminal::{
     Monitor, MonitorElement, TerminalSettings, TerminalView, TerminalViewEvent,
 };
-use cryterm_ui::{
-    terminal_themes::{self, TerminalColors},
-    tokens,
-};
+use cryterm_ui::{terminal_themes, tokens};
 use gpui_kit::{
     Context, Entity, Focusable, Hsla, IntoElement, KeyDownEvent, QuitMode, Render, Window,
     WindowOptions, div, prelude::*, px,
 };
-
-const THEMES: [&TerminalColors; 11] = [
-    &terminal_themes::CRYTERM,
-    &terminal_themes::DRACULA,
-    &terminal_themes::NORD,
-    &terminal_themes::TOKYO_NIGHT,
-    &terminal_themes::ONE_DARK,
-    &terminal_themes::GRUVBOX_DARK,
-    &terminal_themes::GRUVBOX_LIGHT,
-    &terminal_themes::SOLARIZED_DARK,
-    &terminal_themes::SOLARIZED_LIGHT,
-    &terminal_themes::CATPPUCCIN_MOCHA,
-    &terminal_themes::CATPPUCCIN_LATTE,
-];
 
 const PREVIEW: &str = concat!(
     "$ ls\r\n\x1b[34msrc\x1b[m  \x1b[32mrun.sh\x1b[m  \x02notes.txt\x03\r\n",
@@ -70,7 +53,7 @@ struct Echo {
     terminal: Entity<TerminalView>,
     monitor: Entity<Monitor>,
     preview: Entity<TerminalView>,
-    /// The index in [`THEMES`].
+    /// The index in [`terminal_themes::ALL`].
     theme: usize,
 }
 
@@ -80,10 +63,10 @@ impl Echo {
             return;
         }
         cx.stop_propagation();
-        self.theme = (self.theme + 1) % THEMES.len();
+        self.theme = (self.theme + 1) % terminal_themes::ALL.len();
         for view in [&self.terminal, &self.preview] {
             let settings = TerminalSettings {
-                colors: THEMES[self.theme],
+                colors: terminal_themes::ALL[self.theme],
                 ..Default::default()
             };
             view.update(cx, |view, cx| view.set_settings(settings, cx));

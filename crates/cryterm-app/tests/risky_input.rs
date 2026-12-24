@@ -394,7 +394,6 @@ async fn follows_the_mark_and_the_own_patterns(cx: &mut TestAppContext) {
 async fn changes_the_own_patterns_in_the_settings(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
-    window.resize(1200., 6000.);
     let built_in = window.label("Containers").unwrap();
     assert!(built_in.contains("docker compose * down"), "{built_in}");
     let own = |window: &mut Window| {

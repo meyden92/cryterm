@@ -334,10 +334,10 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
 | Open a local shell | `⌘T` | `Ctrl+Shift+T` |
-| Split right, split below | `⌘D`, `⌘⇧D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
-| Go to the terminal on that side | `⌘⌥` with an arrow key | `Ctrl+Shift` with an arrow key |
-| Show one terminal large, or all of them again | `⌘⇧M` | `Ctrl+Shift+M` |
-| Type into all terminals of the tab, or only into one again | `⌘⇧I` | `Ctrl+Shift+I` |
+| Split right, split below | `⌘D`, `⇧⌘D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
+| Go to the terminal on that side | `⌥⌘` with an arrow key | `Ctrl+Shift` with an arrow key |
+| Show one terminal large, or all of them again | `⇧⌘M` | `Ctrl+Shift+M` |
+| Type into all terminals of the tab, or only into one again | `⇧⌘I` | `Ctrl+Shift+I` |
 | Save the tab as a workspace | `⌘S` | `Ctrl+Shift+S` |
 | Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
