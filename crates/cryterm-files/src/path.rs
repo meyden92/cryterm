@@ -59,6 +59,14 @@ impl FilePath {
         }
     }
 
+    /// How many bytes it has.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Device(path) => path.as_os_str().len(),
+            Self::Host(path) => path.as_bytes().len(),
+        }
+    }
+
     /// As a single harmless line, for the screen only.
     pub fn text(&self) -> String {
         match self {

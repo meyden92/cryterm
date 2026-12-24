@@ -6,8 +6,8 @@ use crate::{FileError, FilePath, Files, Problem, details::Node};
 /// the other, so this only saves the time on the way.
 const AT_ONCE: usize = 16;
 
-/// More than any folder has, but not more than there is memory for.
-const MAX_FILES: usize = 5_000_000;
+/// Room for more files than any folder has. A hostile Host can also send long names.
+const MAX_BYTES: usize = 1 << 30;
 
 /// Does `work` for all these numbers, some at the same time.
 ///
@@ -37,7 +37,7 @@ impl Tree {
     pub(crate) async fn read(files: &Files, root: Node) -> Self {
         let mut tree = Self::default();
         let mut level = vec![root.clone()];
-        let mut count = 0;
+        let mut bytes = 0;
         // Not one in the other, because a hostile Host can go as deep as it likes.
         while !level.is_empty() {
             let folders = &level;
@@ -50,8 +50,9 @@ impl Tree {
             while let Some((path, listing)) = listings.next().await {
                 match listing {
                     Ok((nodes, skipped)) => {
-                        count += nodes.len();
-                        if count > MAX_FILES {
+                        let sizes = nodes.iter().map(|node| node.path.len() + size_of::<Node>());
+                        bytes += sizes.sum::<usize>();
+                        if bytes > MAX_BYTES {
                             return Self::too_many(root.path);
                         }
                         if skipped > 0 {

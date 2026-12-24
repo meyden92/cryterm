@@ -368,11 +368,9 @@ impl Transfers {
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for index in 0..self.entries.len() {
             let places = self.entries.iter().filter(|entry| entry.takes_place());
-            if places.count() >= AT_ONCE {
-                return;
-            }
+            let is_full = places.count() >= AT_ONCE;
             let entry = &mut self.entries[index];
-            if let Some((prompt, answer, for_all)) = entry.answered.take() {
+            if !is_full && let Some((prompt, answer, for_all)) = entry.answered.take() {
                 prompt.answer(answer, for_all);
                 entry.progress.is_waiting_for_answer = false;
                 entry.state = TransferState::Running;
@@ -382,17 +380,18 @@ impl Transfers {
             if !matches!(entry.state, TransferState::Waiting) || entry.copying.is_some() {
                 continue;
             }
-            let entry = &self.entries[index];
-            if entry
-                .hosts()
-                .any(|host| self.channels(host) >= FOR_EACH_HOST)
-            {
+            let mut hosts = self.entries[index].hosts();
+            let is_full = is_full || hosts.any(|host| self.channels(host) >= FOR_EACH_HOST);
+            drop(hosts);
+            let entry = &mut self.entries[index];
+            // One that waits for its connection has to know when that ends.
+            if is_full && !entry.has_connected {
                 continue;
             }
-            let entry = &mut self.entries[index];
             let hosts = entry.hosts();
             let files = self.files.read(cx);
             match files.next_step(hosts, &mut entry.has_connected, cx) {
+                NextStep::Begin if is_full => {}
                 NextStep::Begin => self.begin(index, window, cx),
                 NextStep::Wait | NextStep::Declined => {}
                 NextStep::Connect => self.connect(index, window, cx),

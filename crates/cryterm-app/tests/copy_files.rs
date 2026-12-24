@@ -531,6 +531,34 @@ async fn asks_before_it_quits_and_cleans_up(cx: &mut TestAppContext) {
     assert_eq!(names(there.path()), ["small"]);
 }
 
+/// The keys that confirm quitting would answer that question if it took the place of this one.
+#[gpui_kit::test]
+async fn asks_about_quitting_before_what_a_host_asks(cx: &mut TestAppContext) {
+    let (from, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_large(from.path(), &["one"]);
+    let host = FileHost::start(there.path(), PASSWORD);
+    let second = FileHost::start(there.path(), PASSWORD);
+    let mut window = show_with_host(from.path(), &host, PASSWORD, cx).await;
+    let harbor = window.add(target(&second, "harbor")).await;
+    host.delay(Duration::from_millis(100));
+    copy(&mut window, "one");
+    let _hold = window.files(|files, window, cx| {
+        let hold = files.hold(harbor.id);
+        files.connect(&harbor, window, cx);
+        hold
+    });
+    window.press_quit();
+    assert_eq!(window.dialogs(), ["Stop 1 transfer?"]);
+    window.wait_until("the host asks", |window| {
+        window.files(|files, _, _| files.state(harbor.id) == FilesState::AwaitingAnswer)
+    });
+    host.delay(Duration::ZERO);
+    window.wait_for_transfers(&["Done"]);
+    assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
+    window.press("escape");
+    assert_eq!(window.dialogs(), ["Trust this host?"]);
+}
+
 #[gpui_kit::test]
 async fn waits_only_for_a_while_for_a_host_that_does_not_answer(cx: &mut TestAppContext) {
     let (from, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

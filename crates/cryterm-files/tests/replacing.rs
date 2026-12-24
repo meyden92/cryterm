@@ -306,6 +306,29 @@ async fn the_old_file_stays_when_the_new_one_cannot_be_read_or_the_old_one_not_w
     assert_eq!(to.all(), ["foreign", "secret"]);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn never_empties_the_old_file_for_one_that_cannot_be_read() {
+    for has_replace in [true, false] {
+        let (from, mut to) = (Side::host().await, Side::host().await);
+        if !has_replace {
+            to.the_host().without_replace();
+            to.connect_again().await;
+        }
+        from.write("etc/secret", "new");
+        from.the_host().set_mode("/etc/secret", 0);
+        to.write("etc/secret", "a longer old one");
+        if has_replace {
+            to.the_host().set_mode("/etc", 0o555);
+        }
+        let (_, problems) = copy(&from, &["etc"], &to, REPLACE).await;
+        let problems: Vec<_> = problems.iter().map(|it| &it.error).collect();
+        assert_eq!(problems, [&FileError::NotAllowed]);
+        assert_eq!(to.read("etc/secret"), b"a longer old one");
+        to.the_host().set_mode("/etc", 0o755);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_old_file_stays_when_the_connection_breaks() {
     for bytes in [0, 200_000, 1_500_000, 2_900_000] {
@@ -369,6 +392,53 @@ async fn an_answer_for_all_is_not_for_two_files_of_the_same_transfer() {
         let mut contents = [to.read("x"), to.read("x (2)")];
         contents.sort();
         assert_eq!(contents, [b"1", b"2"]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_all_is_not_for_a_link_to_another_copy() {
+    for to in Side::both().await {
+        let from = Side::device();
+        from.write("x", "1");
+        from.write("y", "2");
+        to.write("y", "old");
+        std::os::unix::fs::symlink("y", to.disk.join("x")).unwrap();
+        let answers = &[
+            (ExistsAnswer::Replace, true),
+            (ExistsAnswer::KeepBoth, false),
+        ];
+        let (asked, problems) = copy(&from, &["x", "y"], &to, answers).await;
+        assert_eq!((asked.len(), problems), (2, vec![]));
+        let mut contents: Vec<_> = to.all().iter().map(|path| to.read(path)).collect();
+        contents.sort();
+        contents.dedup();
+        assert_eq!(contents, [b"1", b"2"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_all_is_not_for_a_copy_with_a_number() {
+    let (from, to) = (Side::device(), Side::host().await);
+    let many: Vec<_> = (0..200).map(|number| format!("file {number}")).collect();
+    let mut sources = vec!["x", "y"];
+    sources.extend(many.iter().map(String::as_str));
+    sources.push("x (2)");
+    for name in &sources {
+        from.write(name, *name);
+    }
+    to.write("x", "old");
+    to.write("y", "old");
+    let answers = &[
+        (ExistsAnswer::KeepBoth, false),
+        (ExistsAnswer::Replace, true),
+        (ExistsAnswer::KeepBoth, false),
+    ];
+    let (_, problems) = copy(&from, &sources, &to, answers).await;
+    assert_eq!(problems, []);
+    let contents: Vec<_> = to.all().iter().map(|path| to.read(path)).collect();
+    for name in ["x", "x (2)"] {
+        assert!(contents.contains(&name.as_bytes().to_vec()), "{name}");
     }
 }
 

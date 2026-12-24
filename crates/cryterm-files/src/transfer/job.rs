@@ -480,10 +480,7 @@ impl Job {
         let folder = folder.ok_or(FileError::NotFound)?;
         let name = file.path.name()?;
         let target = folder.child(&name)?;
-        self.comers()
-            .entry(place_number(&target))
-            .and_modify(|goes_there| *goes_there = goes_there.filter(|it| *it == index))
-            .or_insert(Some(index));
+        self.comes_to(index, &target);
         if answer.is_none() {
             // Nothing can be in the way in a folder that was not there before. If it is,
             // the copy cannot get its name, which is soon enough.
@@ -501,6 +498,10 @@ impl Job {
             };
             self.check_replaceable(file, &there, &target, from, to)
                 .await?;
+            if there.kind == EntryKind::Link && !self.comes_to(index, &to.resolve(&target).await?) {
+                // Another file goes to where the link leads.
+                self.comers().insert(place_number(&target), None);
+            }
             answer = self.answer_for_all(index, &target);
             if answer.is_none() {
                 return Ok(Outcome::Exists(there));
@@ -516,7 +517,8 @@ impl Job {
                 copy.replace(&target).await?;
             }
             Some(ExistsAnswer::KeepBoth) => {
-                copy.create_numbered(folder, &name).await?;
+                let numbered = copy.create_numbered(folder, &name).await?;
+                self.comes_to(index, &numbered);
             }
             Some(ExistsAnswer::Skip) | None => return Ok(Outcome::Skipped),
         }
@@ -601,6 +603,14 @@ impl Job {
         let answer = *self.for_all.lock().unwrap_or_else(PoisonError::into_inner);
         let is_alone = self.comers().get(&place_number(target)) == Some(&Some(index));
         answer.filter(|answer| is_alone || *answer != ExistsAnswer::Replace)
+    }
+
+    /// Whether no other file of this transfer goes there.
+    fn comes_to(&self, index: usize, place: &FilePath) -> bool {
+        let mut comers = self.comers();
+        let comer = comers.entry(place_number(place)).or_insert(Some(index));
+        *comer = comer.filter(|it| *it == index);
+        comer.is_some()
     }
 
     fn comers(&self) -> MutexGuard<'_, HashMap<u64, Option<usize>>> {

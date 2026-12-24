@@ -369,7 +369,7 @@ The files of a host come over SFTP, which the host has to offer. CryTerm runs no
 
 Drag files to the other half, onto a folder, or into the window from another program, or press F5. This is a transfer. It keeps permissions and the time of the last change, and between two hosts the data goes through this computer, because the hosts do not know each other.
 
-- Three transfers copy at the same time, the others wait. They go on in every tab and while the vault is locked. The title bar shows how many there are and whether one needs you, and a click on it leads to the list below the files.
+- Three transfers copy at the same time, the others wait. They go on in every tab and while the vault is locked. The title bar shows how many there are and whether one needs you, and a click on it leads to the list below the files. Port forwards that have stopped by themselves show there as well.
 - If a file exists already, CryTerm asks, with the size and the date of both: "Skip", "Keep both" or "Replace", for this one or for all files of the transfer. The old file stays until the new one is complete.
 - What could not be copied is listed with the reason at the end, and "Retry" tries only that again. For a link, what it leads to is copied. Links within a folder stay links.
 - If a connection breaks, the transfer stops. "Resume" goes on in the middle of a file, unless that has changed meanwhile. "Cancel" and "Clear" remove what is half done.

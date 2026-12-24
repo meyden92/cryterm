@@ -13,7 +13,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use super::{exists::numbered, is_the_end, measure::Measure};
 use crate::{
     FileError, FilePath, Files,
-    content::{Writer, copied, pour},
+    content::{Reader, Writer, copied, pour},
     details::Details,
 };
 
@@ -235,14 +235,22 @@ impl Copy<'_> {
         // The owner cannot be the same for a new file, or the folder takes no new ones. So
         // the old one gets the new content, and only here somebody could find half of it.
         self.discard().await?;
+        // If the new content cannot be read, the old one has to stay.
+        let reader = self.open(0).await?;
+        let size = self.track.details().size;
         // Two Hosts can be the same computer. If both files are the same one, emptying it
         // would lose everything.
-        let start = match old.size == self.from.stat_behind(self.source).await?.size {
+        let may_be_same = self.to.stat(&real).await?.size == size;
+        let start = match may_be_same {
             true => WriteStart::At(0),
             false => WriteStart::Over,
         };
         let writer = self.to.write(&real, start).await?;
-        self.fill(writer, 0).await?;
+        self.pour(reader, writer).await?;
+        if may_be_same && self.track.get().copied < size {
+            // The end is still the old one.
+            return Err(FileError::Changed);
+        }
         self.to
             .make_like(&real, copied(None, self.track.details().modified))
             .await
@@ -353,11 +361,20 @@ impl Copy<'_> {
     }
 
     async fn fill(&self, writer: Writer, begin: u64) -> Result<(), FileError> {
+        let reader = self.open(begin).await?;
+        self.pour(reader, writer).await
+    }
+
+    async fn open(&self, begin: u64) -> Result<Reader, FileError> {
         // It may have been some time since the folder was read.
         let (reader, looked) =
             tokio::join!(self.from.read(self.source, begin), self.look_again(begin));
         looked?;
-        pour(reader?, writer, |length, confirmed| {
+        reader
+    }
+
+    async fn pour(&self, reader: Reader, writer: Writer) -> Result<(), FileError> {
+        pour(reader, writer, |length, confirmed| {
             self.moved(length, confirmed);
         })
         .await?;

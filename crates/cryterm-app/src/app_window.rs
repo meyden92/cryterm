@@ -281,7 +281,7 @@ impl AppWindow {
         }
     }
 
-    /// Ends all Sessions and Port Forwards without asking.
+    /// Ends all connections and what goes over them, without asking.
     fn end_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.sessions
             .update(cx, |sessions, cx| sessions.close_all(window, cx));
@@ -458,7 +458,6 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Ends everything that belongs to a Vault that is gone.
     /// The connections for files may ask while the user sees what they are for.
     fn let_files_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (index, area) = self.find_area::<FilesArea>();
@@ -1038,7 +1037,9 @@ impl AppWindow {
             .read(cx)
             .active()
             .is_some_and(|tab| tab.read(cx).waits(cx));
-        let host_waits = tab_waits || self.port_forwards.read(cx).needs_answer();
+        let host_waits = tab_waits
+            || self.port_forwards.read(cx).needs_answer()
+            || self.files.read(cx).has_waiting_question(cx);
         if !host_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
