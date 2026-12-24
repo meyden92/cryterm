@@ -508,6 +508,7 @@ async fn tells_that_port_forwards_are_left_out(cx: &mut TestAppContext) {
         let atlas = &contents.hosts[0];
         assert_eq!((&*atlas.name, atlas.port), ("atlas", 2222));
         assert_eq!(contents.known_hosts.len(), 1);
+        assert!(contents.port_forwards.is_empty());
     });
 }
 

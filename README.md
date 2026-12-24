@@ -65,6 +65,8 @@ If a host shows another key, the app does not log in and offers no way around it
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 
+At most four connections are set up at the same time, because servers turn some away if too many come at once. The others wait for their turn, and those that you start yourself come before automatic ones. A connection that waits for your answer holds nobody up.
+
 ### Quick connect
 
 To connect without a saved host, type where to into the command palette, also in the one behind "+", and press Enter on "Connect to …":
@@ -171,10 +173,10 @@ A running port forward only says that the host is there. Whether the destination
 
 ## Trash
 
-"Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
+"Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds deleted hosts, identities, keys, workspaces, port forwards and snippets for 30 days:
 
 - **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, or the host of a port forward, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and port forwards cannot start without their host. The question names both. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and [port forwards](#port-forwarding) cannot start without theirs. The question names both. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. A port forward stays, but needs another host.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -207,10 +209,10 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 
 ## Backup
 
-A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, port forwards, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
+A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, workspaces, port forwards, snippets, trusted host keys, terminal settings, keyboard shortcuts and the trash. What applies to one device alone is not in it: when the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on, as do port forwards that the backup has as well.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on, as do port forwards that the backup has as well.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions and port forwards. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 
@@ -262,7 +264,7 @@ A change is sent half a second after the last one and appears on the other devic
 
 **Delete vault from server…** deletes the vault there for good, once you have typed `delete`. Every device keeps its own, which still opens as before, and offers to upload it again or to turn off the sync. If two devices upload theirs, the second one has to join the first.
 
-The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
+Terminal settings and keyboard shortcuts are synced as well, and if two devices change the same one, the one that reaches the server first applies. When the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files stay on each device. Restoring a backup into a synced vault replaces it on all devices.
 
 ## Keyboard shortcuts
 

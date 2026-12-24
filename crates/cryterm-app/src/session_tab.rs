@@ -414,6 +414,8 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Option<(SessionEvents, FeedTime)> {
         let target = hops.pop()?;
+        // It may have changed in the queue.
+        self.host = self.login_way.read(cx).way().last()?.host.clone();
         self.hosts
             .update(cx, |hosts, cx| hosts.mark_used(self.host.id, cx))
             .detach();

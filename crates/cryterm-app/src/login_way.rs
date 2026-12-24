@@ -37,8 +37,8 @@ pub(crate) struct LoginWay {
     hosts: Entity<Hosts>,
     /// A sentence for the questions that tells what the connection is for.
     purpose: Option<SharedString>,
-    /// As it was when the connection began, with the Host itself at the end. The Vault
-    /// may have changed it since. Empty if there was none.
+    /// As it was when the connection got its place in the queue, with the Host itself at
+    /// the end. The Vault may have changed it since. Empty if there was none.
     way: Vec<Waypoint>,
     /// Which Host on the way the question and the end are about.
     stop: usize,
@@ -106,45 +106,57 @@ impl LoginWay {
     }
 
     /// Waits for a place in the [`ConnectionQueue`], and then gets the private keys, the
-    /// passwords and the confirmed host keys. The Host itself comes last. Dropping the
-    /// task gives up.
+    /// passwords and the confirmed host keys, all as the Vault has them by then. The Host
+    /// itself comes last. Dropping the future gives up. Whoever polls it has to open the
+    /// connection right away, because it already has its place.
     pub fn begin(
         &mut self,
         host: Host,
         start: Start,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<Hop>, NoStart>> {
+    ) -> impl Future<Output = Result<Vec<Hop>, NoStart>> + use<> {
         self.place = None;
         self.start = start;
         self.passwords_to_save.clear();
         self.stop = 0;
-        let way = self.hosts.read(cx).way(&host, cx);
-        self.way = way.unwrap_or_default();
-        if self.way.is_empty() {
-            return Task::ready(Err(NoStart::WithoutKey));
-        }
-        let place = ConnectionQueue::wait(start, cx);
+        let place = self.find_way(&host, cx);
+        let place = place.map(|()| ConnectionQueue::wait(start, cx));
         let way = cx.entity();
-        cx.spawn(async move |_, cx| {
+        let mut cx = cx.to_async();
+        async move {
             // Free again if the logins cannot be read.
-            let place = place.await;
-            let logins = way.update(cx, |way, cx| way.read_logins(cx));
+            let place = place?.await;
+            let logins = way.update(&mut cx, |way, cx| {
+                way.find_way(&host, cx)?;
+                Ok(way.read_logins(cx))
+            })?;
             let mut read = Vec::new();
             for (stop, login) in logins.into_iter().enumerate() {
                 match login.await {
                     Ok(login) => read.push(login),
                     Err(reason) => {
-                        way.update(cx, |way, _| way.stop = stop);
+                        way.update(&mut cx, |way, _| way.stop = stop);
                         return Err(reason);
                     }
                 }
             }
-            way.update(cx, |way, cx| {
+            way.update(&mut cx, |way, cx| {
                 let hops = way.hops(read, cx)?;
                 way.place = Some(place);
                 Ok(hops)
             })
-        })
+        }
+    }
+
+    /// Looks up the way to the Host as it is in the Vault now.
+    fn find_way(&mut self, host: &Host, cx: &App) -> Result<(), NoStart> {
+        let hosts = self.hosts.read(cx);
+        let way = hosts.way(hosts.current(host, cx), cx);
+        self.way = way.unwrap_or_default();
+        match self.way.is_empty() {
+            true => Err(NoStart::WithoutKey),
+            false => Ok(()),
+        }
     }
 
     /// Reads what the Hosts on the way need for their logins.
@@ -174,7 +186,8 @@ impl LoginWay {
         Ok(hops)
     }
 
-    /// The Jump Hosts and then the Host itself, as they were when the connection began.
+    /// The Jump Hosts and then the Host itself, as they were when the connection got its
+    /// place in the queue.
     /// Empty if there was no way.
     pub fn way(&self) -> &[Waypoint] {
         &self.way

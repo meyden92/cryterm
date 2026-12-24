@@ -3,13 +3,14 @@
 mod support;
 
 use std::{
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
     time::{Duration, SystemTime},
 };
 
 use cryterm_app::{SessionState, logging};
 use cryterm_ssh::SessionTimings;
-use cryterm_vault::{Contents, ForwardRule, HostLogin, PortForward};
+use cryterm_vault::{Contents, ForwardRule, HostLogin, KnownHost, PortForward};
 use gpui_kit::{Role, TestAppContext};
 use support::{
     forwards::{
@@ -20,6 +21,7 @@ use support::{
     login_host::{CODE_PROMPT, LoginHost, NAME_PROMPT},
     network::silent_host,
     session::Window,
+    test_host::TestHost,
     vault_host::VaultHost,
 };
 use tracing_subscriber::util::SubscriberInitExt;
@@ -62,7 +64,6 @@ fn is_marked(window: &mut Window) -> bool {
 
 /// Speaks to a SOCKS5 server and asks it for port 5432 of this name.
 fn through_socks(port: u16, name: &str) -> TcpStream {
-    use std::io::{Read, Write};
     let mut stream = program(port);
     stream.write_all(&[5, 1, 0]).unwrap();
     let mut answer = [0; 2];
@@ -728,4 +729,61 @@ async fn leaves_nothing_behind_for_connections_that_wait(cx: &mut TestAppContext
     window.settle();
     assert_eq!(state(&mut window, "db"), "Stopped");
     assert_eq!(host.connections(), 0);
+}
+
+/// OpenSSH on the other side, which reaches machines that this one does not.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn carries_every_kind_over_the_test_host(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let atlas = host.named("atlas");
+    let (hidden, socks, there, back) = (free_port(), free_port(), free_port(), free_port());
+    let to = |bind, address, port| ForwardRule::Local {
+        bind: endpoint(LOOPBACK, bind),
+        destination: endpoint(address, port),
+    };
+    let bind = endpoint(LOOPBACK, socks);
+    let forwards = vec![
+        forward("local", atlas.id, to(hidden, "hidden-host", 22)),
+        forward("socks", atlas.id, ForwardRule::Dynamic { bind }),
+        forward("remote", atlas.id, remote(there, echo())),
+        // Back to the same port on the host.
+        forward("back", atlas.id, to(back, LOOPBACK, there)),
+    ];
+    let known = KnownHost {
+        address: atlas.address.clone(),
+        port: atlas.port,
+        jump_host: None,
+        keys: vec![host.host_key()],
+    };
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    window.change_elsewhere(|contents| {
+        contents.known_hosts.push(known);
+        contents.port_forwards = forwards;
+    });
+    window.click_area("Forwarding");
+    let names = ["local", "socks", "remote", "back"];
+    for name in names {
+        toggle(&mut window, name);
+        wait_for(&mut window, name, RUNNING);
+    }
+
+    let mut greeting = [0; 8];
+    program(hidden).read_exact(&mut greeting).unwrap();
+    assert_eq!(&greeting, b"SSH-2.0-");
+    // The database says in one letter whether it can encrypt the connection.
+    let mut database = through_socks(socks, "postgres");
+    database.write_all(&[0, 0, 0, 8, 4, 210, 22, 47]).unwrap();
+    let mut answer = [0];
+    database.read_exact(&mut answer).unwrap();
+    assert!(b"SN".contains(&answer[0]), "{answer:?}");
+    assert_eq!(talk(&mut program(back), "there and back"), "there and back");
+
+    for name in names {
+        toggle(&mut window, name);
+        assert_eq!(state(&mut window, name), "Stopped");
+    }
+    window.wait_until("the ports are free", |_| {
+        ![hidden, socks, back].into_iter().any(answers)
+    });
 }

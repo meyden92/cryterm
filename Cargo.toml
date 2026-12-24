@@ -54,6 +54,10 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
+# The tests take twice as long if the dependencies are not optimized.
+[profile.dev.package."*"]
+opt-level = 1
+
 # Slow on purpose, and many times slower without optimization.
 [profile.dev.package]
 argon2.opt-level = 3
