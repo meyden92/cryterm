@@ -380,6 +380,7 @@ async fn saves_only_the_tags_that_were_changed_in_the_form(cx: &mut TestAppConte
     choose_for_tag(&mut window, "atlas", 0, 0);
     fill_form_dialog(&mut window, "www");
     choose_for_tag(&mut window, "atlas", 2, 1);
+    focus_note(&mut window);
     window.draw();
     window.update(|window, cx| {
         let mut field = window.within("host-tags-field");
