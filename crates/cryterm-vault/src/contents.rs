@@ -68,6 +68,10 @@ pub struct Contents {
     /// A Recovery Code the user has not confirmed yet. Only for this device.
     #[serde(default)]
     pub unconfirmed_recovery_code: Option<RecoveryCode>,
+    /// The number of the last key from before the sync was turned off, or 0. Only for this
+    /// device. The next key has to be a later one, because others may still have that.
+    #[serde(default)]
+    pub last_key_number: u32,
 }
 
 impl Contents {
@@ -84,6 +88,7 @@ impl Contents {
             recovery: None,
             sync: None,
             unconfirmed_recovery_code: None,
+            last_key_number: 0,
         }
     }
 

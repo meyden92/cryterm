@@ -52,13 +52,9 @@ impl Vault {
     }
 
     pub(super) fn next_key(&self) -> Result<(JoinedKey, PendingKey), VaultError> {
-        let own = self.generation().ok_or(VaultError::WrongKind)?;
-        let sync = self.contents.sync.as_ref();
-        let pending = sync.and_then(|sync| sync.pending_key.as_ref());
-        // Above every one that the Sync Server has got before, or it could pass that off as
-        // the latest.
-        let last = pending.map_or(own.number, |it| it.generation.number.max(own.number));
-        let next = new_key(self.id(), last + 1);
+        let sync = self.contents.sync.as_ref().ok_or(VaultError::WrongKind)?;
+        let pending = sync.pending_key.as_ref();
+        let next = new_key(self.id(), self.last_key_number() + 1);
         // The same as in the attempts before: the Sync Server may still come up with one of
         // them, and then the user has to know the code.
         let recovery_code = pending.map(|pending| pending.recovery_code.clone());
@@ -68,6 +64,17 @@ impl Vault {
             recovery_code: recovery_code.unwrap_or_else(RecoveryCode::random),
         };
         Ok((next, pending))
+    }
+
+    /// The next key has to be above every one that the Sync Server has got before, or it could
+    /// pass that off as the latest.
+    pub(super) fn last_key_number(&self) -> u32 {
+        let Some(own) = self.generation() else {
+            return self.contents.last_key_number;
+        };
+        let sync = self.contents.sync.as_ref();
+        let pending = sync.and_then(|sync| sync.pending_key.as_ref());
+        pending.map_or(own.number, |it| it.generation.number.max(own.number))
     }
 
     /// Whether the user has asked for a new key, or a device got the key of the last
