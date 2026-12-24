@@ -7,6 +7,7 @@
 
 mod agent;
 mod client;
+mod connection;
 mod file;
 mod host_key;
 mod host_text;

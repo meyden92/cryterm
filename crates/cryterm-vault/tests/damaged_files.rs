@@ -47,8 +47,8 @@ fn a_change_anywhere_is_noticed() {
         // The key skips the slow password, which would take minutes here.
         let error = Vault::unlock_with_key(dir.path(), &key).unwrap_err();
         let expected = match position {
-            // It looks like version 3 or 258.
-            7 | 8 => VaultError::NewerVersion,
+            // It looks like version 259.
+            8 => VaultError::NewerVersion,
             0..HEADER_LENGTH => VaultError::Damaged,
             // With a key, this cannot be told from a wrong one.
             _ => VaultError::WrongSecret,
@@ -109,7 +109,7 @@ fn a_file_cut_off_or_extended_is_damaged() {
 fn a_newer_version_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (mut bytes, key) = vault_file(dir.path());
-    bytes[7] = 3;
+    bytes[7] = 4;
     // A newer format may look different from here on.
     bytes.truncate(100);
     assert_eq!(

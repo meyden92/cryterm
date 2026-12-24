@@ -2,12 +2,11 @@
 
 use cryterm_ui::{SectionHeading, TruncatedText, tokens};
 use cryterm_vault::{
-    Conflict, ConflictId, Contents, EntryId, EntryValue, HostValue, IdentityValue, KeyValue,
-    Resolution,
+    Conflict, ConflictId, Contents, EntryId, EntryValue, Resolution, SnippetValue,
 };
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, FontWeight, IntoElement, Render, Role, SharedString,
-    Subscription, TestSupportExt, Window,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, IntoElement, Render, Role,
+    SharedString, Subscription, TestSupportExt, Window,
     component::{Disableable, Sizable, button::Button},
     div,
     prelude::*,
@@ -60,12 +59,15 @@ pub(crate) fn disputed(conflict: &Conflict, contents: &Contents) -> Option<Dispu
 
 /// Whether the other device has deleted the entry.
 fn is_deletion(conflict: &Conflict) -> bool {
-    matches!(
-        conflict.other,
-        EntryValue::Host(_, HostValue::DeletedAt(Some(_)))
-            | EntryValue::Identity(_, IdentityValue::DeletedAt(Some(_)))
-            | EntryValue::Key(_, KeyValue::DeletedAt(Some(_)))
-    )
+    conflict.other.deleted_at().flatten().is_some()
+}
+
+/// The value that applies and the other one as elements.
+fn in_both(
+    [current, other]: [String; 2],
+    show: impl Fn(&'static str, String) -> AnyElement,
+) -> [AnyElement; 2] {
+    [show("current", current), show("other", other)]
 }
 
 /// Tells who cannot connect any more if the deletion applies.
@@ -140,7 +142,12 @@ impl ConflictSection {
             other,
             device,
         } = disputed(conflict, contents)?;
-        // One line, also of notes.
+        // Each line of a command matters. Everything else gets one line, also notes.
+        let commands = matches!(
+            conflict.other,
+            EntryValue::Snippet(_, SnippetValue::Command(_))
+        )
+        .then(|| [format!("Now:\n{current}"), format!("Other:\n{other}")]);
         let [current, other] = [current, other].map(|value| value.replace('\n', " "));
         let obstacle = contents.check_references(&conflict.other).err();
         let obstacle = obstacle.map(why_not);
@@ -184,9 +191,22 @@ impl ConflictSection {
         let keep = button("keep-current", "Keep", kept, Resolution::KeepCurrent);
         let use_other = button("use-other", use_other, used, Resolution::UseOther);
         let use_other = with_obstacle(use_other.disabled(obstacle.is_some()), obstacle);
-        let lines = lines.map(|[current, other]| {
-            [("current", current), ("other", other)].map(|(id, text)| TruncatedText::new(id, text))
-        });
+        let lines = match (commands, lines) {
+            (Some(commands), _) => Some(in_both(commands, |id, command| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(command.clone())
+                    .child(command)
+                    .into_any_element()
+            })),
+            (None, lines) => lines.map(|lines| {
+                in_both(lines, |id, text| {
+                    TruncatedText::new(id, text).into_any_element()
+                })
+            }),
+        };
         let device = (!is_deletion).then_some(device);
         let row = div()
             .id(SharedString::from(format!("{id:?}")))
