@@ -3,7 +3,7 @@
 
 use cryterm_ui::{
     Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, ListColumn, ListHeader,
-    ListRow, LiveDot, MonitorTile, SectionHeading, TagChip, TagRow, TruncatedText,
+    ListRow, LiveDot, MonitorTile, ProductionMark, SectionHeading, TagChip, TagRow, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -426,6 +426,15 @@ impl Render for Gallery {
                         row()
                             .child(ConflictMark::new("conflict-mark"))
                             .child("atlas"),
+                    ),
+                )
+                .child(
+                    section("ProductionMark").child(
+                        row()
+                            .child("atlas")
+                            .child(ProductionMark::new("production-mark"))
+                            .child("atlas")
+                            .child(ProductionMark::new("short-production-mark").short()),
                     ),
                 )
                 .child(
