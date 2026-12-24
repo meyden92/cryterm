@@ -151,7 +151,7 @@ pub struct SessionPane {
     hosts: Entity<Hosts>,
     /// Whether the Host has not been in the Vault since the terminal was opened.
     is_unsaved: bool,
-    /// How the Vault leads to the Host. `None` if it was never there.
+    /// How the Vault has led to the Host last. `None` if it did not.
     way: Option<Vec<Leg>>,
     timings: SessionTimings,
     state: SessionState,

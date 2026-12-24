@@ -117,7 +117,7 @@ fn choose_host(window: &mut Window, text: &str) {
     window.press("enter");
 }
 
-/// What around each mark of a production Host tells which entry it is about.
+/// The entries and panels that show the mark of a production Host, sorted.
 fn marked(window: &mut Window) -> Vec<String> {
     window.draw();
     let mut around = window.elements(Role::ListBoxOption);
@@ -129,7 +129,9 @@ fn marked(window: &mut Window) -> Vec<String> {
         let around = around.find(|element| mark.path().starts_with(element.path()))?;
         Some(around.label()?.to_owned())
     });
-    marks.collect()
+    let mut marks: Vec<_> = marks.collect();
+    marks.sort();
+    marks
 }
 
 fn has_focus(window: &mut Window, field: &'static str) -> bool {
@@ -676,7 +678,7 @@ async fn marks_those_of_production_hosts(cx: &mut TestAppContext) {
     assert!(marked(&mut window).is_empty());
 
     window.change_elsewhere(|contents| contents.hosts[0].is_production = true);
-    let in_window = ["postgres, production", "Side panel"];
+    let in_window = ["Side panel", "postgres, production"];
     assert_eq!(marked(&mut window), in_window);
     window.toggle_palette();
     window.input("production");

@@ -5,8 +5,7 @@ mod support;
 use cryterm_app::{SessionState, logging};
 use cryterm_vault::HostId;
 use gpui_kit::{
-    KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, OperatingSystem, PlatformInput,
-    TestAppContext,
+    KeyDownEvent, Keystroke, ModifiersChangedEvent, OperatingSystem, PlatformInput, TestAppContext,
 };
 use support::{
     log::Log,
@@ -269,7 +268,7 @@ async fn takes_enter_after_other_keys_when_its_release_got_lost(cx: &mut TestApp
 
 /// macOS does not tell that Enter is let go while Cmd is down.
 #[gpui_kit::test]
-async fn takes_the_next_enter_after_an_answer_on_macos(cx: &mut TestAppContext) {
+async fn tells_a_held_enter_from_the_next_one_on_macos(cx: &mut TestAppContext) {
     run_on(OperatingSystem::Mac, cx);
     let host = LoginHost::new("risky-macos", PASSWORD);
     let mut window = connected(production(host.target("atlas")), cx).await;
@@ -286,19 +285,12 @@ async fn takes_the_next_enter_after_an_answer_on_macos(cx: &mut TestAppContext) 
 
     show_line(&mut window, &host, "$ reboot");
     window.key_down("enter");
-    let mut hold_cmd = |is_down: bool| {
-        window.dispatch(ModifiersChangedEvent {
-            modifiers: Modifiers {
-                platform: is_down,
-                ..Modifiers::default()
-            },
-            ..ModifiersChangedEvent::default()
-        });
-        window.key_down(CONFIRM);
-        question(&mut window)
-    };
-    assert!(hold_cmd(true).is_some());
-    assert_eq!(hold_cmd(false), None);
+    // Shift may have been down with it, and Cmd follows while it is repeated.
+    window.dispatch(ModifiersChangedEvent::default());
+    hold(&mut window, CONFIRM);
+    assert!(question(&mut window).is_some());
+    window.key_down(CONFIRM);
+    assert_eq!(question(&mut window), None);
     assert_typed(&mut window, &host, "\r\r\r");
 }
 
@@ -551,8 +543,11 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     });
     window.wait_for_prompt();
 
-    window.run_command("vim -u NONE -c startinsert");
-    window.wait_until("vim runs", |window| window.screen().contains("VIM"));
+    // Without -N, vim turns bracketed paste off only after it has drawn its start screen.
+    window.run_command("vim -N -u NONE -c startinsert");
+    window.wait_until("vim takes text", |window| {
+        window.screen().contains("-- INSERT --")
+    });
     window.paste("first\nreboot".to_owned());
     window.wait_until("vim shows the text", |window| {
         window.screen().starts_with("first\nreboot\n")

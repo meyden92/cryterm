@@ -849,8 +849,8 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected or a Local Shell runs, or a Recovery Code, a half filled form, an
-    /// unfinished import or an unfinished Backup would be lost.
+    /// Whether a Session is connected, a Local Shell or a Port Forward runs, or a Recovery
+    /// Code, a half filled form, an unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         let mut terminals = self.sessions.read(cx).terminals(cx);
         terminals.any(|terminal| terminal.is_live(cx))
