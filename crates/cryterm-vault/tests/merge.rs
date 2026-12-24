@@ -926,6 +926,62 @@ fn an_entry_that_was_deleted_meanwhile_stays_only_with_an_edit() {
     }
 }
 
+#[test]
+fn an_edit_leaves_what_the_form_does_not_show() {
+    let (_dir, vault, shown) = setup();
+    let contents = changed(&shown, |contents| {
+        contents.hosts[0].last_used = Some(time(9));
+        contents.keys[0].last_used = Some(time(9));
+        // Another key of the Vault has arrived.
+        contents.keys[0].private_key = seal(&vault, "sealed anew");
+    });
+    let mut edited = contents.clone();
+    let mut host = shown.hosts[0].clone();
+    host.name = "typed".to_owned();
+    edited.apply_edit(&shown.hosts[0], host);
+    let mut key = shown.keys[0].clone();
+    key.name = "typed".to_owned();
+    edited.apply_edit(&shown.keys[0], key);
+    let mut expected = contents;
+    expected.hosts[0].name = "typed".to_owned();
+    expected.keys[0].name = "typed".to_owned();
+    assert!(edited == expected);
+}
+
+#[test]
+fn an_edit_does_not_bring_back_a_key_that_was_deleted_for_good() {
+    let (_dir, _vault, shown) = setup();
+    let (host, key) = (shown.hosts[0].id, shown.keys[0].id);
+    let login = Login {
+        user: "typed".to_owned(),
+        key: Some(key),
+        password: None,
+    };
+    let mut edited = shown.hosts[0].clone();
+    edited.login = HostLogin::Own(login.clone());
+    edited.forwarded_keys = vec![key];
+    let mut identity = shown.identities[0].clone();
+    identity.login = login;
+    let without_key = changed(&shown, |contents| contents.purge_key(key));
+    let without_both = changed(&without_key, |contents| contents.purge_host(host));
+    for mut contents in [without_key, without_both] {
+        contents.apply_edit(&shown.hosts[0], edited.clone());
+        contents.apply_edit(&shown.identities[0], identity.clone());
+        let host = contents
+            .hosts
+            .iter()
+            .find(|known| known.id == host)
+            .unwrap();
+        assert!(host.forwarded_keys.is_empty());
+        let HostLogin::Own(login) = &host.login else {
+            panic!("the host has a login of its own");
+        };
+        for login in [login, &contents.identities[0].login] {
+            assert_eq!((login.user.as_str(), login.key), ("typed", None));
+        }
+    }
+}
+
 /// The same numbers in every run.
 struct Random(u64);
 
@@ -1123,7 +1179,7 @@ fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
         for (entry, text) in typed {
             let is_history_full = contents.history_of(entry).count() == CHANGES_PER_ENTRY;
             assert!(
-                !exists(&server, entry) || is_history_full || json.contains(&text),
+                is_history_full || json.contains(&text),
                 "seed {seed}: {text} is lost"
             );
         }
