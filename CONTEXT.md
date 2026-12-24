@@ -44,6 +44,14 @@ _Avoid_: Tunnel, forwarding, proxy
 One live SSH connection to a **Host**, shown in one terminal tab. It ends when either side closes it.
 _Avoid_: Connection, terminal
 
+**Terminal Settings**:
+How a terminal looks and behaves: its **Theme**, font, font size and cursor, and what Backspace sends. They apply on all devices of the user, to every **Local Shell** and to every **Host** that has no value of its own.
+_Avoid_: Profile, preferences, appearance
+
+**Theme**:
+A named set of colors for the terminal that comes with CryTerm. The user chooses one, but does not change its colors. The rest of the app always looks the same.
+_Avoid_: Color scheme, palette, skin
+
 **Quick Connect**:
 Opening a **Session** by typing user and address instead of choosing a **Host** from the **Vault**. The Host is not added to the Vault unless the user saves it.
 _Avoid_: Ad-hoc connection, temporary host
