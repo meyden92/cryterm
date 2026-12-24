@@ -371,6 +371,44 @@ fn a_state_with_a_device_listed_twice_is_damaged() {
     assert_eq!(own.take_over(&forged), Err(SealedError::Damaged));
 }
 
+/// After the last number, there would be no next key, or no newer state.
+#[test]
+fn a_lost_device_cannot_use_up_the_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut thief], _, stored) = devices(dir.path());
+    let id = own.id();
+    let count = |device: &Device| {
+        let devices = &device.vault.contents().devices;
+        devices.iter().find(|it| it.id == id).unwrap().pushes
+    };
+    let (known, number) = (count(&own), own.vault.generation().unwrap().number);
+    for (pushes, is_accepted) in [(u64::MAX, false), (known + 1_000_000, true)] {
+        thief.change(|contents| {
+            let mut devices = contents.devices.iter_mut();
+            devices.find(|it| it.id == id).unwrap().pushes = pushes;
+        });
+        let sealed = thief.vault.prepare_push(None).unwrap().unwrap().sealed;
+        let state = StateId([8; 16]);
+        let forged = StoredVault {
+            state,
+            sealed,
+            ..stored.clone()
+        };
+        assert_eq!(own.take_over(&forged).is_ok(), is_accepted);
+    }
+
+    for (last, is_accepted) in [(u32::MAX - 1, false), (number + 100, true)] {
+        thief.vault.request_new_key().unwrap();
+        thief.change(|contents| {
+            let pending = contents.sync.as_mut().unwrap().pending_key.as_mut();
+            pending.unwrap().generation.number = last;
+        });
+        let forged = accepted(&thief.new_key().unwrap(), 9, &own.vault);
+        assert_eq!(forged.generation.number, last + 1);
+        assert_eq!(own.take_over(&forged).is_ok(), is_accepted);
+    }
+}
+
 /// It has never seen the genuine keys.
 #[test]
 fn a_new_device_gives_nothing_to_whoever_poses_as_another_one() {

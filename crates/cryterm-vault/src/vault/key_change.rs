@@ -17,6 +17,12 @@ use crate::{
 
 const NEW_KEY: &str = "cryterm new vault key";
 
+/// Neither the number of the key nor how often a device has sent can be further ahead of what
+/// this device knows. No Vault gets there in use, however long a device was offline. But with
+/// a changed app, a lost one could otherwise use up all numbers at once.
+const MOST_NEW_KEYS: u32 = 1_000;
+const MOST_NEW_PUSHES: u64 = 1 << 32;
+
 /// What the Sync Server has, if this device has already had something later in common
 /// with it. That is so after an old backup of the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +326,15 @@ impl Vault {
         // get the next key as another one.
         let mut ids = HashSet::new();
         let is_listed_twice = shared.devices.iter().any(|it| !ids.insert(it.id));
-        if shared.recovery.is_none() || is_listed_twice {
+        let known_pushes = |id| {
+            let mut devices = self.contents.devices.iter();
+            devices.find(|it| it.id == id).map_or(0, |it| it.pushes)
+        };
+        let new_keys = generation.number.saturating_sub(own.generation.number);
+        let mut devices = shared.devices.iter();
+        let is_too_far_ahead = new_keys > MOST_NEW_KEYS
+            || devices.any(|it| it.pushes.saturating_sub(known_pushes(it.id)) > MOST_NEW_PUSHES);
+        if shared.recovery.is_none() || is_listed_twice || is_too_far_ahead {
             return Err(SealedError::Damaged);
         }
         Ok(Some(Opened {
