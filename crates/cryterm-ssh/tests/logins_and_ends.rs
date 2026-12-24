@@ -16,7 +16,7 @@ use cryterm_ssh::{
     open,
 };
 use russh::{
-    Channel, ChannelId, Pty, cipher,
+    Channel, ChannelId, MethodKind, Pty, cipher,
     keys::{Algorithm, HashAlg},
     server::{self, Auth, ChannelOpenHandle, Config, Msg, Session, VerifiedPublicKey},
 };
@@ -62,7 +62,11 @@ impl server::Handler for Host {
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         if self.refuses == Some(Step::Login) {
-            return Ok(Auth::reject());
+            // Nothing else either.
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some([MethodKind::PublicKey].as_slice().into()),
+                partial_success: false,
+            });
         }
         self.logins.send(key.algorithm.clone()).unwrap();
         Ok(Auth::Accept)
@@ -147,7 +151,7 @@ impl Connection {
         });
         let mut options = options(port, key);
         options.known_host_keys = known;
-        let key = Arc::downgrade(&options.key);
+        let key = Arc::downgrade(options.login.key.as_ref().unwrap());
         let (handle, events) = open(options, &Handle::current());
         Self {
             handle,
