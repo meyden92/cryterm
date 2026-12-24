@@ -65,10 +65,11 @@ impl Hosts {
         self.list(cx).find(|host| host.id == id)
     }
 
-    /// The Host as it is in the Vault now, for whoever has kept it for a while. One
-    /// that is in the Trash or gone stays as it was.
+    /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
+    /// for a while. One that is gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {
-        self.get(host.id, cx).unwrap_or(host)
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.find(|known| known.id == host.id).unwrap_or(host)
     }
 
     /// The Hosts that contain every word of the text, each in any of their details,

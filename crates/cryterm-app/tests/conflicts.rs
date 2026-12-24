@@ -313,6 +313,23 @@ async fn connects_only_after_an_answer(cx: &mut TestAppContext) {
     assert_eq!(window.terminal_focused(), Some(true));
 }
 
+/// Its tab stays, and so does what the user decides there.
+#[gpui_kit::test]
+async fn reconnects_to_a_host_in_the_trash_with_the_chosen_value(cx: &mut TestAppContext) {
+    let (current, atlas) = listening("trashed");
+    let (other, port) = silent_host();
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    connect(&mut window);
+    drop(accept(&current));
+    window.look_at_shown();
+    window.wait_until("it has ended", |window| window.is_there("reconnect"));
+    window.change_elsewhere(|contents| contents.hosts[0].deleted_at = Some(SystemTime::now()));
+    dispute_host(&mut window, HostValue::Port(port));
+    window.click("reconnect");
+    window.click("use-others");
+    accept(&other);
+}
+
 /// All ways lead through the same question.
 #[gpui_kit::test]
 async fn asks_on_every_way_to_connect(cx: &mut TestAppContext) {
@@ -533,6 +550,39 @@ async fn keeps_the_password_that_is_saved_now(cx: &mut TestAppContext) {
         assert_eq!(saved.await.unwrap().as_str(), password);
         assert!(!window.is_there("conflicts"));
     }
+}
+
+/// Nobody has ever entered the one with the password of the other.
+#[gpui_kit::test]
+async fn never_gives_a_user_the_password_of_another(cx: &mut TestAppContext) {
+    let prepare = |vault: &mut Vault| {
+        let (own, other) = (seal(vault, OWN_PASSWORD), seal(vault, OTHER_PASSWORD));
+        let change = |contents: &mut Contents| {
+            own_login(&mut contents.hosts[0]).password = own;
+            // Only to have it at hand.
+            let mut other_host = contents.hosts[0].clone();
+            other_host.id = HostId::random();
+            other_host.name = "harbor".to_owned();
+            own_login(&mut other_host).user = "carol".to_owned();
+            own_login(&mut other_host).password = other;
+            contents.hosts.push(other_host);
+        };
+        vault.change(change).unwrap();
+    };
+    let (mut window, _dir) = open_prepared(host("another-user"), prepare, cx).await;
+    let mut before = first_host(&mut window);
+    select(&mut window, 0);
+    window.click("edit-host");
+    fill(&mut window, "host-user", "bob");
+    window.change_elsewhere(|contents| {
+        contents.hosts[0].login = contents.hosts[1].login.clone();
+    });
+    window.click("save-host");
+    window.settle();
+    let mut after = first_host(&mut window);
+    let after = own_login(&mut after);
+    assert_eq!(after.user, "bob");
+    assert!(after.password == own_login(&mut before).password);
 }
 
 #[gpui_kit::test]
