@@ -44,6 +44,10 @@ use crate::{
 /// few bytes can ask the terminal to do a lot of work.
 const FEED_SIZE: usize = 256;
 
+/// How many pieces one step shows at most. Tests see the screen only between two
+/// steps, and would miss what scrolls away within one.
+const FEED_STEP: usize = 4;
+
 /// How long all sessions together show output at a stretch before the rest of the
 /// user interface gets its turn, and for how long.
 const FEED_BUDGET: Duration = Duration::from_millis(4);
@@ -1042,11 +1046,11 @@ async fn follow(
                 *busy = Duration::ZERO;
             }
             let started = Instant::now();
-            // As much as the time allows, because every update has a cost of its own.
+            // Several pieces, because every update has a cost of its own.
             tab.update(cx, |tab, cx| {
                 tab.feeding = true;
                 tab.terminal.update(cx, |terminal, cx| {
-                    for piece in pieces.by_ref() {
+                    for piece in pieces.by_ref().take(FEED_STEP) {
                         terminal.feed(piece, cx);
                         if *busy + started.elapsed() >= FEED_BUDGET {
                             break;

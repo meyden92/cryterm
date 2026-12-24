@@ -395,7 +395,7 @@ async fn shows_much_output_in_few_steps(cx: &mut TestAppContext) {
     window.wait_until("the last line is on the screen", |window| {
         window.screen().contains("\n20000\n")
     });
-    assert!(steps.get() < 200, "{} steps", steps.get());
+    assert!(steps.get() < 300, "{} steps", steps.get());
 }
 
 #[gpui_kit::test]
