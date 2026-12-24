@@ -234,9 +234,12 @@ impl HistorySection {
             let button = Button::new("bring-back")
                 .small()
                 .label("Bring back")
-                .accessibility_label(match is_password {
-                    true => "Bring back the former password".to_owned(),
-                    false => format!("Bring back {text}"),
+                .accessibility_label(match login_of(&change.before) {
+                    Some(login) if is_password && login.password.is_none() => {
+                        "Bring back Password: None".to_owned()
+                    }
+                    Some(_) if is_password => "Bring back the former password".to_owned(),
+                    _ => format!("Bring back {text}"),
                 })
                 .disabled(obstacle.is_some())
                 .on_click(first_click(move |window, cx| {
