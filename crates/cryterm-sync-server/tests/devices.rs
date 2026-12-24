@@ -439,6 +439,9 @@ async fn two_devices_exchange_messages_until_the_new_one_is_approved() {
     assert_eq!(new.message(id, 3, "changed").await, Err(stale));
     assert_eq!(old.message(id, 5, "gap").await, Err(stale));
     old.message(id, 4, "four").await.unwrap();
+    // The other device has replied already.
+    new.message(id, 3, "three").await.unwrap();
+    assert_eq!(new.message(id, 3, "changed").await, Err(stale));
     let all = vec![
         new.sent(1, "one"),
         old.sent(2, "two"),

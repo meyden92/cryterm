@@ -313,6 +313,12 @@ impl NewTestDevice {
         relay.expect("the device is online").cut_connections();
     }
 
+    /// See [`TestServer::swallow_next_answer`].
+    pub fn swallow_next_answer(&self) {
+        let relay = self.network.relay.as_ref();
+        relay.expect("the device is online").swallow_next_answer();
+    }
+
     /// Has got the key of the Vault, and synchronizes.
     pub async fn has_joined(self, key: JoinedKey) -> TestDevice {
         let mut device = TestDevice::open(self.network, self.join, |dir, join| {

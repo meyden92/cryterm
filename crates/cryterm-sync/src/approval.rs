@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use cryterm_sync_protocol::{ApprovalMessage, Blob, DeviceId, ErrorCode, VaultId};
+use cryterm_sync_protocol::{
+    ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, OwnDevice, VaultId,
+};
 use cryterm_vault::{
     ApprovalError, Approver, ComparisonNumber, JoinSync, JoinedKey, Newcomer, Protection,
     VaultError,
@@ -95,6 +97,7 @@ pub async fn join(
         // The user may confirm on the other device first.
         let (message, ()) = try_join!(exchange.receive(), confirmation(answer))?;
         let joined = newcomer.confirm().finish(&message)?;
+        exchange.wait_for_access().await?;
         exchange.is_over = true;
         Ok(joined)
     })
@@ -226,6 +229,21 @@ impl Exchange {
         }
     }
 
+    /// The existing device approves this one only after its last message, and until then
+    /// the approval can still end.
+    async fn wait_for_access(&mut self) -> Result<(), EndOfApproval> {
+        let path = format!("/approvals/{}?after={}", self.new_device, self.last);
+        loop {
+            // Comes back once the approval is finished.
+            let _: Vec<ApprovalMessage> = self.request(Method::GET, &path, None).await?;
+            let own: OwnDevice = self.request(Method::GET, "/device", None).await?;
+            if own.state == DeviceState::Approved {
+                return Ok(());
+            }
+            sleep(PAUSE).await;
+        }
+    }
+
     /// Tries until the Sync Server answers.
     async fn request<R: DeserializeOwned>(
         &mut self,
@@ -255,11 +273,17 @@ impl Drop for Exchange {
         let connection = self.connection.clone();
         let path = format!("/approvals/{}", self.new_device);
         self.runtime.spawn(async move {
-            let ended = connection.send(Method::DELETE, &path, None::<&()>).await;
-            // It expires all the same.
-            if let Err::<(), _>(error) = ended {
-                tracing::info!("the other device does not know yet that this one has ended the device approval: {error}");
+            // Not for longer, because it would end the next approval of the device too.
+            for _ in 0..3 {
+                match connection.send(Method::DELETE, &path, None::<&()>).await {
+                    Err(SyncError::Unreachable(_)) => sleep(PAUSE).await,
+                    Err(error) => {
+                        return tracing::info!("the device approval had ended already: {error}");
+                    }
+                    Ok(()) => return,
+                }
             }
+            tracing::info!("the other device waits until the device approval expires");
         });
     }
 }

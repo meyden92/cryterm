@@ -66,6 +66,22 @@ fn two_honest_devices_show_the_same_number_and_share_the_key() {
 }
 
 #[test]
+fn the_name_of_a_new_device_leaves_room_for_the_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = synced(dir.path());
+    let keys = DeviceKeys::random();
+    let name = format!("computer\n\n{}", "x".repeat(1000));
+    let (newcomer, message) = Newcomer::start(keys.id, &keys.private_key, &name);
+    let (approver, message) = Approver::start(&vault, keys.id, &message).unwrap();
+    let (_, message) = newcomer.commitment(&message).unwrap();
+    let (approver, _) = approver.nonce(&message).unwrap();
+    assert_eq!(
+        approver.device_name(),
+        format!("computer{}", "x".repeat(56))
+    );
+}
+
+#[test]
 fn whoever_puts_itself_in_between_changes_the_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let vault = synced(&dir.path().join("own"));

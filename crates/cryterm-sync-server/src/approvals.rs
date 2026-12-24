@@ -112,20 +112,27 @@ pub async fn send(
     in_time(async {
         let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
-        // The answer to the first try can have been lost.
-        let latest: Option<(i32, [u8; 16], Vec<u8>)> = sqlx::query_as(
-            "SELECT sequence, sender, body FROM approval_messages
-             WHERE device_id = $1 ORDER BY sequence DESC LIMIT 1",
+        // The answer to the first try can have been lost, and the other device can
+        // have replied already.
+        let is_repeated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM approval_messages
+             WHERE device_id = $1 AND sequence = $2 AND sender = $3 AND body = $4)",
         )
         .bind(device.0)
-        .fetch_optional(&mut *transaction)
+        .bind(sequence)
+        .bind(sender.device.0)
+        .bind(&message.body.0)
+        .fetch_one(&mut *transaction)
         .await?;
-        let next = latest.as_ref().map_or(1, |(sequence, ..)| sequence + 1);
-        if latest
-            .is_some_and(|latest| latest == (sequence, sender.device.0, message.body.0.clone()))
-        {
+        if is_repeated {
             return Ok(());
         }
+        let next: i32 = sqlx::query_scalar(
+            "SELECT coalesce(max(sequence), 0) + 1 FROM approval_messages WHERE device_id = $1",
+        )
+        .bind(device.0)
+        .fetch_one(&mut *transaction)
+        .await?;
         if approval.is_finished {
             return Err(Refusal(ErrorCode::NotFound));
         }

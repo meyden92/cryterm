@@ -25,6 +25,9 @@ async fn a_new_device_gets_the_vault_once_both_have_confirmed() {
         let mut joining = new.join();
         let request = first.request().await;
         assert_eq!(request.device, new.join.keys.id);
+        // The other device replies before the same message comes again.
+        server.swallow_next_answer();
+        new.swallow_next_answer();
         let mut approving = first.approve(request);
         let question = joining.question().await.unwrap();
         let asked = approving.question().await.unwrap();
@@ -35,22 +38,26 @@ async fn a_new_device_gets_the_vault_once_both_have_confirmed() {
         // The connections are made anew without anyone noticing.
         new.cut_connections();
         server.cut_connections();
-        if new_device_confirms_first {
+        let key = if new_device_confirms_first {
             joining.answer(true);
             sleep(Duration::from_millis(300)).await;
             assert!(!joining.result.is_finished());
             assert!(!new.has_access().await);
+            // The new device has the key before the other one can approve it.
             server.swallow_next_answer();
             approving.answer(true);
+            let key = joining.result().await.unwrap();
+            assert!(new.has_access().await);
             approving.result().await.unwrap();
+            key
         } else {
             approving.answer(true);
             approving.result().await.unwrap();
             sleep(Duration::from_millis(300)).await;
             assert!(!joining.result.is_finished());
             joining.answer(true);
-        }
-        let key = joining.result().await.unwrap();
+            joining.result().await.unwrap()
+        };
         let second = new.has_joined(key).await;
         first.wait_until_equal(&second).await;
     }

@@ -296,7 +296,7 @@ async fn approves_a_new_device_without_taking_the_keyboard(cx: &mut TestAppConte
     assert!(!window.is_there(NOTICE));
 
     // Another device answers.
-    drop(joining);
+    joining.result.abort();
     joining = sync.run(async { new.join() });
     wait_for_notice(&mut window);
     let request = sync.run(first.request());
