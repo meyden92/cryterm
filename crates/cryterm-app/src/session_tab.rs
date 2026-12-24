@@ -1,7 +1,7 @@
 use std::{
     mem,
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,10 +26,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use tokio::{
-    runtime::{self, Runtime},
-    sync::Mutex,
-};
+use tokio::{sync::Mutex, time::sleep};
 
 use crate::{
     Command, Hosts, Run,
@@ -38,6 +35,7 @@ use crate::{
     key_requests::KeyRequests,
     login_dialog::{LoginAnswers, LoginDialog},
     route::{ARROW, Waypoint},
+    runtime::RUNTIME,
     vault_state::explain,
 };
 
@@ -76,16 +74,6 @@ pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
         }
     }
 }
-
-/// The only Tokio runtime of the app. It is never shut down, because that would
-/// wait for a name lookup that is still running.
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
-    runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("the system can start threads")
-});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -1193,7 +1181,10 @@ async fn follow(
         for piece in output.chunks(FEED_SIZE) {
             let mut busy = feed_time.0.lock().await;
             if *busy >= FEED_BUDGET {
-                cx.background_executor().timer(FEED_PAUSE).await;
+                // In real time like the output. In the time of GPUI, a test that skips
+                // minutes would stop every 4 ms for as long as the Host writes.
+                let pause = RUNTIME.spawn(async { sleep(FEED_PAUSE).await });
+                pause.await.expect("a pause cannot fail");
                 *busy = Duration::ZERO;
             }
             let started = Instant::now();
