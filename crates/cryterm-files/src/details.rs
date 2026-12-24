@@ -13,6 +13,8 @@ pub(crate) struct Details {
     pub(crate) mode: Option<u32>,
     /// The user and the group.
     pub(crate) owner: Option<(u32, u32)>,
+    /// Whether the system hides it. On Unix, only the name tells.
+    pub(crate) is_hidden: bool,
 }
 
 impl From<&RemoteEntry> for Details {
@@ -23,6 +25,7 @@ impl From<&RemoteEntry> for Details {
             modified: entry.modified,
             mode: entry.mode,
             owner: entry.owner.zip(entry.group),
+            is_hidden: false,
         }
     }
 }
@@ -45,12 +48,21 @@ impl From<&fs::Metadata> for Details {
         };
         #[cfg(not(unix))]
         let (mode, owner) = (None, None);
+        #[cfg(windows)]
+        let is_hidden = {
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            std::os::windows::fs::MetadataExt::file_attributes(metadata) & FILE_ATTRIBUTE_HIDDEN
+                != 0
+        };
+        #[cfg(not(windows))]
+        let is_hidden = false;
         Self {
             kind,
             size: metadata.len(),
             modified: metadata.modified().ok(),
             mode,
             owner,
+            is_hidden,
         }
     }
 }

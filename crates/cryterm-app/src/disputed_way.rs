@@ -35,6 +35,17 @@ pub(crate) struct WayWords {
     pub use_others: &'static str,
 }
 
+impl WayWords {
+    /// For a connection that the user begins.
+    pub fn to_connect() -> Self {
+        Self {
+            title: "Connect with the current values?",
+            use_current: "Connect with current",
+            use_others: "Use this and connect",
+        }
+    }
+}
+
 impl DisputedWay {
     fn question(&self, words: &WayWords) -> Question<impl Fn() -> Button + 'static> {
         let use_current = words.use_current;

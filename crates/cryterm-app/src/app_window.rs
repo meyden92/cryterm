@@ -22,14 +22,15 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PaneTarget, QuickTarget, Run,
-    SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane, VaultEvent,
-    VaultPhase, VaultState, WorkspaceTab,
+    AREAS, AreaContext, AutoLocker, Command, FilesState, HostFiles, Hosts, Identities, PaneTarget,
+    QuickTarget, Run, SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane,
+    VaultEvent, VaultPhase, VaultState, WorkspaceTab,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette::{self, QuickConnect},
+    files_area::FilesArea,
     hosts::blank_host,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
@@ -85,6 +86,7 @@ pub struct AppWindow {
     identities: Entity<Identities>,
     snippets: Entity<Snippets>,
     sessions: Entity<Sessions>,
+    files: Entity<HostFiles>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -116,7 +118,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 9],
 }
 
 impl AppWindow {
@@ -128,6 +130,7 @@ impl AppWindow {
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+        let files = cx.new(|cx| HostFiles::new(hosts.clone(), sessions.clone(), cx));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
         let app_window = cx.weak_entity();
@@ -150,6 +153,7 @@ impl AppWindow {
                 identities: identities.clone(),
                 snippets: snippets.clone(),
                 sessions: sessions.clone(),
+                files: files.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
             };
@@ -184,17 +188,20 @@ impl AppWindow {
                         && app_window.vault.update(cx, VaultState::lock_out)
                     {
                         app_window.was_removed = true;
-                        app_window
-                            .sessions
-                            .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                        app_window.close_all_connections(window, cx);
                     }
                 }),
+                cx.observe_in(&sessions, window, |app_window, _, window, cx| {
+                    app_window.let_files_ask(window, cx);
+                }),
+                cx.observe(&files, |_, _, cx| cx.notify()),
             ],
             sync_indicator,
             hosts,
             identities,
             snippets,
             sessions,
+            files,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -296,6 +303,7 @@ impl AppWindow {
             view,
             _confirmed: confirmed,
         };
+        self.let_files_ask(window, cx);
         cx.notify();
     }
 
@@ -315,6 +323,7 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
+        self.files.update(cx, |files, cx| files.lock(window, cx));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
         let was_removed = mem::take(&mut self.was_removed);
@@ -344,10 +353,29 @@ impl AppWindow {
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
+        self.let_files_ask(window, cx);
         if self.is_still_typing {
             window.blur(cx);
         }
         cx.notify();
+    }
+
+    /// Ends everything that belongs to a Vault that is gone.
+    fn close_all_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sessions
+            .update(cx, |sessions, cx| sessions.close_all(window, cx));
+        self.files
+            .update(cx, |files, cx| files.close_all(window, cx));
+    }
+
+    /// The connections for files may ask while the user sees what they are for.
+    fn let_files_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (files_area, _) = self.find_area::<FilesArea>();
+        let is_visible = matches!(self.screen, Screen::Open)
+            && self.sessions.read(cx).active().is_none()
+            && self.area == files_area;
+        self.files
+            .update(cx, |files, cx| files.set_may_ask(is_visible, window, cx));
     }
 
     fn handle_vault_event(
@@ -388,8 +416,7 @@ impl AppWindow {
                 return;
             }
             VaultEvent::Replaced => {
-                self.sessions
-                    .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                self.close_all_connections(window, cx);
                 None
             }
             VaultEvent::RestoringStopped => return self.close_dialogs_and_drags(window, cx),
@@ -439,6 +466,10 @@ impl AppWindow {
         &self.sessions
     }
 
+    pub fn files(&self) -> &Entity<HostFiles> {
+        &self.files
+    }
+
     pub fn vault(&self) -> &Entity<VaultState> {
         &self.vault
     }
@@ -483,6 +514,7 @@ impl AppWindow {
                             |host| Command::Connect(host.id),
                             cx,
                         ),
+                        command_palette::files_of_hosts(self.hosts.read(cx), cx),
                         command_palette::areas(),
                         command_palette::commands(self, cx),
                     ],
@@ -611,6 +643,7 @@ impl AppWindow {
             Command::ConnectWith(target, key, side) => {
                 self.connect_with(target, key, side, window, cx);
             }
+            Command::BrowseFiles(id) => self.browse_files(id, window, cx),
             Command::ShowTerminal(id) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show_terminal(id, window, cx)),
@@ -651,6 +684,26 @@ impl AppWindow {
     fn show_obstacle(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
         let area = self.show_with_side_panel::<HostsArea>(window, cx);
         area.update(cx, |area, cx| area.select(host, window, cx));
+    }
+
+    fn browse_files(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        let sessions = self.sessions.read(cx);
+        let of_session = || {
+            let mut panes = sessions.sessions(cx).map(|pane| pane.read(cx).host());
+            panes.find(|host| host.id == id)
+        };
+        // One from Quick Connect is only there.
+        let Some(host) = hosts.get(id, cx).or_else(of_session).cloned() else {
+            return;
+        };
+        let is_connected = self.files.read(cx).state(id) == FilesState::Connected;
+        if !is_connected && hosts.get(id, cx).is_some() && hosts.obstacle(&host, cx).is_some() {
+            return self.show_obstacle(id, window, cx);
+        }
+        let (index, area) = self.find_area::<FilesArea>();
+        self.show_area(index, window, cx);
+        area.update(cx, |area, cx| area.browse(&host, window, cx));
     }
 
     /// Every time in a new terminal.
@@ -819,7 +872,7 @@ impl AppWindow {
 
     /// Changes the Area behind the tab "Vault". What the last one tells about a
     /// deletion goes.
-    fn choose_area(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn choose_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.area {
             let (_, hosts_area) = self.find_area::<HostsArea>();
             hosts_area.update(cx, HostsArea::forget_deleted);
@@ -829,11 +882,12 @@ impl AppWindow {
             self.sync.update(cx, SyncState::refresh_devices);
         }
         self.area = index;
+        self.let_files_ask(window, cx);
         cx.notify();
     }
 
     fn show_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_area(index, cx);
+        self.choose_area(index, window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
     }
@@ -1099,6 +1153,7 @@ impl AppWindow {
             identities: self.identities.clone(),
             snippets: self.snippets.clone(),
             sessions: self.sessions.clone(),
+            files: self.files.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
         }
@@ -1114,8 +1169,8 @@ impl AppWindow {
                     .icon(Icon::new(area.icon))
                     .text_size(tokens::FONT_SIZE_M)
                     .active(index == self.area)
-                    .on_click(cx.listener(move |app_window, _, _, cx| {
-                        app_window.choose_area(index, cx);
+                    .on_click(cx.listener(move |app_window, _, window, cx| {
+                        app_window.choose_area(index, window, cx);
                     }))
             })
         };
@@ -1159,6 +1214,14 @@ impl Render for AppWindow {
 impl AppWindow {
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         look_for_dialogs(window, cx);
+        // One that has waited for a dialog, which is gone now.
+        if self.files.read(cx).has_waiting_question(cx) && !window.has_active_dialog(cx) {
+            let files = self.files.downgrade();
+            window.defer(cx, move |window, cx| {
+                // Fails when the window is gone.
+                let _ = files.update(cx, |files, cx| files.review_questions(window, cx));
+            });
+        }
         let screen = match &self.screen {
             Screen::Open => return self.app(window, cx),
             Screen::Starting => None,

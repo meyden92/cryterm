@@ -21,12 +21,18 @@ mod devices_section;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
+mod file_list;
+mod file_pane;
+mod file_place;
+mod file_texts;
+mod files_area;
 mod files_settings;
 mod first_click;
 mod form_dialog;
 mod global_terminal_settings;
 mod groups;
 mod history_section;
+mod host_files;
 mod host_form;
 mod host_import;
 mod host_key_import;
@@ -61,6 +67,7 @@ mod monitor_tile;
 mod name_form;
 mod new_password_form;
 mod open_backup_form;
+mod open_connections;
 mod panel_form;
 mod passphrase_form;
 mod programs;
@@ -112,6 +119,7 @@ mod workspace_tab;
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
 pub use connection_queue::{ConnectionQueue, Place, Start};
+pub use host_files::{FilesState, Hold, HostFiles};
 pub use host_import::SuggestedSshConfig;
 pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
@@ -151,10 +159,11 @@ use crate::{
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
     command::init(cx);
+    file_pane::init(cx);
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
-        let ended = session_pane::end_all(cx);
+        let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);
         ended

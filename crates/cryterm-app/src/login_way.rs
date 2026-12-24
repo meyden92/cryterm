@@ -20,10 +20,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    ConnectionQueue, Hosts, Place, Start,
+    Command, ConnectionQueue, Hosts, Place, Start,
     form_dialog::open_form_dialog,
     login_dialog::{LoginAnswers, LoginDialog},
     route::Waypoint,
+    vault_state,
 };
 
 /// The way of one connection to its Host: the logins and the confirmed host keys, and
@@ -32,7 +33,8 @@ use crate::{
 /// ends with it.
 pub(crate) struct LoginWay {
     hosts: Entity<Hosts>,
-    /// A sentence for the questions that tells what the connection is for.
+    /// A sentence for the questions that tells what the connection is for. `None` for a
+    /// Session.
     purpose: Option<SharedString>,
     /// As it was when the connection began, with the Host itself at the end. The Vault
     /// may have changed it since. Empty if there was none.
@@ -559,6 +561,43 @@ impl LoginWay {
         on_the_way.into_iter().chain(purpose).collect()
     }
 
+    /// Leads to the confirmed keys of the Host that the end is about.
+    pub fn known_host_keys_command(&self) -> Command {
+        let host = &self.way[self.stop].host;
+        Command::ShowHostKeys {
+            address: host.address.clone(),
+            port: host.port,
+            jump_host: host.jump_host,
+        }
+    }
+
+    /// The same as [`Self::explain`] for a connection that was over before the login.
+    pub fn explain_no_start(&self, reason: NoStart, in_side_panel: bool) -> String {
+        let jump_host = self.jump_host();
+        let host = jump_host.map_or("this host", |host| &host.name);
+        match reason {
+            NoStart::WithoutKey => format!("The key of {host} cannot be read from the vault."),
+            NoStart::UnreadablePassword => {
+                format!("The password of {host} cannot be read from the vault.")
+            }
+            NoStart::UnreadableHostKey if in_side_panel && jump_host.is_none() => {
+                "The host key you trusted cannot be read from the vault, so CryTerm did not \
+                 connect. Choose “Forget host key” in the side panel to be asked about it again."
+                    .to_owned()
+            }
+            NoStart::UnreadableHostKey => format!(
+                "The host key of {host} that you trusted cannot be read from the vault, so CryTerm \
+                 did not connect. Choose “Show host keys” to forget it and be asked again."
+            ),
+            NoStart::UnsavedHostKey(error) => format!(
+                "Your trust in {} is not saved, so CryTerm did not log in. {}",
+                jump_host.map_or("the host", |host| &host.name),
+                vault_state::explain(error)
+            ),
+            NoStart::HostKeyChanged => self.explain(EndReason::HostKeyChanged, in_side_panel),
+        }
+    }
+
     /// Why the connection has ended, in words for the user. `in_side_panel` tells
     /// whether the side panel offers “Forget host key” for the Host at the end of the way.
     pub fn explain(&self, reason: EndReason, in_side_panel: bool) -> String {
@@ -574,14 +613,18 @@ impl LoginWay {
             true => (name.as_str(), name.as_str()),
             false => ("the host", "The host"),
         };
+        let connection = match self.purpose {
+            Some(_) => "connection",
+            None => "session",
+        };
         match reason {
-            EndReason::ClosedByUser => "You closed the session.".to_owned(),
+            EndReason::ClosedByUser => format!("You closed the {connection}."),
             EndReason::ClosedByHost {
                 exit_status: None | Some(0),
-            } => format!("{at_start} closed the session."),
+            } => format!("{at_start} closed the {connection}."),
             EndReason::ClosedByHost {
                 exit_status: Some(status),
-            } => format!("{at_start} closed the session with exit status {status}."),
+            } => format!("{at_start} closed the {connection} with exit status {status}."),
             EndReason::Unreachable => {
                 let server = match self.is_at_jump_host() {
                     true => name,

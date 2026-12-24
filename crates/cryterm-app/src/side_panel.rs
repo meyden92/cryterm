@@ -367,6 +367,13 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
                 }))
         });
+        let id = host.id;
+        let browse = Button::new("browse-files")
+            .label("Browse files")
+            .disabled(is_blocked)
+            .on_click(first_click(move |window, cx| {
+                window.dispatch_action(Box::new(Run(Command::BrowseFiles(id))), cx);
+            }));
         let login = match &self.subject {
             Subject::Session(pane) => pane.read(cx).login(cx),
             Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
@@ -454,6 +461,7 @@ impl RenderOnce for SidePanel {
             .children(self.actions(host, live, window, cx))
             .children(save)
             .children(open_another)
+            .child(browse)
             .children(obstacle)
             .children(show_identity)
             .children(edit.into_iter().flatten())

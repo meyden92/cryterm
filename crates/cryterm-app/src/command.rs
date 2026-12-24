@@ -59,6 +59,9 @@ pub enum Command {
     /// Connects with this key, or without one, and saves no Host. With a side, the
     /// terminal comes there beside the active one, or else into a new tab.
     ConnectWith(QuickTarget, Option<KeyId>, Option<Side>),
+    /// Shows the files of this Host in the Area "Files", or else the Host if nobody can log
+    /// in to it.
+    BrowseFiles(HostId),
     /// Shows this terminal and its tab.
     ShowTerminal(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.

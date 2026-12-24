@@ -12,6 +12,8 @@ assets::icon_assets!(
         CodeXml,
         Columns2,
         Ellipsis,
+        FileSymlink,
+        FolderSymlink,
         GitMerge,
         Import,
         KeyRound,

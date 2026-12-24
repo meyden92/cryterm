@@ -32,6 +32,8 @@ pub struct Entry {
     /// The name of the user, or else the number.
     pub owner: Option<String>,
     pub group: Option<String>,
+    /// Whether the name begins with a dot, or Windows hides it.
+    pub is_hidden: bool,
 }
 
 pub struct FolderContents {
@@ -114,8 +116,10 @@ impl Files {
             Some(name) => name.to_owned(),
             None => group.to_string(),
         });
+        let name = path.name_text();
         Entry {
-            name: path.name_text(),
+            is_hidden: details.is_hidden || name.starts_with('.'),
+            name,
             leads_to_folder: details.kind == EntryKind::Link && self.leads_to_folder(&path).await,
             path,
             kind: details.kind,

@@ -137,11 +137,7 @@ impl Sessions {
             },
         };
         if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
-            let words = WayWords {
-                title: "Connect with the current values?",
-                use_current: "Connect with current",
-                use_others: "Use this and connect",
-            };
+            let words = WayWords::to_connect();
             let sessions = cx.entity();
             let on_decided = {
                 let sessions = sessions.clone();

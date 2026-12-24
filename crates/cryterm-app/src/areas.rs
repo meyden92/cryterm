@@ -1,12 +1,12 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    Hosts, Identities, Sessions, Snippets, SyncState, VaultState, hosts_area::HostsArea,
-    keys_area::KeysArea, settings_area::SettingsArea, trash_area::TrashArea,
+    HostFiles, Hosts, Identities, Sessions, Snippets, SyncState, VaultState, files_area::FilesArea,
+    hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea, trash_area::TrashArea,
 };
 
-/// The Hosts, the Identities, the Snippets, the Sessions, the Vault and its sync, for the views of
-/// the Areas of the window and for the side panel.
+/// The Hosts, the Identities, the Snippets, the Sessions, the connections for
+/// files, the Vault and its sync, for the views of the Areas of the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
@@ -14,6 +14,7 @@ pub struct AreaContext {
     #[expect(dead_code, reason = "the Area for them is still to come")]
     pub snippets: Entity<Snippets>,
     pub sessions: Entity<Sessions>,
+    pub files: Entity<HostFiles>,
     pub vault: Entity<VaultState>,
     pub sync: Entity<SyncState>,
 }
@@ -70,7 +71,7 @@ pub const AREAS: &[Area] = &[
         name: "Files",
         icon: IconName::Folder,
         purpose: "Here you will browse the files of a host and copy them in both directions.",
-        view: None,
+        view: Some(|context, window, cx| cx.new(|cx| FilesArea::new(context, window, cx)).into()),
         at_bottom: false,
     },
     Area {
