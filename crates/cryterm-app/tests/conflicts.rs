@@ -174,6 +174,22 @@ async fn asks_whether_a_deletion_elsewhere_counts(cx: &mut TestAppContext) {
     assert!(window.elements(Role::ListBoxOption).is_empty());
 }
 
+#[gpui_kit::test]
+async fn names_who_connects_through_a_host_deleted_elsewhere(cx: &mut TestAppContext) {
+    let hosts = vec![host("behind"), host("deleted").named("bastion")];
+    let mut window = Window::open_with(hosts, cx).await;
+    window.change_elsewhere(|contents| {
+        let bastion = contents.hosts[1].id;
+        contents.hosts[0].jump_host = Some(bastion);
+        let deleted = HostValue::DeletedAt(Some(SystemTime::now()));
+        dispute(contents, EntryValue::Host(bastion, deleted));
+    });
+    select(&mut window, 1);
+    let row = "Deleted on studio, Just now, atlas connects through bastion. It cannot connect \
+               until bastion is restored or you choose another way.";
+    assert_eq!(conflicts(&mut window), [row]);
+}
+
 /// Opens a window whose Vault has been changed like this before.
 async fn open_prepared<'a>(
     host: VaultHost,

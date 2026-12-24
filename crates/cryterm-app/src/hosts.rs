@@ -86,6 +86,12 @@ impl Hosts {
         self.list(cx).find(|host| host.id == id)
     }
 
+    /// The Hosts that have this one as their Jump Host.
+    pub fn dependents(&self, id: HostId, cx: &App) -> Vec<Host> {
+        let contents = self.contents(cx);
+        contents.map_or(Vec::new(), |contents| route::dependents(contents, id))
+    }
+
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
     /// for a while. One that is gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {

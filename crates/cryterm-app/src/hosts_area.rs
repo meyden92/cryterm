@@ -32,6 +32,7 @@ use crate::{
     monitor_tile::monitor_tile,
     question::{Question, answer, ask},
     renaming::Renaming,
+    route::{cut_off, remedy_after_deletion},
     tag_chip::tag_chip,
 };
 
@@ -469,18 +470,35 @@ impl HostsArea {
         selected.map(|host| host.id).or(first(sections))
     }
 
-    /// Moves the selected Host to the Trash and tells about it.
-    pub(crate) fn delete(&mut self, cx: &mut Context<Self>) {
+    /// Moves the selected Host to the Trash and tells about it. Asks before if others
+    /// connect through it.
+    pub(crate) fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = self.selected_host(cx) else {
             return;
         };
         let (id, name) = (host.id, host.name.clone());
-        let hosts = &self.context.hosts;
-        let deletion = hosts.update(cx, |hosts, cx| hosts.delete(id, cx));
-        self.deleted_notice.update(cx, |notice, cx| {
-            let restore = move |contents: &mut Contents| contents.restore_host(id);
-            notice.follow(name, deletion, restore, cx);
-        });
+        let hosts = self.context.hosts.clone();
+        let dependents = hosts.read(cx).dependents(id, cx);
+        let cut_off = cut_off(&dependents, &name, &remedy_after_deletion(&name));
+        let title = format!("Delete “{name}”?");
+        let notice = self.deleted_notice.clone();
+        let delete = move |_: &mut Window, cx: &mut App| {
+            let deletion = hosts.update(cx, |hosts, cx| hosts.delete(id, cx));
+            notice.update(cx, |notice, cx| {
+                let restore = move |contents: &mut Contents| contents.restore_host(id);
+                notice.follow(name.clone(), deletion, restore, cx);
+            });
+        };
+        let Some(cut_off) = cut_off else {
+            return delete(window, cx);
+        };
+        let question = Question {
+            title: title.into(),
+            description: cut_off.into(),
+            details: None,
+            yes: || Button::new("confirm-delete-host").danger().label("Delete"),
+        };
+        ask(question, delete, self.context.sessions.clone(), window, cx);
     }
 
     fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {

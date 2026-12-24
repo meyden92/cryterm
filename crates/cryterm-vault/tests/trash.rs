@@ -4,7 +4,9 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
-use cryterm_vault::{Contents, HostLogin, IdentityId, KeyId, Login, Vault, days_left_in_trash};
+use cryterm_vault::{
+    Contents, HostId, HostLogin, IdentityId, KeyId, KnownHost, Login, Vault, days_left_in_trash,
+};
 use support::{PASSWORD, create, password};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -100,8 +102,47 @@ fn purging_a_host_removes_only_this_host() {
     let mut contents = all_deleted(&vault, SystemTime::now());
     let mut expected = contents.clone();
     expected.hosts.remove(0);
+    // The only host key belongs to a Host behind this one.
+    expected.known_hosts.clear();
     contents.purge_host(contents.hosts[0].id);
     assert!(contents == expected);
+}
+
+/// The same address behind another Jump Host is another machine, and one that belongs
+/// to the purged Host itself may belong to others too.
+#[test]
+fn host_keys_behind_a_jump_host_go_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let deleted_at = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+    let mut contents = all_deleted(&vault, deleted_at);
+    let id = contents.hosts[0].id;
+    let entry = contents.known_hosts[0].clone();
+    let over = |jump_host| KnownHost {
+        jump_host,
+        ..entry.clone()
+    };
+    let itself = KnownHost {
+        address: contents.hosts[0].address.clone(),
+        port: contents.hosts[0].port,
+        ..over(None)
+    };
+    let others = [over(None), over(Some(HostId::random())), itself];
+    contents.known_hosts = others.to_vec();
+    contents.known_hosts.insert(1, over(Some(id)));
+    contents.known_hosts.push(KnownHost {
+        port: 22,
+        ..over(Some(id))
+    });
+
+    let mut purged = contents.clone();
+    purged.purge_host(id);
+    assert!(purged.known_hosts == others);
+
+    contents.purge_expired(deleted_at + 30 * DAY);
+    assert_eq!(contents.known_hosts.len(), 5);
+    contents.purge_expired(deleted_at + 31 * DAY);
+    assert!(contents.known_hosts == others);
 }
 
 #[test]

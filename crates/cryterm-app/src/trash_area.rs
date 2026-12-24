@@ -22,6 +22,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, VaultState,
     question::{Alternative, Question, answer, ask, ask_with_alternative},
+    route::cut_off,
     row_selection::RowSelection,
 };
 
@@ -247,9 +248,13 @@ impl TrashArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut description = "There is no way back, except from a backup.".to_owned();
+        if let Some(cut_off) = self.cut_off(&ids, cx) {
+            description = format!("{description} {cut_off}");
+        }
         let question = Question {
             title: title.into(),
-            description: "There is no way back, except from a backup.".into(),
+            description: description.into(),
             details: None,
             yes: || {
                 let button = Button::new("confirm-delete-for-good");
@@ -262,6 +267,29 @@ impl TrashArea {
             change(&vault, move |contents| purge(&ids, contents), cx);
         };
         ask(question, purge, self.context.sessions.clone(), window, cx);
+    }
+
+    /// Tells who cannot connect without the Hosts among the entries.
+    fn cut_off(&self, ids: &[EntryId], cx: &App) -> Option<String> {
+        let hosts = self.context.hosts.read(cx);
+        let mut dependents = Vec::new();
+        let mut jump_hosts = Vec::new();
+        for entry in self.entries(cx) {
+            if let EntryId::Host(id) = entry.id
+                && ids.contains(&entry.id)
+            {
+                let behind = hosts.dependents(id, cx);
+                if !behind.is_empty() {
+                    jump_hosts.push(entry.name);
+                    dependents.extend(behind);
+                }
+            }
+        }
+        let jump_host = match jump_hosts.as_slice() {
+            [name] => name,
+            _ => "hosts in the trash",
+        };
+        cut_off(&dependents, jump_host, "you choose another way")
     }
 
     fn row(&mut self, entry: Entry, is_tab_stop: bool, cx: &Context<Self>) -> ListRow {

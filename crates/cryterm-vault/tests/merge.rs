@@ -472,6 +472,31 @@ fn a_purged_host_stays_with_a_new_conflict() {
     }
 }
 
+/// Otherwise whoever poses as a Host behind it would only have to wait for the
+/// question about an unknown host key.
+#[test]
+fn host_keys_behind_a_jump_host_stay_if_it_stays() {
+    let (_dir, vault, base) = setup();
+    let host = base.hosts[0].id;
+    assert_eq!(base.known_hosts[0].jump_host, Some(host));
+    let purged = changed(&base, |contents| contents.purge_host(host));
+    let renamed = changed(&base, |contents| contents.hosts[0].name.push('x'));
+    for (one, other) in [(&purged, &renamed), (&renamed, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.known_hosts == base.known_hosts);
+    }
+    let replaced = changed(&renamed, |contents| {
+        contents.known_hosts[0].keys = vec!["new".into()];
+    });
+    for (one, other) in [(&purged, &replaced), (&replaced, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.known_hosts == replaced.known_hosts);
+    }
+    for (one, other) in [(&purged, &base), (&base, &purged)] {
+        assert!(merge(&vault, &base, one, other).known_hosts.is_empty());
+    }
+}
+
 fn a_change(entry: HostId, port: u16) -> Change {
     Change {
         id: ChangeId::random(),

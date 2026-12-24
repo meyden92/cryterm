@@ -609,7 +609,7 @@ fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
     };
     let delete = {
         let area = area.clone();
-        move |_: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.delete(cx))
+        move |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.delete(window, cx))
     };
     [
         Button::new("edit-host")
