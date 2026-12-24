@@ -44,6 +44,9 @@ jobs:
         run: just linux-packages
       - run: rustup toolchain install --no-self-update
       - run: cargo build --release --locked --package cryterm-app
+        env:
+          # Otherwise the app needs the Visual C++ runtime, which not every Windows has.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       - name: Collect the licenses
         run: |
           mkdir dist "$ARTIFACT"
@@ -132,9 +135,9 @@ jobs:
           digest=$(jq --exit-status --raw-output '."containerimage.digest"' "$RUNNER_TEMP/image.json")
           echo "$ARCH=$digest" >>"$GITHUB_OUTPUT"
 
-  # Runs only if both architectures were built.
+  # Runs only if both architectures and all packages were built.
   publish-image:
-    needs: image
+    needs: [package, image]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

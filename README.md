@@ -502,7 +502,7 @@ In addition:
 
 The CI runs `just check`, `just test` and `just test-e2e` on Linux, for every pull request and on `main`, unless only documents have changed. On Windows and macOS, `just test` runs only at night, in the Nightly workflow, if `main` has changed since it last passed. No pull request is tested there, so do that yourself before you open one, or start the workflow by hand for your branch.
 
-The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
+The app and the sync server log to stderr. On Windows, a release build has none unless you redirect it, as in `cryterm.exe 2> log.txt`. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
 ### Release a version
 
