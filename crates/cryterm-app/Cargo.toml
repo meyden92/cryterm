@@ -33,8 +33,14 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+image.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 keyring-core.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [dev-dependencies]
 cryterm-files-testing = { path = "../cryterm-files-testing" }
