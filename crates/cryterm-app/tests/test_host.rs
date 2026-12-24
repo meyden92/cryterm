@@ -890,6 +890,10 @@ async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) 
 async fn resizes_a_full_screen_program_when_its_tab_is_shown_again(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
+    // The host has to know the size of the window by then, because vim loses its start
+    // screen when that changes.
+    window.draw();
+    window.watch(Duration::from_millis(200));
     window.run_command("vim -u NONE");
     window.wait_until("vim is there", |window| {
         window.screen().contains("VIM - Vi IMproved")
