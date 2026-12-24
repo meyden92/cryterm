@@ -1,6 +1,6 @@
-# Apart from the CI, because Windows and macOS runners cost far more than Linux
-# ones, and those for macOS are scarce. If there is none, the run fails as well,
-# but its job is cancelled without a single step.
+# Apart from the CI, because Windows and macOS runners cost more than Linux ones,
+# and those for macOS are scarce. If there is none, the run fails as well, but its
+# job is cancelled without a single step.
 name: Nightly
 
 on:
