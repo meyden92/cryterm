@@ -2051,4 +2051,9 @@ async fn preview_blinks_without_the_keyboard(cx: &mut TestAppContext) {
         assert_eq!(shows_cursor(&preview, cx), shown);
         wait(500, cx);
     }
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    for _ in 0..3 {
+        assert!(shows_cursor(&preview, cx));
+        wait(500, cx);
+    }
 }

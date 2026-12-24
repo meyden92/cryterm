@@ -39,8 +39,8 @@ impl PlatformTextSystem for FiveFonts {
     }
 
     fn glyph_for_char(&self, font_id: FontId, character: char) -> Option<GlyphId> {
-        let missing = FAMILIES.get(font_id.0) == Some(&"Symbols") && character == 'W';
-        (!missing).then_some(GlyphId(character.into()))
+        let has_letters = FAMILIES.get(font_id.0) != Some(&"Symbols");
+        has_letters.then_some(GlyphId(character.into()))
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {

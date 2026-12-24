@@ -506,7 +506,6 @@ impl Element for TerminalElement {
             let cursor = terminal.cursor();
             let blinks = focused
                 && window.is_window_active()
-                && marked_text.is_none()
                 && cursor.is_some_and(|cursor| cursor.blinks);
             let is_shown = view.blink().update(cx, |blink, cx| {
                 if !blinks {
