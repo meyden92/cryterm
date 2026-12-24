@@ -150,6 +150,10 @@ impl TerminalView {
         }
     }
 
+    pub fn settings(&self) -> &TerminalSettings {
+        self.terminal.settings()
+    }
+
     /// Shows output of the program. A character or control sequence may be
     /// split across calls.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {

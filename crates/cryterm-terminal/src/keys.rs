@@ -4,8 +4,11 @@
 //! <https://github.com/zed-industries/zed/blob/f8d55a03a6e2e625a8e26b69aee45035e07a6e0f/crates/terminal/src/mappings/keys.rs>
 //! Copyright Zed Industries, Inc., licensed under GPL-3.0-or-later.
 
+use std::rc::Rc;
+
 use gpui_kit::{
-    App, Global, KeyBinding, KeyDownEvent, Keystroke, Modifiers, NoAction, OperatingSystem, actions,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyDownEvent, Keystroke,
+    Modifiers, NoAction, OperatingSystem, actions,
 };
 
 use crate::Backspace;
@@ -30,27 +33,60 @@ struct KeysBound;
 
 impl Global for KeysBound {}
 
-/// Binds [`Copy`] and [`Paste`], and keeps keys for the terminal that GPUI Kit's
-/// window root binds: Tab moves the focus there, and Ctrl+C copies on Windows
-/// and Linux. Without input, Tab is the way out of the terminal by keyboard.
-pub(crate) fn bind_keys(cx: &mut App) {
-    if cx.has_global::<KeysBound>() {
-        return;
+/// The keys for [`Copy`] and [`Paste`], unless the app chooses others with
+/// [`bind_shortcuts`].
+pub fn usual_shortcuts(os: OperatingSystem) -> [&'static str; 2] {
+    match os {
+        OperatingSystem::Mac => ["cmd-c", "cmd-v"],
+        _ => ["ctrl-shift-c", "ctrl-shift-v"],
     }
-    cx.set_global(KeysBound);
-    cx.bind_keys([
-        KeyBinding::new("tab", NoAction, Some("TerminalInput")),
-        KeyBinding::new("shift-tab", NoAction, Some("TerminalInput")),
-        KeyBinding::new("ctrl-c", NoAction, Some(KEY_CONTEXT)),
-    ]);
-    let (copy, paste) = match cx.platform_info().os {
-        OperatingSystem::Mac => ("cmd-c", "cmd-v"),
-        _ => ("ctrl-shift-c", "ctrl-shift-v"),
+}
+
+/// Makes the terminal usable in an app that has not called [`bind_shortcuts`].
+pub(crate) fn bind_keys(cx: &mut App) {
+    if !cx.has_global::<KeysBound>() {
+        let usual = usual_shortcuts(cx.platform_info().os);
+        let [copy, paste] = usual.map(|keys| Keystroke::parse(keys).ok());
+        bind_shortcuts(copy, paste, cx);
+    }
+}
+
+/// Binds [`Copy`] and [`Paste`] to these keys, or to none. Whoever calls it again
+/// first takes their former bindings out of the keymap.
+///
+/// The first call also keeps keys for the terminal that GPUI Kit's window root
+/// binds: Tab moves the focus there, and Ctrl+C copies on Windows and Linux.
+/// Without input, Tab is the way out of the terminal by keyboard.
+pub fn bind_shortcuts(copy: Option<Keystroke>, paste: Option<Keystroke>, cx: &mut App) {
+    if !cx.has_global::<KeysBound>() {
+        cx.set_global(KeysBound);
+        cx.bind_keys([
+            KeyBinding::new("tab", NoAction, Some("TerminalInput")),
+            KeyBinding::new("shift-tab", NoAction, Some("TerminalInput")),
+            KeyBinding::new("ctrl-c", NoAction, Some(KEY_CONTEXT)),
+        ]);
+    }
+    let context = KeyBindingContextPredicate::Identifier(KEY_CONTEXT.into());
+    let context = Rc::new(context);
+    let shortcuts: [(_, Box<dyn Action>); 2] = [(copy, Box::new(Copy)), (paste, Box::new(Paste))];
+    let shortcuts = shortcuts.into_iter().filter_map(|(keys, action)| {
+        let keys = keys?.unparse(cx.platform_info().os);
+        let binding = KeyBinding::load(&keys, action, Some(context.clone()), false, None, cx);
+        Some(binding.expect("a keystroke can be read again"))
+    });
+    let shortcuts: Vec<_> = shortcuts.collect();
+    cx.bind_keys(shortcuts);
+}
+
+/// Whether the terminal sends anything to the program for this key together with
+/// Cmd, Ctrl or Alt, or for this function key.
+pub fn is_input(keystroke: &Keystroke, os: OperatingSystem) -> bool {
+    let event = KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
     };
-    cx.bind_keys([
-        KeyBinding::new(copy, Copy, Some(KEY_CONTEXT)),
-        KeyBinding::new(paste, Paste, Some(KEY_CONTEXT)),
-    ]);
+    key_bytes(&event, false, Backspace::Delete, os).is_some()
 }
 
 /// The bytes to send for a key, or `None` to leave it alone. The platform then

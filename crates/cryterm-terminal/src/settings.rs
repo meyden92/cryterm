@@ -53,3 +53,12 @@ pub enum Backspace {
     /// `BS`, also written as `^H`.
     ControlH,
 }
+
+impl Backspace {
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::Delete => 0x7f,
+            Self::ControlH => 0x08,
+        }
+    }
+}

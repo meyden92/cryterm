@@ -207,6 +207,7 @@ impl SessionTab {
         // Settles the question once the answer is in the Vault, no matter in which
         // tab it was given.
         let vault_changes = cx.observe_in(&hosts, window, |tab, _, window, cx| {
+            tab.follow_terminal_settings(cx);
             tab.review_question(window, cx);
             tab.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
@@ -240,8 +241,18 @@ impl SessionTab {
             session_events: Task::ready(()),
             _subscriptions: [terminal_events, vault_changes, request_changes],
         };
+        tab.follow_terminal_settings(cx);
         tab.connect(window, cx);
         tab
+    }
+
+    /// While the Vault is locked, the terminal stays as it is.
+    fn follow_terminal_settings(&self, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        if let Some(settings) = hosts.terminal_settings(Some(&self.host), cx) {
+            self.terminal
+                .update(cx, |terminal, cx| terminal.set_settings(settings, cx));
+        }
     }
 
     pub fn host(&self) -> &Host {
@@ -490,6 +501,7 @@ impl SessionTab {
             target,
             forwarded_keys,
             size: window_size(self.terminal.read(cx).reported_size()),
+            erase: self.terminal.read(cx).settings().backspace.byte(),
             timings: self.timings,
         };
         let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());

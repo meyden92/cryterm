@@ -368,6 +368,7 @@ impl Path {
                 pixel_width: 0,
                 pixel_height: 0,
             },
+            erase: 0x7f,
             timings: SessionTimings::default(),
         };
         Self {

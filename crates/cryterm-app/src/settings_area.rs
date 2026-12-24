@@ -8,11 +8,13 @@ use crate::{
     AreaContext, VaultState,
     backup_settings::BackupSettings,
     devices_section::DevicesSection,
+    global_terminal_settings::GlobalTerminalSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
     recovery_code_settings::RecoveryCodeSettings,
+    shortcut_settings::ShortcutSettings,
     sync_settings::SyncSettings,
     vault_form::{WIDTH, hint},
 };
@@ -32,6 +34,26 @@ const SYNC: &str = "Sync";
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
+    Section {
+        title: "Terminal",
+        hint: "How all terminals look, on all your devices. A host can have values of its own.",
+        is_there: |_| true,
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| GlobalTerminalSettings::new(vault, window, cx))
+                .into()
+        },
+    },
+    Section {
+        title: "Keyboard shortcuts",
+        hint: "They go with the vault to all your devices, but macOS has its own: what you change \
+               there does not apply to Windows and Linux, and the other way around.",
+        is_there: |_| true,
+        view: |context, _, cx| {
+            let context = context.clone();
+            cx.new(|cx| ShortcutSettings::new(context, cx)).into()
+        },
+    },
     Section {
         title: "Lock the vault",
         hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \

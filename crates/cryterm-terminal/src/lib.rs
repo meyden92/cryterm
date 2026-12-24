@@ -15,7 +15,7 @@ mod terminal;
 mod view;
 
 pub use element::MonitorElement;
-pub use keys::{Copy, Paste};
+pub use keys::{Copy, Paste, bind_shortcuts, is_input, usual_shortcuts};
 pub use monitor::Monitor;
 pub use settings::{Backspace, CursorShape, CursorStyle, TerminalSettings};
 pub use terminal::{Terminal, TerminalEvent, TerminalSize};

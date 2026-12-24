@@ -36,6 +36,8 @@ struct Host {
     refuses: Option<Step>,
     /// The algorithm of every signature that has let someone in.
     logins: mpsc::UnboundedSender<Algorithm>,
+    /// What every terminal is to be like.
+    modes: mpsc::UnboundedSender<Vec<(Pty, u32)>>,
 }
 
 impl Host {
@@ -93,9 +95,10 @@ impl server::Handler for Host {
         _rows: u32,
         _pixel_width: u32,
         _pixel_height: u32,
-        _modes: &[(Pty, u32)],
+        modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.modes.send(modes.to_vec()).unwrap();
         self.answer(Step::Terminal, channel, session)
     }
 
@@ -113,6 +116,7 @@ struct Connection {
     handle: SessionHandle,
     events: SessionEvents,
     logins: mpsc::UnboundedReceiver<Algorithm>,
+    modes: mpsc::UnboundedReceiver<Vec<(Pty, u32)>>,
     host: AbortHandle,
     /// Leads to the private key for as long as anybody has it.
     key: Weak<PrivateKey>,
@@ -136,11 +140,13 @@ impl Connection {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (login_sender, logins) = mpsc::unbounded_channel();
+        let (mode_sender, modes) = mpsc::unbounded_channel();
         let host = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let host = Host {
                 refuses,
                 logins: login_sender,
+                modes: mode_sender,
             };
             // The server runs in a task that cannot be aborted, but losing its
             // connection ends it.
@@ -157,6 +163,7 @@ impl Connection {
             handle,
             events,
             logins,
+            modes,
             host: host.abort_handle(),
             key,
         }
@@ -238,6 +245,16 @@ async fn logs_in_with_every_supported_key_type() {
         let used = connection.logins.try_recv().expect("a login");
         assert_eq!(used.as_str(), algorithm);
     }
+}
+
+#[tokio::test]
+async fn tells_the_host_what_backspace_sends() {
+    let key = generate_key("erase", &["-t", "ed25519", "-N", ""]);
+    let mut connection = Connection::open("erase", &key, None, Config::default()).await;
+    assert!(matches!(connection.accept().await, SessionEvent::Connected));
+    let modes = connection.modes.try_recv().expect("a terminal");
+    assert!(modes.contains(&(Pty::VERASE, 0x08)), "{modes:?}");
+    assert!(modes.contains(&(Pty::IUTF8, 1)), "{modes:?}");
 }
 
 #[tokio::test]

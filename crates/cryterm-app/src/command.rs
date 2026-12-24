@@ -1,10 +1,13 @@
-use cryterm_vault::{HostId, IdentityId, KeyId};
+use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts};
 use gpui_kit::{
-    Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
+    Action, App, AppContext, EntityId, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
-use crate::{AppWindow, QuickTarget};
+use crate::{
+    AppWindow, QuickTarget,
+    shortcuts::{self, ActiveShortcuts},
+};
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, PartialEq)]
@@ -56,8 +59,7 @@ impl Command {
     /// The keys that are bound to it on this system.
     pub(crate) fn keys(&self, cx: &App) -> Option<Keystroke> {
         let entry = COMMANDS.iter().find(|entry| entry.command == *self)?;
-        let keys = Keystroke::parse(entry.shortcut.as_ref()?.keys(cx));
-        Some(keys.expect("the shortcut has been bound"))
+        cx.global::<ActiveShortcuts>().keys(entry.id).cloned()
     }
 }
 
@@ -68,10 +70,14 @@ pub struct Run(pub Command);
 
 /// A command that is always the same, unlike those for one Host or Session.
 pub struct CommandEntry {
+    /// Belongs to the format of the Vault, which keeps the user's shortcut under it. So
+    /// it never changes.
+    pub id: &'static str,
     pub command: Command,
     pub title: &'static str,
     /// It has to be in [`cryterm_ui::Assets`].
     pub icon: IconName,
+    /// The usual one, which the user can change.
     pub shortcut: Option<Shortcut>,
     /// Whether the Command Palette offers it, because it would do something when
     /// chosen there now.
@@ -86,8 +92,8 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
-    pub fn keys(&self, cx: &App) -> &'static str {
-        match cx.platform_info().os {
+    pub fn keys(&self, os: OperatingSystem) -> &'static str {
+        match os {
             OperatingSystem::Mac => self.mac,
             _ => self.other,
         }
@@ -97,6 +103,7 @@ impl Shortcut {
 /// All commands with a fixed place in the app. [`AppWindow`] runs them.
 pub const COMMANDS: &[CommandEntry] = &[
     CommandEntry {
+        id: "open-command-palette",
         command: Command::OpenCommandPalette,
         title: "Open command palette",
         icon: IconName::Search,
@@ -107,6 +114,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| false,
     },
     CommandEntry {
+        id: "new-session",
         command: Command::NewSession,
         title: "New session",
         icon: IconName::Plus,
@@ -114,6 +122,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| true,
     },
     CommandEntry {
+        id: "open-another-session",
         command: Command::OpenAnotherSession,
         title: "Open another session",
         icon: IconName::Copy,
@@ -121,6 +130,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| window.host_with_session(cx).is_some(),
     },
     CommandEntry {
+        id: "new-host",
         command: Command::NewHost,
         title: "New host",
         icon: IconName::Server,
@@ -128,6 +138,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| true,
     },
     CommandEntry {
+        id: "import-hosts",
         command: Command::ImportHosts,
         title: "Import hosts",
         icon: IconName::Import,
@@ -135,6 +146,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| true,
     },
     CommandEntry {
+        id: "answer-key-request",
         command: Command::AnswerKeyRequest,
         title: "Answer key request",
         icon: IconName::KeyRound,
@@ -147,6 +159,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         },
     },
     CommandEntry {
+        id: "close-tab",
         command: Command::CloseTab,
         title: "Close tab",
         icon: IconName::Close,
@@ -157,6 +170,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| window.sessions().read(cx).active().is_some(),
     },
     CommandEntry {
+        id: "toggle-side-panel",
         command: Command::ToggleSidePanel,
         title: "Toggle side panel",
         icon: IconName::PanelRight,
@@ -167,6 +181,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| window.side_panel(cx).is_some(),
     },
     CommandEntry {
+        id: "lock",
         command: Command::Lock,
         title: "Lock vault",
         icon: IconName::Lock,
@@ -177,6 +192,7 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| true,
     },
     CommandEntry {
+        id: "quit",
         command: Command::Quit,
         title: "Quit CryTerm",
         icon: IconName::Power,
@@ -192,14 +208,7 @@ pub const COMMANDS: &[CommandEntry] = &[
 /// the content of the window, so a handler there would miss the commands given in
 /// one.
 pub(crate) fn init(cx: &mut App) {
-    let bindings = COMMANDS.iter().filter_map(|entry| {
-        let keys = entry.shortcut.as_ref()?.keys(cx);
-        Some(KeyBinding::new(keys, Run(entry.command.clone()), None))
-    });
-    let bindings: Vec<_> = bindings.collect();
-    cx.bind_keys(bindings);
-    // Shows the keys that are bound by now. Only macOS has this menu.
-    cx.set_menus(menus());
+    shortcuts::apply(Shortcuts::default(), cx);
     cx.on_action(|Run(command), cx| {
         let command = command.clone();
         // The window is not free before the action has been dispatched.
@@ -207,7 +216,7 @@ pub(crate) fn init(cx: &mut App) {
     });
 }
 
-fn menus() -> [Menu; 2] {
+pub(crate) fn menus() -> [Menu; 2] {
     let items = |quits: bool| {
         let entries = COMMANDS.iter();
         let entries = entries.filter(move |entry| (entry.command == Command::Quit) == quits);
