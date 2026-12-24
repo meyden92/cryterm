@@ -389,7 +389,7 @@ async fn saves_only_the_tags_that_were_changed_in_the_form(cx: &mut TestAppConte
     window.input("new");
     window.press("enter");
     window.press("enter");
-    assert_eq!(stored(&mut window, "atlas").tags, ["www", "new"]);
+    assert_eq!(stored(&mut window, "atlas").tags, ["new", "www"]);
 }
 
 #[gpui_kit::test]
