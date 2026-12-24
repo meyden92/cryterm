@@ -37,7 +37,7 @@ fn name(device: &TestDevice, id: DeviceId) -> String {
 async fn lists_and_renames_the_devices(cx: &mut TestAppContext) {
     let sync = TestSync::start();
     let first = sync.first_device();
-    let (mut device, store) = sync.another_device(&first);
+    let (device, store) = sync.another_device(&first);
     let (gone, _) = sync.another_device(&first);
     rename(&first, first.id(), "desk");
     rename(&first, device.id(), "laptop");
@@ -87,12 +87,12 @@ async fn lists_and_renames_the_devices(cx: &mut TestAppContext) {
     });
     window.press("enter");
 
-    sync.go_offline(&mut device);
+    device.go_offline();
     wait_for_rows(&mut window, [own, "den", "old laptop"]);
     choose(&mut window, first.id(), 1);
     window.click("confirm-removal");
     wait_for_rows(&mut window, [own, "old laptop", "den, Removing…"]);
-    sync.go_online(&mut device);
+    device.go_online();
     window.wait_until("the device is shut out", |window| {
         window.tile_labels("devices")[2] == "den, Removed"
     });
@@ -148,7 +148,7 @@ async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut Tes
         Box::new(vault_host::add(vec![target.clone()], |it| vault.seal(it)))
     });
     first.change(add);
-    let (mut device, store) = sync.another_device(&first);
+    let (device, store) = sync.another_device(&first);
     let vault = first.with_vault(|vault| vault.id());
     let mut window = approver(&device, &store, cx).await;
     window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
@@ -161,7 +161,7 @@ async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut Tes
     window.wait_for_state(SessionState::Connected);
 
     // Whoever has the device now may not be the one who has entered the code.
-    sync.go_offline(&mut device);
+    device.go_offline();
     window.press_lock();
     unlock_with(&mut window, &code);
     first.change(|contents| contents.mark_removed(device.id(), RemovalKind::Removed));
@@ -169,7 +169,7 @@ async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut Tes
         let mut devices = devices.iter();
         devices.any(|it| it.id == device.id() && it.state == DeviceState::Removed)
     }));
-    sync.go_online(&mut device);
+    device.go_online();
     window.wait_until("the lock screen tells why", |window| {
         window.is_there("was-removed")
     });

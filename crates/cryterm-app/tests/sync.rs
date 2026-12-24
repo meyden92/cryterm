@@ -239,7 +239,7 @@ async fn leaves_the_session_of_a_host_that_another_device_changes(cx: &mut TestA
 async fn shows_how_the_sync_is_going(cx: &mut TestAppContext) {
     let sync = TestSync::start();
     let first = sync.first_device();
-    let (mut device, store) = sync.another_device(&first);
+    let (device, store) = sync.another_device(&first);
     let mut window = Window::start_with_key_store(device.dir(), &store, cx).await;
     window.wait_until("the vault is open", |window| !window.is_locked());
     window.click_area("Settings");
@@ -253,21 +253,21 @@ async fn shows_how_the_sync_is_going(cx: &mut TestAppContext) {
     };
     // Twice for a short time is not once for a long time.
     for _ in 0..2 {
-        sync.go_offline(&mut device);
+        device.go_offline();
         window.wait_until("it is offline", is_offline);
         window.advance_clock(A_WHILE / 2);
         assert_indicated(&mut window, "Up to date");
-        sync.go_online(&mut device);
+        device.go_online();
         wait_until_up_to_date(&mut window);
     }
     window.advance_clock(A_WHILE);
     assert_indicated(&mut window, "Up to date");
 
-    sync.go_offline(&mut device);
+    device.go_offline();
     window.wait_until("it is offline", is_offline);
     window.advance_clock(A_WHILE);
     assert_indicated(&mut window, "Offline for less than 1 min");
-    sync.go_online(&mut device);
+    device.go_online();
     wait_until_up_to_date(&mut window);
     window.advance_clock(A_WHILE);
 

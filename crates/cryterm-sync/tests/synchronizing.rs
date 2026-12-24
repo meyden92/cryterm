@@ -141,7 +141,7 @@ async fn what_changes_offline_arrives_afterwards() {
     let second = TestDevice::another(&first).await;
     first.wait_until_equal(&second).await;
 
-    first.go_offline().await;
+    first.go_offline();
     let is_offline = |status: &SyncStatus| matches!(status, SyncStatus::Offline { .. });
     let since = *first.status.wait_for(is_offline).await.unwrap();
     first.change(|contents| contents.hosts.push(host("gatehouse")));
@@ -151,7 +151,7 @@ async fn what_changes_offline_arrives_afterwards() {
     assert_eq!(*first.status.borrow(), since);
     assert_eq!(names(&first.contents()), ["gatehouse"]);
 
-    first.go_online().await;
+    first.go_online();
     first.wait_until_equal(&second).await;
     assert_eq!(names(&first.contents()), ["boathouse", "gatehouse"]);
     first.wait_until_up_to_date().await;
@@ -256,17 +256,17 @@ async fn an_old_backup_of_the_server_costs_nothing() {
             add(&devices[number], format!("host-{round}-{number}"));
             devices[number].change(|contents| contents.hosts[0].port = port + 100);
             devices[0].wait_until_equal(&devices[latest]).await;
-            devices[latest].go_offline().await;
+            devices[latest].go_offline();
         }
         devices[0].change(|contents| contents.hosts[0].port = port);
         devices[0].wait_until_up_to_date().await;
-        devices[0].go_offline().await;
+        devices[0].go_offline();
         server.roll_back_to(&backup).await;
         // One that nobody else has seen.
         add(&devices[order[2]], format!("host-{round}-offline"));
 
         for number in order {
-            devices[number].go_online().await;
+            devices[number].go_online();
             // Would otherwise wait longer and longer before it connects again.
             devices[number].crash().await;
             devices[number].start();
