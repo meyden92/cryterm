@@ -21,6 +21,8 @@ use crate::{
     vault::VaultError,
 };
 
+const DEVICE_ID: &[u8] = b"cryterm device id";
+
 /// A device that has the Vault, or had it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +35,21 @@ pub struct Device {
     /// on.
     pub pushes: u64,
     pub removed: Option<Removal>,
+}
+
+impl Device {
+    /// `None` if it is not the one that this device has chosen its ID with. Another device
+    /// may have put its own there, to get what is meant for this one, or to pass itself off
+    /// as this one.
+    pub(crate) fn genuine_key(&self) -> Option<&PublicKey> {
+        Some(&self.public_key).filter(|key| id_of(key) == self.id)
+    }
+}
+
+fn id_of(key: &PublicKey) -> DeviceId {
+    let hash: [u8; 32] = Sha256::digest([DEVICE_ID, &key.0].concat()).into();
+    let (id, _) = hash.split_first_chunk().expect("it is longer");
+    DeviceId(*id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,9 +118,10 @@ pub struct DeviceKeys {
 
 impl DeviceKeys {
     pub fn random() -> Self {
+        let private_key = DevicePrivateKey::random();
         Self {
-            id: DeviceId(*random()),
-            private_key: DevicePrivateKey::random(),
+            id: id_of(&private_key.public_key()),
+            private_key,
             unlock_secret: UnlockSecret::new(*random()),
         }
     }

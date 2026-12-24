@@ -171,7 +171,7 @@ impl Vault {
         let plaintext = Zeroizing::new([&*context, joined.key.as_bytes(), &lost].concat());
         Some(KeyWrap {
             sender,
-            sealed: private_key.seal_to(&device.public_key, NEW_KEY, &plaintext)?,
+            sealed: private_key.seal_to(device.genuine_key()?, NEW_KEY, &plaintext)?,
         })
     }
 
@@ -187,7 +187,7 @@ impl Vault {
         let (_, private_key) = self.own_device()?;
         let mut devices = self.contents.devices.iter();
         let sender = devices.find(|device| device.id == wrap.sender && device.removed.is_none())?;
-        let plaintext = private_key.open_from(&sender.public_key, NEW_KEY, &wrap.sealed)?;
+        let plaintext = private_key.open_from(sender.genuine_key()?, NEW_KEY, &wrap.sealed)?;
         let plaintext = plaintext.strip_prefix(&*file::key_context(self.id(), generation))?;
         let (key, lost) = plaintext.split_first_chunk()?;
         let (lost, []) = lost.as_chunks() else {
@@ -306,6 +306,10 @@ impl Vault {
             key,
         };
         let shared = file::open_shared(stored, &joined.key, joined.vault_id, generation)?;
+        if shared.recovery.is_none() {
+            // Every device sends one, and without it this one would seem to have joined again.
+            return Err(SealedError::Damaged);
+        }
         Ok(Some(Opened {
             joined,
             shared,
