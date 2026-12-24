@@ -7,7 +7,8 @@ use std::{
 };
 
 use cryterm_sync_protocol::{
-    DeviceInfo, DeviceState, ErrorCode, Event, KeyChanged, OwnDevice, Pushed, StoredVault,
+    DeviceInfo, DeviceState, ErrorCode, Event, KeyChange, KeyChanged, OwnDevice, Push, Pushed,
+    StoredVault,
 };
 use cryterm_vault::{OlderState, Protection, SealedError, Vault, VaultError};
 use reqwest::Method;
@@ -120,6 +121,12 @@ enum Failure {
     Unreachable(Unreachable),
     NotSaved(VaultError),
     Stopped(Stopped),
+}
+
+/// What the Sync Server lacks.
+enum Outgoing {
+    KeyChange(KeyChange),
+    Push(Push),
 }
 
 struct Synchronizer<V> {
@@ -278,20 +285,30 @@ impl<V: SyncedVault> Synchronizer<V> {
     async fn push(&mut self, connection: &Connection) -> Result<(), Failure> {
         loop {
             let older = self.older.take();
-            let key_change = self.run(move |vault| vault.prepare_key_change(older));
-            let pushed = if let Some(key_change) = key_change.await? {
-                self.status.send_replace(SyncStatus::Syncing);
-                let sent = connection.send(Method::POST, "/vault/key", Some(&key_change));
-                let generation = key_change.generation;
-                let changed = |KeyChanged { state, .. }| (state, Some(generation));
-                sent.await.map(changed)
-            } else {
-                let state = older.map(|older| older.state);
-                let push = self.run(move |vault| vault.prepare_push(state));
-                let Some(push) = push.await? else { break };
-                self.status.send_replace(SyncStatus::Syncing);
-                let sent = connection.send(Method::PUT, "/vault", Some(&push));
-                sent.await.map(|Pushed { state }| (state, None))
+            // Both at once: a device that the user reports as lost in between would go out
+            // without the new key that this costs.
+            let outgoing = self.run(move |vault| {
+                if let Some(key_change) = vault.prepare_key_change(older)? {
+                    return Ok(Some(Outgoing::KeyChange(key_change)));
+                }
+                let push = vault.prepare_push(older.map(|older| older.state))?;
+                Ok(push.map(Outgoing::Push))
+            });
+            let Some(outgoing) = outgoing.await? else {
+                break;
+            };
+            self.status.send_replace(SyncStatus::Syncing);
+            let pushed = match outgoing {
+                Outgoing::KeyChange(key_change) => {
+                    let sent = connection.send(Method::POST, "/vault/key", Some(&key_change));
+                    let generation = key_change.generation;
+                    let changed = |KeyChanged { state, .. }| (state, Some(generation));
+                    sent.await.map(changed)
+                }
+                Outgoing::Push(push) => {
+                    let sent = connection.send(Method::PUT, "/vault", Some(&push));
+                    sent.await.map(|Pushed { state }| (state, None))
+                }
             };
             match pushed {
                 Ok((state, new_key)) => {
