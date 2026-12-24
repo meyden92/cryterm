@@ -4,7 +4,10 @@ use cryterm_vault::{Contents, Host, HostId, HostLogin, Identity, IdentityId, Vau
 use gpui_kit::{App, Context, Entity, Subscription, Task, WeakEntity};
 
 use crate::{
-    VaultState, hosts::leave_out_missing_key, keys_area::KeysArea, login_form::LoginChange,
+    VaultState,
+    hosts::{leave_out_missing_key, name_in_use},
+    keys_area::KeysArea,
+    login_form::LoginChange,
 };
 
 /// All Identities in the open Vault that the user can choose from, which leaves
@@ -49,10 +52,7 @@ impl Identities {
     pub(crate) fn name(&self, id: IdentityId, cx: &App) -> Option<String> {
         let mut identities = self.contents(cx)?.identities.iter();
         let identity = identities.find(|identity| identity.id == id)?;
-        Some(match identity.deleted_at {
-            None => identity.name.clone(),
-            Some(_) => format!("{} (in the trash)", identity.name),
-        })
+        Some(name_in_use(&identity.name, identity.deleted_at))
     }
 
     /// The Hosts that use it, without those in the Trash.
