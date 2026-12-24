@@ -172,9 +172,6 @@ pub struct SessionTab {
     /// The title that the program on the Host has set.
     program_title: Option<String>,
     terminal: Entity<TerminalView>,
-    /// Whether the terminal processes output. The input it sends meanwhile are
-    /// replies to the program, because the user acts at other times.
-    feeding: bool,
     /// `None` until the private key and the password are there.
     session: Option<Rc<SessionHandle>>,
     question: Option<Question>,
@@ -234,7 +231,6 @@ impl SessionTab {
             locked: false,
             program_title: None,
             terminal,
-            feeding: false,
             session: None,
             question: None,
             passwords_to_save: Vec::new(),
@@ -881,7 +877,7 @@ impl SessionTab {
 
     fn handle_terminal_event(
         &mut self,
-        _: Entity<TerminalView>,
+        terminal: Entity<TerminalView>,
         event: &TerminalViewEvent,
         cx: &mut Context<Self>,
     ) {
@@ -894,8 +890,13 @@ impl SessionTab {
             return;
         };
         match event {
-            TerminalViewEvent::Input(bytes) if self.feeding => session.reply(bytes.clone()),
-            TerminalViewEvent::Input(bytes) => session.send(bytes.clone()),
+            TerminalViewEvent::Input(input) => {
+                if let Some(bytes) = terminal.read(cx).bytes_for(input, cx) {
+                    session.send(bytes);
+                }
+            }
+            TerminalViewEvent::Scrolled(bytes) => session.send(bytes.clone()),
+            TerminalViewEvent::Reply(bytes) => session.reply(bytes.clone()),
             TerminalViewEvent::Resized(size) => session.resize(window_size(*size)),
             TerminalViewEvent::TitleChanged(_) => {}
         }
@@ -1196,7 +1197,6 @@ async fn follow(
             let started = Instant::now();
             // Several pieces, because every update has a cost of its own.
             tab.update(cx, |tab, cx| {
-                tab.feeding = true;
                 tab.terminal.update(cx, |terminal, cx| {
                     for piece in pieces.by_ref().take(FEED_STEP) {
                         terminal.feed(piece, cx);
@@ -1206,8 +1206,6 @@ async fn follow(
                     }
                 });
             })?;
-            // By now the tab has got the events of the terminal.
-            tab.update(cx, |tab, _| tab.feeding = false)?;
             *busy += started.elapsed();
         }
     }

@@ -5,6 +5,7 @@
 mod colors;
 mod element;
 mod glyphs;
+mod history;
 mod keys;
 mod limits;
 mod monitor;
@@ -15,4 +16,4 @@ pub use element::MonitorElement;
 pub use keys::{Copy, Paste};
 pub use monitor::Monitor;
 pub use terminal::{Terminal, TerminalEvent, TerminalSize};
-pub use view::{TerminalView, TerminalViewEvent};
+pub use view::{TerminalView, TerminalViewEvent, UserInput};
