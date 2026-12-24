@@ -247,7 +247,8 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
     wait_for_input(&mut window, &host, "uptime");
 
     window.toggle_palette();
-    window.choose("tail");
+    window.input("tail");
+    window.hold_enter();
     window.input("a");
     window.hold_enter();
     window.input("!");
@@ -273,6 +274,31 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
     window.choose("uptime");
     assert_eq!(window.shown_area(), "Snippets");
     assert_eq!(window.label("side-panel-snippet").unwrap(), "load");
+}
+
+#[gpui_kit::test]
+async fn a_held_enter_goes_no_further_than_the_first_step(cx: &mut TestAppContext) {
+    let host = LoginHost::new("use-snippets-held", PASSWORD);
+    let mut both = snippet("both", "cd [[dir]]\nls");
+    both.defaults = BTreeMap::from([("dir".to_owned(), "/srv".to_owned())]);
+    let snippets = vec![both, snippet("logs", "tail [[file]]")];
+    let mut window = open(&host, snippets, cx).await;
+    // The dialog has a value for everything already.
+    window.toggle_palette();
+    window.input("both");
+    window.hold_enter();
+    assert_eq!(window.form_dialog().unwrap(), "Run “both”");
+    window.watch(WHILE);
+    assert_eq!(host.typed(), "");
+    window.press("escape");
+
+    select(&mut window, "logs");
+    window.click("insert-snippet");
+    window.input("a");
+    window.hold_enter();
+    assert_eq!(window.form_dialog(), None);
+    window.input("!");
+    wait_for_input(&mut window, &host, "tail a!");
 }
 
 #[gpui_kit::test]

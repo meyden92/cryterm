@@ -9,7 +9,7 @@ use gpui_kit::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, KeyUpEvent, Pixels, Render, SharedString, Window,
     component::{
-        input::{Input, InputState},
+        input::{Enter, Input, InputState},
         scroll::ScrollableElement,
     },
     div,
@@ -182,7 +182,6 @@ pub(crate) struct SnippetDialog {
     how: SnippetUse,
     /// Why there is a dialog, unless the user has asked for just this.
     reason: Option<&'static str>,
-    /// Repeated Enter does nothing here.
     enter_is_down: bool,
     /// Has the keyboard if there is no field.
     focus_handle: FocusHandle,
@@ -241,6 +240,13 @@ impl SnippetDialog {
         let focus = field.or_else(hosts);
         let focus = focus.unwrap_or_else(|| self.focus_handle.clone());
         focus.focus(window, cx);
+    }
+
+    /// Only the first Enter confirms the dialog, not its repetition.
+    fn press_enter(&mut self, cx: &mut Context<Self>) {
+        if mem::replace(&mut self.enter_is_down, true) {
+            cx.stop_propagation();
+        }
     }
 
     /// The command with all values that there are.
@@ -344,9 +350,11 @@ impl Render for SnippetDialog {
             .children(self.hosts.clone());
         div()
             .track_focus(&self.focus_handle)
+            // In a field, Enter is this action, and no key event comes.
+            .capture_action(cx.listener(|dialog, _: &Enter, _, cx| dialog.press_enter(cx)))
             .capture_key_down(cx.listener(|dialog, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "enter" && mem::replace(&mut dialog.enter_is_down, true) {
-                    cx.stop_propagation();
+                if event.keystroke.key == "enter" {
+                    dialog.press_enter(cx);
                 }
             }))
             .capture_key_up(cx.listener(|dialog, event: &KeyUpEvent, _, _| {
