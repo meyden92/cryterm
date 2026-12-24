@@ -12,7 +12,7 @@ use std::{
 use cryterm_sync_server::SyncServer;
 use cryterm_sync_testing::{Relay, config, postgres_url};
 use sqlx::{PgPool, postgres::PgConnectOptions};
-use support::{Response, closed_port, database_unavailable, get_health};
+use support::{CLOSED_PORT, Response, database_unavailable, get_health};
 use tokio::net::TcpListener;
 
 fn ok() -> Response {
@@ -59,9 +59,7 @@ async fn postgres_behind_relay() -> (PgConnectOptions, SocketAddr, Relay) {
 
 #[tokio::test]
 async fn reports_an_unreachable_postgres() {
-    let database = PgConnectOptions::new()
-        .host("127.0.0.1")
-        .port(closed_port().await);
+    let database = PgConnectOptions::new().host("127.0.0.1").port(CLOSED_PORT);
     let server = serve(database).await;
     assert_eq!(get_health_in_time(server).await, database_unavailable());
 }

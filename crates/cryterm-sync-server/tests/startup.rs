@@ -10,7 +10,7 @@ use std::{
 };
 
 use cryterm_sync_testing::{config, postgres_url};
-use support::{closed_port, database_unavailable, get_health};
+use support::{CLOSED_PORT, database_unavailable, get_health};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, ChildStderr, Command},
@@ -229,10 +229,9 @@ fn debug_output_hides_the_database_url_and_the_client_secret() {
 
 #[tokio::test]
 async fn starts_without_postgres_and_logs_no_credentials() {
-    let port = closed_port().await;
     // The misspelled parameter would be logged by sqlx.
     let server = Running::start(&format!(
-        "postgres://cryterm:hunter2@127.0.0.1:{port}/cryterm?pasword=hunter2"
+        "postgres://cryterm:hunter2@127.0.0.1:{CLOSED_PORT}/cryterm?pasword=hunter2"
     ))
     .await;
     assert_eq!(get_health(server.address).await, database_unavailable());
@@ -250,12 +249,11 @@ async fn logs_nothing_from_a_malformed_password_file() {
     #[cfg(unix)]
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
 
-    let port = closed_port().await;
     let server = Running::start_command(
         sync_server()
             .env(
                 "DATABASE_URL",
-                format!("postgres://127.0.0.1:{port}/cryterm"),
+                format!("postgres://127.0.0.1:{CLOSED_PORT}/cryterm"),
             )
             .env("PGPASSFILE", &file),
     )
@@ -269,8 +267,7 @@ async fn logs_nothing_from_a_malformed_password_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn logs_whether_postgres_refuses_or_hangs() {
-    let port = closed_port().await;
-    let server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+    let server = Running::start(&format!("postgres://127.0.0.1:{CLOSED_PORT}/cryterm")).await;
     assert_eq!(get_health(server.address).await, database_unavailable());
     let log = server.into_log().await;
     let reason = failed_health_check(&log);
@@ -348,8 +345,7 @@ async fn completes_open_requests_when_told_to_stop() {
 #[cfg(unix)]
 #[tokio::test]
 async fn stops_although_a_client_never_finishes_its_request() {
-    let port = closed_port().await;
-    let mut server = Running::start(&format!("postgres://127.0.0.1:{port}/cryterm")).await;
+    let mut server = Running::start(&format!("postgres://127.0.0.1:{CLOSED_PORT}/cryterm")).await;
     let mut client = TcpStream::connect(server.address).await.unwrap();
     client.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
     // Answered after the server has accepted the connection above.
@@ -430,7 +426,7 @@ async fn logs_nothing_about_who_signs_in_and_how() {
         .await
         .unwrap();
     // The browser ends up there, because the binary chooses its port itself.
-    let public_url = format!("http://127.0.0.1:{}", closed_port().await);
+    let public_url = format!("http://127.0.0.1:{CLOSED_PORT}");
     let mut command = sync_server();
     command
         .env("DATABASE_URL", database.database_url())
@@ -444,7 +440,7 @@ async fn logs_nothing_about_who_signs_in_and_how() {
     let id = DeviceId([0xab; 16]);
     let start = SignInStart {
         challenge: Sha256::digest("hunter2-verifier").into(),
-        port: closed_port().await.try_into().unwrap(),
+        port: CLOSED_PORT.try_into().unwrap(),
         state: "hunter2-state".to_owned(),
         device: None,
     };

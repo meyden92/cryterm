@@ -196,7 +196,9 @@ async fn signs_in_after_locking_and_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(window.tabs(), tabs);
     assert_eq!(window.state(), SessionState::Connected);
     window.input("typed later");
-    window.wait_until("the host gets it", |_| !host.typed().is_empty());
+    window.wait_until("the host gets it", |_| {
+        host.typed().len() >= "typed later".len()
+    });
     assert_eq!(host.typed(), "typed later");
     window.click_tab(0);
     assert!(window.is_there("edit-host"));
