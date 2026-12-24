@@ -4,11 +4,11 @@ use std::time::SystemTime;
 
 use cryterm_ui::{SectionHeading, TruncatedText, tokens};
 use cryterm_vault::{
-    Change, ChangeId, Contents, EntryId, EntryValue, HostLogin, HostValue, IdentityValue, KeyId,
-    KeyValue, Login, MissingReference,
+    Change, ChangeId, Contents, DeviceId, EntryId, EntryValue, HostLogin, HostValue, IdentityValue,
+    KeyId, KeyValue, Login, MissingReference,
 };
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription,
+    App, Context, Div, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription,
     TestSupportExt, Window,
     component::{Disableable, Sizable, button::Button},
     div,
@@ -124,17 +124,15 @@ fn deletion_before(change: &Change) -> Option<Option<SystemTime>> {
     }
 }
 
-/// Whether the change was only about the password.
-fn is_other_password(change: &Change, contents: &Contents) -> bool {
-    let before = login_of(&change.before);
-    let after = before.and_then(|_| contents.value_after(change));
-    match (before, after.as_ref().and_then(login_of)) {
-        (Some(before), Some(after)) => before.user == after.user && before.key == after.key,
+/// Whether two logins differ in nothing but the password.
+pub(crate) fn is_other_password(one: &EntryValue, other: &EntryValue) -> bool {
+    match (login_of(one), login_of(other)) {
+        (Some(one), Some(other)) => one.user == other.user && one.key == other.key,
         _ => false,
     }
 }
 
-fn login_of(value: &EntryValue) -> Option<&Login> {
+pub(crate) fn login_of(value: &EntryValue) -> Option<&Login> {
     match value {
         EntryValue::Host(_, HostValue::Login(HostLogin::Own(login)))
         | EntryValue::Identity(_, IdentityValue::Login(login)) => Some(login),
@@ -142,11 +140,47 @@ fn login_of(value: &EntryValue) -> Option<&Login> {
     }
 }
 
-fn why_not(missing: MissingReference) -> &'static str {
+pub(crate) fn why_not(missing: MissingReference) -> &'static str {
     match missing {
         MissingReference::Key => "Its key was deleted for good.",
         MissingReference::Identity => "Its identity was deleted for good.",
     }
+}
+
+pub(crate) fn device_name(id: DeviceId, contents: &Contents) -> Option<String> {
+    let device = contents.devices.iter().find(|device| device.id == id)?;
+    Some(device.name.clone())
+}
+
+/// The button with a tooltip that tells why it is disabled, if it is.
+pub(crate) fn with_obstacle(button: Button, obstacle: Option<&'static str>) -> impl IntoElement {
+    div()
+        .id("obstacle-of-button")
+        .when_some(obstacle, |around, obstacle| {
+            around.tooltip(TruncatedText::tooltip("obstacle", obstacle.into()))
+        })
+        .child(button)
+}
+
+/// When something was changed and where. Buttons fit behind it.
+pub(crate) fn time_and_device(at: SystemTime, device: Option<String>) -> Div {
+    let time = div()
+        .id("time")
+        .test_support()
+        .flex_shrink_0()
+        .tooltip(TruncatedText::tooltip("exact-time", in_utc(at).into()))
+        .child(last_used(Some(at)));
+    let device = div()
+        .flex_1()
+        .min_w_0()
+        .children(device.map(|name| TruncatedText::new("device", name)));
+    div()
+        .flex()
+        .items_center()
+        .gap(tokens::SPACE_S)
+        .text_color(tokens::TEXT_MUTED)
+        .child(time)
+        .child(device)
 }
 
 /// The History of the entry as a part of a view. It starts anew when the view
@@ -205,7 +239,8 @@ impl HistorySection {
     fn row(change: &Change, contents: &Contents, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = change.id;
         let deletion = deletion_before(change);
-        let is_password = is_other_password(change, contents);
+        let after = login_of(&change.before).and_then(|_| contents.value_after(change));
+        let is_password = after.is_some_and(|after| is_other_password(&change.before, &after));
         let text = match deletion {
             Some(None) => "Moved to the trash".to_owned(),
             Some(Some(_)) => "Restored from the trash".to_owned(),
@@ -217,10 +252,7 @@ impl HistorySection {
             }
         };
         let ago = last_used(Some(change.at));
-        let device = change.device.and_then(|id| {
-            let device = contents.devices.iter().find(|device| device.id == id)?;
-            Some(device.name.clone())
-        });
+        let device = change.device.and_then(|id| device_name(id, contents));
         let obstacle = contents.check_references(&change.before).err().map(why_not);
         let label: Vec<_> = [text.as_str(), &ago]
             .into_iter()
@@ -246,12 +278,7 @@ impl HistorySection {
                     // The section is gone with its buttons.
                     let _ = section.update(cx, |section, cx| section.bring_back(id, window, cx));
                 }));
-            div()
-                .id("may-bring-back")
-                .when_some(obstacle, |button, obstacle| {
-                    button.tooltip(TruncatedText::tooltip("obstacle", obstacle.into()))
-                })
-                .child(button)
+            with_obstacle(button, obstacle)
         });
         div()
             .id(SharedString::from(format!("{id:?}")))
@@ -263,31 +290,7 @@ impl HistorySection {
             .flex_col()
             .gap(tokens::SPACE_XS)
             .child(TruncatedText::new("value", text))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(tokens::SPACE_S)
-                    .text_color(tokens::TEXT_MUTED)
-                    .child(
-                        div()
-                            .id("time")
-                            .test_support()
-                            .flex_shrink_0()
-                            .tooltip(TruncatedText::tooltip(
-                                "exact-time",
-                                in_utc(change.at).into(),
-                            ))
-                            .child(ago),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .children(device.map(|name| TruncatedText::new("device", name))),
-                    )
-                    .children(bring_back),
-            )
+            .child(time_and_device(change.at, device).children(bring_back))
     }
 }
 

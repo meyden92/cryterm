@@ -15,7 +15,7 @@ use cryterm_app::{
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
-use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
+use cryterm_vault::{Contents, Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
@@ -379,6 +379,12 @@ impl<'a> Window<'a> {
             let vault = app_window.read(cx).vault().clone();
             vault.update(cx, action)
         })
+    }
+
+    /// Changes the Vault as if that came from another device.
+    pub fn change_elsewhere(&mut self, change: impl FnOnce(&mut Contents) + Send + 'static) {
+        self.vault(|vault, cx| vault.change(change, cx).detach());
+        self.settle();
     }
 
     /// Does something with what locks the Vault of the window by itself.

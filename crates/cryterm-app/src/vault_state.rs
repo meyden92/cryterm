@@ -7,8 +7,8 @@ use std::{
 
 use cryterm_ssh::{PrivateKey, private_key_text};
 use cryterm_vault::{
-    Backup, Contents, JoinSync, KdfCost, KeyId, Password, Protection, RecoveryCode, SealedSecret,
-    SecretText, SshKey, Vault, VaultError, VaultId, VaultStatus, status,
+    Backup, Contents, EntryId, JoinSync, KdfCost, KeyId, Password, Protection, RecoveryCode,
+    SealedSecret, SecretText, SshKey, Vault, VaultError, VaultId, VaultStatus, status,
 };
 use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -483,6 +483,11 @@ impl VaultState {
         cx.emit(VaultEvent::Locked);
         self.enqueue(|vault| *vault = None, |_, (), _| (), cx)
             .detach();
+    }
+
+    pub(crate) fn has_conflict(&self, entry: EntryId) -> bool {
+        let contents = self.contents();
+        contents.is_some_and(|contents| contents.conflicts_of(entry).next().is_some())
     }
 
     /// Changes the contents and writes them. `Missing` unless the Vault is open.

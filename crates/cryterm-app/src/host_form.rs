@@ -23,7 +23,7 @@ use crate::{
     hosts::{DEFAULT_PORT, blank_host, key_name},
     login_form::LoginForm,
     login_owner::LoginOwner,
-    panel_form::{labelled, panel_form},
+    panel_form::{labelled, panel_form, save_label},
     vault_form::named_problem,
 };
 
@@ -38,8 +38,8 @@ pub(crate) enum HostFormEvent {
 /// Makes a Host or changes one. What it does not show of a Host stays as it is.
 pub(crate) struct HostForm {
     context: AreaContext,
-    /// `None` for a new one.
-    host: Option<HostId>,
+    /// The Host as it was when the form opened. `None` for a new one.
+    shown: Option<Host>,
     /// What the fields contained at the beginning.
     original: Fields,
     name: Entity<InputState>,
@@ -59,6 +59,7 @@ pub(crate) struct HostForm {
     focus: FocusHandle,
     _enter: [Subscription; 4],
     _submitted: Subscription,
+    _vault_changes: Subscription,
 }
 
 /// What has been typed and chosen, without spaces around it.
@@ -132,8 +133,9 @@ impl HostForm {
         let own_login =
             cx.new(|cx| LoginForm::new(form_context, "host-user", own_login, window, cx));
         Self {
+            _vault_changes: cx.observe(&context.vault, |_, _, cx| cx.notify()),
             context,
-            host: host.map(|host| host.id),
+            shown: host.cloned(),
             uses_identity: original.uses_identity,
             identity: original.identity,
             _submitted: cx.subscribe_in(&own_login, window, |form, _, _, window, cx| {
@@ -165,7 +167,13 @@ impl HostForm {
 
     /// The Host it changes, unless it makes a new one.
     pub fn host(&self) -> Option<HostId> {
-        self.host
+        self.shown.as_ref().map(|host| host.id)
+    }
+
+    /// Whether the Host was deleted since the form opened.
+    fn is_gone(&self, cx: &App) -> bool {
+        let is_there = |id| self.context.hosts.read(cx).get(id, cx).is_some();
+        self.host().is_some_and(|id| !is_there(id))
     }
 
     /// Whether something would be lost with the form. That includes what is just
@@ -207,7 +215,8 @@ impl HostForm {
         }
         let fields = self.fields(cx);
         let port = fields.port.parse().ok().filter(|port| *port != 0);
-        let has_same_login = fields.login() == self.original.login();
+        let is_gone = self.is_gone(cx);
+        let may_stay = !is_gone && fields.login() == self.original.login();
         let identities = self.context.identities.read(cx);
         let chosen = fields.identity.and_then(|id| identities.get(id, cx));
         self.problems = Problems {
@@ -219,7 +228,7 @@ impl HostForm {
                 .is_none()
                 .then_some("The port is a number from 1 to 65535."),
             // One that was there before may be in the trash.
-            identity: (fields.uses_identity && !has_same_login && chosen.is_none())
+            identity: (fields.uses_identity && !may_stay && chosen.is_none())
                 .then_some("Choose an identity."),
             forwarded_keys: (self.forwards_agent && fields.forwarded_keys.is_empty())
                 .then_some("Choose at least one key."),
@@ -246,14 +255,19 @@ impl HostForm {
 
         let own_login = self.own_login.read(cx).changes(cx);
         let hosts = self.context.hosts.clone();
-        let (id, saved) = match self.host {
-            Some(id) => {
+        let (id, saved) = match self.shown.clone() {
+            Some(shown) => {
                 let original = self.original.clone();
                 let update = move |host: &mut Host| fields.apply(&original, port, host);
-                (
-                    id,
-                    hosts.update(cx, |hosts, cx| hosts.update(id, update, own_login, cx)),
-                )
+                let id = match is_gone {
+                    true => HostId::random(),
+                    false => shown.id,
+                };
+                let saved = hosts.update(cx, |hosts, cx| match is_gone {
+                    true => hosts.add_again(shown, id, update, own_login, cx),
+                    false => hosts.update(shown, update, own_login, cx),
+                });
+                (id, saved)
             }
             None => {
                 let mut host = blank_host();
@@ -487,8 +501,8 @@ impl Fields {
         self.uses_identity.then_some(self.identity)
     }
 
-    /// Changes only what differs from `original`. The Host may have changed
-    /// elsewhere meanwhile, for example because its Group has a new name.
+    /// Changes only what differs from `original`, so that the rest may change
+    /// elsewhere meanwhile, for example because the Group has a new name.
     fn apply(self, original: &Self, port: u16, host: &mut Host) {
         let has_other_name = self.name != original.name;
         let follows_address = self.name.is_empty() && host.name == host.address;
@@ -566,13 +580,14 @@ impl Render for HostForm {
             login,
             self.forwarding(cx).into_any_element(),
         ];
-        let title = match self.host {
+        let is_gone = self.is_gone(cx);
+        let title = match self.shown {
             Some(_) => "Edit host",
             None => "New host",
         };
         let save = Button::new("save-host")
             .primary()
-            .label("Save")
+            .label(save_label(is_gone))
             .disabled(is_saving)
             .on_click(cx.listener(|form, _, window, cx| form.save(window, cx)));
         let cancel = Button::new("cancel-host")
@@ -580,7 +595,8 @@ impl Render for HostForm {
             .disabled(is_saving)
             .on_click(cx.listener(|form, _, _, cx| form.cancel(cx)));
         let title = SectionHeading::new("host-form-title", title);
-        panel_form(title, fields, save, cancel)
+        let gone = is_gone.then_some("This host was deleted meanwhile.");
+        panel_form(title, gone, fields, save, cancel)
             .id("host-form")
             .track_focus(&self.focus)
             // The fields leave Escape to the elements around them.
