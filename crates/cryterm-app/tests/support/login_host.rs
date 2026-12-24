@@ -178,6 +178,8 @@ impl LoginHost {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let (near, far) = tokio::io::duplex(1024);
+                // Before anyone can see the connection and end it.
+                let mut hang_up = sender.subscribe();
                 let logins = Arc::clone(&handler.logins);
                 let connection = logins.lock().unwrap().begin();
                 let handler = Handler {
@@ -190,7 +192,6 @@ impl LoginHost {
                     continue;
                 }
                 tokio::spawn(server::run_stream(config.clone(), far, handler));
-                let mut hang_up = sender.subscribe();
                 tokio::spawn(async move {
                     let (mut from_app, mut to_app) = stream.into_split();
                     let (mut from_host, mut to_host) = tokio::io::split(near);

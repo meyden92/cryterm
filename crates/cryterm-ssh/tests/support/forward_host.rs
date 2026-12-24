@@ -5,7 +5,7 @@ use std::{
     future::pending,
     io,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cryterm_ssh::{
@@ -350,7 +350,10 @@ pub fn options(machines: &[&Machine], rule: ForwardRule) -> ForwardOptions {
 /// How long a program that does not read may hold up the others. After ten seconds it has
 /// to make way, but macOS takes a little more of its data after the first five, from when
 /// on they count anew.
-pub const LONGEST_HOLD_UP: Duration = Duration::from_secs(20);
+pub const LONGEST_HOLD_UP: Duration = Duration::from_secs(match cfg!(target_os = "macos") {
+    true => 20,
+    false => 12,
+});
 
 /// A port forward that somebody has started.
 pub struct Forward {
@@ -409,14 +412,16 @@ impl Forward {
     pub async fn stands_still(&self) {
         let is_still = async {
             let mut before = 0;
-            loop {
+            let mut since = Instant::now();
+            // Windows rests for up to two seconds before it takes more.
+            while since.elapsed() < Duration::from_secs(3) {
+                sleep(Duration::from_millis(100)).await;
                 let received = self.handle.activity().received;
                 // The port forward itself keeps that much.
-                if received >= 4 * 1024 * 1024 && received == before {
-                    break;
+                if received < 4 * 1024 * 1024 || received != before {
+                    since = Instant::now();
                 }
                 before = received;
-                sleep(Duration::from_secs(1)).await;
             }
         };
         let stands_still = timeout(Duration::from_secs(20), is_still).await;
