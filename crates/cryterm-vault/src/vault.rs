@@ -415,9 +415,9 @@ impl Vault {
     /// device or with the Recovery Code. What is in this Vault stays.
     ///
     /// So does its key, if that of the others is not a later one of the same Vault, such as
-    /// after an old backup of the Sync Server: somebody with a lost device may have it. The
-    /// next one is on its way then, because the others may have a Recovery Code of their own.
-    /// A key that has never been on the server does not count: another device was faster.
+    /// after an old backup of the Sync Server: somebody with a lost device may have it. If
+    /// neither is later, a new one is to replace both. A key that has never been on the server
+    /// does not count: another device was faster.
     pub fn join_sync(&mut self, join: JoinSync, joined: JoinedKey) -> Result<(), VaultError> {
         let sync = self.contents.sync.as_ref();
         let own = self
@@ -428,11 +428,14 @@ impl Vault {
                 || joined.generation == own
                 || joined.generation.number > own.number
         };
-        if own.is_none_or(is_later) {
+        let Some(own) = own.filter(|&own| !is_later(own)) else {
             return self.sync_with(join, joined, None);
-        }
+        };
         self.sync_with(join, self.joined()?, None)?;
-        self.request_new_key()
+        match joined.generation.number == own.number {
+            true => self.request_new_key(),
+            false => Ok(()),
+        }
     }
 
     /// The same for a device that has no Vault yet. Like [`Vault::create`], it never

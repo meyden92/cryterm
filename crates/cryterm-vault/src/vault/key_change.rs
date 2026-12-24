@@ -190,23 +190,23 @@ impl Vault {
         &mut self,
         stored: &StoredVault,
     ) -> Result<Result<Option<OlderState>, SealedError>, VaultError> {
+        let older = |has_older_key| OlderState {
+            state: stored.state,
+            has_older_key,
+        };
         let (joined, shared) = match self.open_stored(stored) {
             Ok(Some(opened)) => opened,
-            Ok(None) => {
-                let own = self.generation().map(|own| own.number);
-                if own == Some(stored.generation.number) {
-                    // Two devices have changed the key, and in between the server got an old
-                    // backup. Neither key would win over the other.
-                    self.request_new_key()?;
-                }
-                return Ok(Ok(Some(OlderState {
-                    state: stored.state,
-                    has_older_key: true,
-                })));
-            }
+            Ok(None) => return Ok(Ok(Some(older(true)))),
             Err(error) => return Ok(Err(error)),
         };
-        let has_new_key = self.generation() != Some(joined.generation);
+        let own = self.generation();
+        let has_new_key = own != Some(joined.generation);
+        if has_new_key && own.is_some_and(|own| own.number == joined.generation.number) {
+            // Two devices have changed the key, and in between the server got an old backup.
+            // Neither key would win over the other.
+            self.request_new_key()?;
+            return Ok(Ok(Some(older(true))));
+        }
         let (header, mut contents) = match has_new_key {
             true => self.with_key(&joined)?,
             false => (self.header.clone(), self.contents.clone()),
@@ -233,10 +233,7 @@ impl Vault {
             if has_new_record {
                 self.write(header, joined.key, contents)?;
             }
-            return Ok(Ok(Some(OlderState {
-                state: stored.state,
-                has_older_key: false,
-            })));
+            return Ok(Ok(Some(older(false))));
         }
         match self.merge(header, joined.key, contents, stored.state, shared) {
             Ok(()) => Ok(Ok(None)),
@@ -246,8 +243,8 @@ impl Vault {
         }
     }
 
-    /// `None` if it has another key that is not later than that of this Vault. Whoever got
-    /// only that one could have written it.
+    /// `None` if it has an earlier key than this Vault, or one as late while this device is
+    /// about to make the next. Whoever got only that one could have written it.
     fn open_stored(
         &self,
         stored: &StoredVault,
@@ -258,9 +255,14 @@ impl Vault {
             return Err(SealedError::OtherKey);
         }
         let generation = stored.generation;
+        let sync = self.contents.sync.as_ref();
+        // Otherwise the Sync Server could bring about a new key with a number alone.
+        let is_next_coming = sync.is_some_and(|sync| sync.pending_key.is_some());
+        let is_earlier = generation.number < own.generation.number
+            || generation.number == own.generation.number && is_next_coming;
         let key = if generation == own.generation {
             Some(own.key)
-        } else if generation.number <= own.generation.number {
+        } else if is_earlier {
             return Ok(None);
         } else {
             // Also one that this device has made, if the answer was lost.

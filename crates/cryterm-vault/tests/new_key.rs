@@ -4,7 +4,9 @@ mod support;
 
 use std::path::Path;
 
-use cryterm_sync_protocol::{KeyChange, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret};
+use cryterm_sync_protocol::{
+    KeyChange, KeyGeneration, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret,
+};
 use cryterm_vault::{
     Contents, DeviceId, EntryValue, HostValue, JoinedKey, OlderState, Protection, RecoveryCode,
     RemovalKind, SealedError, Vault, VaultError, VaultKey,
@@ -115,6 +117,18 @@ fn devices<const N: usize>(dir: &Path) -> ([Device; N], RecoveryCode, StoredVaul
         panic!("there are as many as asked for");
     };
     (devices, code, stored)
+}
+
+/// Another device that has this key has let it in once more.
+fn joins_again(device: &mut Device, generation: KeyGeneration, key: &VaultKey) {
+    let vault = &mut device.vault;
+    let join = vault.contents().join_again(&vault.protection()).unwrap();
+    let joined = JoinedKey {
+        vault_id: vault.id(),
+        generation,
+        key: VaultKey::from_bytes(key.as_bytes()),
+    };
+    vault.join_sync(join, joined).unwrap();
 }
 
 fn port(vault: &Vault) -> u16 {
@@ -292,6 +306,9 @@ fn takes_a_key_only_from_a_device_it_knows() {
     let mut another = change.generation;
     another.id = [0; 16];
     refuses(Some(wrap.clone()), another);
+    another.number -= 1;
+    refuses(None, another);
+    refuses(Some(wrap.clone()), another);
 
     own.change(|contents| contents.mark_removed(other.id(), RemovalKind::Removed));
     assert_eq!(own.take_over(&good), Err(SealedError::OtherKey));
@@ -402,19 +419,14 @@ fn joining_again_brings_no_earlier_key_back() {
     let change = own.new_key().unwrap();
     own.key_changed(&change, 9);
 
-    let joined = JoinedKey {
-        vault_id: other.vault.id(),
-        generation: other.vault.generation().unwrap(),
-        key: VaultKey::from_bytes(other.vault.key().as_bytes()),
-    };
-    let join = own.vault.contents().join_again(&own.vault.protection());
-    own.vault.join_sync(join.unwrap(), joined).unwrap();
+    joins_again(&mut own, old.generation, other.vault.key());
     assert_eq!(own.vault.generation(), Some(change.generation));
     let older = own.take_over(&old).unwrap();
     let again = own.vault.prepare_key_change(older).unwrap().unwrap();
     assert!(again.wraps.iter().all(|(device, _)| *device != thief.id()));
+    // No other code than the one the user has seen already.
+    assert_eq!(again.generation, change.generation);
     own.key_changed(&again, 10);
-    // The user gets to see the one that applies now.
     let code = own.vault.contents().unconfirmed_recovery_code.clone();
     assert_eq!(
         other.take_over(&accepted(&again, 10, &other.vault)),
@@ -451,18 +463,49 @@ fn whoever_uploads_second_takes_the_key_of_the_first() {
         other.vault.generation().unwrap().number
     );
 
-    let join = other.vault.contents().join_again(&other.vault.protection());
-    let joined = JoinedKey {
-        vault_id: own.vault.id(),
-        generation: own.vault.generation().unwrap(),
-        key: VaultKey::from_bytes(own.vault.key().as_bytes()),
-    };
-    other.vault.join_sync(join.unwrap(), joined).unwrap();
+    joins_again(&mut other, stored.generation, own.vault.key());
     assert_eq!(other.take_over(&stored), Ok(None));
     assert_eq!(other.vault.generation(), own.vault.generation());
     assert!(other.new_key().is_none());
     drop(other);
     Vault::unlock_with_recovery_code(&dir.path().join("1"), &code).unwrap();
+}
+
+/// Each has changed the key, and the server knows only that of the other one.
+#[test]
+fn a_third_key_follows_when_neither_is_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other], _, _) = devices(dir.path());
+    let [_, theirs] = [&mut own, &mut other].map(|device| {
+        device.vault.request_new_key().unwrap();
+        let change = device.new_key().unwrap();
+        device.key_changed(&change, 9);
+        change
+    });
+    joins_again(&mut own, theirs.generation, other.vault.key());
+    let mut stored = accepted(&theirs, 9, &own.vault);
+    // It is new to the server.
+    stored.wrap = None;
+    let older = own.take_over(&stored).unwrap();
+    let third = own.vault.prepare_key_change(older).unwrap().unwrap();
+    assert!(third.generation.number > theirs.generation.number);
+}
+
+/// The server has given another device a former attempt, and that device lets this one in.
+#[test]
+fn the_user_knows_the_code_of_an_attempt_that_comes_back_by_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own], _, _) = devices(dir.path());
+    own.vault.request_new_key().unwrap();
+    let former = own.new_key().unwrap();
+    let pending = own.vault.contents().sync.clone().unwrap().pending_key;
+    let pending = pending.unwrap();
+    own.new_key().unwrap();
+    joins_again(&mut own, former.generation, &pending.key);
+    let mut stored = accepted(&former, 9, &own.vault);
+    stored.wrap = None;
+    assert_eq!(own.take_over(&stored), Ok(None));
+    assert!(own.vault.contents().unconfirmed_recovery_code == Some(pending.recovery_code));
 }
 
 /// This device has not read anything from the server yet.
@@ -480,7 +523,11 @@ fn replaces_another_key_right_after_joining() {
         vault: vault.unwrap(),
         secret: UnlockSecret::new([0; 32]),
     };
+    // Nobody but the user wants a new key here, and least of all the server.
     stored.generation.id = [0; 16];
+    assert_eq!(other.take_over(&stored), Err(SealedError::OtherKey));
+    assert!(other.new_key().is_none());
+    other.vault.request_new_key().unwrap();
     let older = other.take_over(&stored).unwrap();
     let change = other.vault.prepare_key_change(older).unwrap().unwrap();
     assert_eq!(change.expected, stored.state);
@@ -534,13 +581,7 @@ fn a_new_key_is_still_wanted_after_joining_again() {
     // Here it had got it, and only the answer was lost.
     let pending = own.vault.contents().sync.clone().unwrap().pending_key;
     let pending = pending.unwrap();
-    let joined = JoinedKey {
-        vault_id: own.vault.id(),
-        generation: change.generation,
-        key: pending.key,
-    };
-    let join = own.vault.contents().join_again(&own.vault.protection());
-    own.vault.join_sync(join.unwrap(), joined).unwrap();
+    joins_again(&mut own, change.generation, &pending.key);
     assert_eq!(own.vault.generation(), Some(change.generation));
     let contents = own.vault.contents();
     assert!(contents.sync.as_ref().unwrap().pending_key.is_none());
@@ -564,6 +605,8 @@ fn two_reports_at_once_both_count() {
     let stored = accepted(&faster, 9, &second.vault);
     assert!(faster.wraps.iter().any(|(device, _)| *device == two.id()));
     assert_eq!(second.take_over(&stored), Ok(None));
+    // The code of its own key does not belong to this one.
+    assert!(second.vault.contents().unconfirmed_recovery_code.is_none());
     let again = second.new_key().unwrap();
     let gets_key = |id| again.wraps.iter().any(|(device, _)| *device == id);
     assert!(gets_key(first.id()) && gets_key(second.id()));
