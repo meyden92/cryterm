@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use cryterm_vault::{Contents, Host, HostId, Login};
+use cryterm_vault::{Contents, Host, HostId, Login, PortForward};
 
 use crate::hosts::NoAccess;
 
@@ -133,24 +133,62 @@ pub(crate) fn dependents(contents: &Contents, id: HostId) -> Vec<Host> {
     dependents.cloned().collect()
 }
 
-/// What helps those whose Jump Host is in the Trash, for [`cut_off`].
-pub(crate) fn remedy_after_deletion(jump_host: &str) -> String {
-    format!("{jump_host} is restored or you choose another way")
+/// The Port Forwards that lead over this Host, without those in the Trash.
+pub(crate) fn port_forwards_through(contents: &Contents, host: HostId) -> Vec<PortForward> {
+    let forwards = contents.port_forwards.iter();
+    let forwards = forwards.filter(|forward| forward.deleted_at.is_none());
+    forwards
+        .filter(|forward| forward.host == host)
+        .cloned()
+        .collect()
+}
+
+/// Tells before a Host moves to the Trash what does not work without it. `None` if
+/// nothing depends on it.
+pub(crate) fn needed_by(contents: &Contents, host: HostId, name: &str) -> Option<String> {
+    let remedy = format!("{name} is restored or you choose another way");
+    let hosts = cut_off(&dependents(contents, host), name, &remedy);
+    let remedy = format!("{name} is restored or you choose another host");
+    let forwards = port_forwards_through(contents, host);
+    sentences([hosts, cannot_start(&forwards, "it", &remedy)])
+}
+
+pub(crate) fn sentences(sentences: [Option<String>; 2]) -> Option<String> {
+    let sentences: Vec<_> = sentences.into_iter().flatten().collect();
+    (!sentences.is_empty()).then(|| sentences.join(" "))
+}
+
+/// Tells before a Host is deleted which Port Forwards need it. `remedy` is what helps
+/// then. `None` if there are none.
+pub(crate) fn cannot_start(forwards: &[PortForward], host: &str, remedy: &str) -> Option<String> {
+    let names = enumeration(forwards.iter().map(|forward| forward.name.as_str()))?;
+    let (forwards, need) = match forwards.len() {
+        1 => ("forward", "needs"),
+        _ => ("forwards", "need"),
+    };
+    Some(format!(
+        "The port {forwards} {names} {need} {host} and cannot start until {remedy}."
+    ))
+}
+
+/// The first names and the number of the others. `None` if there are none.
+fn enumeration<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> Option<String> {
+    let count = names.len();
+    let mut names: Vec<_> = names.take(NAMED_DEPENDENTS).collect();
+    let more = match count - names.len() {
+        0 => names.pop()?.to_owned(),
+        more => format!("{more} more"),
+    };
+    Some(match names.is_empty() {
+        true => more,
+        false => format!("{} and {more}", names.join(", ")),
+    })
 }
 
 /// Tells before a Host is deleted who cannot connect without it. `remedy` is what
 /// helps then. `None` if nobody depends on it.
 pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Option<String> {
-    let names = dependents.iter().map(|host| host.name.as_str());
-    let mut names: Vec<_> = names.take(NAMED_DEPENDENTS).collect();
-    let more = match dependents.len() - names.len() {
-        0 => names.pop()?.to_owned(),
-        more => format!("{more} more"),
-    };
-    let names = match names.is_empty() {
-        true => more,
-        false => format!("{} and {more}", names.join(", ")),
-    };
+    let names = enumeration(dependents.iter().map(|host| host.name.as_str()))?;
     let (connect, they) = match dependents.len() {
         1 => ("connects", "It"),
         _ => ("connect", "They"),

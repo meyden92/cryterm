@@ -22,7 +22,9 @@ mod disputed_way;
 pub mod example_hosts;
 mod first_click;
 mod form_dialog;
+mod forwarding_area;
 mod history_section;
+mod host_choice;
 mod host_form;
 mod host_import;
 mod host_key_import;
@@ -58,6 +60,9 @@ mod new_password_form;
 mod open_backup_form;
 mod panel_form;
 mod passphrase_form;
+mod port_forward_details;
+mod port_forward_form;
+mod port_forwards;
 mod question;
 mod quick_target;
 mod quick_unlock;
@@ -100,6 +105,7 @@ pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
 pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
+pub use port_forwards::PortForwards;
 pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
     Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,

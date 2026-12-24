@@ -21,6 +21,7 @@ use crate::{
     AreaContext, Command, Run, SMALLEST_WINDOW, SessionState, SessionTab,
     conflict_section::conflicts,
     first_click::first_click,
+    forwarding_area::ForwardingArea,
     history_section::history,
     host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
@@ -29,6 +30,7 @@ use crate::{
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
+    port_forward_details::port_forward_details,
     question::ask,
     running_time::live_for,
     tag_chip::tag_chip,
@@ -43,9 +45,11 @@ pub enum Subject {
     /// The Identity or the key that is selected there, if there is one, or the form
     /// for an Identity.
     Key(Entity<KeysArea>),
+    /// The Port Forward that is selected there, if there is one, or the form for one.
+    PortForward(Entity<ForwardingArea>),
 }
 
-/// Shows the details of a Host, an Identity or a key beside the content of the window.
+/// Shows the details of a Host, an Identity, a key or a Port Forward beside the content of the window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
@@ -61,7 +65,7 @@ impl SidePanel {
         match &self.subject {
             Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
             Subject::Session(tab) => Some(tab.read(cx).host().clone()),
-            Subject::Key(_) => None,
+            Subject::Key(_) | Subject::PortForward(_) => None,
         }
     }
 
@@ -77,7 +81,7 @@ impl SidePanel {
             Subject::Session(tab) => {
                 (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
             }
-            Subject::Key(_) => None,
+            Subject::Key(_) | Subject::PortForward(_) => None,
         }
     }
 
@@ -134,7 +138,7 @@ impl SidePanel {
         let tags = host.tags.iter().enumerate();
         let chips = tags.map(|(index, tag)| match &self.subject {
             Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
-            Subject::Session(_) | Subject::Key(_) => {
+            Subject::Session(_) | Subject::Key(_) | Subject::PortForward(_) => {
                 TagChip::new(("tag", index), tag.clone()).into_any_element()
             }
         });
@@ -192,7 +196,7 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(tab) => tab.read(cx).has_ended(),
-                Subject::Key(_) => false,
+                Subject::Key(_) | Subject::PortForward(_) => false,
             };
             if can_connect {
                 let connect = Button::new("connect")
@@ -237,6 +241,20 @@ impl SidePanel {
         actions.push(disconnect);
         actions
     }
+
+    /// All about an entry that is not a Host.
+    fn about_entry(
+        &self,
+        entry: EntryId,
+        details: Div,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
+        let conflicts = conflicts(entry, &self.context.vault, window, cx);
+        let history = history(entry, &self.context.vault, window, cx);
+        let content = div().child(conflicts).child(details.child(history));
+        scrolling(scroll_id(entry), content)
+    }
 }
 
 impl RenderOnce for SidePanel {
@@ -277,10 +295,23 @@ impl RenderOnce for SidePanel {
                     "Select an identity or a key to see its details.",
                 ));
             };
-            let conflicts = conflicts(entry, &self.context.vault, window, cx);
-            let history = history(entry, &self.context.vault, window, cx);
-            let content = div().child(conflicts).child(details.child(history));
-            return panel.child(scrolling(scroll_id(entry), content));
+            return panel.child(self.about_entry(entry, details, window, cx));
+        }
+        if let Subject::PortForward(area) = &self.subject {
+            let forwarding = area.read(cx);
+            if let Some(form) = forwarding.form() {
+                return panel.child(form.clone());
+            }
+            let Some(forward) = forwarding.selected(cx) else {
+                return panel.child(EmptyState::new(
+                    "no-port-forward-selected",
+                    "No port forward selected",
+                    "Select a port forward to see its details.",
+                ));
+            };
+            let entry = EntryId::PortForward(forward.id);
+            let details = port_forward_details(forward, area, &self.context, cx);
+            return panel.child(self.about_entry(entry, details, window, cx));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -353,7 +384,7 @@ impl RenderOnce for SidePanel {
         };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
-            Subject::Session(_) | Subject::Key(_) => None,
+            Subject::Session(_) | Subject::Key(_) | Subject::PortForward(_) => None,
         };
         // Beside a connected Session the other ones need the space, and there is
         // nothing to decide about its key.
@@ -374,12 +405,14 @@ impl RenderOnce for SidePanel {
         });
         let login = match &self.subject {
             Subject::Session(tab) => tab.read(cx).login(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
+            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => hosts.login(&host, cx),
         };
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
         let through = match &self.subject {
             Subject::Session(tab) => tab.read(cx).through(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.through(&host, cx),
+            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => {
+                hosts.through(&host, cx)
+            }
         };
         let contents = self.context.vault.read(cx).contents();
         let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
@@ -501,7 +534,7 @@ pub(crate) fn sections() -> Div {
 }
 
 /// Takes what is left of the height of the panel and scrolls what is higher.
-fn scrolling(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
+fn scrolling<I: Into<ElementId>, C: IntoElement>(id: I, content: C) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()

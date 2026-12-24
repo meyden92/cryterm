@@ -31,6 +31,8 @@ pub enum Command {
     ShowIdentity(IdentityId),
     /// Opens the form for a new Identity there.
     NewIdentity,
+    /// Opens the form for a new Port Forward.
+    NewPortForward,
     /// Shows the confirmed host keys of this address there.
     ShowHostKeys {
         address: String,
@@ -131,6 +133,13 @@ pub const COMMANDS: &[CommandEntry] = &[
         command: Command::ImportHosts,
         title: "Import hosts",
         icon: IconName::Import,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        command: Command::NewPortForward,
+        title: "New port forward",
+        icon: IconName::ArrowLeftRight,
         shortcut: None,
         is_offered: |_, _| true,
     },

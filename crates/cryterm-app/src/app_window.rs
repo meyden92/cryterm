@@ -21,13 +21,15 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, QuickTarget, Run, SecretClipboard,
-    SessionState, Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PortForwards, QuickTarget, Run,
+    SecretClipboard, SessionState, Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase,
+    VaultState,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette,
+    forwarding_area::ForwardingArea,
     hosts::blank_host,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
@@ -79,6 +81,7 @@ pub struct AppWindow {
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
+    port_forwards: Entity<PortForwards>,
     sessions: Entity<Sessions>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
@@ -119,6 +122,7 @@ impl AppWindow {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
+        let port_forwards = cx.new(|cx| PortForwards::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
@@ -140,6 +144,7 @@ impl AppWindow {
             let context = AreaContext {
                 hosts: hosts.clone(),
                 identities: identities.clone(),
+                port_forwards: port_forwards.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
@@ -183,6 +188,7 @@ impl AppWindow {
             sync_indicator,
             hosts,
             identities,
+            port_forwards,
             sessions,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
@@ -536,6 +542,10 @@ impl AppWindow {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);
                 area.update(cx, |area, cx| area.new_identity(window, cx));
             }
+            Command::NewPortForward => {
+                let area = self.show_with_side_panel::<ForwardingArea>(window, cx);
+                area.update(cx, |area, cx| area.new_port_forward(window, cx));
+            }
             Command::ShowHostKeys {
                 address,
                 port,
@@ -669,6 +679,11 @@ impl AppWindow {
         let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
+        let (_, forwarding_area) = self.find_area::<ForwardingArea>();
+        let forwarding_changes =
+            cx.observe_in(&forwarding_area, window, |app_window, _, window, cx| {
+                app_window.review_close_question(window, cx);
+            });
         let tabs = self.sessions.read(cx).tabs().to_vec();
         let changes = tabs.iter().map(|tab| {
             cx.observe_in(tab, window, |app_window, _, window, cx| {
@@ -676,7 +691,9 @@ impl AppWindow {
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.chain([hosts_changes, keys_changes]).collect(),
+            _changes: changes
+                .chain([hosts_changes, keys_changes, forwarding_changes])
+                .collect(),
             dialog: ask_to_close(self, window, cx),
         });
         cx.notify();
@@ -753,6 +770,8 @@ impl AppWindow {
             hosts_area.update(cx, HostsArea::forget_deleted);
             let (_, keys_area) = self.find_area::<KeysArea>();
             keys_area.update(cx, KeysArea::forget_deleted);
+            let (_, forwarding_area) = self.find_area::<ForwardingArea>();
+            forwarding_area.update(cx, ForwardingArea::forget_deleted);
             // One of the areas shows them.
             self.sync.update(cx, SyncState::refresh_devices);
         }
@@ -956,9 +975,10 @@ impl AppWindow {
                     // The preview needs the room.
                     Ok(hosts) if hosts.read(cx).is_importing() => return None,
                     Ok(hosts) => Subject::Host(hosts),
-                    Err(area) => match area.downcast::<KeysArea>().ok()? {
-                        keys if keys.read(cx).is_importing_host_keys() => return None,
-                        keys => Subject::Key(keys),
+                    Err(area) => match area.downcast::<KeysArea>() {
+                        Ok(keys) if keys.read(cx).is_importing_host_keys() => return None,
+                        Ok(keys) => Subject::Key(keys),
+                        Err(area) => Subject::PortForward(area.downcast().ok()?),
                     },
                 }
             }
@@ -970,6 +990,7 @@ impl AppWindow {
         AreaContext {
             hosts: self.hosts.clone(),
             identities: self.identities.clone(),
+            port_forwards: self.port_forwards.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
