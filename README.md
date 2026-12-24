@@ -33,6 +33,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
+| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the connection |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
 | `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
@@ -83,7 +84,7 @@ Importing changes no files. Once a pasted key is saved, the app takes it out of 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
 
 - **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -155,7 +156,7 @@ Locking hides everything behind the lock screen and closes the command palette, 
 
 With the first two, the vault is locked after every start. For the last one, CryTerm puts the key of the vault into the credential store of the system: the login keychain on macOS, the Credential Manager on Windows, or the Secret Service on Linux, such as GNOME Keyring or KDE Wallet. **The vault is then only as safe as your user account and the disk encryption of the device.** Without a credential store, this choice is not available. CryTerm never puts the key into a file instead.
 
-If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then.
+If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then. Do the same after "Start over" or restoring a backup if the vault file was already damaged when CryTerm started, because it cannot find the key of such a vault.
 
 If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 
@@ -163,7 +164,7 @@ If the system refuses the key, or does not hand it out within 30 seconds, the va
 
 On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
 
-- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open.
+- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open. If the fingerprint is faster than you, the terminal waits for a click, so that the rest of the password reaches no host.
 - **After 14 days** without the master password, CryTerm asks for it once more. It also does if the clock of the computer was set back to before you last entered it.
 - **A new master password switches it off**, and CryTerm offers to switch it on again. "Start over" and restoring a backup on the lock screen switch it off as well.
 - **If the fingerprints on the Mac change**, Quick Unlock switches itself off and says so on the lock screen.
@@ -222,46 +223,7 @@ Release builds do not contain the hosts and ignore the variable.
 
 ## Run the sync server
 
-The sync server is configured through environment variables:
-
-| Variable | Meaning |
-| :-- | :-- |
-| `DATABASE_URL` | Required. The Postgres database, as `postgres://user:password@host:port/database`. Characters with a meaning in URLs have to be percent-encoded in the password. |
-| `CRYTERM_PUBLIC_URL` | Required. The address where devices and browsers reach the sync server. |
-| `CRYTERM_OIDC_ISSUER` | Required. The address of the sign-in service, any OpenID Connect provider such as Pocket ID. |
-| `CRYTERM_OIDC_CLIENT_ID` | Required. The client created for the sync server at the sign-in service. |
-| `CRYTERM_OIDC_CLIENT_SECRET` | Required. The secret of that client. |
-| `CRYTERM_LISTEN_ADDR` | IP address and port to listen on. `127.0.0.1:8080` by default, `0.0.0.0:8080` in the image. |
-
-Both addresses need `https://`, except for `localhost` and `127.0.0.1`. The sync server does not start if a variable is missing or invalid. The sign-in service, such as Pocket ID, has to speak OpenID Connect. Its client for the sync server needs the redirect address `<CRYTERM_PUBLIC_URL>/sign-in/callback` and has to allow the scope `offline_access`: with the refresh token it gets, the sync server asks once an hour whether the user may still sign in.
-
-Every release publishes an image for x64 and arm64:
-
-```sh
-docker run --env DATABASE_URL --env CRYTERM_PUBLIC_URL --env CRYTERM_OIDC_ISSUER \
-    --env CRYTERM_OIDC_CLIENT_ID --env CRYTERM_OIDC_CLIENT_SECRET \
-    --publish 127.0.0.1:8080:8080 ghcr.io/meyden92/cryterm-sync-server:latest
-```
-
-This passes the variables on from the shell. The process in the image does not run as root.
-
-The tag `X.Y.Z` stays on one version, `X.Y` and `latest` move with every release. A pre-release gets only its full version, such as `1.2.0-rc.1`. Until the first release, build the image from the root of the repository:
-
-```sh
-docker build --file crates/cryterm-sync-server/Dockerfile \
-    --tag ghcr.io/meyden92/cryterm-sync-server:latest .
-```
-
-The sync server speaks neither HTTPS nor TLS to Postgres. Put a proxy in front of it that handles HTTPS, and keep the connection to Postgres on a private network.
-
-`GET /health` tells whether it is ready:
-
-| Status | Body | Meaning |
-| :-- | :-- | :-- |
-| `200` | `{"status":"ok"}` | Postgres answers |
-| `503` | `{"status":"database_unavailable"}` | Postgres did not answer within 2 seconds, or refused the login. The reason is in the log. |
-
-It starts without Postgres as well and recovers on its own once Postgres is back. It creates its tables as soon as Postgres answers; until then everything but `/health` and `/info` answers with `503`.
+The sync server runs in Docker, with Postgres and a sign-in service such as Pocket ID. [`docs/sync-server.md`](docs/sync-server.md) explains how to set it up, back it up and update it.
 
 ## Documentation
 
