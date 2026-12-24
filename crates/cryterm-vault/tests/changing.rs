@@ -214,7 +214,10 @@ fn deleting_fails_if_something_of_the_vault_stays() {
         assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
 
         // The user can try again.
-        assert!(matches!(status(dir.path()), Ok(VaultStatus::Present(_))));
+        assert!(matches!(
+            status(dir.path()),
+            Ok(VaultStatus::Present { .. })
+        ));
         fs::remove_dir(&undeletable).unwrap();
         delete(dir.path()).unwrap();
         assert_eq!(status(dir.path()), Ok(VaultStatus::Missing));

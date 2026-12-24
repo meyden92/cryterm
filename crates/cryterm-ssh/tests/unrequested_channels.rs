@@ -4,7 +4,7 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use cryterm_ssh::{SessionEvent, load_private_key, open};
+use cryterm_ssh::{SessionEvent, Stop, load_private_key, open};
 use russh::{
     Channel, ChannelId, Pty,
     server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey},
@@ -105,10 +105,13 @@ async fn rejects_channels_that_the_host_opens() {
     let output = async {
         loop {
             match events.next().await.expect("the session goes on") {
-                SessionEvent::HostKey(prompt) => prompt.accept(),
+                SessionEvent::HostKey {
+                    stop: Stop::Target,
+                    prompt,
+                } => prompt.accept(),
                 SessionEvent::Connected => {}
                 SessionEvent::Output(output) => break output,
-                SessionEvent::Ended(reason) => panic!("ended: {reason:?}"),
+                event => panic!("expected output, got {event:?}"),
             }
         }
     };

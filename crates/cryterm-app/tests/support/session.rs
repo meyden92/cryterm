@@ -19,9 +19,9 @@ use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
-    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
-    PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling, VisualTestContext,
-    WindowHandle,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
+    VisualTestContext, WindowHandle,
     base::Root,
     component::WindowExt,
     point, px, size,
@@ -267,6 +267,16 @@ impl<'a> Window<'a> {
     pub fn press_mouse(&mut self) {
         let position = self.update(|window, _| window.mouse_position());
         self.dispatch(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
+    pub fn release_mouse(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseUpEvent {
             button: MouseButton::Left,
             position,
             click_count: 1,
@@ -864,7 +874,7 @@ impl<'a> Window<'a> {
     #[track_caller]
     pub fn wait_for_prompt(&mut self) {
         self.wait_until("the shell shows its prompt", |window| {
-            window.screen().trim_end().ends_with("dev@test-host:~$")
+            window.screen().trim_end().ends_with("@test-host:~$")
         });
     }
 

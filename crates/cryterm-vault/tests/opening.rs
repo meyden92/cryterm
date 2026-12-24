@@ -3,7 +3,7 @@
 mod support;
 
 use cryterm_vault::{
-    KdfCost, Password, SecretText, Vault, VaultError, VaultKey, VaultStatus, status,
+    KdfCost, Password, Protection, SecretText, Vault, VaultError, VaultKey, VaultStatus, status,
 };
 use support::{PASSWORD, contents, create, password};
 
@@ -57,7 +57,11 @@ fn tells_whether_there_is_a_vault() {
     }
 
     let (vault, _) = Vault::create(&missing, &password(PASSWORD), KdfCost::MINIMUM).unwrap();
-    assert_eq!(status(&missing), Ok(VaultStatus::Present(vault.id())));
+    let present = VaultStatus::Present {
+        id: vault.id(),
+        protection: Protection::Password,
+    };
+    assert_eq!(status(&missing), Ok(present));
 }
 
 #[test]

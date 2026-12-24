@@ -504,6 +504,7 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
         "Open another session",
         "New host",
         "Import hosts",
+        "Answer key request",
         "Close tab cmd-w",
         "Toggle side panel cmd-b",
         "Lock vault cmd-l",

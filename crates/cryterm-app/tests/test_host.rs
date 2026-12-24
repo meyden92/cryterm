@@ -12,7 +12,7 @@ use std::{
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
-use cryterm_vault::AutoLock;
+use cryterm_vault::{AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login};
 use gpui_kit::{
     Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
@@ -22,7 +22,8 @@ use support::{
     log::Log,
     network::Network,
     session::{Window, run_on},
-    test_host::TestHost,
+    test_host::{GUEST_PASSWORD, TestHost},
+    vault_host::{VaultHost, VaultKey},
 };
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -149,7 +150,7 @@ async fn tells_when_the_host_rejects_the_key(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.click("accept-host-key");
     window.wait_for_end(EndReason::AuthenticationRejected);
-    let notice = "The host rejected the login as dev with this key.".to_owned();
+    let notice = "The host rejected the login as dev.".to_owned();
     assert_eq!(window.label("session-notice"), Some(notice));
 }
 
@@ -224,6 +225,110 @@ async fn tells_a_new_session_the_size_after_the_notice_is_gone(cx: &mut TestAppC
     window.wait_for_state(SessionState::Connected);
     window.wait_for_prompt();
     window.wait_for_size_on_host();
+}
+
+/// Two Hosts with one Identity, whose key changes while a session is running.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn logs_in_to_several_hosts_with_one_identity(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let other = VaultKey::generate("identity-other");
+    let mut hosts = vec![
+        host.named("atlas"),
+        host.named("harbor"),
+        host.named("owner of the other key").with_key(other.clone()),
+    ];
+    let right = hosts[0].key.clone();
+    let admin = Identity {
+        id: IdentityId::random(),
+        name: "admin".to_owned(),
+        login: Login {
+            user: "dev".to_owned(),
+            key: Some(other.id),
+            password: None,
+        },
+        deleted_at: None,
+    };
+    for host in &mut hosts[..2] {
+        host.key = right.clone();
+        host.login = HostLogin::Identity(admin.id);
+    }
+    let mut window = Window::open_with(hosts.clone(), cx).await;
+    let change = |window: &mut Window, key: KeyId| {
+        let mut admin = admin.clone();
+        admin.login.key = Some(key);
+        window.vault(|vault, cx| {
+            let change = |contents: &mut Contents| contents.identities = vec![admin];
+            vault.change(change, cx).detach();
+        });
+        window.advance_clock(Duration::ZERO);
+    };
+    let connect = |window: &mut Window, host: &VaultHost, state: SessionState| {
+        window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
+        window.look_at_shown();
+        window.wait_until("the host has answered", |window| {
+            if window.asks_for_host_key() {
+                window.click("accept-host-key");
+            }
+            window.state() == state
+        });
+    };
+    change(&mut window, right.id);
+    for host in &hosts[..2] {
+        connect(&mut window, host, SessionState::Connected);
+        window.wait_for_prompt();
+    }
+
+    // The new key counts for both, but not for a session that is running.
+    change(&mut window, other.id);
+    window.run_command("echo still-$((40 + 2))");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("still-42")
+    });
+    let rejected = SessionState::Ended(EndReason::AuthenticationRejected);
+    for host in &hosts[..2] {
+        connect(&mut window, host, rejected);
+    }
+    change(&mut window, right.id);
+    for host in &hosts[..2] {
+        connect(&mut window, host, SessionState::Connected);
+    }
+}
+
+/// A Host with nothing but a user, over a wrong password to a saved one.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_for_the_password_until_it_is_saved(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let guest = host.guest();
+    let mut window = Window::open(guest.clone(), cx).await;
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::AwaitingLogin);
+    window.input("wrong");
+    window.press("enter");
+    window.wait_until("the host rejects it", |window| {
+        window.label("password-reason").as_deref()
+            == Some("The host has rejected the password. Try again.")
+    });
+    window.click("save-password");
+    window.focus("login-password");
+    window.input(GUEST_PASSWORD);
+    window.press("enter");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+
+    window.sessions(|sessions, window, cx| sessions.open_another(&guest, window, cx));
+    window.look_at_shown();
+    window.wait_until("the session goes on", |window| {
+        window.state() != SessionState::Connecting
+    });
+    assert_eq!(window.state(), SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("whoami");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\nguest\n")
+    });
 }
 
 #[gpui_kit::test]
@@ -812,6 +917,18 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
         .len();
     window.quit();
     host.wait_for_log(before + ended, "Received disconnect from", 2);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn stays_in_view_whatever_the_hosts_are_filtered_by(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.click_tab(0);
+    window.click("filter");
+    window.input("no host is called like this");
+    assert!(window.is_there("no-match"));
+    assert_eq!(window.tiles("live-sessions").len(), 1);
 }
 
 #[gpui_kit::test]

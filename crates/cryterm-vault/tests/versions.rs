@@ -7,17 +7,33 @@ mod support;
 
 use std::{
     fs,
+    path::Path,
     time::{Duration, SystemTime},
 };
 
+use cryterm_sync_protocol::{Blob, DeviceId, StateId};
 use cryterm_vault::{
-    AutoLock, Backup, Contents, HostLogin, KdfCost, KnownHost, RecoveryCode, Settings, Vault,
+    AutoLock, Backup, Contents, Device, EntryId, HostLogin, KdfCost, KnownHost, RecoveryCode,
+    Removal, RemovalKind, Settings, Vault, VaultKey,
 };
-use support::password;
+use support::{
+    EXAMPLE_CODE, OTHER_PASSWORD, PAST_PASSWORD, SYNCED_PASSWORD, password,
+    passwords_beside_the_entries, time,
+};
 
 const VERSION_1: &[u8] = include_bytes!("data/version-1.cryterm");
 const VERSION_1_PASSWORD: &str = "example password of version 1";
 const VERSION_1_RECOVERY_CODE: &str = "YWWT-CZJY-NV1D-A1N1-46ZB-9XA2-GR1F-T83A";
+
+const VERSION_2: &[u8] = include_bytes!("data/version-2.cryterm");
+const VERSION_2_PASSWORD: &str = "example password of version 2";
+const VERSION_2_RECOVERY_CODE: &str = "0YHN-V341-E8Z1-FWKK-K1QT-Z58B-38B5-QNER";
+
+const BACKUP_VERSION_2: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/version-2.cryterm-backup"
+);
+const BACKUP_VERSION_2_PASSWORD: &str = "example password of backup version 2";
 
 const BACKUP_VERSION_1: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -26,7 +42,6 @@ const BACKUP_VERSION_1: &str = concat!(
 const BACKUP_VERSION_1_PASSWORD: &str = "example password of backup version 1";
 
 fn assert_contents_of_version_1(vault: &Vault) {
-    let time = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds);
     let text = |secret| vault.unseal(secret).unwrap().as_str().to_owned();
     let contents = vault.contents();
 
@@ -97,7 +112,7 @@ fn assert_contents_of_version_1(vault: &Vault) {
 fn assert_settings_of_version_1(vault: &Vault) {
     let settings = Settings {
         auto_lock: AutoLock::AfterMinutes(25),
-        password_entered_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_007),
+        password_entered_at: time(7),
     };
     assert_eq!(vault.contents().settings, settings);
 }
@@ -145,6 +160,156 @@ fn restores_a_backup_of_version_1() {
     assert_contents_of_version_1(&existing);
 }
 
+/// The History and the Conflict, which a Backup has as well.
+fn assert_past_of_version_2(vault: &Vault) {
+    let contents = vault.contents();
+    let identity = contents.identities[0].id;
+    let ([change], [conflict]) = (contents.history.as_slice(), contents.conflicts.as_slice())
+    else {
+        panic!("one change and one conflict");
+    };
+    let entry = EntryId::Identity(identity);
+    assert_eq!((change.before.entry(), change.device), (entry, None));
+    assert_eq!(conflict.other.entry(), entry);
+    assert_eq!(conflict.at, time(10));
+    assert_eq!(conflict.device, Some(DeviceId([2; 16])));
+}
+
+#[test]
+fn opens_a_vault_of_version_2() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.cryterm"), VERSION_2).unwrap();
+    let vault = Vault::unlock(dir.path(), &password(VERSION_2_PASSWORD)).unwrap();
+    // The entries are the same as in version 1.
+    assert_contents_of_version_1(&vault);
+    assert_settings_of_version_1(&vault);
+    assert_past_of_version_2(&vault);
+    let [past, other, synced] = [PAST_PASSWORD, OTHER_PASSWORD, SYNCED_PASSWORD];
+    assert_eq!(
+        passwords_beside_the_entries(&vault),
+        [past, other, synced, other, synced, other]
+    );
+
+    let contents = vault.contents();
+    let sync = contents.sync.as_ref().unwrap();
+    let public_key = sync.private_key.public_key();
+    let device = |number, removed| Device {
+        id: DeviceId([number; 16]),
+        name: format!("harbor computer {number}"),
+        public_key,
+        added_at: time(8),
+        pushes: 3,
+        removed,
+    };
+    let lost = Removal {
+        at: time(9),
+        kind: RemovalKind::Lost,
+    };
+    assert!(contents.devices == [device(1, None), device(2, Some(lost))]);
+    let recovery = contents.recovery.as_ref().unwrap();
+    assert_eq!(recovery.envelope, Blob(vec![1, 2, 3]));
+    assert_eq!(recovery.proof_hash, [4; 32]);
+    assert_eq!(sync.token.expose(), &[6; 32]);
+    assert_eq!(sync.unlock_secret.expose(), &[7; 32]);
+    assert_eq!(sync.base.as_ref().unwrap().state, StateId([8; 16]));
+    let pending = sync.pending_key.as_ref().unwrap();
+    assert_eq!(pending.key.as_bytes(), &[9; 32]);
+    assert_eq!(
+        (pending.generation.number, pending.generation.id),
+        (1, [5; 16])
+    );
+    let unconfirmed = contents.unconfirmed_recovery_code.as_ref().unwrap();
+    for code in [&pending.recovery_code, unconfirmed] {
+        assert_eq!(code.groups().join("-"), EXAMPLE_CODE);
+    }
+    drop(vault);
+
+    let code = RecoveryCode::parse(VERSION_2_RECOVERY_CODE).unwrap();
+    Vault::reset_password(dir.path(), &code, &password("another password")).unwrap();
+}
+
+#[test]
+fn restores_a_backup_of_version_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_password = password(BACKUP_VERSION_2_PASSWORD);
+    let backup = Backup::open(BACKUP_VERSION_2.as_ref(), &backup_password).unwrap();
+    let new_password = password("another password");
+    let (vault, _) =
+        Vault::create_from_backup(dir.path(), backup, &new_password, KdfCost::MINIMUM).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert_past_of_version_2(&vault);
+    assert_eq!(
+        passwords_beside_the_entries(&vault),
+        [PAST_PASSWORD, OTHER_PASSWORD]
+    );
+}
+
+fn old_vaults(dir: &Path) -> Vec<Vec<u8>> {
+    let paths = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    paths
+        .filter(|path| path.extension().is_some_and(|extension| extension == "old"))
+        .map(|path| fs::read(path).unwrap())
+        .collect()
+}
+
+/// The app knows neither the password nor the code while it converts, and both
+/// have to open the Vault afterwards.
+#[test]
+fn a_change_converts_a_vault_of_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.cryterm");
+    fs::write(&path, VERSION_1).unwrap();
+    let version_1_password = password(VERSION_1_PASSWORD);
+    let mut vault = Vault::unlock(dir.path(), &version_1_password).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), VERSION_1);
+    for _ in 0..2 {
+        vault.change(|_| ()).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[7..9], [2, 0]);
+        // Until the new one has been opened.
+        assert_eq!(old_vaults(dir.path()), [VERSION_1]);
+    }
+    let key = VaultKey::from_bytes(vault.key().as_bytes());
+    drop(vault);
+
+    let vault = Vault::unlock(dir.path(), &version_1_password).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert_settings_of_version_1(&vault);
+    assert!(old_vaults(dir.path()).is_empty());
+    drop(vault);
+    Vault::unlock_with_key(dir.path(), &key).unwrap();
+    let code = RecoveryCode::parse(VERSION_1_RECOVERY_CODE).unwrap();
+    let new_password = password("another password");
+    let (vault, _) = Vault::reset_password(dir.path(), &code, &new_password).unwrap();
+    assert_contents_of_version_1(&vault);
+}
+
+#[test]
+fn a_conversion_cut_short_leaves_the_vault_of_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    // The new Vault was not there yet.
+    fs::write(dir.path().join("vault.cryterm.1.old"), VERSION_1).unwrap();
+    let vault = Vault::unlock(dir.path(), &password(VERSION_1_PASSWORD)).unwrap();
+    assert_contents_of_version_1(&vault);
+}
+
+#[test]
+fn a_new_password_converts_a_vault_of_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.cryterm"), VERSION_1).unwrap();
+    let mut vault = Vault::unlock(dir.path(), &password(VERSION_1_PASSWORD)).unwrap();
+    let new_password = password("another password");
+    vault.change_password(&new_password).unwrap();
+    assert_eq!(old_vaults(dir.path()), [VERSION_1]);
+    vault.change(|_| ()).unwrap();
+    assert_eq!(old_vaults(dir.path()), [VERSION_1]);
+    drop(vault);
+    let vault = Vault::unlock(dir.path(), &new_password).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert!(old_vaults(dir.path()).is_empty());
+}
+
 /// The example file can hold only one of them.
 #[test]
 fn reads_every_auto_lock_of_version_1() {
@@ -161,8 +326,9 @@ fn reads_every_auto_lock_of_version_1() {
 #[test]
 fn refuses_a_field_it_does_not_know() {
     let dir = tempfile::tempdir().unwrap();
-    let (vault, _) = support::create(dir.path());
-    let known = serde_json::to_value(support::contents(&vault)).unwrap();
+    let (mut vault, _) = support::create(dir.path());
+    support::fill_with_sync(&mut vault);
+    let known = serde_json::to_value(vault.contents()).unwrap();
     assert!(serde_json::from_value::<Contents>(known.clone()).is_ok());
     for place in [
         "",
@@ -173,6 +339,17 @@ fn refuses_a_field_it_does_not_know() {
         "/keys/0",
         "/known_hosts/0",
         "/settings",
+        "/devices/1",
+        "/devices/1/removed",
+        "/conflicts/0",
+        "/conflicts/0/other/Identity/1/Login",
+        "/history/0",
+        "/recovery",
+        "/sync",
+        "/sync/base",
+        "/sync/base/shared",
+        "/sync/sent",
+        "/sync/pending_key",
     ] {
         let mut newer = known.clone();
         newer.pointer_mut(place).unwrap()["new_field"] = true.into();

@@ -3,12 +3,11 @@ use russh::{
     client::{self, ChannelOpenHandle, Config, Msg, Session},
     keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate},
 };
-use tokio::{
-    select,
-    sync::{mpsc, watch},
-};
 
-use crate::{HostKey, HostKeyPrompt, SessionEvent, SessionTimings, transport::SharedConnection};
+use crate::{
+    HostKey, HostKeyPrompt, SessionEvent, SessionTimings, agent::Agent, owner::Owner,
+    transport::SharedConnection,
+};
 
 /// How much the Host may send before the app has to catch up. All of it is
 /// still to be shown after Ctrl+C, so more speed over a slow connection would
@@ -64,15 +63,15 @@ pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Co
 }
 
 /// Answers russh's question about the host key and keeps the Host from opening
-/// channels.
+/// channels other than those for its agent.
 pub(crate) struct Client {
     /// The keys to insist on. Without any, the owner of the session is asked.
     pub(crate) known_host_keys: Vec<HostKey>,
-    pub(crate) events: mpsc::Sender<SessionEvent>,
-    /// Whether an answer is being waited for.
-    pub(crate) asking: watch::Sender<bool>,
+    pub(crate) owner: Owner,
     /// russh reads nothing while it waits for the answer.
     pub(crate) connection: SharedConnection,
+    /// For a Host with agent forwarding.
+    pub(crate) agent: Option<Agent>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -107,23 +106,23 @@ impl client::Handler for Client {
         }
 
         let (prompt, answer) = HostKeyPrompt::new(key.clone());
-        self.asking.send_replace(true);
-        // Without a receiver the prompt is dropped, which means no.
-        let _ = self.events.send(SessionEvent::HostKey(prompt)).await;
-        let accepted = select! {
-            answer = answer => answer.unwrap_or(false),
-            () = self.connection.hung_up() => return Err(ClientError::HungUp),
+        let hung_up = async {
+            self.connection.hung_up().await;
+            ClientError::HungUp
         };
-        self.asking.send_replace(false);
-        if !accepted {
+        let stop = self.owner.stop;
+        let event = SessionEvent::HostKey { stop, prompt };
+        // Without an answer the key is not trusted.
+        let accepted = self.owner.ask(event, answer, hung_up).await?;
+        if accepted != Some(true) {
             return Err(ClientError::HostKeyRejected);
         }
         self.known_host_keys.push(key);
         Ok(true)
     }
 
-    // CryTerm never asks a Host to open a channel. Dropping the reply rejects
-    // it, while russh accepts by default and keeps it until the Host closes it.
+    // CryTerm asks a Host for no channels but those for its agent. Dropping the
+    // reply rejects it, while russh accepts by default and keeps it until the Host closes it.
     // Only channels of an unknown type are rejected by russh itself.
 
     async fn server_channel_open_session(
@@ -137,10 +136,15 @@ impl client::Handler for Client {
 
     async fn server_channel_open_agent_forward(
         &mut self,
-        _channel: Channel<Msg>,
-        _reply: ChannelOpenHandle,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), ClientError> {
+        if let Some(agent) = &self.agent
+            && agent.serve(channel)
+        {
+            reply.accept().await;
+        }
         Ok(())
     }
 

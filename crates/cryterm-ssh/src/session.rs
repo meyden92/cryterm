@@ -1,9 +1,9 @@
-use std::{future::pending, mem, pin::pin, sync::Arc, time::Duration};
+use std::{future::pending, iter, mem, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
-    Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
-    client::{self, AuthResult, Handle, Msg},
-    keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg},
+    Channel, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
+    client::{self, Handle, Msg},
+    keys::PublicKey,
 };
 use tokio::{
     net::TcpStream,
@@ -13,8 +13,11 @@ use tokio::{
 };
 
 use crate::{
-    HostKey, HostKeyPrompt, PrivateKey,
+    HostKey, HostKeyPrompt, Login, LoginPrompt, SignaturePrompt,
+    agent::Agent,
     client::{Client, ClientError, config},
+    login::log_in,
+    owner::Owner,
     transport::{Lease, Transport},
 };
 
@@ -36,16 +39,34 @@ const REPLY_BUFFER: usize = 1024;
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct SessionOptions {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    /// Dropped as soon as the login is over. Behind a pointer, because moving a
-    /// key would leave copies in memory that nothing overwrites.
-    pub key: Arc<PrivateKey>,
-    /// The keys of which the Host has to show one. Without any, the session asks.
-    pub known_host_keys: Vec<HostKey>,
+    /// The way to the target, in this order. Without any, the session goes there
+    /// directly.
+    pub jump_hosts: Vec<Hop>,
+    pub target: Hop,
+    /// The keys that the target may use through agent forwarding, which is off
+    /// without any.
+    pub forwarded_keys: Vec<PublicKey>,
     pub size: WindowSize,
     pub timings: SessionTimings,
+}
+
+/// One of the Hosts that a session logs in to.
+pub struct Hop {
+    /// Looked up by the Jump Host before it, if there is one.
+    pub host: String,
+    pub port: u16,
+    /// Dropped as soon as the login is over.
+    pub login: Login,
+    /// The keys of which the Host has to show one. Without any, the session asks.
+    pub known_host_keys: Vec<HostKey>,
+}
+
+/// Which of the Hosts on the way something is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// By the index in [`SessionOptions::jump_hosts`].
+    JumpHost(usize),
+    Target,
 }
 
 /// How many cells the terminal has and how many pixels they cover.
@@ -60,7 +81,8 @@ pub struct WindowSize {
 #[derive(Clone, Copy, Debug)]
 pub struct SessionTimings {
     /// For everything until the shell runs, without the time in which the
-    /// owner decides about the host key.
+    /// owner decides about the host key or answers for the login, and in which
+    /// the Host checks such an answer. Begins anew for every Host on the way.
     pub connect_timeout: Duration,
     /// How long the Host may be silent before it is asked for a sign of life.
     pub keepalive_interval: Duration,
@@ -81,12 +103,31 @@ impl Default for SessionTimings {
 #[derive(Debug)]
 pub enum SessionEvent {
     /// The session waits until the prompt is answered.
-    HostKey(HostKeyPrompt),
+    HostKey {
+        stop: Stop,
+        prompt: HostKeyPrompt,
+    },
+    /// The session waits until the prompt is answered. Comes after the host key
+    /// is confirmed, and as often as the Host wants to know something.
+    LoginQuestion {
+        stop: Stop,
+        prompt: LoginPrompt,
+    },
     /// The shell runs.
     Connected,
+    /// The Host does not allow agent forwarding.
+    ForwardingRefused,
+    /// The Host wants a signature from a forwarded key. There is one request at a
+    /// time for each key, and the session goes on meanwhile. May come before
+    /// `Connected`, because the Host can ask as soon as it has accepted the login.
+    SignatureRequest(SignaturePrompt),
     Output(Vec<u8>),
-    /// Always the last event.
-    Ended(EndReason),
+    /// Always the last event. `stop` tells where the reason lies. It is the target
+    /// when the owner has closed the session.
+    Ended {
+        stop: Stop,
+        reason: EndReason,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +138,10 @@ pub enum EndReason {
     },
     /// Nothing answers at the address, or nothing that CryTerm can talk to.
     Unreachable,
+    /// The Jump Host does not connect anyone to the next Host.
+    JumpRefused,
+    /// The Jump Host cannot connect to the next Host.
+    UnreachableFromJumpHost,
     TimedOut,
     /// The Host speaks SSH, but there is no secure way to talk to it.
     NegotiationFailed,
@@ -111,9 +156,13 @@ pub enum EndReason {
 
 /// What the owner wants, of which only the latest state counts.
 #[derive(Clone, Copy)]
-struct Wishes {
+pub(crate) struct Wishes {
     size: WindowSize,
-    closed: bool,
+    pub(crate) closed: bool,
+    /// Whether agent forwarding rests.
+    pub(crate) paused: bool,
+    /// How often that has begun, so that nobody misses a short pause.
+    pub(crate) pauses: u64,
 }
 
 /// Controls a session. Dropping it closes the session.
@@ -147,6 +196,15 @@ impl SessionHandle {
         self.wishes.send_modify(|wishes| wishes.closed = true);
     }
 
+    /// While this is on, the Host cannot use any key, nor see which there are, and
+    /// open requests are refused.
+    pub fn pause_forwarding(&self, paused: bool) {
+        self.wishes.send_modify(|wishes| {
+            wishes.pauses += u64::from(paused);
+            wishes.paused = paused;
+        });
+    }
+
     /// Whether the session is over and the Host has been told.
     pub fn is_ended(&self) -> bool {
         self.input.is_closed()
@@ -166,7 +224,7 @@ impl SessionEvents {
     /// The next event, or `None` after the last one.
     pub async fn next(&mut self) -> Option<SessionEvent> {
         let event = self.0.as_mut()?.recv().await;
-        if let Some(SessionEvent::Ended(_)) = event {
+        if let Some(SessionEvent::Ended { .. }) = event {
             // russh may still be about to ask for the host key.
             self.0 = None;
         }
@@ -181,10 +239,12 @@ pub fn open(options: SessionOptions, runtime: &runtime::Handle) -> (SessionHandl
     let (wishes, wishes_receiver) = watch::channel(Wishes {
         size: options.size,
         closed: false,
+        paused: false,
+        pauses: 0,
     });
     let (events, event_receiver) = mpsc::channel(EVENT_BUFFER);
     runtime.spawn(async move {
-        let reason = run(
+        let (stop, reason) = run(
             options,
             input_receiver,
             reply_receiver,
@@ -192,9 +252,9 @@ pub fn open(options: SessionOptions, runtime: &runtime::Handle) -> (SessionHandl
             &events,
         )
         .await;
-        tracing::info!(?reason, "session ended");
+        tracing::info!(?stop, ?reason, "session ended");
         // Fails when the owner is gone.
-        let _ = events.send(SessionEvent::Ended(reason)).await;
+        let _ = events.send(SessionEvent::Ended { stop, reason }).await;
     });
     let handle = SessionHandle {
         input,
@@ -211,130 +271,223 @@ async fn run(
     mut replies: mpsc::Receiver<Vec<u8>>,
     wishes: watch::Receiver<Wishes>,
     events: &mpsc::Sender<SessionEvent>,
-) -> EndReason {
+) -> (Stop, EndReason) {
     let mut closing = wishes.clone();
     let mut closed = pin!(async move {
         // An error means that the handle was dropped.
         let _ = closing.wait_for(|wishes| wishes.closed).await;
     });
+    let by_user = (Stop::Target, EndReason::ClosedByUser);
 
+    let mut path = Vec::new();
     let connected = select! {
         biased;
-        () = &mut closed => Err(EndReason::ClosedByUser),
-        result = connect(options, &wishes, events) => result,
+        () = &mut closed => Err(by_user),
+        result = connect(options, &mut path, &wishes, events) => result,
     };
     let shell = match connected {
         Ok(shell) => shell,
-        Err(reason) => return reason,
+        Err((stop, reason)) => {
+            let broken = match reason {
+                // That is also how it looks when a Jump Host before it is gone.
+                EndReason::Unreachable | EndReason::ConnectionLost => broken(&path),
+                _ => None,
+            };
+            leave(path).await;
+            if reason == EndReason::ClosedByUser {
+                return by_user;
+            }
+            return match broken {
+                Some(stop) => (stop, EndReason::ConnectionLost),
+                None => (stop, reason),
+            };
+        }
     };
 
     let (mut output, channel) = shell.channel.split();
     let end = select! {
         biased;
         () = &mut closed => End::Closed(EndReason::ClosedByUser),
-        end = forward_output(&mut output, events) => end,
+        end = forward_output(&mut output, shell.forwarding_refused, events) => end,
         () = forward_input(&channel, &mut input, &mut replies) => unreachable!("runs until it is dropped"),
         () = forward_size(&channel, shell.size, wishes) => unreachable!("runs until it is dropped"),
     };
     // russh waits for room in the channel. Without a reader it goes on.
     drop(output);
 
-    let goodbye = async {
-        let _ = shell
-            .connection
-            .disconnect(Disconnect::ByApplication, "", "")
-            .await;
-        shell.connection.await
-    };
-    let connection_result = timeout(GOODBYE_TIMEOUT, goodbye).await;
-    match (end, connection_result) {
-        (End::Closed(reason), _) => reason,
-        // russh only ends without an error when the Host has said goodbye.
-        (End::Vanished { exit_status }, Ok(Ok(()))) => EndReason::ClosedByHost { exit_status },
-        (End::Vanished { .. }, _) => EndReason::ConnectionLost,
+    let broken = broken(&path);
+    let said_goodbye = leave(path).await;
+    match end {
+        End::Closed(reason) => (Stop::Target, reason),
+        End::Vanished { exit_status } if said_goodbye => {
+            (Stop::Target, EndReason::ClosedByHost { exit_status })
+        }
+        End::Vanished { .. } => (broken.unwrap_or(Stop::Target), EndReason::ConnectionLost),
     }
 }
 
-/// A shell that runs on a Host.
-struct Shell {
-    connection: Handle<Client>,
-    channel: Channel<Msg>,
-    /// The size the Host knows.
-    size: WindowSize,
+/// The connection to a Host that has accepted the login.
+struct Connection {
+    stop: Stop,
+    handle: Handle<Client>,
     _lease: Lease,
 }
 
+/// The first connection that is gone. Those after it ran through it.
+fn broken(path: &[Connection]) -> Option<Stop> {
+    let broken = path.iter().find(|connection| connection.handle.is_closed());
+    broken.map(|connection| connection.stop)
+}
+
+/// Closes all connections, the last one first, because the others carry it. Returns
+/// whether the last Host has said goodbye itself.
+async fn leave(mut path: Vec<Connection>) -> bool {
+    let mut said_goodbye = None;
+    let goodbyes = async {
+        while let Some(Connection { handle, _lease, .. }) = path.pop() {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            // russh only ends without an error when the Host has said goodbye.
+            let result = handle.await;
+            said_goodbye.get_or_insert(result.is_ok());
+        }
+    };
+    // Whatever is left closes when it is dropped.
+    let _ = timeout(GOODBYE_TIMEOUT, goodbyes).await;
+    said_goodbye.unwrap_or(false)
+}
+
+/// A shell that runs on the target.
+struct Shell {
+    channel: Channel<Msg>,
+    /// The size the Host knows.
+    size: WindowSize,
+    forwarding_refused: bool,
+}
+
+/// Logs in to one Host after the other. Leaves the connections in `path`, also when it
+/// fails or is cancelled.
 async fn connect(
     options: SessionOptions,
+    path: &mut Vec<Connection>,
     wishes: &watch::Receiver<Wishes>,
     events: &mpsc::Sender<SessionEvent>,
-) -> Result<Shell, EndReason> {
+) -> Result<Shell, (Stop, EndReason)> {
     let timings = options.timings;
+    // The sender lives as long as this function, which `without_pauses` relies on.
     let (asking, asked) = watch::channel(false);
+    let owner = |stop| Owner {
+        stop,
+        events: events.clone(),
+        asking: asking.clone(),
+    };
+    let jump_hosts = options.jump_hosts.into_iter().enumerate();
+    for (index, hop) in jump_hosts {
+        let stop = Stop::JumpHost(index);
+        let connecting = log_in_to(hop, path, timings, owner(stop), None);
+        let result = without_pauses(timings.connect_timeout, asked.clone(), connecting).await;
+        let connection = result.unwrap_or(Err((stop, EndReason::TimedOut)))?;
+        path.push(connection);
+    }
+
+    let stop = Stop::Target;
+    let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());
+    let forwards_agent = agent.is_some();
     let connecting = async {
-        let stream = TcpStream::connect((options.host.as_str(), options.port))
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "cannot reach the host");
-                EndReason::Unreachable
-            })?;
-        // Every key press is a small packet that should not wait for the next.
-        if let Err(error) = stream.set_nodelay(true) {
-            tracing::warn!(%error, "cannot turn off the delay of small packets");
-        }
-        let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
-        let (transport, lease) = Transport::new(stream, write_timeout);
-        let config = config(timings, &options.known_host_keys);
-        let client = Client {
-            known_host_keys: options.known_host_keys,
-            events: events.clone(),
-            asking: asking.clone(),
-            connection: transport.connection(),
-        };
-        let mut connection = client::connect_stream(Arc::new(config), transport, client)
-            .await
-            .map_err(|error| match error {
-                ClientError::HostKeyRejected => EndReason::HostKeyRejected,
-                ClientError::HostKeyChanged => EndReason::HostKeyChanged,
-                ClientError::HungUp => EndReason::ConnectionLost,
-                ClientError::Ssh(error) => {
-                    tracing::warn!(%error, "cannot agree on a connection with the host");
-                    match error {
-                        // No SSH server, or one that hung up first.
-                        russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
-                            EndReason::Unreachable
-                        }
-                        _ => EndReason::NegotiationFailed,
-                    }
-                }
-            })?;
-        if !authenticate(&mut connection, options.user, options.key)
-            .await
-            .map_err(lost)?
-        {
-            return Err(refusal(connection).await);
-        }
-        let (channel, size) =
-            start_shell(&connection, wishes)
-                .await
-                .map_err(|error| match error {
-                    russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
-                        tracing::warn!(%error, "the host refuses the shell");
-                        EndReason::ShellRefused
-                    }
-                    error => lost(error),
-                })?;
-        Ok(Shell {
-            connection,
-            channel,
-            size,
-            _lease: lease,
+        let connection = log_in_to(options.target, path, timings, owner(stop), agent).await?;
+        // Before the shell runs, so that the goodbye is not left out if it never does.
+        path.push(connection);
+        let target = &path.last().expect("has just been added").handle;
+        let shell = start_shell(target, forwards_agent, wishes).await;
+        shell.map_err(|error| match error {
+            russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
+                tracing::warn!(%error, "the host refuses the shell");
+                (stop, EndReason::ShellRefused)
+            }
+            error => (stop, lost(error)),
         })
     };
-    // `asking` lives as long as this function, so `asked` always has a sender.
     let result = without_pauses(timings.connect_timeout, asked, connecting).await;
-    drop(asking);
-    result.unwrap_or(Err(EndReason::TimedOut))
+    result.unwrap_or(Err((stop, EndReason::TimedOut)))
+}
+
+/// Connects to a Host, through the last one in `path` if there is one, and logs in.
+async fn log_in_to(
+    hop: Hop,
+    path: &[Connection],
+    mut timings: SessionTimings,
+    owner: Owner,
+    agent: Option<Agent>,
+) -> Result<Connection, (Stop, EndReason)> {
+    let stop = owner.stop;
+    // When nothing answers any more, the connection that is broken should end first,
+    // and not one that runs through it.
+    timings.keepalive_max += path.len();
+    let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
+    let (transport, lease) = match path.last() {
+        None => {
+            let stream = TcpStream::connect((hop.host.as_str(), hop.port)).await;
+            let stream = stream.map_err(|error| {
+                tracing::warn!(%error, "cannot reach the host");
+                (stop, EndReason::Unreachable)
+            })?;
+            // Every key press is a small packet that should not wait for the next.
+            if let Err(error) = stream.set_nodelay(true) {
+                tracing::warn!(%error, "cannot turn off the delay of small packets");
+            }
+            Transport::new(stream, write_timeout)
+        }
+        Some(jump_host) => {
+            let channel = jump_host.handle.channel_open_direct_tcpip(
+                hop.host,
+                hop.port.into(),
+                "127.0.0.1",
+                0,
+            );
+            let channel = channel.await.map_err(|error| {
+                tracing::warn!(%error, "the jump host opens no way to the next host");
+                let reason = match error {
+                    russh::Error::ChannelOpenFailure(ChannelOpenFailure::ConnectFailed) => {
+                        EndReason::UnreachableFromJumpHost
+                    }
+                    russh::Error::ChannelOpenFailure(_) => EndReason::JumpRefused,
+                    _ => EndReason::ConnectionLost,
+                };
+                (jump_host.stop, reason)
+            })?;
+            Transport::new(channel.into_stream(), write_timeout)
+        }
+    };
+    let config = config(timings, &hop.known_host_keys);
+    let client = Client {
+        known_host_keys: hop.known_host_keys,
+        owner: owner.clone(),
+        connection: transport.connection(),
+        agent,
+    };
+    let shared = transport.connection();
+    let handle = client::connect_stream(Arc::new(config), transport, client).await;
+    let handle = handle.map_err(|error| match error {
+        ClientError::HostKeyRejected => (stop, EndReason::HostKeyRejected),
+        ClientError::HostKeyChanged => (stop, EndReason::HostKeyChanged),
+        ClientError::HungUp => (stop, EndReason::ConnectionLost),
+        ClientError::Ssh(error) => {
+            tracing::warn!(%error, "cannot agree on a connection with the host");
+            let reason = match error {
+                // No SSH server, or one that hung up first.
+                russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
+                    EndReason::Unreachable
+                }
+                _ => EndReason::NegotiationFailed,
+            };
+            (stop, reason)
+        }
+    })?;
+    let handle = log_in(handle, hop.login, &owner, shared).await;
+    Ok(Connection {
+        stop,
+        handle: handle.map_err(|reason| (stop, reason))?,
+        _lease: lease,
+    })
 }
 
 fn lost(error: russh::Error) -> EndReason {
@@ -366,40 +519,16 @@ async fn without_pauses<T>(
     }
 }
 
-/// Whether the Host accepts the user with this key.
-async fn authenticate(
-    connection: &mut Handle<Client>,
-    user: String,
-    key: Arc<PrivateKey>,
-) -> Result<bool, russh::Error> {
-    // Only used for RSA. SHA-1, which an old Host may ask for, is left out.
-    let mut hash = HashAlg::Sha512;
-    if matches!(key.algorithm(), Algorithm::Rsa { .. })
-        && let Some(Some(supported)) = connection.best_supported_rsa_hash().await?
-    {
-        hash = supported;
-    }
-    let key = PrivateKeyWithHashAlg::new(key, Some(hash));
-    let result = connection.authenticate_publickey(user, key).await?;
-    Ok(matches!(result, AuthResult::Success))
-}
-
-/// Tells a rejected login from a connection that broke meanwhile, for which
-/// russh reports the same.
-async fn refusal(connection: Handle<Client>) -> EndReason {
-    if connection.is_closed() && connection.await.is_err() {
-        EndReason::ConnectionLost
-    } else {
-        EndReason::AuthenticationRejected
-    }
-}
-
 async fn start_shell(
     connection: &Handle<Client>,
+    forwards_agent: bool,
     wishes: &watch::Receiver<Wishes>,
-) -> Result<(Channel<Msg>, WindowSize), russh::Error> {
+) -> Result<Shell, russh::Error> {
     let mut channel = connection.channel_open_session().await?;
     let size = wishes.borrow().size;
+    if forwards_agent {
+        channel.agent_forward(true).await?;
+    }
     channel
         .request_pty(
             true,
@@ -412,17 +541,29 @@ async fn start_shell(
         )
         .await?;
     channel.request_shell(true).await?;
+    let forwarding_refused = forwards_agent && !is_granted(&mut channel).await?;
     for _ in ["the terminal", "the shell"] {
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Success) => break,
-                Some(ChannelMsg::WindowAdjusted { .. }) => {}
-                Some(_) => return Err(russh::Error::RequestDenied),
-                None => return Err(russh::Error::Disconnect),
-            }
+        if !is_granted(&mut channel).await? {
+            return Err(russh::Error::RequestDenied);
         }
     }
-    Ok((channel, size))
+    Ok(Shell {
+        channel,
+        size,
+        forwarding_refused,
+    })
+}
+
+/// What the Host answers to the next request that was sent.
+async fn is_granted(channel: &mut Channel<Msg>) -> Result<bool, russh::Error> {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(true),
+            Some(ChannelMsg::WindowAdjusted { .. }) => {}
+            Some(_) => return Ok(false),
+            None => return Err(russh::Error::Disconnect),
+        }
+    }
 }
 
 enum End {
@@ -434,9 +575,16 @@ enum End {
 
 /// Passes on what the shell sends. What arrives while the owner is busy becomes
 /// one event, because a Host may send its output in thousands of tiny packets.
-async fn forward_output(output: &mut ChannelReadHalf, events: &mpsc::Sender<SessionEvent>) -> End {
-    if events.send(SessionEvent::Connected).await.is_err() {
-        return End::Closed(EndReason::ClosedByUser);
+async fn forward_output(
+    output: &mut ChannelReadHalf,
+    forwarding_refused: bool,
+    events: &mpsc::Sender<SessionEvent>,
+) -> End {
+    let refused = forwarding_refused.then_some(SessionEvent::ForwardingRefused);
+    for event in iter::once(SessionEvent::Connected).chain(refused) {
+        if events.send(event).await.is_err() {
+            return End::Closed(EndReason::ClosedByUser);
+        }
     }
     let mut exit_status = None;
     let mut waiting = Vec::new();
@@ -527,13 +675,16 @@ mod tests {
     async fn nothing_comes_after_the_end() {
         let (sender, receiver) = mpsc::channel(2);
         let mut events = SessionEvents(Some(receiver));
-        let reason = EndReason::ClosedByUser;
-        sender.send(SessionEvent::Ended(reason)).await.unwrap();
+        let (stop, reason) = (Stop::Target, EndReason::ClosedByUser);
+        let end = SessionEvent::Ended { stop, reason };
+        sender.send(end).await.unwrap();
         let key = PublicKey::from(Ed25519PublicKey([0; 32]));
         let (prompt, answer) = HostKeyPrompt::new(HostKey::new(key));
-        sender.send(SessionEvent::HostKey(prompt)).await.unwrap();
+        let question = SessionEvent::HostKey { stop, prompt };
+        sender.send(question).await.unwrap();
 
-        assert!(matches!(events.next().await, Some(SessionEvent::Ended(_))));
+        let event = events.next().await;
+        assert!(matches!(event, Some(SessionEvent::Ended { .. })));
         // Without an owner the question answers itself with no.
         let answer = timeout(Duration::from_secs(1), answer).await;
         assert!(matches!(answer, Ok(Err(_))));

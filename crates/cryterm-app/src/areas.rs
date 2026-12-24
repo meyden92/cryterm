@@ -1,17 +1,30 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    Hosts, Sessions, VaultState, hosts_area::HostsArea, keys_area::KeysArea,
+    Hosts, Identities, Sessions, VaultState, hosts_area::HostsArea, keys_area::KeysArea,
     settings_area::SettingsArea, trash_area::TrashArea,
 };
 
-/// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
-/// side panel.
+/// The Hosts, the Identities, the Sessions and the Vault of the window, for the
+/// views of the Areas and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
+    pub identities: Entity<Identities>,
     pub sessions: Entity<Sessions>,
     pub vault: Entity<VaultState>,
+}
+
+impl AreaContext {
+    /// Tells the user what would be lost with the window or with the contents of
+    /// the Vault.
+    pub(crate) fn unsaved_input(&self, cx: &App) -> Vec<&'static str> {
+        let hosts = self.hosts.read(cx).area();
+        let hosts = hosts.and_then(|area| area.read(cx).unsaved_input(cx));
+        let identities = self.identities.read(cx).area();
+        let identities = identities.and_then(|area| area.read(cx).unsaved_input(cx));
+        hosts.into_iter().chain(identities).collect()
+    }
 }
 
 /// A part of the app that the navigation leads to.
@@ -33,13 +46,13 @@ pub const AREAS: &[Area] = &[
         name: "Hosts",
         icon: IconName::Server,
         purpose: "Here you will find all your hosts and connect to them.",
-        view: Some(|context, _, cx| cx.new(|cx| HostsArea::new(context, cx)).into()),
+        view: Some(|context, window, cx| cx.new(|cx| HostsArea::new(context, window, cx)).into()),
         at_bottom: false,
     },
     Area {
         name: "Keys",
         icon: IconName::KeyRound,
-        purpose: "Here you will manage the SSH keys that log you in to your hosts.",
+        purpose: "Here you will manage the SSH keys and identities that log you in to your hosts.",
         view: Some(|context, _, cx| cx.new(|cx| KeysArea::new(context, cx)).into()),
         at_bottom: false,
     },
