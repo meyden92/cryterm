@@ -28,6 +28,8 @@ pub const APPROVAL_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// How long to wait after a request that has brought nothing.
 const PAUSE: Duration = Duration::from_secs(1);
 
+const ANSWERED: &str = "the existing device only answers";
+
 /// Another device of the user waits for its Device Approval, or does not any more.
 /// [`is_open`] tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,7 +151,7 @@ pub async fn approve(
         }
         let confirm = move |vault: &mut _| Ok(approver.confirm(vault));
         exchange.send(vault.run(confirm).await??).await?;
-        let path = format!("/approvals/{device}/approve");
+        let path = exchange.path("/approve").expect(ANSWERED);
         let _: () = exchange.request(Method::POST, &path, None).await?;
         exchange.open = None;
         Ok(())
@@ -181,8 +183,7 @@ struct Exchange {
     own: DeviceId,
     /// The number of the last message that this device has sent or received.
     last: u32,
-    /// What dropping this ends. `None` once it is over, and on the existing device until
-    /// the first message.
+    /// `None` once it is over, and on the existing device until the first message.
     open: Option<ApprovalId>,
     /// It may be dropped anywhere.
     runtime: Handle,
@@ -205,6 +206,15 @@ impl Exchange {
         }
     }
 
+    /// Of a request that changes this approval, and never the next one of the new device.
+    fn path(&self, action: &str) -> Option<String> {
+        let approval = self.open?;
+        Some(format!(
+            "/approvals/{}{action}?approval={approval}",
+            self.new_device
+        ))
+    }
+
     async fn send(&mut self, body: Blob) -> Result<(), EndOfApproval> {
         self.last += 1;
         let message = ApprovalMessage {
@@ -212,7 +222,7 @@ impl Exchange {
             sender: self.own,
             body,
         };
-        let path = format!("/approvals/{}/messages", self.new_device);
+        let path = self.path("/messages").expect(ANSWERED);
         self.request(Method::POST, &path, Some(&message)).await
     }
 
@@ -267,11 +277,10 @@ impl Exchange {
 
 impl Drop for Exchange {
     fn drop(&mut self) {
-        let Some(approval) = self.open else {
+        let Some(path) = self.path("") else {
             return;
         };
         let connection = self.connection.clone();
-        let path = format!("/approvals/{}?approval={approval}", self.new_device);
         self.runtime.spawn(async move {
             for _ in 0..3 {
                 match connection.send(Method::DELETE, &path, None::<&()>).await {
