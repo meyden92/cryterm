@@ -6,7 +6,8 @@ mod support;
 use std::{collections::HashSet, fs, io::ErrorKind, path::Path};
 
 use cryterm_sync_protocol::{
-    Blob, KeyGeneration, MAX_SEALED_VAULT, NewVault, StateId, StoredVault, UnlockSecret, VaultId,
+    Blob, KeyGeneration, MAX_SEALED_VAULT, NewVault, ServerAddress, StateId, StoredVault,
+    UnlockSecret, VaultId,
 };
 use cryterm_vault::{
     Contents, Existing, HostLogin, JoinSync, KdfCost, Protection, RecoveryCode, SealedError, Vault,
@@ -259,8 +260,13 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
             .change(|contents| contents.set_shared(shared))
             .unwrap();
         drop(vault);
-        let vault = Vault::unlock_with_recovery_code(&path, &code).unwrap();
+        let mut vault = Vault::unlock_with_recovery_code(&path, &code).unwrap();
         assert_secrets_open(&vault);
+        // The file has the same envelope as the contents, also if there is none.
+        vault.change(|contents| contents.recovery = None).unwrap();
+        drop(vault);
+        let error = Vault::unlock_with_recovery_code(&path, &code).unwrap_err();
+        assert_eq!(error, VaultError::WrongSecret);
     }
 
     let folder = Existing::Folder(dir.path().join("first"));
@@ -369,8 +375,13 @@ fn a_change_anywhere_in_the_file_is_noticed() {
         };
         let result = unlock(&changed);
         // Not every change leaves the address of a server.
-        let is_no_address = (server + 4..device).contains(&position) && result.0 == damaged;
-        assert!(result == expected || is_no_address, "byte {position}");
+        // Not every change leaves the address of a server.
+        let address = str::from_utf8(&changed[server + 4..device]).unwrap_or_default();
+        let expected = match ServerAddress::parse(address) {
+            Ok(_) => expected,
+            Err(_) => (damaged, damaged),
+        };
+        assert_eq!(result, expected, "byte {position}");
     }
     assert_eq!(unlock(&bytes), (None, None));
 }
@@ -497,6 +508,21 @@ fn the_size_on_the_server_tells_little() {
     assert!(most(MAX_SEALED_VAULT - 2 * step).unwrap() <= MAX_SEALED_VAULT);
     let too_large = most(MAX_SEALED_VAULT - step);
     assert_eq!(too_large, Err(VaultError::TooLargeToSync));
+}
+
+#[test]
+fn a_vault_that_is_too_large_for_the_server_keeps_its_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vault, _) = create(dir.path());
+    fill_with_sync(&mut vault);
+    let notes = "x".repeat(MAX_SEALED_VAULT);
+    vault
+        .change(|contents| contents.hosts[0].notes = notes)
+        .unwrap();
+    let error = vault.enable_sync(join_sync("computer"), &RecoveryCode::random());
+    assert_eq!(error, Err(VaultError::TooLargeToSync));
+    drop(vault);
+    Vault::unlock(dir.path(), &password(PASSWORD)).unwrap();
 }
 
 #[test]

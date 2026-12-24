@@ -218,10 +218,12 @@ impl Header {
 
     /// A synced Vault takes over the envelope of the Recovery Code from its
     /// contents, so that both are always the same.
-    pub fn take_recovery(&mut self, record: Option<&RecoveryRecord>) {
+    pub fn take_recovery(&mut self, record: Option<&RecoveryRecord>) -> Result<(), VaultError> {
         if let Envelopes::SignIn { recovery, .. } = &mut self.envelopes {
-            *recovery = record.and_then(|record| record.envelope.0.as_slice().try_into().ok());
+            let envelope = record.map(|record| record.envelope.0.as_slice().try_into());
+            *recovery = envelope.transpose().map_err(|_| VaultError::Damaged)?;
         }
+        Ok(())
     }
 
     fn kind(&self) -> Kind {
@@ -659,10 +661,8 @@ pub fn open_shared(
         .ok_or(SealedError::Damaged)?;
     // Before the key, because what a newer version has written must not be
     // replaced, whatever its key is.
-    match u16::from_le_bytes(*version) {
-        ..FIRST_SYNCED_VERSION => return Err(SealedError::Damaged),
-        FIRST_SYNCED_VERSION..=VERSION => {}
-        _ => return Err(SealedError::NewerVersion),
+    if u16::from_le_bytes(*version) > VERSION {
+        return Err(SealedError::NewerVersion);
     }
     if (stored.vault_id, stored.generation) != (vault_id, generation) {
         return Err(SealedError::OtherKey);
