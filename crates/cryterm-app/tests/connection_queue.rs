@@ -11,6 +11,9 @@ use support::{login_host::LoginHost, session::Window, vault_host::VaultHost};
 
 const PASSWORD: &str = "invented password of the host";
 
+/// Nothing listens there.
+const CLOSED_PORT: u16 = 1;
+
 /// Long enough for a connection that should not come.
 const WHILE: Duration = Duration::from_millis(300);
 
@@ -140,6 +143,36 @@ async fn never_connects_what_was_closed_or_locked_while_it_waited(cx: &mut TestA
     window.click("reconnect");
     window.look_at_shown();
     window.wait_for_state(SessionState::AwaitingHostKey);
+}
+
+#[gpui_kit::test]
+async fn connects_to_the_host_as_it_is_after_the_queue(cx: &mut TestAppContext) {
+    let host = LoginHost::new("queue-moved", PASSWORD);
+    let atlas = host.target("atlas");
+    let (id, port) = (atlas.id, atlas.port);
+    let mut moved = atlas.clone();
+    moved.host.port = CLOSED_PORT;
+    let mut window = Window::open_with(vec![moved.clone()], cx).await;
+    let places = take_all_places(&mut window).await;
+    open(&mut window, &moved);
+    window.change_elsewhere(move |contents| {
+        let mut hosts = contents.hosts.iter_mut();
+        hosts.find(|host| host.id == id).unwrap().port = port;
+    });
+    drop(places);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let shown = window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).host().port);
+    assert_eq!(shown, port);
+}
+
+#[gpui_kit::test]
+async fn goes_on_after_connections_that_fail(cx: &mut TestAppContext) {
+    let nowhere = support::target("nowhere", CLOSED_PORT);
+    let mut window = Window::open_with(vec![nowhere.clone()], cx).await;
+    for _ in 0..6 {
+        open(&mut window, &nowhere);
+    }
+    wait_for_all(&mut window, 6, SessionState::Ended(EndReason::Unreachable));
 }
 
 #[gpui_kit::test]

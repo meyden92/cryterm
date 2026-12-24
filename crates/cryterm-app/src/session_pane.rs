@@ -469,6 +469,8 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) -> Option<(SessionEvents, FeedTime)> {
         let target = hops.pop()?;
+        // It may have changed in the queue.
+        self.host = self.login_way.read(cx).way().last()?.host.clone();
         let forwarded_keys = self
             .key_requests
             .update(cx, |requests, cx| requests.begin(&self.host, cx));
