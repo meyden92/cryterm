@@ -2,7 +2,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     time::timeout,
 };
 
@@ -28,11 +28,9 @@ pub fn database_unavailable() -> Response {
     Response::json(503, r#"{"status":"database_unavailable"}"#)
 }
 
-/// A port nothing listens on.
-pub async fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
-}
+/// A port nothing listens on. The system never hands out one below 1024 by itself, so no other
+/// test gets it.
+pub const CLOSED_PORT: u16 = 1;
 
 /// Sends `GET /health` over a connection of its own.
 pub async fn get_health(address: SocketAddr) -> Response {
