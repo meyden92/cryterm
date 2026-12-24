@@ -160,7 +160,14 @@ impl SnippetsArea {
     /// Lets the user choose Hosts for the selected Snippet, and runs it there.
     pub(crate) fn run_on_hosts(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(snippet) = self.selected_snippet(cx).cloned() {
-            use_snippet(&snippet, SnippetUse::RunOnHosts, &self.context, window, cx);
+            use_snippet(
+                &snippet,
+                SnippetUse::RunOnHosts,
+                false,
+                &self.context,
+                window,
+                cx,
+            );
         }
     }
 

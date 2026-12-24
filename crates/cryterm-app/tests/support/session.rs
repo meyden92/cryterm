@@ -1087,6 +1087,26 @@ impl<'a> Window<'a> {
         self.look_at_shown();
     }
 
+    /// Presses Enter for so long that it repeats before it is released. X11 does not
+    /// mark the repetition. Unlike with [`Self::press`], the app reacts before that.
+    pub fn hold_enter(&mut self) {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let events = [
+            down.clone().to_platform_input(),
+            down.to_platform_input(),
+            KeyUpEvent { keystroke }.to_platform_input(),
+        ];
+        for event in events {
+            self.update(|window, cx| window.dispatch_event(event, cx));
+            self.settle();
+        }
+    }
+
     pub fn input(&mut self, text: &str) {
         self.draw();
         self.update(|window, cx| window.input(text, cx));

@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 
-use cryterm_terminal::{TerminalViewEvent, UserInput};
+use cryterm_terminal::{HeldKey, TerminalViewEvent, UserInput};
 use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, Workspace, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity,
-    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent,
-    OperatingSystem, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
-    TestSupportExt, Window,
+    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render,
+    Role, ScrollHandle, SharedString, Size, Subscription, TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
@@ -97,7 +96,7 @@ pub struct WorkspaceTab {
     held: Option<(Held, Entity<RiskBar>)>,
     /// The key of the last answer while it is still down. Repeated, it would go to the
     /// terminal.
-    answered_with: Option<&'static str>,
+    answered_with: HeldKey,
     /// The terminals that get what the user enters in one of them. None while Broadcast
     /// is off, and otherwise at least two.
     participants: HashSet<EntityId>,
@@ -134,7 +133,7 @@ impl WorkspaceTab {
             workspaces,
             area: Bounds::default(),
             held: None,
-            answered_with: None,
+            answered_with: HeldKey::default(),
             participants: HashSet::new(),
             drop_place: None,
             rows: RowSelection::default(),
@@ -190,19 +189,11 @@ impl WorkspaceTab {
             UserInput::Key(event) => Some(event.keystroke.key.as_str()),
             _ => None,
         };
-        if let UserInput::Key(event) = input
-            && self.answered_with.is_some()
-            && self.answered_with == key
-        {
-            // macOS tells which keys are repeated, but not when one is let go while Cmd is
-            // down. X11 does it the other way round.
-            if event.is_held || cx.platform_info().os != OperatingSystem::Mac {
-                return;
-            }
+        match input {
+            UserInput::Key(event) if self.answered_with.repeats(event, cx) => return,
+            UserInput::Key(_) => {}
+            _ => self.answered_with = HeldKey::default(),
         }
-        // Only the last key is repeated. GPUI on X11 can lose that a key was let go when
-        // Ctrl goes at the same moment.
-        self.answered_with = None;
         let enter_is_down = key == Some("enter");
         // The user has chosen the terminal for it.
         let is_snippet = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
@@ -252,7 +243,7 @@ impl WorkspaceTab {
 
     fn answer(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.discard_held(window, cx);
-        self.answered_with = answer.key;
+        self.answered_with = answer.key.map(HeldKey::new).unwrap_or_default();
         match held.filter(|_| answer.is_yes) {
             Some(Held::Input(terminals, input)) => {
                 for terminal in terminals {
@@ -1049,9 +1040,7 @@ impl Render for WorkspaceTab {
                 tab.active_before_press = tab.active;
             }))
             .capture_key_up(cx.listener(|tab, event: &KeyUpEvent, _, _| {
-                if tab.answered_with == Some(event.keystroke.key.as_str()) {
-                    tab.answered_with = None;
-                }
+                tab.answered_with.release(event);
             }))
             .flex()
             .flex_col()

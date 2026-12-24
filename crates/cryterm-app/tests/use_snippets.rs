@@ -7,10 +7,7 @@ use std::{collections::BTreeMap, time::Duration};
 use cryterm_app::SessionState;
 use cryterm_ssh::EndReason;
 use cryterm_vault::{Snippet, SnippetId};
-use gpui_kit::{
-    InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, Role, TestAppContext, px,
-    test::TestWindowExt,
-};
+use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
 use support::{login_host::LoginHost, session::Window, vault_host::VaultHost};
 
 const PASSWORD: &str = "invented password of the host";
@@ -113,8 +110,9 @@ async fn inserts_and_runs_with_the_mouse_and_the_keyboard(cx: &mut TestAppContex
     window.press("enter");
     window.input("LOAD");
     assert_eq!(names(&mut window), ["load"]);
-    window.press("enter");
-    wait_for_input(&mut window, &host, "uptime -puptime\rwhouptime");
+    window.hold_enter();
+    window.input("!");
+    wait_for_input(&mut window, &host, "uptime -puptime\rwhouptime!");
 }
 
 #[gpui_kit::test]
@@ -244,43 +242,30 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
     window.toggle_palette();
     window.input("health");
     assert_eq!(window.palette().unwrap(), ["load"]);
-    window.press("enter");
+    window.hold_enter();
     assert_eq!(window.terminal_focused(), Some(true));
     wait_for_input(&mut window, &host, "uptime");
 
     window.toggle_palette();
-    window.choose("tail");
+    window.input("tail");
+    window.hold_enter();
     window.input("a");
-    window.press("enter");
-    wait_for_input(&mut window, &host, "uptimetail a");
+    window.hold_enter();
+    window.input("!");
+    wait_for_input(&mut window, &host, "uptimetail a!");
 
     // The shell would run the first line at once, so the user has to say so.
     window.toggle_palette();
     window.input("both");
-    let enter = |is_held: bool| KeyDownEvent {
-        keystroke: Keystroke::parse("enter").unwrap(),
-        is_held,
-        prefer_character_input: false,
-    };
-    let dispatch = |window: &mut Window, event: PlatformInput| {
-        window.update(|window, cx| window.dispatch_event(event, cx));
-        window.settle();
-    };
-    dispatch(&mut window, enter(false).to_platform_input());
-    assert_eq!(window.form_dialog().unwrap(), "Run “both”");
+    window.hold_enter();
     // Whoever holds the key for long has not read it yet.
-    dispatch(&mut window, enter(true).to_platform_input());
-    let released = KeyUpEvent {
-        keystroke: enter(false).keystroke,
-    };
-    dispatch(&mut window, released.to_platform_input());
     assert_eq!(window.form_dialog().unwrap(), "Run “both”");
     let reason = "The shell would run these lines right away.";
     assert_eq!(window.label("snippet-reason").unwrap(), reason);
     window.watch(WHILE);
-    assert_eq!(host.typed(), "uptimetail a");
+    assert_eq!(host.typed(), "uptimetail a!");
     window.press("enter");
-    wait_for_input(&mut window, &host, "uptimetail a{\rcd /srv\rls\r}\r");
+    wait_for_input(&mut window, &host, "uptimetail a!{\rcd /srv\rls\r}\r");
 
     // Nothing takes it now, so it leads to where the snippet is.
     host.hang_up();
@@ -289,6 +274,31 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
     window.choose("uptime");
     assert_eq!(window.shown_area(), "Snippets");
     assert_eq!(window.label("side-panel-snippet").unwrap(), "load");
+}
+
+#[gpui_kit::test]
+async fn a_held_enter_goes_no_further_than_the_first_step(cx: &mut TestAppContext) {
+    let host = LoginHost::new("use-snippets-held", PASSWORD);
+    let mut both = snippet("both", "cd [[dir]]\nls");
+    both.defaults = BTreeMap::from([("dir".to_owned(), "/srv".to_owned())]);
+    let snippets = vec![both, snippet("logs", "tail [[file]]")];
+    let mut window = open(&host, snippets, cx).await;
+    // The dialog has a value for everything already.
+    window.toggle_palette();
+    window.input("both");
+    window.hold_enter();
+    assert_eq!(window.form_dialog().unwrap(), "Run “both”");
+    window.watch(WHILE);
+    assert_eq!(host.typed(), "");
+    window.press("escape");
+
+    select(&mut window, "logs");
+    window.click("insert-snippet");
+    window.input("a");
+    window.hold_enter();
+    assert_eq!(window.form_dialog(), None);
+    window.input("!");
+    wait_for_input(&mut window, &host, "tail a!");
 }
 
 #[gpui_kit::test]

@@ -251,11 +251,16 @@ impl HostChoice {
             .into_any_element()
     }
 
-    fn notices(&self, cx: &App) -> Vec<gpui_kit::AnyElement> {
+    /// How many chosen Hosts the filter hides.
+    fn hidden(&self, cx: &App) -> usize {
         let shown = self.matching(cx).into_iter().flat_map(|(_, hosts)| hosts);
         let shown: Vec<_> = shown.map(|host| host.id).collect();
         let hidden = self.chosen.iter().filter(|host| !shown.contains(&host.id));
-        let hidden = match hidden.count() {
+        hidden.count()
+    }
+
+    fn notices(&self, cx: &App) -> Vec<gpui_kit::AnyElement> {
+        let hidden = match self.hidden(cx) {
             0 => None,
             1 => Some("1 chosen host is hidden by the filter.".to_owned()),
             count => Some(format!("{count} chosen hosts are hidden by the filter.")),
@@ -301,7 +306,7 @@ impl Render for HostChoice {
             .child(
                 div()
                     .on_action(cx.listener(|choice, _: &Enter, _, cx| {
-                        if choice.filter.read(cx).text(cx).is_empty() {
+                        if choice.hidden(cx) == 0 {
                             cx.propagate();
                         }
                     }))

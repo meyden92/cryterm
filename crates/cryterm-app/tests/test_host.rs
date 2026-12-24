@@ -159,7 +159,8 @@ async fn inserts_a_snippet_into_the_line_of_the_shell(cx: &mut TestAppContext) {
     });
     window.wait_for_prompt();
     window.toggle_palette();
-    window.choose("greet");
+    window.input("greet");
+    window.hold_enter();
     window.wait_until("bash shows both lines", |window| {
         window.screen().contains("echo second-$((1 + 1))")
     });

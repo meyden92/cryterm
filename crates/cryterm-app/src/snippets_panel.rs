@@ -107,13 +107,19 @@ impl SnippetsPanel {
     }
 
     /// Only selects it if the terminal cannot take it. Then the panel says why.
-    fn insert(&mut self, id: SnippetId, window: &mut Window, cx: &mut Context<Self>) {
+    fn insert(
+        &mut self,
+        id: SnippetId,
+        enter_is_down: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let snippet = self.context.snippets.read(cx).get(id, cx).cloned();
         let snippet = snippet.filter(|snippet| self.usable(snippet, cx).can_insert);
         match (snippet, self.terminal(cx)) {
             (Some(snippet), Some(terminal)) => {
                 let how = SnippetUse::Insert(terminal);
-                use_snippet(&snippet, how, &self.context, window, cx);
+                use_snippet(&snippet, how, enter_is_down, &self.context, window, cx);
             }
             _ => self.select(id, window, cx),
         }
@@ -132,7 +138,7 @@ impl SnippetsPanel {
                 // Without a filter there is no match that the user could mean.
                 let is_filtered = !self.filter.read(cx).text(cx).trim().is_empty();
                 if let Some(first) = self.ids(cx).first().filter(|_| is_filtered) {
-                    self.insert(*first, window, cx);
+                    self.insert(*first, true, window, cx);
                 }
             }
         }
@@ -177,9 +183,10 @@ impl SnippetsPanel {
         .child(TruncatedText::new("name", snippet.name.clone()))
         .child(command_in_one_line(&snippet.command, cx))
         .on_click(cx.listener(move |panel, click, window, cx| match click {
-            // Never runs it, because there is no way back.
+            // Never runs it, because there is no way back. A click with a key comes when
+            // it is released.
             ClickEvent::Keyboard(click) if click.button == KeyboardButton::Enter => {
-                panel.insert(id, window, cx);
+                panel.insert(id, false, window, cx);
             }
             _ => panel.select(id, window, cx),
         }));
@@ -207,7 +214,7 @@ impl SnippetsPanel {
                 .disabled(!is_enabled)
                 .on_click(first_click(move |window, cx| {
                     if let Some(terminal) = terminal.clone() {
-                        use_snippet(&snippet, how(terminal), &context, window, cx);
+                        use_snippet(&snippet, how(terminal), false, &context, window, cx);
                     }
                 }))
         };

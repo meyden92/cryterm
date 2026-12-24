@@ -3,13 +3,13 @@ use std::{fmt, ops::Range, time::Duration};
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt,
-    TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
+    Focusable, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task,
+    TestSupportExt, TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
-    Terminal, TerminalEvent, TerminalSettings, TerminalSize,
+    HeldKey, Terminal, TerminalEvent, TerminalSettings, TerminalSize,
     blink::Blink,
     element::{TerminalElement, cell_size},
     keys::{
@@ -78,9 +78,8 @@ pub struct TerminalView {
     terminal: Terminal,
     focus_handle: FocusHandle,
     input_enabled: bool,
-    /// The key that has chosen a Snippet may still be down. Repeated, Enter would run
-    /// what was only inserted.
-    ignores_held_key: bool,
+    /// What it ignores until the key is released.
+    held_key: HeldKey,
     /// Text of a dead key or input method that is not finished yet.
     marked_text: Option<String>,
     /// The top left corner of the first cell in the window.
@@ -121,8 +120,9 @@ impl TerminalView {
             cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus_handle, window, |view, _, cx| {
                 view.marked_text = None;
-                // The release of the button may go elsewhere.
+                // The release of the button or the key may go elsewhere.
                 view.selecting = None;
+                view.held_key = HeldKey::default();
                 // Without the keyboard it may not be drawn, and then come back hidden.
                 view.restart_blinking(cx);
                 cx.notify();
@@ -133,7 +133,7 @@ impl TerminalView {
             terminal: Terminal::new(size),
             focus_handle,
             input_enabled: true,
-            ignores_held_key: false,
+            held_key: HeldKey::default(),
             marked_text: None,
             origin: Point::default(),
             cell_size: Size::default(),
@@ -243,10 +243,15 @@ impl TerminalView {
     /// disabled.
     pub fn enter(&mut self, input: UserInput, cx: &mut Context<Self>) {
         if self.input_enabled && self.bytes_for(&input, cx).is_some() {
-            self.ignores_held_key = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
             self.prepare_for_input(cx);
             cx.emit(TerminalViewEvent::Input(input));
         }
+    }
+
+    /// Ignores Enter until the key is released. For whoever gives the terminal the
+    /// keyboard while Enter is down: repeated, it would run what was only inserted.
+    pub fn ignore_enter_until_released(&mut self) {
+        self.held_key = HeldKey::new("enter");
     }
 
     /// The size of the terminal, which may be ahead of the last
@@ -300,10 +305,6 @@ impl TerminalView {
 
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
-    }
-
-    pub(crate) fn is_input_enabled(&self) -> bool {
-        self.input_enabled
     }
 
     pub(crate) fn blink(&self) -> &Entity<Blink> {
@@ -368,7 +369,7 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.is_held && self.ignores_held_key {
+        if self.held_key.repeats(event, cx) {
             cx.stop_propagation();
             return;
         }
@@ -601,6 +602,9 @@ impl Render for TerminalView {
                 KEY_CONTEXT
             })
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|view, event: &KeyUpEvent, _, _| {
+                view.held_key.release(event);
+            }))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
