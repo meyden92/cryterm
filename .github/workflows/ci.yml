@@ -2,17 +2,22 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: &documents ["**.md", "docs/**", ".claude/**"]
   push:
     branches: [main]
+    paths-ignore: *documents
 
 permissions:
   contents: read
 
-# A new push cancels the outdated run of the same pull request. Runs on main
-# each get a group of their own, because a shared one would drop queued runs.
+# A new push cancels the outdated run of the same pull request or of main.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Enough for a backtrace, and much faster to link.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 defaults:
   run:
@@ -37,31 +42,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just check
 
+  # One job for all tests, so that the workspace is built only once.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: just@1.60.0,cargo-nextest@0.9.154
-          fallback: none
-      - if: runner.os == 'Linux'
-        run: just linux-packages
-      - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build and test
-        run: just test
-
-  e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -77,6 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just test
       - run: just test-e2e
       - name: Build the image of the Sync Server
         run: docker build --file crates/cryterm-sync-server/Dockerfile --tag cryterm-sync-server .

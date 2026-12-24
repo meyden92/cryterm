@@ -355,6 +355,11 @@ impl SyncState {
                 let event = SyncEvent::StatusChanged;
                 // Fails when the state is gone.
                 let _ = sync.update(cx, |sync, cx| {
+                    if let SyncStatus::UpToDate { .. } = status {
+                        // It has its access back, such as with an old backup of the server.
+                        sync.vault
+                            .update(cx, |vault, cx| vault.note_lock_out(false, cx));
+                    }
                     sync.tell(|running| running.status = status, event, cx);
                 });
             }

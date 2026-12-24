@@ -25,14 +25,11 @@ pub fn config(listen_addr: SocketAddr, database_url: String) -> Config {
 /// afterwards.
 pub struct TestServer {
     running: Option<Running>,
-    /// Behind [`Self::entrance`].
-    address: SocketAddr,
     /// In front of the server, for all its clients.
     entrance: Relay,
     issuer: ServerAddress,
-    /// In front of Postgres, unless Postgres is unreachable.
-    relay: Option<Relay>,
-    relay_address: SocketAddr,
+    /// In front of Postgres.
+    relay: Relay,
     postgres_address: SocketAddr,
     // Dropped last, after everything that uses it.
     database: Database,
@@ -61,8 +58,8 @@ impl TestServer {
     }
 
     async fn start_ready(issuer: &str) -> Self {
-        let mut server = Self::start_unready(issuer).await;
-        server.set_reachable(true).await;
+        let server = Self::start_unready(issuer).await;
+        server.set_reachable(true);
         server.sync_server().ready().await;
         server
     }
@@ -80,8 +77,7 @@ impl TestServer {
             .parse()
             .expect("the development Postgres has an IP address");
         let relay = Relay::start(ANY_FREE_PORT.parse().unwrap(), postgres_address).await;
-        let relay_address = relay.address;
-        relay.stop().await;
+        relay.set_upstream(None);
 
         let listener = TcpListener::bind(ANY_FREE_PORT).await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -91,12 +87,10 @@ impl TestServer {
             ..config(entrance.address, database.url())
         };
         Self {
-            running: Some(Running::start(listener, &database, relay_address, config)),
+            running: Some(Running::start(listener, &database, relay.address, config)),
             issuer,
-            address,
             entrance,
-            relay: None,
-            relay_address,
+            relay,
             postgres_address,
             database,
         }
@@ -141,20 +135,22 @@ impl TestServer {
     }
 
     /// Whether the Sync Server reaches Postgres. Otherwise its connections are
-    /// closed and new ones refused.
-    pub async fn set_reachable(&mut self, reachable: bool) {
-        match self.relay.take() {
-            None if reachable => {
-                let relay = Relay::start(self.relay_address, self.postgres_address).await;
-                self.relay = Some(relay);
-            }
-            Some(relay) if !reachable => relay.stop().await,
-            unchanged => self.relay = unchanged,
-        }
+    /// closed, new ones at once.
+    pub fn set_reachable(&self, reachable: bool) {
+        self.relay
+            .set_upstream(reachable.then_some(self.postgres_address));
+        self.relay.thaw();
+        self.relay.cut_connections();
     }
 
-    /// Stops the Sync Server like a signal does and starts it again at the same
-    /// address. Waits until it is ready if Postgres is reachable.
+    /// The Sync Server reaches Postgres, but gets no answers until
+    /// [`set_reachable`](Self::set_reachable).
+    pub fn stop_answers_of_postgres(&self) {
+        self.relay.freeze();
+    }
+
+    /// Stops the Sync Server like a signal does and starts it again. For its
+    /// clients the address stays the same. Waits until it is ready if Postgres is reachable.
     pub async fn restart(&mut self) {
         self.stop().await;
         self.start_again().await;
@@ -215,13 +211,17 @@ impl TestServer {
     }
 
     async fn stop(&mut self) {
+        // Before the server gives up its port. Open requests still get their answers.
+        self.entrance.set_upstream(None);
         let running = self.running.take().expect("the server is running");
         let _ = running.stop.send(());
         running.task.await.expect("the server stops");
     }
 
     async fn start_again(&mut self) {
-        let listener = TcpListener::bind(self.address).await.unwrap();
+        let listener = TcpListener::bind(ANY_FREE_PORT).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        self.entrance.set_upstream(Some(address));
         let config = Config {
             oidc_issuer: self.issuer.clone(),
             ..config(self.address(), self.database.url())
@@ -229,10 +229,10 @@ impl TestServer {
         self.running = Some(Running::start(
             listener,
             &self.database,
-            self.relay_address,
+            self.relay.address,
             config,
         ));
-        if self.relay.is_some() {
+        if self.relay.has_upstream() {
             self.sync_server().ready().await;
         }
     }

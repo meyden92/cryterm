@@ -95,7 +95,7 @@ pub(super) struct QuickUnlockState {
     /// Waits for the answer of the user. Without this, it counts no more.
     asking: Option<Task<()>>,
     problem: Option<QuickUnlockProblem>,
-    /// It was on until the former key of the Vault was discarded.
+    /// It was on until its envelope became useless.
     is_offered: bool,
 }
 
@@ -347,7 +347,7 @@ impl VaultState {
         self.stop_asking_for_quick_unlock(cx);
     }
 
-    /// See [`Self::discard_former_key`].
+    /// See [`Self::discard_former_key`] and [`Self::lock_out`].
     pub(super) fn discard_quick_unlock(&mut self, cx: &mut Context<Self>) {
         self.end_quick_unlock(cx);
         if self.has_quick_unlock() {
@@ -360,7 +360,8 @@ impl VaultState {
         self.delete_useless_envelope(cx);
     }
 
-    /// If that fails, it opens nothing all the same once the key is replaced.
+    /// If that fails, it opens nothing all the same once the key is replaced or this device
+    /// is locked out.
     fn delete_useless_envelope(&mut self, cx: &mut Context<Self>) {
         self.quick_unlock.envelope = None;
         let dir = self.dir.clone();

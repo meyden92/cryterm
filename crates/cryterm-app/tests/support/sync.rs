@@ -1,6 +1,6 @@
 use cryterm_sync_protocol::{DeviceToken, ServerAddress};
 use cryterm_sync_testing::{
-    Misbehavior, NewTestDevice, TestDevice, TestProvider, TestServer, browse, host,
+    Misbehavior, NewTestDevice, Snapshot, TestDevice, TestProvider, TestServer, browse, host,
 };
 use cryterm_vault::{AutoLock, Contents, DeviceId, DeviceKeys, JoinSync, RecoveryCode, Vault};
 use gpui_kit::{SharedString, TestAppContext, test::TestWindowExt};
@@ -88,6 +88,15 @@ impl TestSync {
         self.server.cut_connections();
     }
 
+    pub fn snapshot(&self) -> Snapshot {
+        self.run(self.server.snapshot())
+    }
+
+    /// The user has restored an old backup of the server.
+    pub fn roll_back_to(&mut self, snapshot: &Snapshot) {
+        self.runtime.block_on(self.server.roll_back_to(snapshot));
+    }
+
     pub fn lose_vaults(&self) {
         self.run(self.server.delete_vaults());
     }
@@ -107,15 +116,6 @@ impl TestSync {
     pub fn sign_out(&self, device: &TestDevice) {
         self.runtime.block_on(device.is_signed_out());
         self.server.cut_connections();
-    }
-
-    /// Also cuts off an app that has the folder of this device.
-    pub fn go_offline(&self, device: &mut TestDevice) {
-        self.runtime.block_on(device.go_offline());
-    }
-
-    pub fn go_online(&self, device: &mut TestDevice) {
-        self.runtime.block_on(device.go_online());
     }
 
     /// The server gives this device something else than what opens its Vault.

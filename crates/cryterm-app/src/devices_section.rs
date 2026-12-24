@@ -214,8 +214,9 @@ impl DevicesSection {
         let question = Question {
             title: format!("Remove “{name}”?").into(),
             description: format!(
-                "{when}, and deletes its vault when it is open there and connected the next time. \
-                 What was changed on it since its last contact is lost."
+                "{when}, and its vault locks when it is open there and connected the next time. \
+                 After that, only the recovery code opens it there. What was changed on it since \
+                 its last contact stays there."
             )
             .into(),
             details: None,

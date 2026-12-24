@@ -8,12 +8,13 @@ use std::{collections::HashSet, fs, io::ErrorKind, path::Path, time::SystemTime}
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use cryterm_sync_protocol::{
-    Blob, KeyGeneration, MAX_SEALED_VAULT, NewVault, ServerAddress, StateId, StoredVault,
-    UnlockSecret, VaultId,
+    Blob, DeviceToken, KeyGeneration, MAX_SEALED_VAULT, NewVault, ServerAddress, StateId,
+    StoredVault, UnlockSecret, VaultId,
 };
 use cryterm_vault::{
-    AutoLock, Contents, EntryValue, HostLogin, HostValue, JoinSync, JoinedKey, KdfCost, Protection,
-    RecoveryCode, Relation, SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
+    AutoLock, Contents, DeviceKeys, EntryValue, HostLogin, HostValue, JoinSync, JoinedKey, KdfCost,
+    Protection, RecoveryCode, Relation, SealedError, Shared, Vault, VaultError, VaultKey,
+    VaultStatus, status,
 };
 use sha2::{Digest, Sha256};
 use support::{
@@ -829,4 +830,38 @@ fn a_state_that_cannot_be_saved_does_not_count_as_synced() {
     set_mode(0o700);
     vault.accept(StateId([2; 16]), other).unwrap();
     assert_eq!(port(&vault), 2022);
+}
+
+#[test]
+fn a_device_that_is_locked_out_opens_only_with_the_recovery_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = RecoveryCode::random();
+    let mut vault = Vault::create_synced(dir.path(), join_sync("laptop"), &code).unwrap();
+    let lock_out = |vault: &mut Vault| {
+        let mark = |contents: &mut Contents| {
+            contents.sync.as_mut().unwrap().is_locked_out = true;
+        };
+        vault.change(mark).unwrap();
+        VaultKey::from_bytes(vault.key().as_bytes())
+    };
+    let key = lock_out(&mut vault);
+    drop(vault);
+    let error = Vault::unlock_with_key(dir.path(), &key).unwrap_err();
+    assert_eq!(error, VaultError::WrongSecret);
+
+    // The Sync Server has taken it in again as another device.
+    let mut vault = Vault::unlock_with_recovery_code(dir.path(), &code).unwrap();
+    vault
+        .register_again(DeviceKeys::random(), DeviceToken::new([3; 32]))
+        .unwrap();
+    drop(vault);
+    let mut vault = Vault::unlock_with_key(dir.path(), &key).unwrap();
+
+    lock_out(&mut vault);
+    vault
+        .disable_sync(&password(PASSWORD), KdfCost::MINIMUM)
+        .unwrap();
+    let key = VaultKey::from_bytes(vault.key().as_bytes());
+    drop(vault);
+    Vault::unlock_with_key(dir.path(), &key).unwrap();
 }

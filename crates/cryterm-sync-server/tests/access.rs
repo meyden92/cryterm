@@ -240,11 +240,11 @@ async fn notes_at_most_once_a_minute_that_a_device_was_seen() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn answers_in_time_when_postgres_is_gone() {
-    let mut server = TestServer::start().await;
+    let server = TestServer::start().await;
     let device = server.user().await.device(DeviceState::Approved).await;
     let url = format!("{}/events", server.url());
 
-    server.set_reachable(false).await;
+    server.stop_answers_of_postgres();
     let started = Instant::now();
     let answer = ask(&url, &device).await;
     let elapsed = started.elapsed();
@@ -257,7 +257,7 @@ async fn answers_in_time_when_postgres_is_gone() {
     );
     assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
 
-    server.set_reachable(true).await;
+    server.set_reachable(true);
     let response = device.client().get(&url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }

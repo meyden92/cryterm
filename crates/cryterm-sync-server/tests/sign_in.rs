@@ -444,11 +444,11 @@ async fn a_user_blocked_at_the_sign_in_service_loses_access_until_a_new_sign_in(
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn nobody_loses_access_while_the_sign_in_service_has_problems() {
-    let (mut provider, mut server) = alice().await;
+    let (provider, mut server) = alice().await;
     let id = DeviceId([1; 16]);
     let device = approved_device(&server, id).await;
 
-    provider.set_reachable(false).await;
+    provider.set_reachable(false);
     for _ in 0..3 {
         server.sync_server().check_access().await;
     }
@@ -459,7 +459,7 @@ async fn nobody_loses_access_while_the_sign_in_service_has_problems() {
     assert_eq!(sign_in(&server, Some(id)).await, unavailable);
     assert_eq!(access(&server, &device).await, Ok(()));
 
-    provider.set_reachable(true).await;
+    provider.set_reachable(true);
     assert_unlocks(unlock(&server, id).await, id);
     // As with a wrong client secret, the Sign-in Service now turns down all
     // requests for tokens.
@@ -490,7 +490,7 @@ async fn follows_the_sign_in_service_to_a_new_key() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn a_new_refresh_token_survives_an_outage_of_postgres() {
-    let (_provider, mut server) = alice().await;
+    let (_provider, server) = alice().await;
     let device = approved_device(&server, DeviceId([1; 16])).await;
     let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
 
@@ -512,10 +512,10 @@ async fn a_new_refresh_token_survives_an_outage_of_postgres() {
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    server.set_reachable(false).await;
+    server.set_reachable(false);
     lock.rollback().await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    server.set_reachable(true).await;
+    server.set_reachable(true);
     timeout(Duration::from_secs(10), check)
         .await
         .expect("the token is stored")
@@ -539,7 +539,7 @@ async fn tells_the_app_that_the_tables_are_not_ready() {
 async fn nobody_signs_in_before_an_update_of_the_tables_is_done() {
     let (_provider, mut server) = alice().await;
     let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
-    server.set_reachable(false).await;
+    server.set_reachable(false);
     server.restart().await;
     // The update waits for this.
     let mut transaction = database.begin().await.unwrap();
@@ -547,7 +547,7 @@ async fn nobody_signs_in_before_an_update_of_the_tables_is_done() {
         .execute(&mut *transaction)
         .await
         .unwrap();
-    server.set_reachable(true).await;
+    server.set_reachable(true);
     wait_for_blocked_query(&mut transaction).await;
     let error = sign_in(&server, None).await;
     assert_eq!(error, Err(ErrorCode::DatabaseUnavailable));

@@ -188,6 +188,7 @@ pub fn fill_with_sync(vault: &mut Vault) {
             generation,
             recovery_code: RecoveryCode::parse(EXAMPLE_CODE).unwrap(),
         }),
+        is_locked_out: false,
     });
     current.unconfirmed_recovery_code = RecoveryCode::parse(EXAMPLE_CODE);
 

@@ -90,11 +90,11 @@ fn add_host(device: &TestDevice, name: &str) {
 async fn whoever_has_a_lost_device_can_read_nothing_new() {
     let (_provider, server) = server().await;
     let (mut first, old_code) = first(&server).await;
-    let mut away = TestDevice::another(&first).await;
+    let away = TestDevice::another(&first).await;
     let mut thief = TestDevice::another(&first).await;
     first.wait_until_equal(&away).await;
     first.wait_until_equal(&thief).await;
-    away.go_offline().await;
+    away.go_offline();
     add_host(&away, "boathouse");
 
     report_lost(&first, thief.id());
@@ -106,7 +106,7 @@ async fn whoever_has_a_lost_device_can_read_nothing_new() {
     first.wait_for_devices(is_removed).await;
     let new_code = first.new_recovery_code().await;
     add_host(&first, "gatehouse");
-    away.go_online().await;
+    away.go_online();
     first.wait_until_equal(&away).await;
     assert_eq!(names(&first), ["boathouse", "gatehouse"]);
     assert!(is_lost(&away, thief.id()));
@@ -213,7 +213,7 @@ async fn an_interrupted_change_is_brought_to_its_end() {
         if is_accepted {
             server.swallow_next_answer();
         } else {
-            first.go_offline().await;
+            first.go_offline();
         }
         first.request_new_key();
         let has_failed = |status: &SyncStatus| matches!(status, SyncStatus::Offline { .. });
@@ -225,7 +225,7 @@ async fn an_interrupted_change_is_brought_to_its_end() {
             first.start();
         }
         if !is_accepted {
-            first.go_online().await;
+            first.go_online();
         }
         let new_code = first.new_recovery_code().await;
         first.wait_until_equal(&second).await;
@@ -250,7 +250,7 @@ async fn an_interrupted_change_is_brought_to_its_end() {
 async fn two_devices_report_different_ones_at_once() {
     let (_provider, server) = server().await;
     let (first, _) = first(&server).await;
-    let mut second = TestDevice::another(&first).await;
+    let second = TestDevice::another(&first).await;
     let mut one = TestDevice::another(&first).await;
     let mut two = TestDevice::another(&first).await;
     // The last one first, so that all others know it.
@@ -258,10 +258,10 @@ async fn two_devices_report_different_ones_at_once() {
         first.wait_until_equal(other).await;
     }
 
-    second.go_offline().await;
+    second.go_offline();
     report_lost(&second, two.id());
     report_lost(&first, one.id());
-    second.go_online().await;
+    second.go_online();
     assert_eq!(one.stopped().await, PROVED);
     assert_eq!(two.stopped().await, PROVED);
     let code = second.new_recovery_code().await;
@@ -280,26 +280,26 @@ async fn two_devices_report_different_ones_at_once() {
 #[ignore = "needs Docker"]
 async fn an_old_backup_of_the_server_does_not_bring_the_old_code_back() {
     let (_provider, mut server) = server().await;
-    let (mut first, old_code) = first(&server).await;
-    let mut second = TestDevice::another(&first).await;
+    let (first, old_code) = first(&server).await;
+    let second = TestDevice::another(&first).await;
     let mut thief = TestDevice::another(&first).await;
     first.wait_until_equal(&second).await;
     first.wait_until_equal(&thief).await;
     let backup = server.snapshot().await;
-    second.go_offline().await;
+    second.go_offline();
     report_lost(&first, thief.id());
     let code = first.new_recovery_code().await;
     assert_eq!(thief.stopped().await, PROVED);
     let generation = first.with_vault(|vault| vault.generation());
 
-    first.go_offline().await;
+    first.go_offline();
     server.roll_back_to(&backup).await;
     // It goes on with the backup, because it knows nothing of the new key.
-    second.go_online().await;
+    second.go_online();
     add_host(&second, "boathouse");
     second.wait_until_equal(&second).await;
     assert_ne!(on_server(&second).await.generation, generation.unwrap());
-    first.go_online().await;
+    first.go_online();
     add_host(&first, "gatehouse");
     first.wait_until_equal(&second).await;
     assert_eq!(names(&first), ["boathouse", "gatehouse"]);
@@ -318,14 +318,14 @@ async fn a_key_from_an_unknown_device_needs_a_new_approval() {
     let (first, _) = first(&server).await;
     let mut away = TestDevice::another(&first).await;
     first.wait_until_equal(&away).await;
-    away.go_offline().await;
+    away.go_offline();
     add_host(&away, "boathouse");
     let new = TestDevice::another(&first).await;
     add_host(&new, "gatehouse");
     new.request_new_key();
     let code = new.new_recovery_code().await;
 
-    away.go_online().await;
+    away.go_online();
     assert_eq!(away.stopped().await, NEEDS_APPROVAL);
     assert_eq!(names(&away), ["boathouse"]);
     let key = recover(&connection(&away), &code).await.unwrap();

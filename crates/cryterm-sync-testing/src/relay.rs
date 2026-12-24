@@ -12,19 +12,20 @@ use tokio::{
     net::{TcpListener, TcpStream},
     runtime::Runtime,
     sync::watch,
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
 };
 
 /// A TCP relay in front of Postgres, a [`TestProvider`](crate::TestProvider) or a
 /// [`TestServer`](crate::TestServer) that can fail in its place, so that the
-/// container stays up for other tests.
+/// container stays up for other tests. It keeps its address until it is dropped, so that no
+/// other test gets it.
 pub struct Relay {
     pub address: SocketAddr,
+    upstream: watch::Sender<Option<SocketAddr>>,
     frozen: watch::Sender<bool>,
     cut: watch::Sender<()>,
     /// Whether to drop the connection instead of the answer to the next change.
     swallows: Arc<AtomicBool>,
-    task: JoinHandle<()>,
     /// Its own, because a test blocks its runtime while it deletes the
     /// database. Postgres waits up to a minute for a connection that is being
     /// opened at that moment, and only the relay can end it. `None` once
@@ -37,6 +38,8 @@ impl Relay {
         let listener = TcpListener::bind(address).await.expect("a free address");
         let address = listener.local_addr().unwrap();
         let listener = listener.into_std().unwrap();
+        let upstream = watch::Sender::new(Some(upstream));
+        let upstreams = upstream.subscribe();
         let (frozen, freezing) = watch::channel(false);
         let cut = watch::Sender::new(());
         let cutting = cut.clone();
@@ -47,12 +50,17 @@ impl Relay {
             .enable_all()
             .build()
             .expect("a runtime");
-        let task = runtime.spawn(async move {
+        runtime.spawn(async move {
             let listener = TcpListener::from_std(listener).expect("a listener");
             // Owned by this task, so the connections end together with it.
             let mut connections = JoinSet::new();
             while let Ok((client, _)) = listener.accept().await {
+                // First, so that cutting after a change of the upstream reaches everything
+                // that leads to the old one.
                 let mut cut = cutting.subscribe();
+                let Some(upstream) = *upstreams.borrow() else {
+                    continue;
+                };
                 let (freezing, swallowing) = (freezing.clone(), swallowing.clone());
                 connections.spawn(async move {
                     tokio::select! {
@@ -64,10 +72,10 @@ impl Relay {
         });
         Self {
             address,
+            upstream,
             frozen,
             cut,
             swallows,
-            task,
             runtime: Some(runtime),
         }
     }
@@ -93,10 +101,14 @@ impl Relay {
         self.swallows.store(true, Ordering::Relaxed);
     }
 
-    /// Closes all connections and the port.
-    pub async fn stop(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+    /// Where new connections lead from now on. With `None` they are closed at once. Those
+    /// that are open stay.
+    pub fn set_upstream(&self, upstream: Option<SocketAddr>) {
+        self.upstream.send_replace(upstream);
+    }
+
+    pub(crate) fn has_upstream(&self) -> bool {
+        self.upstream.borrow().is_some()
     }
 }
 
@@ -114,7 +126,7 @@ async fn relay(
     mut freezing: watch::Receiver<bool>,
     swallows: &AtomicBool,
 ) {
-    // A server that is just starting again.
+    // A server that is just stopping.
     let Ok(mut server) = TcpStream::connect(upstream).await else {
         return;
     };

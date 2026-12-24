@@ -1,0 +1,63 @@
+# Apart from the CI, because Windows and macOS runners cost more than Linux ones,
+# and those for macOS are scarce. If there is none, the run fails as well, but its
+# job is cancelled without a single step.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Enough for a backtrace, and much faster to link.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # A night without changes on main needs no tests.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      tested: ${{ steps.last.outputs.sha }}
+    steps:
+      - name: Find the commit that passed last
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha')
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.tested != github.sha
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: just@1.60.0,cargo-nextest@0.9.154
+          fallback: none
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build and test
+        run: just test

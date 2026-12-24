@@ -83,7 +83,7 @@ pub struct AppWindow {
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
-    /// Another device has removed this one, and the Vault here is being deleted.
+    /// Another device has removed this one, and the lock screen is about to tell that.
     was_removed: bool,
     /// Lets a new device have the Vault, or has ended that.
     approval: Option<Entity<ApprovalDialog>>,
@@ -169,10 +169,14 @@ impl AppWindow {
                     app_window.finish_closing(window, cx);
                     cx.notify();
                 }),
-                cx.subscribe(&sync, |app_window, _, event, cx| {
-                    if *event == SyncEvent::Stopped(Stopped::Removed { verified: true }) {
+                cx.subscribe_in(&sync, window, |app_window, _, event, window, cx| {
+                    if *event == SyncEvent::Stopped(Stopped::Removed { verified: true })
+                        && app_window.vault.update(cx, VaultState::lock_out)
+                    {
                         app_window.was_removed = true;
-                        app_window.vault.update(cx, VaultState::start_over).detach();
+                        app_window
+                            .sessions
+                            .update(cx, |sessions, cx| sessions.close_all(window, cx));
                     }
                 }),
             ],
@@ -245,8 +249,7 @@ impl AppWindow {
     fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialogs_and_drags(window, cx);
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
-        let was_removed = mem::take(&mut self.was_removed);
-        let setup = cx.new(|cx| Setup::new(vault, sessions, was_removed, window, cx));
+        let setup = cx.new(|cx| Setup::new(vault, sessions, window, cx));
         self.screen = Screen::Setup(setup);
         cx.notify();
     }
@@ -302,7 +305,9 @@ impl AppWindow {
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
-        let lock_screen = cx.new(|cx| LockScreen::new(vault, sessions, by_hand, window, cx));
+        let was_removed = mem::take(&mut self.was_removed);
+        let lock_screen =
+            cx.new(|cx| LockScreen::new(vault, sessions, by_hand, was_removed, window, cx));
         lock_screen.update(cx, |screen, cx| {
             // After the dialogs, which give the keyboard back to where it was.
             screen.focus(window, cx);

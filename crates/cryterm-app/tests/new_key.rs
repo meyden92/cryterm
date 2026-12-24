@@ -141,7 +141,7 @@ async fn a_new_recovery_code_waits_until_the_server_has_it(cx: &mut TestAppConte
     let sync = TestSync::start();
     let old_code = RecoveryCode::random();
     let first = sync.first_device_with(&old_code);
-    let (mut device, store) = sync.another_device(&first);
+    let (device, store) = sync.another_device(&first);
     let quick_unlock = switch_on_quick_unlock(&device, &old_code);
     cx.update(|cx| cx.set_global(StoredKeys::new(Box::new(store.clone()))));
     let mut window = Window::start_with_quick_unlock(device.dir(), &quick_unlock, cx).await;
@@ -149,13 +149,13 @@ async fn a_new_recovery_code_waits_until_the_server_has_it(cx: &mut TestAppConte
     open_settings(&mut window);
     wait_until_up_to_date(&mut window);
 
-    sync.go_offline(&mut device);
+    device.go_offline();
     window.click("new-recovery-code");
     window.click("get-recovery-code");
     window.wait_until("it waits", |window| window.is_there("vault-progress"));
     assert!(!window.is_there("recovery-code"));
     assert!(!window.is_there("quick-unlock-notice"));
-    sync.go_online(&mut device);
+    device.go_online();
     wait_for_code(&mut window);
     window.close();
 
