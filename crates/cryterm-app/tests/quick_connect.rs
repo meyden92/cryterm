@@ -233,6 +233,24 @@ async fn takes_the_first_row_even_if_the_search_finds_a_host(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+async fn never_runs_what_the_search_finds_before_the_first_row_is_there(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let mut longer = target("quick-early", port);
+    longer.address = "127.0.0.10".to_owned();
+    let mut window = Window::open_with(vec![longer.named("longer")], cx).await;
+    window.toggle_palette();
+    window.draw();
+    window.update(|window, cx| {
+        window.input("dev@127.0.0.1", cx);
+        // Enter comes after the search, but before the first row is selected.
+        window.defer(cx, |window, cx| window.press("enter", cx));
+    });
+    assert_eq!(window.titles(), ["Vault"]);
+    window.press("enter");
+    assert_eq!(window.shown_tab(), "127.0.0.1");
+}
+
+#[gpui_kit::test]
 async fn offers_the_key_last_used_first(cx: &mut TestAppContext) {
     let host = LoginHost::new("quick-order", PASSWORD);
     let mut keys = ["quick-first", "quick-second", "quick-third"].map(with_key);
