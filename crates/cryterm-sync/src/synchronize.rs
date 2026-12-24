@@ -34,6 +34,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// may accept every connection and drop it at once.
 const STEADY: Duration = Duration::from_secs(10);
 
+/// Whoever starts over on another device deletes the Vault on the Sync Server, and its
+/// successor is there after this time.
+const REPLACEMENT_TIME: Duration = Duration::from_secs(5);
+
 /// Access to the open Vault.
 pub trait SyncedVault: Clone + Send + Sync + 'static {
     /// Runs `job` where it may block. `VaultError::Missing` if the Vault has
@@ -236,7 +240,12 @@ impl<V: SyncedVault> Synchronizer<V> {
     }
 
     async fn why_no_access(&self, connection: &Connection) -> Result<Stopped, Failure> {
-        let device: OwnDevice = connection.send(Method::GET, "/device", None::<&()>).await?;
+        let ask = || connection.send(Method::GET, "/device", None::<&()>);
+        let mut device: OwnDevice = ask().await?;
+        if device.vault.is_none() {
+            sleep(REPLACEMENT_TIME).await;
+            device = ask().await?;
+        }
         let own = self.run(|vault| Ok(vault.id())).await?;
         Ok(match device.vault {
             None => Stopped::VaultDeleted,

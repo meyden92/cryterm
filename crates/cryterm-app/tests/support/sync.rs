@@ -64,7 +64,7 @@ impl TestSync {
 
     /// The user has begun anew with another Vault on this device.
     pub fn begin_anew(&self) -> TestDevice {
-        self.run(self.server.delete_vaults());
+        self.lose_vaults();
         self.first_device()
     }
 
@@ -77,6 +77,10 @@ impl TestSync {
     pub fn take_access(&self, device: &TestDevice) {
         self.run(device.needs_approval_again());
         self.server.cut_connections();
+    }
+
+    pub fn lose_vaults(&self) {
+        self.run(self.server.delete_vaults());
     }
 
     /// The server has lost the device, and everyone connects anew.

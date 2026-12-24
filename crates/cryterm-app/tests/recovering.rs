@@ -18,9 +18,6 @@ use support::{
 
 /// The device had the Vault that is not on the server any more.
 fn finds_another_vault(sync: &TestSync, device: &mut TestDevice) {
-    // Perhaps before there was another one.
-    sync.run(device.stopped());
-    sync.run(async { device.start() });
     let reason = Stopped::NeedsApproval { is_other: true };
     assert_eq!(sync.run(device.stopped()), reason);
 }
@@ -180,4 +177,31 @@ async fn a_device_that_the_server_has_lost_comes_back(cx: &mut TestAppContext) {
     assert_eq!(removed.count(), 1);
     // The key is the same, so the credential store still opens the Vault.
     assert!(store.key(first.with_vault(|vault| vault.id())).is_some());
+}
+
+/// The server has lost everything, or somebody was interrupted while starting over.
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn the_vault_goes_to_a_server_that_has_none_any_more(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    add_host(&first, "atlas");
+    let (device, store) = sync.another_device(&first);
+    let mut window = approver(&device, &store, cx).await;
+    open_settings(&mut window);
+    wait_until_up_to_date(&mut window);
+
+    sync.lose_vaults();
+    sync.forget(&device);
+    window.wait_until("it knows why", |window| window.is_there("sign-in-again"));
+    window.click("sign-in-again");
+    sync.sign_in(&mut window);
+    window.wait_until("it can go there again", |window| {
+        window.is_there("upload-vault")
+    });
+    assert!(!window.is_there("have-neither"));
+    window.click("upload-vault");
+    confirm_recovery_code(&mut window);
+    wait_until_up_to_date(&mut window);
+    assert_eq!(shown_names(&mut window), ["atlas"]);
 }
