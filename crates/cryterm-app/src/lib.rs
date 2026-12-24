@@ -47,6 +47,8 @@ mod open_backup_form;
 mod panel_form;
 mod passphrase_form;
 mod question;
+mod quick_unlock;
+mod quick_unlock_settings;
 mod recovery_code_view;
 mod renaming;
 mod restore_form;
@@ -75,6 +77,9 @@ pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
 pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
+pub use quick_unlock::{
+    Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
+};
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};

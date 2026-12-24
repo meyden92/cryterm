@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, VaultEvent,
+    AreaContext, Command, Hosts, Run, VaultEvent,
     deleted_notice::DeletedNotice,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
@@ -41,7 +41,7 @@ const CARD_MIN_WIDTH: Pixels = px(180.);
 const TILE_MIN_WIDTH: Pixels = px(240.);
 
 /// In a narrow window, the filter gets a line of its own.
-const FILTER_MIN_WIDTH: Pixels = px(200.);
+pub(crate) const FILTER_MIN_WIDTH: Pixels = px(200.);
 
 /// Room for the number of Tags beside a long name.
 const TAGS_MIN_WIDTH: Pixels = px(32.);
@@ -89,6 +89,9 @@ pub struct HostsArea {
     context: AreaContext,
     view: HostsView,
     selected: Option<HostId>,
+    /// The Host that got the last first click of several in a row. That one may move
+    /// another Host there.
+    clicked: Option<HostId>,
     focus: HashMap<HostId, FocusHandle>,
     columns: Columns,
     filter: Filter,
@@ -169,6 +172,7 @@ impl HostsArea {
             filter: Filter::new(window, cx),
             results: cx.focus_handle(),
             just_saved: None,
+            clicked: None,
             form: None,
             import: None,
         }
@@ -504,10 +508,7 @@ impl HostsArea {
         let renaming = Renaming {
             from: tag.clone(),
             check: tag_problem,
-            find_other: |hosts, from, to, cx| {
-                let mut others = hosts.tags(cx).into_iter();
-                others.find(|other| is_same_tag(other, to) && !is_same_tag(other, from))
-            },
+            find_other: Hosts::other_tag,
             merge_hint: "There is a tag with this name already. This cannot be undone.",
             rename: move |to, cx: &mut App| {
                 // The Area lives as long as the window.
@@ -519,6 +520,7 @@ impl HostsArea {
 
     /// Shows only Hosts that have the Tag, in addition to what filters them already.
     pub(crate) fn filter_by_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        self.clicked = None;
         self.filter.field.update(cx, |field, cx| {
             if !field.chips().iter().any(|chip| is_same_tag(chip, tag)) {
                 field.add_chip(tag.to_owned(), cx);
@@ -664,6 +666,11 @@ impl HostsArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if click.click_count() <= 1 {
+            self.clicked = Some(id);
+        } else if self.clicked != Some(id) {
+            return;
+        }
         if !self.go_to(Next::Select(id), window, cx) {
             return;
         }

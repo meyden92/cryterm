@@ -296,7 +296,8 @@ impl HostKeysView {
             false => Question {
                 description: format!(
                     "CryTerm then no longer accepts this key from {address}, port {port}. The \
-                     other keys you trust for this address stay."
+                     other keys you trust for this address stay, and only without any does \
+                     CryTerm ask again whether you trust the host."
                 )
                 .into(),
                 ..forget_question(&address, port)
@@ -334,8 +335,9 @@ impl Row {
 
     /// Tells the row apart from the others for assistive technologies.
     fn label(&self) -> String {
-        let (kind, _) = self.kind_and_fingerprint();
-        format!("{}, {}, {kind}", self.address(), self.through)
+        let (kind, fingerprint) = self.kind_and_fingerprint();
+        let address = self.address();
+        format!("{address}, {}, {kind}, {fingerprint}", self.through)
     }
 
     fn matches(&self, text: &str) -> bool {

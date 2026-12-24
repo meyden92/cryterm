@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::SystemTime};
+use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use cryterm_vault::{Host, RecoveryCode, VaultError};
@@ -31,6 +31,7 @@ use crate::{
     lock_screen::LockScreen,
     recovery_code_view::{Confirmed, RecoveryCodeView},
     secret_clipboard::ClipboardProblem,
+    settings_area::SettingsArea,
     setup::Setup,
     side_panel::{SidePanel, Subject},
     vault_state::{KeyProblem, explain},
@@ -87,6 +88,8 @@ pub struct AppWindow {
     close_question: Option<CloseQuestion>,
     /// The user wants to quit while [`Self::has_to_wait`]. Ends the wait.
     closing: Option<Task<()>>,
+    /// The user has just locked the open Vault with [`Command::Lock`].
+    is_locked_by_hand: bool,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
@@ -132,6 +135,7 @@ impl AppWindow {
             palette: None,
             close_question: None,
             closing: None,
+            is_locked_by_hand: false,
             revealed: None,
             side_panel_open: true,
             _subscriptions: [
@@ -240,9 +244,13 @@ impl AppWindow {
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
-        let lock_screen = cx.new(|cx| LockScreen::new(vault, sessions, window, cx));
-        // After the dialogs, which give the keyboard back to where it was.
-        lock_screen.update(cx, |screen, cx| screen.focus(window, cx));
+        let by_hand = mem::take(&mut self.is_locked_by_hand);
+        let lock_screen = cx.new(|cx| LockScreen::new(vault, sessions, by_hand, window, cx));
+        lock_screen.update(cx, |screen, cx| {
+            // After the dialogs, which give the keyboard back to where it was.
+            screen.focus(window, cx);
+            screen.ask_by_itself(window, cx);
+        });
         self.screen = Screen::Locked(lock_screen);
         cx.notify();
     }
@@ -362,6 +370,7 @@ impl AppWindow {
     pub(crate) fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing may keep it from locking.
         if command == Command::Lock {
+            self.is_locked_by_hand = self.vault.read(cx).contents().is_some();
             return self.vault.update(cx, |vault, cx| vault.lock(cx));
         }
         if !matches!(self.screen, Screen::Open) && command != Command::Quit {
@@ -442,8 +451,9 @@ impl AppWindow {
             }
             Command::ShowArea(index) => self.show_area(index, window, cx),
             Command::ShowKeys => {
-                let (index, _) = self.find_area::<KeysArea>();
+                let (index, area) = self.find_area::<KeysArea>();
                 self.show_area(index, window, cx);
+                area.update(cx, KeysArea::show_my_keys);
             }
             Command::ShowIdentity(id) => {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);
@@ -933,6 +943,7 @@ impl AppWindow {
             .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
             .children(self.key_notice(cx))
+            .children(self.quick_unlock_notice(cx))
             .child(
                 div()
                     .flex_1()
@@ -997,6 +1008,30 @@ impl AppWindow {
             }));
         Some(notice("key-notice", message, dismiss))
     }
+
+    /// Offers to switch Quick Unlock on again, for example after a new Master Password.
+    fn quick_unlock_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.vault.read(cx).is_quick_unlock_offered() {
+            return None;
+        }
+        let show_settings =
+            Button::new("show-quick-unlock").on_click(cx.listener(|app_window, _, window, cx| {
+                let (index, _) = app_window.find_area::<SettingsArea>();
+                app_window.show_area(index, window, cx);
+            }));
+        let dismiss = Button::new("dismiss-quick-unlock-notice").on_click(cx.listener(
+            |app_window, _, _, cx| {
+                app_window
+                    .vault
+                    .update(cx, |vault, cx| vault.dismiss_quick_unlock_offer(cx));
+            },
+        ));
+        // Also after a new start or a replacement of the Vault that has failed.
+        let message = "Quick Unlock has been switched off. You can switch it on again in the \
+                       settings.";
+        let notice = notice("quick-unlock-notice", message, dismiss);
+        Some(notice.child(show_settings.small().label("Show settings")))
+    }
 }
 
 /// Closes the window once no secret is left in the clipboard. That needs the
@@ -1036,7 +1071,7 @@ pub(crate) fn notice(
     id: &'static str,
     message: impl Into<SharedString>,
     dismiss: Button,
-) -> impl IntoElement {
+) -> impl IntoElement + ParentElement {
     let message = message.into();
     div()
         .id(id)

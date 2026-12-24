@@ -371,6 +371,12 @@ impl Hosts {
         self.change_tag(from.to_owned(), Some(to.to_owned()), cx)
     }
 
+    /// The Tag with which this one becomes one if it gets the new name. Finds it on
+    /// Hosts in the Trash as well, because they change with the others.
+    pub(crate) fn other_tag(&self, from: &str, to: &str, cx: &App) -> Option<String> {
+        other_tag(self.contents(cx)?, from, to)
+    }
+
     /// Takes the Tag from all Hosts.
     pub fn remove_tag(&self, tag: &str, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
         self.change_tag(tag.to_owned(), None, cx)
@@ -409,11 +415,7 @@ impl Hosts {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let change = move |contents: &mut Contents| {
-            let mut others = contents.hosts.iter().flat_map(|host| &host.tags);
-            let to = to.map(|to| {
-                let existing = others.find(|tag| is_same_tag(tag, &to) && !is_same_tag(tag, &from));
-                existing.cloned().unwrap_or(to)
-            });
+            let to = to.map(|to| other_tag(contents, &from, &to).unwrap_or(to));
             for host in &mut contents.hosts {
                 for tag in mem::take(&mut host.tags) {
                     match is_same_tag(&tag, &from) {
@@ -494,6 +496,13 @@ pub(crate) fn tag_problem(tag: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// See [`Hosts::other_tag`].
+fn other_tag(contents: &Contents, from: &str, to: &str) -> Option<String> {
+    let mut tags = contents.hosts.iter().flat_map(|host| &host.tags);
+    let other = tags.find(|tag| is_same_tag(tag, to) && !is_same_tag(tag, from));
+    other.cloned()
 }
 
 /// A Tag that exists already keeps its spelling, also if only a Host in the Trash
