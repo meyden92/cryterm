@@ -48,10 +48,26 @@ pub fn seal(key: &[u8; 32]) -> Result<Vec<u8>, QuickUnlockError> {
     system::seal(key)
 }
 
-/// Opens an envelope from [`seal`]. The system shows a dialog with the reason, and
-/// this blocks until the user has answered.
-pub fn open(envelope: &[u8], reason: &str) -> Result<Zeroizing<[u8; 32]>, QuickUnlockError> {
-    system::open(envelope, reason)
+/// A single question to the user, whether to open an envelope.
+#[derive(Default)]
+pub struct Question(system::Question);
+
+impl Question {
+    /// Opens an envelope from [`seal`]. The system shows a dialog with the reason, and
+    /// this blocks until the user has answered.
+    pub fn open(
+        &self,
+        envelope: &[u8],
+        reason: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, QuickUnlockError> {
+        self.0.open(envelope, reason)
+    }
+
+    /// Closes the dialog of [`Self::open`], which then fails with
+    /// [`QuickUnlockError::Cancelled`]. Later calls fail like that without a dialog.
+    pub fn withdraw(&self) {
+        self.0.withdraw();
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -66,7 +82,14 @@ mod unsupported {
         Err(QuickUnlockError::Unavailable)
     }
 
-    pub fn open(_: &[u8], _: &str) -> Result<Zeroizing<[u8; 32]>, QuickUnlockError> {
-        Err(QuickUnlockError::Unavailable)
+    #[derive(Default)]
+    pub struct Question;
+
+    impl Question {
+        pub fn open(&self, _: &[u8], _: &str) -> Result<Zeroizing<[u8; 32]>, QuickUnlockError> {
+            Err(QuickUnlockError::Unavailable)
+        }
+
+        pub fn withdraw(&self) {}
     }
 }

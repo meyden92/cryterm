@@ -196,7 +196,9 @@ async fn says_why_it_cannot_be_switched_on(cx: &mut TestAppContext) {
     window.unlock();
     window.click_area("Settings");
     let no_sensor = "It cannot be switched on, because this device has no fingerprint sensor";
-    assert!(window.accessibility_tree().contains(no_sensor));
+    window.wait_until("it says so", |window| {
+        window.accessibility_tree().contains(no_sensor)
+    });
     assert!(!can_be_switched_on(&mut window));
 
     // The user looks after it in the settings of the system.
@@ -204,7 +206,9 @@ async fn says_why_it_cannot_be_switched_on(cx: &mut TestAppContext) {
     window.deactivate();
     window.activate();
     let no_finger = "It cannot be switched on, because no fingerprint is set up on this device.";
-    assert!(window.accessibility_tree().contains(no_finger));
+    window.wait_until("it says so", |window| {
+        window.accessibility_tree().contains(no_finger)
+    });
     assert!(!can_be_switched_on(&mut window));
     quick_unlock.set_availability(Availability::Available);
     window.deactivate();
@@ -335,8 +339,8 @@ async fn leads_to_the_password_after_cancelling(cx: &mut TestAppContext) {
 async fn asks_only_once_the_window_is_active(cx: &mut TestAppContext) {
     let (dir, quick_unlock) = switched_on();
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
-    window.unlock();
     window.wait_until("the first dialog", |_| quick_unlock.is_asking());
+    window.unlock();
     quick_unlock.refuse(QuickUnlockError::Cancelled);
     window.deactivate();
     lock_by_itself(&mut window);
@@ -424,6 +428,113 @@ async fn ignores_a_late_finger_after_the_password(cx: &mut TestAppContext) {
     assert_eq!(quick_unlock.questions(), asked);
 }
 
+/// Then the first finger after locking again does not answer an old dialog.
+#[gpui_kit::test]
+async fn closes_the_dialog_once_it_is_not_needed(cx: &mut TestAppContext) {
+    let ways: [(&str, Act); 3] = [
+        ("enter the password", |window| {
+            window.unlock();
+            lock_by_itself(window);
+        }),
+        ("choose another way", |window| {
+            window.click("restore-backup");
+            window.click("back-to-unlocking");
+            window.click("quick-unlock");
+        }),
+        ("lock", |window| {
+            window.press_lock();
+            window.click("quick-unlock");
+        }),
+    ];
+    for (name, act) in ways {
+        let (dir, quick_unlock) = switched_on();
+        quick_unlock.close_withdrawn();
+        let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+        wait_for_question(&mut window, &quick_unlock);
+        act(&mut window);
+        window.wait_until(name, |_| quick_unlock.questions() == 2);
+        wait_for_question(&mut window, &quick_unlock);
+        quick_unlock.confirm();
+        wait_until_open(&mut window);
+        window.close();
+    }
+}
+
+#[gpui_kit::test]
+async fn opens_and_locks_while_the_system_does_not_answer(cx: &mut TestAppContext) {
+    let (dir, quick_unlock) = switched_on();
+    quick_unlock.hang(true);
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    window.unlock();
+    window.press_lock();
+    window.unlock();
+    window.press_lock();
+    assert!(!window.is_there("quick-unlock"));
+    quick_unlock.hang(false);
+    window.wait_until("it is offered", |window| window.is_there("quick-unlock"));
+}
+
+/// Nobody knows yet whether it is on.
+#[gpui_kit::test]
+async fn ends_with_the_old_password_while_the_system_does_not_answer(cx: &mut TestAppContext) {
+    let (dir, quick_unlock) = switched_on();
+    quick_unlock.hang(true);
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    window.unlock();
+    window.vault(|vault, cx| drop(vault.change_password(password(), password(), cx)));
+    window.advance_clock(Duration::ZERO);
+    confirm_recovery_code(&mut window);
+    assert!(!file(&dir).exists());
+    quick_unlock.hang(false);
+}
+
+/// The system would end the dialog, or has done so.
+#[gpui_kit::test]
+async fn asks_once_after_the_computer_has_slept(cx: &mut TestAppContext) {
+    let sleep = |window: &mut Window| {
+        window.auto_locker(|locker, cx| locker.handle_sleep(cx));
+        window.settle();
+        assert!(window.is_locked());
+    };
+    let wake = |window: &mut Window| window.auto_locker(|locker, cx| locker.handle_wake(cx));
+    let (dir, quick_unlock) = switched_on();
+    quick_unlock.close_withdrawn();
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    let states: [(&str, Act); 4] = [
+        ("the dialog is open", |_| {}),
+        ("the vault is open", |window| window.unlock()),
+        ("the user has locked it", |window| {
+            window.unlock();
+            window.press_lock();
+        }),
+        ("another window is active", |window| {
+            window.unlock();
+            window.deactivate();
+        }),
+    ];
+    wait_for_question(&mut window, &quick_unlock);
+    for (name, prepare) in states {
+        prepare(&mut window);
+        let asked = quick_unlock.questions();
+        sleep(&mut window);
+        assert!(!quick_unlock.is_asking(), "{name}");
+        wake(&mut window);
+        if name == "another window is active" {
+            window.settle();
+            assert!(!quick_unlock.is_asking());
+            window.activate();
+        }
+        wait_for_question(&mut window, &quick_unlock);
+        quick_unlock.refuse(QuickUnlockError::Cancelled);
+        window.settle();
+        assert_eq!(quick_unlock.questions(), asked + 1, "{name}");
+    }
+    // The system has not told before that it goes to sleep.
+    window.unlock();
+    wake(&mut window);
+    wait_for_question(&mut window, &quick_unlock);
+}
+
 /// The rest of the password must not reach the host.
 #[gpui_kit::test]
 async fn leaves_the_terminal_without_keyboard_if_the_finger_comes_while_typing(
@@ -446,6 +557,63 @@ async fn leaves_the_terminal_without_keyboard_if_the_finger_comes_while_typing(
         window.settle();
         assert_eq!(window.terminal_focused(), Some(gets_the_keyboard));
     }
+}
+
+/// They have just emptied the field, or are typing again while the last password is still
+/// being tried.
+#[gpui_kit::test]
+async fn leaves_the_terminal_without_keyboard_if_the_field_is_empty_while_typing(
+    cx: &mut TestAppContext,
+) {
+    let (_listener, port) = silent_host();
+    let host = target("typing-anew", port);
+    let (dir, quick_unlock) = switched_on();
+    quick_unlock.close_withdrawn();
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    window.unlock();
+    window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
+    let ways: [(&str, bool, Act); 5] = [
+        ("empties the field", false, |window| {
+            window.input("i");
+            window.press("backspace");
+        }),
+        ("types while the vault is busy", false, |window| {
+            window.input("not the password");
+            window.update(|window, cx| window.press("enter", cx));
+            go_on_until_busy(window);
+            window.update(|window, cx| window.press("i", cx));
+        }),
+        ("has stopped typing", true, |window| {
+            window.input("i");
+            window.press("backspace");
+            window.advance_clock(Duration::from_secs(3));
+        }),
+        ("has entered a wrong password", true, |window| {
+            window.input("not the password");
+            window.press("enter");
+        }),
+        ("presses the button", true, |window| {
+            window.press("tab");
+            window.click("quick-unlock");
+        }),
+    ];
+    for (name, gets_the_keyboard, act) in ways {
+        if name == "presses the button" {
+            window.press_lock();
+        } else {
+            lock_by_itself(&mut window);
+            wait_for_question(&mut window, &quick_unlock);
+        }
+        act(&mut window);
+        wait_for_question(&mut window, &quick_unlock);
+        quick_unlock.confirm();
+        wait_until_open(&mut window);
+        window.settle();
+        assert_eq!(window.terminal_focused(), Some(gets_the_keyboard), "{name}");
+    }
+    lock_by_itself(&mut window);
+    window.unlock();
+    assert_eq!(window.terminal_focused(), Some(true));
 }
 
 #[gpui_kit::test]
