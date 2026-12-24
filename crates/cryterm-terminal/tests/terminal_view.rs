@@ -1836,7 +1836,8 @@ async fn monitor_shows_the_theme_of_its_terminal(cx: &mut TestAppContext) {
     assert_eq!(filled(&terminal, background, cx)[1], [400., 0., 600., 304.]);
 }
 
-/// Fonts by the number in their name, and which of them text was laid out in.
+/// Fonts by the number in their name, which says how many times as wide they are, and
+/// which of them text was laid out in.
 #[derive(Default)]
 struct NumberedFonts(Mutex<BTreeSet<usize>>);
 
@@ -1849,7 +1850,9 @@ impl PlatformTextSystem for NumberedFonts {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let used = runs.iter().map(|run| run.font_id.0);
         self.0.lock().unwrap().extend(used);
-        NoopTextSystem.layout_line(text, font_size, runs)
+        let mut line = NoopTextSystem.layout_line(text, font_size, runs);
+        line.width *= runs[0].font_id.0.max(1) as f32;
+        line
     }
 
     fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -1900,17 +1903,20 @@ fn a_terminal_and_its_monitor_have_the_chosen_font() {
     let mut cx = TestAppContext::build_with_text_system(dispatcher, None, fonts.clone());
     let foreground = cx.foreground_executor().clone();
     let terminal = foreground.block_test(open_monitored(&mut cx));
-    for number in [1, 2] {
+    for (number, cell_width, columns) in [(1, 8., 50), (2, 17., 23)] {
+        fonts.0.lock().unwrap().clear();
         let settings = TerminalSettings {
             font: format!("Font {number}").into(),
             ..Default::default()
         };
         terminal.set(settings, &mut cx);
-        terminal.settle(&mut cx);
-        fonts.0.lock().unwrap().clear();
-        terminal.feed(format!("text {number}"), &mut cx);
+        terminal.feed(format!("\r{number}\x1b[48;2;1;2;3m \x1b[m"), &mut cx);
         terminal.settle(&mut cx);
         assert_eq!(*fonts.0.lock().unwrap(), BTreeSet::from([number]));
+        let size = terminal.view.read_with(&cx, |view, _| view.size());
+        assert_eq!(size.columns, columns);
+        let [left, _, right, _] = filled(&terminal, 0x010203, &mut cx)[0];
+        assert_eq!([left, right], [cell_width, 2. * cell_width]);
     }
 }
 
@@ -2126,13 +2132,15 @@ async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestApp
     // Like a tab that the user leaves and comes back to.
     terminal.feed("\r", cx);
     let show = |is_shown: bool, cx: &mut TestAppContext| {
-        root.update(cx, |root, cx| {
-            root.is_hidden = !is_shown;
-            cx.notify();
-        });
-        terminal.update(cx, |view, window, cx| match is_shown {
-            true => window.focus(&view.focus_handle(cx), cx),
-            false => window.blur(cx),
+        terminal.update(cx, |view, window, cx| {
+            root.update(cx, |root, cx| {
+                root.is_hidden = !is_shown;
+                cx.notify();
+            });
+            match is_shown {
+                true => window.focus(&view.focus_handle(cx), cx),
+                false => window.blur(cx),
+            }
         });
         cx.run_until_parked();
     };
