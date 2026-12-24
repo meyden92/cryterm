@@ -50,7 +50,7 @@ The area "Hosts" holds the hosts in the vault:
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
 - **Note** is free text about a host. The side panel shows it, also beside a session.
-- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
+- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. "production" finds the [production hosts](#production-hosts). Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
@@ -66,6 +66,10 @@ If a host shows another key, the app does not log in and offers no way around it
 - Hashed lines and patterns count for the hosts in the vault only. Revoked keys, certificate authorities and lines that cannot be read are left out.
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
+
+### Production hosts
+
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. A host that is not saved cannot be marked.
 
 ### Quick connect
 
@@ -308,7 +312,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app with your own vault |
-| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends. F12 switches to the next theme |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432`, an SSH server to test with on `127.0.0.1:52222` and a second one that only the first can reach, as `hidden-host`, in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
@@ -344,4 +348,14 @@ The sync server runs in Docker, with Postgres and a sign-in service such as Pock
 
 [GPL-3.0-only](LICENSE)
 
-The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Every package contains both license texts.
+The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Its terminal themes take their colors from these projects, all under the MIT License:
+
+- [Dracula for Alacritty](https://github.com/dracula/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Dracula))
+- [Nord for Alacritty](https://github.com/nordtheme/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Nord))
+- [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) ([license](crates/cryterm-ui/themes/LICENSE-Tokyo-Night))
+- [One Dark](https://github.com/atom/one-dark-syntax) ([license](crates/cryterm-ui/themes/LICENSE-One-Dark))
+- [Gruvbox](https://github.com/morhetz/gruvbox) ([license](crates/cryterm-ui/themes/LICENSE-Gruvbox))
+- [Solarized](https://github.com/altercation/solarized) ([license](crates/cryterm-ui/themes/LICENSE-Solarized))
+- [Catppuccin](https://github.com/catppuccin/palette) ([license](crates/cryterm-ui/themes/LICENSE-Catppuccin))
+
+Every package contains all of these license texts.

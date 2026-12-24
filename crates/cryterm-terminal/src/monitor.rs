@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use alacritty_terminal::vte::ansi::Rgb;
-use gpui_kit::{Context, Entity, Subscription, Task};
+use gpui_kit::{Context, Entity, SharedString, Subscription, Task};
 
 use crate::{
     TerminalView,
@@ -62,6 +62,7 @@ pub(crate) struct Picture {
     pub(crate) cells: Vec<ScreenCell>,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) background: Rgb,
+    pub(crate) font: SharedString,
 }
 
 impl Picture {
@@ -71,6 +72,7 @@ impl Picture {
             cells: terminal.cells().collect(),
             cursor: terminal.cursor(),
             background: terminal.background(),
+            font: terminal.settings().font.clone(),
         }
     }
 }

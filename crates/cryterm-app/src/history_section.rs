@@ -4,10 +4,9 @@ use std::time::SystemTime;
 
 use cryterm_ui::{SectionHeading, TruncatedText, tokens};
 use cryterm_vault::{
-    Backspace, Change, ChangeId, Contents, CursorShape, CursorStyle, DeviceId, Endpoint, EntryId,
-    EntryValue, ForwardRule, HostId, HostLogin, HostValue, IdentityValue, KeyId, KeyValue, Layout,
-    Login, MissingReference, PortForwardValue, SavedTerminal, SnippetValue, TerminalFont, Theme,
-    WorkspaceValue, WorkspaceView,
+    Change, ChangeId, Contents, DeviceId, Endpoint, EntryId, EntryValue, ForwardRule, HostId,
+    HostLogin, HostValue, IdentityValue, KeyId, KeyValue, Layout, Login, MissingReference,
+    PortForwardValue, SavedTerminal, SnippetValue, WorkspaceValue, WorkspaceView,
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription,
@@ -18,8 +17,14 @@ use gpui_kit::{
 };
 
 use crate::{
-    VaultState, backup_texts::in_utc, first_click::first_click, hosts::name_in_use,
+    VaultState,
+    backup_texts::in_utc,
+    first_click::first_click,
+    hosts::name_in_use,
     last_used::last_used,
+    terminal_settings::{
+        SAME_AS_IN_SETTINGS, backspace_name, cursor_name, font_name, font_size_name, theme_name,
+    },
 };
 
 /// How many changes are shown until the user asks for all.
@@ -28,9 +33,6 @@ const SHOWN_AT_FIRST: usize = 3;
 /// Stands where a key was named that was deleted for good.
 const DELETED_KEY: &str = "deleted key";
 const DELETED_HOST: &str = "Deleted host";
-
-/// Stands where a Host has no value of its own.
-const SAME_AS_IN_SETTINGS: &str = "Same as in settings";
 
 /// The value of one detail of an entry, in words for the user.
 pub(crate) struct ValueText {
@@ -76,12 +78,9 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
             }
             HostValue::Theme(theme) => ("Theme", own(theme.map(theme_name))),
             HostValue::Font(font) => ("Font", own(font.as_ref().map(font_name))),
-            HostValue::FontSize(size) => {
-                let size = size.map(|size| format!("{} px", size.get()));
-                ("Font size", own(size.as_deref()))
-            }
-            HostValue::Cursor(cursor) => ("Cursor", own(cursor.map(cursor_text).as_deref())),
-            HostValue::Backspace(backspace) => ("Backspace", own(backspace.map(backspace_text))),
+            HostValue::FontSize(size) => ("Font size", own(size.map(font_size_name).as_deref())),
+            HostValue::Cursor(cursor) => ("Cursor", own(cursor.map(cursor_name).as_deref())),
+            HostValue::Backspace(backspace) => ("Backspace", own(backspace.map(backspace_name))),
             HostValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
         },
         EntryValue::Identity(_, value) => match value {
@@ -140,48 +139,6 @@ fn yes_or_no(is_so: bool) -> String {
         false => "No",
     };
     text.to_owned()
-}
-
-fn theme_name(theme: Theme) -> &'static str {
-    match theme {
-        Theme::CryTerm => "CryTerm",
-        Theme::Dracula => "Dracula",
-        Theme::Nord => "Nord",
-        Theme::TokyoNight => "Tokyo Night",
-        Theme::OneDark => "One Dark",
-        Theme::GruvboxDark => "Gruvbox Dark",
-        Theme::GruvboxLight => "Gruvbox Light",
-        Theme::SolarizedDark => "Solarized Dark",
-        Theme::SolarizedLight => "Solarized Light",
-        Theme::CatppuccinMocha => "Catppuccin Mocha",
-        Theme::CatppuccinLatte => "Catppuccin Latte",
-    }
-}
-
-fn font_name(font: &TerminalFont) -> &str {
-    match font {
-        TerminalFont::JetBrainsMono => "JetBrains Mono",
-        TerminalFont::Installed(name) => name,
-    }
-}
-
-fn cursor_text(cursor: CursorStyle) -> String {
-    let shape = match cursor.shape {
-        CursorShape::Block => "Block",
-        CursorShape::Bar => "Bar",
-        CursorShape::Underline => "Underline",
-    };
-    match cursor.blinks {
-        true => format!("{shape}, blinking"),
-        false => shape.to_owned(),
-    }
-}
-
-fn backspace_text(backspace: Backspace) -> &'static str {
-    match backspace {
-        Backspace::Delete => "Delete (^?)",
-        Backspace::ControlH => "Control-H (^H)",
-    }
 }
 
 /// What the terminals connect to, from left to right and from top to bottom.

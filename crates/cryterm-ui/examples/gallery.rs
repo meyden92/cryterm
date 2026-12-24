@@ -2,13 +2,15 @@
 //! eye.
 
 use cryterm_ui::{
-    Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, ListColumn, ListHeader,
-    ListRow, LiveDot, MonitorTile, ProductionMark, SectionHeading, TagChip, TagRow, TruncatedText,
+    Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, InstalledFonts, ListColumn,
+    ListHeader, ListRow, LiveDot, MonitorTile, ProductionMark, SectionHeading, TagChip, TagRow,
+    TruncatedText,
+    terminal_themes::{self, TerminalColors},
     tokens::{self, Color},
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode,
-    Render, Role, Window, WindowOptions,
+    Render, Role, SharedString, Window, WindowOptions,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, WindowExt,
@@ -53,6 +55,20 @@ const ANSI_NAMES: [&str; 16] = [
     "Bright magenta",
     "Bright cyan",
     "Bright white",
+];
+
+const TERMINAL_THEMES: [(&str, &TerminalColors); 11] = [
+    ("CryTerm", &terminal_themes::CRYTERM),
+    ("Dracula", &terminal_themes::DRACULA),
+    ("Nord", &terminal_themes::NORD),
+    ("Tokyo Night", &terminal_themes::TOKYO_NIGHT),
+    ("One Dark", &terminal_themes::ONE_DARK),
+    ("Gruvbox dark", &terminal_themes::GRUVBOX_DARK),
+    ("Gruvbox light", &terminal_themes::GRUVBOX_LIGHT),
+    ("Solarized dark", &terminal_themes::SOLARIZED_DARK),
+    ("Solarized light", &terminal_themes::SOLARIZED_LIGHT),
+    ("Catppuccin Mocha", &terminal_themes::CATPPUCCIN_MOCHA),
+    ("Catppuccin Latte", &terminal_themes::CATPPUCCIN_LATTE),
 ];
 
 const FONT_SIZES: [(&str, Pixels); 5] = [
@@ -113,6 +129,8 @@ const LIST_COLUMNS: [ListColumn; 2] = [
 ];
 
 struct Gallery {
+    /// Empty until they are measured.
+    fixed_width_fonts: Vec<SharedString>,
     /// Empty, with a text and with chips.
     filters: [Entity<FilterField>; 3],
     card_focus: [FocusHandle; NAMES.len()],
@@ -152,6 +170,52 @@ fn color(name: &'static str, color: Color) -> Div {
                 .text_color(tokens::TEXT_MUTED)
                 .child(format!("#{:06X}", color.to_hex())),
         )
+}
+
+/// The colors of a theme in the order of [`ANSI_NAMES`], below text in its colors.
+fn terminal_theme(name: &'static str, colors: &TerminalColors) -> Div {
+    let swatches = |colors: &[Color]| {
+        let swatches = colors.iter().map(|&color| {
+            div()
+                .size(tokens::SPACE_XL)
+                .rounded(tokens::RADIUS_S)
+                .bg(Hsla::from(color))
+        });
+        div().flex().gap(tokens::SPACE_XS).children(swatches)
+    };
+    let (normal, bright) = colors.ansi.split_at(8);
+    div()
+        .p(tokens::SPACE_M)
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_S)
+        .rounded(tokens::RADIUS_L)
+        .border_1()
+        .border_color(tokens::BORDER)
+        .bg(Hsla::from(colors.background))
+        .text_color(colors.foreground)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(name)
+                .child(
+                    div()
+                        .ml(tokens::SPACE_S)
+                        .px(tokens::SPACE_XS)
+                        .bg(Hsla::from(colors.selection))
+                        .child("selected"),
+                )
+                .child(
+                    div()
+                        .ml(tokens::SPACE_S)
+                        .w(tokens::SPACE_S)
+                        .h(tokens::FONT_SIZE_L)
+                        .bg(Hsla::from(colors.cursor)),
+                ),
+        )
+        .child(swatches(normal))
+        .child(swatches(bright))
 }
 
 /// A frame like the views that components are placed in.
@@ -251,6 +315,13 @@ impl Render for Gallery {
             .into_iter()
             .zip(tokens::ANSI)
             .map(|(name, value)| color(name, value));
+        let themes = TERMINAL_THEMES.map(|(name, colors)| terminal_theme(name, colors));
+        let fixed_width_fonts = self.fixed_width_fonts.iter().map(|family| {
+            div()
+                .font_family(family.clone())
+                .text_size(tokens::FONT_SIZE_TERMINAL)
+                .child(family.clone())
+        });
         let font_sizes = FONT_SIZES.map(|(name, size)| {
             div()
                 .text_size(size)
@@ -303,7 +374,11 @@ impl Render for Gallery {
                 .gap(tokens::SPACE_XL)
                 .p(tokens::SPACE_XL)
                 .child(section("Colors").child(row().children(colors)))
-                .child(section("Terminal colors").child(row().children(ansi)))
+                .child(
+                    section("Terminal colors")
+                        .child(row().children(ansi))
+                        .child(row().children(themes)),
+                )
                 .child(section("Font sizes").children(font_sizes))
                 .child(
                     section("Fonts")
@@ -331,6 +406,7 @@ impl Render for Gallery {
                                 .child("An error stands out."),
                         ),
                 )
+                .child(section("Fonts with a fixed width").child(row().children(fixed_width_fonts)))
                 .child(section("Spaces").children(spaces))
                 .child(section("Radii").child(row().children(radii)))
                 .child(
@@ -497,10 +573,25 @@ fn main() {
                         cx,
                     ),
                 ];
-                cx.new(|cx| Gallery {
-                    filters,
-                    card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
-                    row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                let fonts = cx.global::<InstalledFonts>().fixed_width(cx);
+                cx.new(|cx| {
+                    cx.spawn(async move |gallery, cx| {
+                        let fonts = fonts.await;
+                        // The window may be closed by now.
+                        gallery
+                            .update(cx, |gallery: &mut Gallery, cx| {
+                                gallery.fixed_width_fonts = fonts;
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .detach();
+                    Gallery {
+                        fixed_width_fonts: Vec::new(),
+                        filters,
+                        card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                        row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                    }
                 })
             })
             .detach();

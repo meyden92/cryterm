@@ -186,8 +186,11 @@ impl SessionPane {
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
+            pane.follow_terminal_settings(cx);
             pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
+            // The mark of a production Host may come or go.
+            cx.notify();
         });
         let key_requests = cx.new(|cx| {
             let terminal = terminal.focus_handle(cx);
@@ -220,8 +223,18 @@ impl SessionPane {
                 request_changes,
             ],
         };
+        pane.follow_terminal_settings(cx);
         pane.connect(window, cx);
         pane
+    }
+
+    /// While the Vault is locked, the terminal stays as it is.
+    fn follow_terminal_settings(&self, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        if let Some(settings) = hosts.terminal_settings(Some(&self.host), cx) {
+            self.terminal
+                .update(cx, |terminal, cx| terminal.set_settings(settings, cx));
+        }
     }
 
     pub fn host(&self) -> &Host {
@@ -251,6 +264,11 @@ impl SessionPane {
             .map(|jump| jump.host.name.as_str())
             .collect();
         (!names.is_empty()).then(|| names.join(ARROW))
+    }
+
+    /// Whether the user counts the Host as one now, whatever it was at the beginning.
+    pub(crate) fn is_production(&self, cx: &App) -> bool {
+        self.hosts.read(cx).is_production(self.host.id, cx)
     }
 
     /// The name of the terminal, by which the Sessions of a Host can be told apart.
@@ -446,6 +464,7 @@ impl SessionPane {
             target,
             forwarded_keys,
             size: window_size(self.terminal.read(cx).reported_size()),
+            erase: self.terminal.read(cx).settings().backspace.byte(),
             timings: self.timings,
         };
         let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());

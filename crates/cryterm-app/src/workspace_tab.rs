@@ -1,5 +1,5 @@
 use cryterm_terminal::{TerminalViewEvent, UserInput};
-use cryterm_ui::{TruncatedText, tokens};
+use cryterm_ui::{ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId,
@@ -140,6 +140,11 @@ impl WorkspaceTab {
             [title] => title.clone(),
             titles => titles.join(" · ").into(),
         }
+    }
+
+    /// Whether one of its terminals leads to a production Host.
+    pub(crate) fn is_production(&self, cx: &App) -> bool {
+        self.terminals().any(|terminal| terminal.is_production(cx))
     }
 
     /// Whether one of its terminals goes on only after an answer in a dialog.
@@ -480,7 +485,13 @@ impl WorkspaceTab {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(TruncatedText::new("session-title", terminal.heading(cx))),
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_S)
+                    .child(TruncatedText::new("session-title", terminal.heading(cx)))
+                    .when(terminal.is_production(cx), |title| {
+                        title.child(ProductionMark::new("production").short())
+                    }),
             )
             .child(
                 div()
