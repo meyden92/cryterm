@@ -615,7 +615,7 @@ async fn a_new_approval_ends_the_one_before() {
     assert_eq!(old.approve(id).await, Err(NOT_FOUND));
     assert_eq!(old.messages(id, 2).await, Err(NOT_FOUND));
     new.message(id, 1, "again").await.unwrap();
-    // It still answers the messages of the one before.
+    // It goes on with the numbers of the one before.
     let stale = (StatusCode::CONFLICT, ErrorCode::Stale);
     assert_eq!(old.message(id, 4, "four").await, Err(stale));
     assert_eq!(other.messages(id, 0).await, Ok(vec![new.sent(1, "again")]));
