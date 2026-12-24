@@ -14,10 +14,14 @@ use gpui_kit::{Role, TestAppContext};
 use support::{
     files::{LEFT, RIGHT, names, show_folders, show_with_host, target},
     session::Window,
+    test_host::TestHost,
 };
 use tempfile::TempDir;
 
 const PASSWORD: &str = "invented password of the host";
+
+/// Large enough that a break comes in the middle of it.
+const BIG: u32 = 512 * 1024 * 1024;
 
 /// A folder with two files and a folder, and an empty one.
 fn folders() -> (TempDir, TempDir) {
@@ -481,4 +485,81 @@ async fn waits_only_for_a_while_for_a_host_that_does_not_answer(cx: &mut TestApp
     window.click_and_go_on("close-sessions");
     let limit = Duration::from_secs(8);
     window.wait_until_within(limit, "the window has closed", |window| !window.is_open());
+}
+
+/// Up to a Host, on to one behind it, and down from there.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn copies_through_real_hosts_and_goes_on_after_a_break(cx: &mut TestAppContext) {
+    // Alone, because everybody loses the connection.
+    let host = TestHost::exclusive();
+    let atlas = host.named("atlas");
+    let cellar = host.hidden("cellar", &atlas);
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Both Hosts keep their files from one run to the next.
+    let copied = &format!("copied-{}", std::process::id())[..];
+    let folder = from.path().join(copied);
+    fs::create_dir(&folder).unwrap();
+    let content: Vec<u8> = (0..BIG / 4).flat_map(u32::to_le_bytes).collect();
+    fs::write(folder.join("big"), &content).unwrap();
+    fs::write(folder.join("small"), "small text").unwrap();
+    let mut window = Window::open_with(vec![atlas, cellar], cx).await;
+    window.click_area("Files");
+    window.show_folder(LEFT, from.path());
+    show_real_host(&mut window, RIGHT, "atlas");
+    copy(&mut window, copied);
+    window.wait_for_transfers(&["Done"]);
+
+    show_real_host(&mut window, LEFT, "cellar");
+    window.click_file(RIGHT, copied);
+    window.press("f5");
+    window.wait_until("some of it is copied", |window| {
+        window.transfers()[1].contains(" MB of ")
+    });
+    host.hang_up();
+    window.wait_until("the transfer has stopped", |window| {
+        window.transfers()[1].contains("Stopped. ")
+    });
+    window.click_in_transfer(1, "Resume");
+    window.wait_for_transfers(&["Done", "Done"]);
+
+    window.show_place(RIGHT, "This computer");
+    window.show_folder(RIGHT, to.path());
+    window.click_button_in(LEFT, "Reload");
+    window.click_file(LEFT, copied);
+    window.press("f5");
+    window.wait_for_transfers(&["Done", "Done", "Done"]);
+    let arrived = to.path().join(copied);
+    assert_eq!(names(&arrived), ["big", "small"]);
+    assert!(fs::read(arrived.join("big")).unwrap() == content);
+    assert_eq!(text(arrived.join("small")), "small text");
+
+    for name in ["cellar", "atlas"] {
+        window.show_place(LEFT, name);
+        window.type_path(LEFT, Path::new("/tmp"));
+        window.wait_until("the copy is there", |window| {
+            window.file_names(LEFT).iter().any(|it| it == copied)
+        });
+        window.choose_for_file(LEFT, copied, "Delete…");
+        window.click("confirm-delete-files");
+        window.wait_until("the copy is gone", |window| {
+            !window.file_names(LEFT).iter().any(|it| it == copied)
+        });
+    }
+}
+
+/// Shows `/tmp` of a Host that lets the user in with their key.
+fn show_real_host(window: &mut Window, half: &'static str, name: &str) {
+    window.show_place(half, name);
+    window.wait_until("the host key is asked for", |window| {
+        window.is_there("host-key")
+    });
+    window.click("accept-host-key");
+    window.wait_until("the home folder is shown", |window| {
+        window.file_names(half).iter().any(|it| it == "nginx.conf")
+    });
+    window.type_path(half, Path::new("/tmp"));
+    window.wait_until("the folder is shown", |window| {
+        !window.file_names(half).iter().any(|it| it == "nginx.conf")
+    });
 }

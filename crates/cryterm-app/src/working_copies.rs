@@ -718,11 +718,11 @@ impl WorkingCopies {
         let (title, description) = match conflict {
             Conflict::Changed => (
                 format!("“{name}” has changed on {host} as well"),
-                "Somebody has changed it since you have opened it. Replacing it discards that.",
+                "Somebody has changed it since you opened it. Replacing it discards that.",
             ),
             Conflict::Missing => (
                 format!("“{name}” is not on {host} any more"),
-                "Somebody has deleted or renamed it since you have opened it.",
+                "Somebody has deleted or renamed it since you opened it.",
             ),
         };
         let yes = move || match conflict {

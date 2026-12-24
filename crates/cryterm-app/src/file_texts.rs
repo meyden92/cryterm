@@ -1,6 +1,6 @@
 //! How the app writes what it knows about files.
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cryterm_files::{Entry, EntryKind};
 
@@ -33,6 +33,13 @@ pub(crate) fn modified_text(modified: Option<SystemTime>) -> String {
     modified.map(date_and_time).unwrap_or_default()
 }
 
+/// Compares whole seconds. A Host keeps no more of a time, so that a file would be newer than
+/// its own copy.
+pub(crate) fn is_newer(modified: Option<SystemTime>, than: Option<SystemTime>) -> bool {
+    let seconds = |time: Option<SystemTime>| Some(time?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+    than.is_some() && seconds(modified) > seconds(than)
+}
+
 /// As `ls` writes it, such as `-rw-r--r--`.
 pub(crate) fn mode_text(entry: &Entry) -> String {
     let Some(mode) = entry.mode else {
@@ -61,7 +68,18 @@ pub(crate) fn count(count: usize, thing: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn a_file_is_not_newer_than_its_copy_on_a_host() {
+        let at = |milliseconds| Some(UNIX_EPOCH + Duration::from_millis(milliseconds));
+        assert!(!is_newer(at(5_900), at(5_000)));
+        assert!(is_newer(at(6_000), at(5_900)));
+        assert!(!is_newer(at(5_000), at(6_000)));
+        assert!(!is_newer(at(5_000), None));
+    }
 
     #[test]
     fn writes_sizes_with_two_or_three_digits() {

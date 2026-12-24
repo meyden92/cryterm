@@ -96,7 +96,6 @@ impl RenderOnce for TransferRow {
                     .child(TruncatedText::new("title", self.title.clone()))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .text_color(tokens::TEXT_MUTED)
                             .child(TruncatedText::new("places", self.places)),

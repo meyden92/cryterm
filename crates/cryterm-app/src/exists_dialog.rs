@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use cryterm_files::{Entry, ExistsAnswer, FilePath};
 use cryterm_ui::{DetailList, ProductionMark, tokens};
 use gpui_kit::{
@@ -16,7 +14,7 @@ use gpui_kit::{
 
 use crate::{
     Hosts,
-    file_texts::{modified_text, size_text},
+    file_texts::{is_newer, modified_text, size_text},
     transfers::{TransferEntry, Transfers},
 };
 
@@ -124,8 +122,7 @@ fn describe(file: &Entry, other: &Entry) -> String {
         date if date.is_empty() => None,
         date => Some(format!("{date} UTC")),
     };
-    let is_newer = file.modified.cmp(&other.modified) == Ordering::Greater;
-    let newer = (is_newer && other.modified.is_some()).then(|| "newer".to_owned());
+    let newer = is_newer(file.modified, other.modified).then(|| "newer".to_owned());
     let parts = [Some(size_text(file.size)), date, newer];
     parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }

@@ -54,7 +54,7 @@ const ALWAYS_IN_VIEW: usize = 3;
 const NAME_MIN_WIDTH: Pixels = px(120.);
 /// With less room for the names, the last columns go out of view.
 const NAME_GOOD_WIDTH: Pixels = px(200.);
-/// What the table draws behind the last column.
+/// What the table draws behind the last column, out of view if not all of them fit.
 const END_WIDTH: Pixels = px(12.);
 
 impl Detail {
@@ -358,9 +358,9 @@ impl FileList {
     fn name_width(&self) -> Pixels {
         let others = |details: &[Detail]| {
             let widths = details.iter().filter_map(|detail| detail.width());
-            widths.fold(END_WIDTH, |sum, width| sum + width)
+            widths.fold(Pixels::ZERO, |sum, width| sum + width)
         };
-        let beside_all = self.width - others(&DETAILS);
+        let beside_all = self.width - others(&DETAILS) - END_WIDTH;
         match beside_all >= NAME_GOOD_WIDTH {
             true => beside_all,
             false => (self.width - others(&DETAILS[..ALWAYS_IN_VIEW])).max(NAME_MIN_WIDTH),

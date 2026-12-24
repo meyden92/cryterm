@@ -4,7 +4,7 @@
 use cryterm_ui::{
     Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, InstalledFonts, ListColumn,
     ListHeader, ListRow, LiveDot, MonitorTile, PathBar, ProductionMark, SectionHeading, TagChip,
-    TagRow, TruncatedText,
+    TagRow, TransferRow, TruncatedText,
     terminal_themes::{self, TerminalColors},
     tokens::{self, Color},
 };
@@ -564,6 +564,32 @@ impl Render for Gallery {
                                 .child(ListHeader::new(&LIST_COLUMNS))
                                 .children(rows),
                         ),
+                )
+                .child(
+                    section("TransferRow").child(
+                        frame().id("transfers").role(Role::List).children([
+                            TransferRow::new(
+                                "running",
+                                IconName::ArrowRight,
+                                "images",
+                                "This computer → atlas",
+                                "412 MB of 1.2 GB, 96 MB/s, 8 s left",
+                            )
+                            .progress(0.34)
+                            .production(true)
+                            .child(Button::new("cancel").label("Cancel").small()),
+                            TransferRow::new(
+                                "stopped",
+                                IconName::ArrowRight,
+                                "a-file-with-a-name-that-does-not-fit-beside-its-places.tar.zst",
+                                "atlas → build-runner-eu-central",
+                                "Stopped. The connection was lost.",
+                            )
+                            .problem(true)
+                            .progress(0.7)
+                            .child(Button::new("resume").label("Resume").small()),
+                        ]),
+                    ),
                 )
                 .child(
                     section("MonitorTile")

@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password, shows each shell in a tab and copies [files](#files) between your computer and the hosts. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
 
 ## Download a test build
 
@@ -71,7 +71,7 @@ At most four connections are set up at the same time, because servers turn some 
 
 ### Production hosts
 
-Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. A host that is not saved cannot be marked.
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. In ["Files"](#files) it stands above the files of the host, and in every question and dialog before something on the host is deleted, replaced or changed. A host that is not saved cannot be marked.
 
 ### Quick connect
 
@@ -260,6 +260,38 @@ A tab can hold several terminals side by side. "Split right" and "Split below" a
 
 When the shell ends, the terminal stays with the reason and "Start again". Closing the terminal ends the shell and the program in it, after a second by force. While the vault is locked, the shell goes on unseen and takes no input.
 
+## Files
+
+The area "Files" shows two folders side by side, on the left of this computer at first, on the right of a host. Each half can show either, also two hosts. "Browse files" in the side panel of a host or a session and in the command palette leads there as well.
+
+The files of a host come over SFTP, which the host has to offer. CryTerm runs no commands there and has the rights of the user it logs in with. It uses a connection of its own, also over [jump hosts](#jump-hosts), which confirms the host key and logs in like a session. All files of a host share it, and it closes when nobody needs it any more. It never connects by itself: after a break, "Connect again" does.
+
+- **Going through folders:** double click or Enter opens a folder, Backspace goes up, and Tab changes to the other half. The path above the files takes you to every folder in it, and the button beside it lets you type one, also with `~`. Letters jump to a name. Hidden files appear with "Show hidden files" in the menu "…".
+- **Changing:** the menu of a file renames, deletes and copies its path, the menu "…" creates a folder or an empty file. Dragging onto a folder of the same place moves files, and nothing is ever overwritten that way. Deleted files of this computer go to its trash. **On a host they are gone at once**, so CryTerm asks before and names what goes with them.
+- **Permissions…** sets who can read, write and execute, with boxes or as a number such as 644, also for several files. Where they differ, a box shows a dash and stays unchanged until you click it. "Apply to everything in this folder" makes no file executable that was not, and leaves folders open to everybody who can read them.
+
+### Copying
+
+Drag files to the other half, onto a folder, or into the window from another program, or press F5. This is a transfer. It keeps permissions and the time of the last change, and between two hosts the data goes through this computer, because the hosts do not know each other.
+
+- Three transfers copy at the same time, the others wait. They go on in every tab and while the vault is locked. The title bar shows how many there are and whether one needs you, and a click on it leads to the list below the files.
+- If a file exists already, CryTerm asks, with the size and the date of both: "Skip", "Keep both" or "Replace", for this one or for all files of the transfer. The old file stays until the new one is complete.
+- What could not be copied is listed with the reason at the end, and "Retry" tries only that again. For a link, what it leads to is copied. Links within a folder stay links.
+- If a connection breaks, the transfer stops. "Resume" goes on in the middle of a file, unless that has changed meanwhile. "Cancel" and "Clear" remove what is half done.
+- A file that is not complete is called `.cryterm-….part`. If CryTerm could not remove one, for example after a crash, you can delete it.
+
+### Editing files of a host
+
+A double click on a file of a host opens a copy of it on this computer, in the default program for its type. Each time you save it there, CryTerm offers above the window to upload it. "Not now" waits until you save it again. Nothing changes on the host without "Upload".
+
+- If somebody has changed the file on the host since you opened it, CryTerm asks: "Replace" or "Keep both". If it is gone, "Upload anyway" creates it again.
+- If the host does not take the file, your changes stay, and "Save as…" puts them anywhere on this computer.
+- "Open files" below the halves lists all of these files. "Done" ends one and deletes its copy, and asks before if something of it was not uploaded.
+- **Open with…** in the menu of a file lets you choose a program, which then opens all files of this type. The settings list these programs. They belong to this computer and are not synced.
+- CryTerm never opens a file that the system would run, such as a script or an installer. It asks for a program to show it with instead.
+
+**These copies are not encrypted.** They are in the cache folder of your user, which other users cannot read, and every program of yours can read them, also while the vault is locked. CryTerm deletes them when it quits and asks before if that loses changes. After a crash they stay, because they may hold the only version of a change. The next time you unlock the vault, CryTerm says so, and you can look at them or delete them.
+
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
@@ -277,7 +309,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, local shells run, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
+Quitting and closing the window ask first if sessions are connected, local shells run, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
 
 ## Locking
 
