@@ -1,10 +1,18 @@
 //! A new key for the Vault, over a real Sync Server. All tests need the Postgres from
 //! `compose.yaml`; `just test-e2e` runs them.
 
-use cryterm_sync::{Connection, Method, Stopped, SyncError, SyncStatus, SyncedVault, recover};
+use std::sync::{Arc, Mutex};
+
+use cryterm_sync::{
+    Connection, Method, Stopped, SyncError, SyncStatus, SyncedVault, recover, synchronize,
+};
 use cryterm_sync_protocol::{DeviceId, DeviceInfo, DeviceState, ErrorCode, StoredVault};
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer, host};
-use cryterm_vault::{Protection, RecoveryCode, RemovalKind, SealedError, Vault};
+use cryterm_vault::{Protection, RecoveryCode, RemovalKind, SealedError, Vault, VaultError};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 
 const PROVED: Stopped = Stopped::Removed { verified: true };
 const NEEDS_APPROVAL: Stopped = Stopped::NeedsApproval { is_other: false };
@@ -114,6 +122,77 @@ async fn whoever_has_a_lost_device_can_read_nothing_new() {
     });
     assert!(!is_valid(&old_code, &server).await);
     assert!(is_valid(&new_code, &server).await);
+}
+
+/// The user reports a device as lost right after the sync has used the Vault this often.
+#[derive(Clone)]
+struct ReportsLost<V> {
+    vault: V,
+    after: Arc<Mutex<Option<(usize, DeviceId)>>>,
+    changed: watch::Sender<()>,
+}
+
+impl<V: SyncedVault> SyncedVault for ReportsLost<V> {
+    async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Vault) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        let Self { after, changed, .. } = self.clone();
+        let job = move |vault: &mut Vault| {
+            let result = job(vault);
+            let mut after = after.lock().unwrap();
+            *after = match after.take() {
+                Some((1, lost)) => {
+                    vault.change(|contents| contents.mark_removed(lost, RemovalKind::Lost))?;
+                    changed.send_replace(());
+                    None
+                }
+                later => later.map(|(uses, lost)| (uses - 1, lost)),
+            };
+            result
+        };
+        self.vault.run(job).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_loss_that_is_reported_while_sending_costs_a_new_key_too() {
+    let (_provider, server) = server().await;
+    let (mut first, _) = first(&server).await;
+    // To connect, look for news, prepare what is sent, note that it has arrived, and compare
+    // the devices.
+    for uses in 1..=5 {
+        first.start();
+        let mut lost = TestDevice::another(&first).await;
+        first.wait_until_equal(&lost).await;
+        lost.quit().await;
+        first.crash().await;
+        let number = |device: &TestDevice| device.with_vault(|it| it.generation().unwrap().number);
+        let former = number(&first);
+        first.change(|contents| {
+            contents.unconfirmed_recovery_code = None;
+            contents.hosts.push(host("gatehouse"));
+        });
+
+        let changed = watch::Sender::new(());
+        let vault = ReportsLost {
+            vault: first.access(),
+            after: Arc::new(Mutex::new(Some((uses, lost.id())))),
+            changed: changed.clone(),
+        };
+        let mut synchronizing = JoinSet::new();
+        synchronizing.spawn(synchronize(
+            vault,
+            changed.subscribe(),
+            watch::Sender::new(SyncStatus::Syncing),
+            mpsc::channel(1).0,
+            watch::Sender::new(Vec::new()),
+        ));
+        first.new_recovery_code().await;
+        assert!(number(&first) > former);
+        synchronizing.shutdown().await;
+    }
 }
 
 /// Wherever it stops, the Vault opens, and in the end there is one key with a known code.
