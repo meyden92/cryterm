@@ -571,6 +571,58 @@ async fn waits_for_a_port_that_the_host_still_holds(cx: &mut TestAppContext) {
     assert_eq!(talk(&mut program(there), "again"), "again");
 }
 
+/// As many as may connect at the same time.
+#[gpui_kit::test]
+async fn leaves_room_for_others_while_it_waits(cx: &mut TestAppContext) {
+    let names = ["a", "b", "c", "d"];
+    let ports = names.map(|_| free_port());
+    let host = LoginHost::new("forwards-room", PASSWORD);
+    let forwards = |atlas: &VaultHost| {
+        let forwards = names.iter().zip(ports);
+        let forwards = forwards.map(|(name, port)| forward(name, atlas.id, remote(port, 1)));
+        forwards.collect()
+    };
+    let mut window = open(&host, PASSWORD, forwards, cx).await;
+    for name in names {
+        toggle(&mut window, name);
+        wait_for(&mut window, name, RUNNING);
+    }
+    host.set_online(false);
+    for name in names {
+        wait_for(&mut window, name, RECONNECTING);
+    }
+    let _holders = ports.map(|port| {
+        let mut holder = None;
+        window.wait_until("the port is free", |_| {
+            holder = TcpListener::bind((LOOPBACK, port)).ok();
+            holder.is_some()
+        });
+        holder
+    });
+    // The wait after the next attempt is much longer than the test takes.
+    for _ in 0..8 {
+        window.advance_clock(Duration::from_secs(60));
+        window.watch(Duration::from_millis(50));
+    }
+    host.set_online(true);
+    window.advance_clock(Duration::from_secs(60));
+    for name in names {
+        select(&mut window, name);
+        window.wait_until("the host refuses the port", |window| {
+            let reason = window.label("port-forward-reason").unwrap_or_default();
+            reason.starts_with("The host did not open port")
+        });
+    }
+
+    let atlas = window.vault(|vault, _| vault.contents().unwrap().hosts[0].clone());
+    window.sessions(|sessions, window, cx| sessions.connect(&atlas, window, cx));
+    window.look_at_shown();
+    let soon = Duration::from_secs(10);
+    window.wait_until_within(soon, "it is connected", |window| {
+        window.state() == SessionState::Connected
+    });
+}
+
 #[gpui_kit::test]
 async fn connects_again_only_with_an_open_vault(cx: &mut TestAppContext) {
     let port = free_port();
@@ -628,8 +680,8 @@ async fn takes_changes_with_the_next_connection(cx: &mut TestAppContext) {
 async fn counts_what_goes_through(cx: &mut TestAppContext) {
     let log = Log::default();
     let writer = log.clone();
-    let subscriber = logging::subscriber("trace,russh=trace", move || writer.clone(), false);
-    let _logging = subscriber.set_default();
+    // Also for the threads of Tokio.
+    logging::subscriber("trace,russh=trace", move || writer.clone(), false).init();
 
     let port = free_port();
     // Nobody is there yet.
@@ -681,7 +733,9 @@ async fn counts_what_goes_through(cx: &mut TestAppContext) {
     toggle(&mut window, "db");
     wait_for(&mut window, "db", RUNNING);
     assert_eq!(activity(&mut window), nothing);
-    assert!(!log.text().contains("5432"));
+    let log = log.text();
+    assert!(log.contains("port forward ended"), "{log}");
+    assert!(!log.contains("5432"), "{log}");
 }
 
 #[gpui_kit::test]
@@ -718,14 +772,26 @@ async fn names_who_does_not_get_through(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn leaves_nothing_behind_for_connections_that_wait(cx: &mut TestAppContext) {
-    // Never says anything, so that it stays in the queue or at the login.
-    let (_listener, silent) = silent_host();
+    // Never says anything, so that it stays at the login.
+    let (listener, silent) = silent_host();
     let (host, mut window) = open_one("silent-host", free_port(), echo(), cx).await;
     window.change_elsewhere(move |contents: &mut Contents| contents.hosts[0].port = silent);
     toggle(&mut window, "db");
+    listener.set_nonblocking(true).unwrap();
+    let mut connection = None;
+    window.wait_until("it connects", |_| {
+        connection = listener.accept().ok();
+        connection.is_some()
+    });
     assert_eq!(state(&mut window, "db"), "Connecting…");
     toggle(&mut window, "db");
     assert_eq!(state(&mut window, "db"), "Stopped");
+    let (mut connection, _) = connection.unwrap();
+    connection.set_nonblocking(false).unwrap();
+    let limit = Some(Duration::from_secs(5));
+    connection.set_read_timeout(limit).unwrap();
+    // Until it has hung up.
+    connection.read_to_end(&mut Vec::new()).unwrap();
     window.settle();
     assert_eq!(state(&mut window, "db"), "Stopped");
     assert_eq!(host.connections(), 0);

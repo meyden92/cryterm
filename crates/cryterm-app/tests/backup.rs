@@ -1127,6 +1127,33 @@ async fn ends_connected_sessions_when_it_replaces_the_vault(cx: &mut TestAppCont
 
 /// No port may lead anywhere that the Vault does not know any more.
 #[gpui_kit::test]
+async fn stops_port_forwards_that_are_different_in_the_backup(cx: &mut TestAppContext) {
+    let host = LoginHost::new("backup-changed-forwards", "a password");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    let [same, before, now] = [(); 3].map(|()| free_port());
+    let forwards = |atlas: &VaultHost| {
+        vec![
+            forward("same", atlas.id, local(same, "db")),
+            forward("changed", atlas.id, local(before, "db")),
+        ]
+    };
+    let mut window = forwards::open(&host, "a password", forwards, cx).await;
+    window.click_area("Settings");
+    make_backup(&mut window, path.clone());
+    window.wait_until("the backup is saved", |window| note(window).is_some());
+    window.change_elsewhere(move |contents| contents.port_forwards[1].rule = local(now, "db"));
+    window.click_area("Forwarding");
+    for name in ["same", "changed"] {
+        toggle(&mut window, name);
+        wait_for(&mut window, name, RUNNING);
+    }
+    restore(&mut window, &path);
+    window.wait_until("the port is closed", |_| !answers(now));
+    assert!(answers(same));
+}
+
+#[gpui_kit::test]
 async fn stops_port_forwards_that_the_new_vault_does_not_have(cx: &mut TestAppContext) {
     let host = LoginHost::new("backup-forwards", "a password");
     let dir = tempfile::tempdir().unwrap();

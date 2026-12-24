@@ -7,7 +7,7 @@ use cryterm_sync::Backoff;
 use cryterm_vault::{Endpoint, ForwardRule, Host, PortForward};
 use gpui_kit::{App, Entity, Subscription, Task};
 
-use crate::{login_way::LoginWay, running_time::live_since};
+use crate::{login_way::LoginWay, port_forwards::is_loopback, running_time::live_since};
 
 /// A reason may name an address, so this has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -144,11 +144,21 @@ pub(crate) fn bind(rule: &ForwardRule) -> &Endpoint {
 }
 
 /// The port that this opens on this device.
-pub(crate) fn own_port(rule: &ForwardRule) -> Option<u16> {
+pub(crate) fn own_port(rule: &ForwardRule) -> Option<&Endpoint> {
     match rule {
-        ForwardRule::Local { bind, .. } | ForwardRule::Dynamic { bind } => Some(bind.port),
+        ForwardRule::Local { bind, .. } | ForwardRule::Dynamic { bind } => Some(bind),
         ForwardRule::Remote { .. } => None,
     }
+}
+
+/// Whether only one of the two can be open at a time.
+pub(crate) fn meet(one: &Endpoint, other: &Endpoint) -> bool {
+    let is_everywhere = |bind: &Endpoint| ["0.0.0.0", "::"].contains(&bind.address.as_str());
+    one.port == other.port
+        && (one.address == other.address
+            || is_everywhere(one)
+            || is_everywhere(other)
+            || is_loopback(&one.address) && is_loopback(&other.address))
 }
 
 /// The rule in the words of `cryterm-ssh`.

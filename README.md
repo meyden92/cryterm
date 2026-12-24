@@ -165,11 +165,13 @@ A port forward carries the connections of other programs through a host, without
 
 With "Reconnect automatically", a port forward that was running connects again when the connection is lost: after 1 second at first, and later about once a minute. Until then, programs are refused at once. This has limits:
 
-- Nobody is asked anything meanwhile. If the host wants a password that is not saved or a one-time code, or has another host key, the port forward ends, and "Start" asks. It ends as well if the host rejects the login.
+- Nobody is asked anything meanwhile. If the host wants a password that is not saved or a one-time code, the port forward ends, and "Start" asks. It ends as well if the host rejects the login or [shows another host key](#hosts) than the one you trust.
 - While the vault is locked, it waits, and tries at once after unlocking.
 - A port forward that has ended by itself is marked at "Forwarding" in the sidebar until you start it again or choose "Dismiss" in the side panel.
 
 A running port forward only says that the host is there. Whether the destination answers shows when a program uses it: the side panel tells how many connections are open, how much has gone through since the start, and what went wrong last. The list shows a warning until another connection gets through. None of this is saved.
+
+A program that stops reading holds up the others of the same port forward. After 10 seconds, CryTerm closes its connection, unless it is the only one. In a remote port forward it does so in any case, because it cannot see there whether others are waiting.
 
 ## Trash
 
@@ -212,7 +214,7 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, workspaces, port forwards, snippets, trusted host keys, terminal settings, keyboard shortcuts and the trash. What applies to one device alone is not in it: when the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on, as do port forwards that the backup has as well.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host, an identity or a port forward that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on. So do port forwards that are the same in the backup; all others stop.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions and port forwards. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 

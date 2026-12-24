@@ -405,7 +405,11 @@ impl AppWindow {
                 None
             }
             VaultEvent::RestoringStopped => return self.close_dialogs_and_drags(window, cx),
-            VaultEvent::Restored => return,
+            VaultEvent::Restored => {
+                return self.port_forwards.update(cx, |forwards, cx| {
+                    forwards.stop_outdated(window, cx);
+                });
+            }
             VaultEvent::Changed => None,
             VaultEvent::Opened => return,
             VaultEvent::Locked => {

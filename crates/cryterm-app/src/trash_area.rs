@@ -115,7 +115,7 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
         })
     };
     let used: Vec<_> = match id {
-        // Without its Hosts, a Workspace or a Port Forward still tells which one is missing.
+        // Without its Hosts, a Workspace still tells which one is missing.
         EntryId::Key(_) | EntryId::Workspace(_) | EntryId::Snippet(_) => Vec::new(),
         EntryId::Identity(id) => identity(id),
         EntryId::Host(id) => host(id),

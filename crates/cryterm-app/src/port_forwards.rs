@@ -6,7 +6,8 @@ use cryterm_ssh::{
 };
 use cryterm_sync::Backoff;
 use cryterm_vault::{
-    Contents, EntryValue, ForwardRule, Host, PortForward, PortForwardId, Vault, VaultError,
+    Contents, Endpoint, EntryValue, ForwardRule, Host, PortForward, PortForwardId, Vault,
+    VaultError,
 };
 use gpui_kit::{App, AppContext, Context, Entity, Subscription, Task, WeakEntity, Window};
 
@@ -19,7 +20,7 @@ use crate::{
     open_connections::{OpenConnection, remember},
     route::{ARROW, Obstacle},
     runtime::RUNTIME,
-    started_forward::{ForwardState, Started, bind, may_come_back, own_port, rule_to_open},
+    started_forward::{ForwardState, Started, bind, may_come_back, meet, own_port, rule_to_open},
 };
 
 /// All Port Forwards in the open Vault, which leaves out those in the Trash, and what
@@ -31,6 +32,8 @@ pub struct PortForwards {
     /// Of all new connections.
     timings: SessionTimings,
     started: HashMap<PortForwardId, Started>,
+    /// Whether the user can see a question.
+    may_ask: bool,
     area: Option<WeakEntity<ForwardingArea>>,
     _vault_changes: Subscription,
 }
@@ -53,6 +56,7 @@ impl PortForwards {
             vault,
             timings: SessionTimings::default(),
             started: HashMap::new(),
+            may_ask: true,
             area: None,
         }
     }
@@ -278,7 +282,7 @@ impl PortForwards {
         let purpose = format!("It is for the port forward {}.", forward.name);
         let way = cx.new(|cx| LoginWay::new(self.hosts.clone(), Some(purpose.into()), cx));
         let hops = way.update(cx, |way, cx| {
-            way.set_may_ask(start == Start::ByHand, window, cx);
+            way.set_may_ask(self.may_ask && start == Start::ByHand, window, cx);
             way.begin(host, start, cx)
         });
         let answers = cx.observe(&way, move |forwards, way, cx| {
@@ -459,7 +463,7 @@ impl PortForwards {
             } => return self.stop(id, window, cx),
             ForwardEnd::Connection { reason, .. } => started.way.read(cx).explain(reason, false),
             ForwardEnd::PortInUse => {
-                let user = match self.other_with_port(id, bind.port, cx) {
+                let user = match self.other_with_port(id, bind, cx) {
                     Some(name) => format!("the port forward {name}"),
                     None => "another program".to_owned(),
                 };
@@ -500,9 +504,9 @@ impl PortForwards {
             }
             return self.end(id, reason, was_running, window, cx);
         }
-        started.close();
-        started.state = ForwardState::Reconnecting { reason };
         let wait = started.backoff.next_wait();
+        self.close(id, ForwardState::Reconnecting { reason }, window, cx);
+        let started = self.started.get_mut(&id).expect("it was there");
         started.work = cx.spawn_in(window, async move |forwards, cx| {
             cx.background_executor().timer(wait).await;
             // Fails when the window is gone.
@@ -512,12 +516,12 @@ impl PortForwards {
         });
     }
 
-    /// The name of another one that has this port on this device.
-    fn other_with_port(&self, id: PortForwardId, port: u16, cx: &App) -> Option<String> {
+    /// The name of another one that has the port on this device by now.
+    fn other_with_port(&self, id: PortForwardId, bind: &Endpoint, cx: &App) -> Option<String> {
         let mut others = self.started.values().filter(|other| {
             other.forward.id != id
-                && other.state.goes_on()
-                && own_port(&other.forward.rule) == Some(port)
+                && other.handle.is_some()
+                && own_port(&other.forward.rule).is_some_and(|other| meet(other, bind))
         });
         let other = &others.next()?.forward;
         Some(self.get(other.id, cx).unwrap_or(other).name.clone())
@@ -635,6 +639,15 @@ impl PortForwards {
         }
     }
 
+    /// After a Backup, a port may only lead where the Vault says.
+    pub(crate) fn stop_outdated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for id in self.ids_where(ForwardState::goes_on) {
+            if self.is_outdated(id, cx) {
+                self.stop(id, window, cx);
+            }
+        }
+    }
+
     fn ids_where(&self, is_meant: impl Fn(&ForwardState) -> bool) -> Vec<PortForwardId> {
         let started = self.started.iter();
         let started = started.filter(|(_, started)| is_meant(&started.state));
@@ -663,6 +676,7 @@ impl PortForwards {
                 _ => {}
             }
         }
+        self.set_may_ask(false, window, cx);
     }
 
     /// Undoes [`Self::lock`] or [`Self::hide`].
@@ -676,7 +690,8 @@ impl PortForwards {
     }
 
     /// Nobody asks while it connects again by itself.
-    fn set_may_ask(&self, may_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_may_ask(&mut self, may_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.may_ask = may_ask;
         for started in self.started.values() {
             if let ForwardState::Connecting | ForwardState::AwaitingAnswer = started.state {
                 started

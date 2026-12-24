@@ -389,7 +389,16 @@ impl SessionTab {
         }
         self.state = SessionState::Connecting;
         self.session_events = cx.spawn_in(window, async move |tab, cx| {
-            let hops = match hops.await {
+            let hops = hops.await;
+            // Only now, because the Vault does one after the other and writing takes
+            // longer. Fails when the tab is gone.
+            let _ = tab.update(cx, |tab, cx| {
+                let hosts = &tab.hosts;
+                hosts
+                    .update(cx, |hosts, cx| hosts.mark_used(tab.host.id, cx))
+                    .detach();
+            });
+            let hops = match hops {
                 Ok(hops) => hops,
                 Err(reason) => {
                     // Fails when the tab is gone.
@@ -416,9 +425,6 @@ impl SessionTab {
         let target = hops.pop()?;
         // It may have changed in the queue.
         self.host = self.login_way.read(cx).way().last()?.host.clone();
-        self.hosts
-            .update(cx, |hosts, cx| hosts.mark_used(self.host.id, cx))
-            .detach();
         let forwarded_keys = self
             .key_requests
             .update(cx, |requests, cx| requests.begin(&self.host, cx));
