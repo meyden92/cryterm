@@ -10,10 +10,14 @@ use std::{
 use cryterm_ssh::load_private_key;
 use cryterm_vault::{HostLogin, Login};
 use russh::{
-    Channel, ChannelId, MethodKind, Pty,
+    Channel, ChannelId, ChannelOpenFailure, MethodKind, Pty,
     server::{self, Auth, ChannelOpenHandle, Config, Msg, Response, Session},
 };
-use tokio::{net::TcpListener, runtime::Runtime, sync::watch};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    runtime::Runtime,
+    sync::watch,
+};
 
 use super::{
     generate_key,
@@ -25,6 +29,10 @@ pub const CODE_PROMPT: &str = "Verification code:";
 pub const NEW_PASSWORD_PROMPT: &str = "New password:";
 pub const NAME_PROMPT: &str = "Your name:";
 pub const INSTRUCTIONS: &str = "Your password expires soon.";
+
+/// The addresses that only this Host reaches, with the ports on this machine behind
+/// them.
+pub type Neighbours = Vec<(&'static str, u16)>;
 
 /// Runs until it is dropped.
 pub struct LoginHost {
@@ -44,6 +52,8 @@ struct Handler {
     password: &'static str,
     /// What the Host asks for after that, and the right answer to it.
     second: Option<(&'static str, &'static str)>,
+    /// `None` if the Host connects nobody to others.
+    neighbours: Option<Neighbours>,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
 }
@@ -51,23 +61,29 @@ struct Handler {
 impl LoginHost {
     /// Takes every user with this password. For the one test that uses this name.
     pub fn new(name: &str, password: &'static str) -> Self {
-        Self::start(name, password, None)
+        Self::start(name, password, None, None)
+    }
+
+    /// A Jump Host for these.
+    pub fn leading_to(name: &str, password: &'static str, neighbours: Neighbours) -> Self {
+        Self::start(name, password, None, Some(neighbours))
     }
 
     /// Asks for a code and a name after the password.
     pub fn with_code(name: &str, password: &'static str, code: &'static str) -> Self {
-        Self::start(name, password, Some((CODE_PROMPT, code)))
+        Self::start(name, password, Some((CODE_PROMPT, code)), None)
     }
 
     /// Asks for a new password after the old one.
     pub fn with_expired_password(name: &str, old: &'static str, new: &'static str) -> Self {
-        Self::start(name, old, Some((NEW_PASSWORD_PROMPT, new)))
+        Self::start(name, old, Some((NEW_PASSWORD_PROMPT, new)), None)
     }
 
     fn start(
         name: &str,
         password: &'static str,
         second: Option<(&'static str, &'static str)>,
+        neighbours: Option<Neighbours>,
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -88,6 +104,7 @@ impl LoginHost {
         let handler = Handler {
             password,
             second,
+            neighbours,
             received: Arc::clone(&received),
             typed: Arc::clone(&typed),
         };
@@ -128,6 +145,10 @@ impl LoginHost {
             password: None,
         });
         host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// Every password with its user, and every answer.
@@ -207,6 +228,36 @@ impl server::Handler for Handler {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        _port: u32,
+        _origin: &str,
+        _origin_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(neighbours) = &self.neighbours else {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        let Some((_, port)) = neighbours.iter().find(|(address, _)| *address == host) else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        let mut stream = TcpStream::connect(("127.0.0.1", *port)).await?;
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut channel = channel.into_stream();
+            // Fails when either side hangs up.
+            let _ = tokio::io::copy_bidirectional(&mut channel, &mut stream).await;
+        });
         Ok(())
     }
 

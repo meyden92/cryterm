@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{Contents, HostLogin, Identity, IdentityId, Login};
+use cryterm_vault::{Contents, HostId, HostLogin, Identity, IdentityId, Login};
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
     log::Log,
@@ -204,7 +204,7 @@ async fn saves_no_password_for_a_login_that_has_changed(cx: &mut TestAppContext)
     let mut atlas = host.target("atlas");
     atlas.login = HostLogin::Identity(admin.id);
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
-    let changes: [Meanwhile; 5] = [
+    let changes: [Meanwhile; 6] = [
         |contents| contents.identities[0].login.user = "root".to_owned(),
         |contents| contents.identities[0].deleted_at = Some(std::time::SystemTime::now()),
         |contents| contents.hosts[0].login = HostLogin::Identity(contents.identities[1].id),
@@ -212,6 +212,7 @@ async fn saves_no_password_for_a_login_that_has_changed(cx: &mut TestAppContext)
             contents.hosts[0].login = HostLogin::Own(contents.identities[0].login.clone());
         },
         |contents| contents.hosts[0].address = "192.0.2.7".to_owned(),
+        |contents| contents.hosts[0].jump_host = Some(HostId::random()),
     ];
     for meanwhile in changes {
         let (host, identities) = (atlas.host.clone(), vec![admin.clone(), guest.clone()]);

@@ -894,7 +894,7 @@ impl<'a> Window<'a> {
     #[track_caller]
     pub fn wait_for_prompt(&mut self) {
         self.wait_until("the shell shows its prompt", |window| {
-            window.screen().trim_end().ends_with("@test-host:~$")
+            window.screen().trim_end().ends_with("-host:~$")
         });
     }
 

@@ -14,6 +14,7 @@ use crate::{
     login_dialog::SavePlace,
     login_form::LoginChange,
     login_owner::LoginOwner,
+    route::{self, Obstacle, RouteError, Waypoint},
 };
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
@@ -50,13 +51,10 @@ pub struct Hosts {
 }
 
 /// Why nobody can log in to a Host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoAccess {
-    #[error("This host has no user to log in as.")]
     NoUser,
-    #[error("The key of this host is in the trash.")]
     KeyInTrash,
-    #[error("The identity of this host is in the trash.")]
     IdentityInTrash,
 }
 
@@ -163,11 +161,61 @@ impl Hosts {
             .unwrap_or_default()
     }
 
-    /// How to log in to the Host the next time, also if it is in the Trash itself.
-    pub(crate) fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
-        let login = self
-            .login(self.current(host, cx), cx)
-            .ok_or(NoAccess::IdentityInTrash)?;
+    /// The Jump Hosts in the order of the way, and then the Host as it is now.
+    pub fn route<'a>(&self, host: &'a Host, cx: &'a App) -> Result<Vec<&'a Host>, RouteError> {
+        let host = self.current(host, cx);
+        match self.contents(cx) {
+            Some(contents) => route::route(contents, host),
+            None if host.jump_host.is_none() => Ok(vec![host]),
+            None => Err(RouteError::Missing),
+        }
+    }
+
+    /// The Hosts over which a way to this one can lead, or `None` for a new one. Leaves
+    /// out the Host itself and those whose way leads over it.
+    pub fn jump_host_choices<'a>(&self, id: Option<HostId>, cx: &'a App) -> Vec<&'a Host> {
+        let contents = self.contents(cx);
+        contents.map_or(Vec::new(), |contents| {
+            route::jump_host_choices(contents, id)
+        })
+    }
+
+    /// See [`route::through`].
+    pub(crate) fn through(&self, host: &Host, cx: &App) -> Option<String> {
+        route::through(self.contents(cx)?, self.current(host, cx))
+    }
+
+    /// See [`route::jump_host_name`].
+    pub(crate) fn jump_host_name(&self, id: HostId, cx: &App) -> Option<String> {
+        Some(route::jump_host_name(self.contents(cx)?, id))
+    }
+
+    /// The way to the Host with all that is needed to log in, also if the Host is in
+    /// the Trash itself. There is no other way around an obstacle, least of all a
+    /// direct one.
+    pub(crate) fn way(&self, host: &Host, cx: &App) -> Result<Vec<Waypoint>, Obstacle> {
+        let hosts = self.route(host, cx).map_err(Obstacle::Route)?;
+        let way = hosts.into_iter().map(|stop| match self.access(stop, cx) {
+            Ok(login) => Ok(Waypoint {
+                host: stop.clone(),
+                login: login.clone(),
+            }),
+            Err(reason) => Err(Obstacle::Login {
+                jump_host: (stop.id != host.id).then(|| stop.name.clone()),
+                reason,
+            }),
+        });
+        way.collect()
+    }
+
+    /// Why nobody can connect to the Host.
+    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<Obstacle> {
+        self.way(host, cx).err()
+    }
+
+    /// How to log in to the Host.
+    fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
+        let login = self.login(host, cx).ok_or(NoAccess::IdentityInTrash)?;
         let mut keys = self.contents(cx).into_iter().flat_map(|c| &c.keys);
         let key = keys.find(|key| Some(key.id) == login.key);
         if login.user.is_empty() {
@@ -320,8 +368,8 @@ impl Hosts {
     }
 
     /// Where the password of this user can be saved. `None` if the Host, which the
-    /// caller has kept for a while, has another address, user or place for its login by
-    /// now, or if one of them is in the Trash.
+    /// caller has kept for a while, has another address, way, user or place for its
+    /// login by now, or if one of them is in the Trash.
     pub(crate) fn save_place(&self, host: &Host, user: &str, cx: &App) -> Option<SavePlace> {
         let contents = self.contents(cx)?;
         if !uses_login(contents, host, user) {
@@ -478,14 +526,14 @@ impl Hosts {
     }
 }
 
-/// Whether the Host is still at the same address and takes its login from the same
-/// place, for this user. Not if one of them is in the Trash.
+/// Whether the Host is still at the same address behind the same Jump Host and takes
+/// its login from the same place, for this user. Not if one of them is in the Trash.
 fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
     let mut hosts = contents.hosts.iter();
     let host = hosts.find(|host| host.id == kept.id && host.deleted_at.is_none());
     host.is_some_and(|host| {
         let login = contents.login(host);
-        (&host.address, host.port) == (&kept.address, kept.port)
+        (&host.address, host.port, host.jump_host) == (&kept.address, kept.port, kept.jump_host)
             && LoginOwner::of(host) == LoginOwner::of(kept)
             && login.is_some_and(|login| login.user == user)
     })

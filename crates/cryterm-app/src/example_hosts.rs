@@ -9,7 +9,8 @@ use gpui_kit::Global;
 use crate::{hosts::blank_host, vault_state::add_key};
 
 /// Name, Group, address, port, user, Tags and note. The ones on this machine are
-/// the test host from compose.yaml, the others do not exist.
+/// the test host from compose.yaml, `hidden-host` is there as well, and the others do
+/// not exist.
 type Example = (
     &'static str,
     Option<&'static str>,
@@ -20,7 +21,7 @@ type Example = (
     &'static str,
 );
 
-const EXAMPLES: [Example; 10] = [
+const EXAMPLES: [Example; 12] = [
     (
         "atlas",
         Some("Homelab"),
@@ -94,8 +95,29 @@ const EXAMPLES: [Example; 10] = [
         &[],
         "Only runs during the day.",
     ),
+    (
+        "cellar",
+        Some("Homelab"),
+        "hidden-host",
+        22,
+        "dev",
+        &["backup"],
+        "",
+    ),
+    (
+        "attic",
+        Some("Homelab"),
+        "hidden-host",
+        22,
+        "dev",
+        &["backup"],
+        "",
+    ),
     ("willow", None, "192.0.2.19", 22, "alice", &[], ""),
 ];
+
+/// The names of Hosts, each with that of its Jump Host.
+const JUMP_HOSTS: [(&str, &str); 2] = [("cellar", "atlas"), ("attic", "cellar")];
 
 /// Makes every new Vault start with the example Hosts, which log in with this
 /// key. After that they are Hosts like all others.
@@ -114,7 +136,7 @@ impl ExampleHosts {
 
     pub(crate) fn add_to(&self, vault: &mut Vault) -> Result<(), VaultError> {
         let key = add_key(vault, "test host".to_owned(), &self.key)?;
-        let hosts = EXAMPLES.map(|(name, group, address, port, user, tags, notes)| Host {
+        let mut hosts = EXAMPLES.map(|(name, group, address, port, user, tags, notes)| Host {
             name: name.to_owned(),
             group: group.map(str::to_owned),
             address: address.to_owned(),
@@ -128,6 +150,17 @@ impl ExampleHosts {
             }),
             ..blank_host()
         });
+        for (name, jump_host) in JUMP_HOSTS {
+            let id = hosts
+                .iter()
+                .find(|host| host.name == jump_host)
+                .map(|host| host.id);
+            let mut hosts = hosts.iter_mut();
+            hosts
+                .find(|host| host.name == name)
+                .expect("an example")
+                .jump_host = id;
+        }
         vault.change(|contents| contents.hosts.extend(hosts))
     }
 }

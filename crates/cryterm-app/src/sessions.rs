@@ -9,8 +9,8 @@ use gpui_kit::{
 use crate::{
     Hosts, SessionState, SessionTab,
     disputed_way::DisputedWay,
-    hosts::NoAccess,
     question::{Alternative, ask_with_alternative},
+    route::Obstacle,
     session_tab::ReconnectRequested,
 };
 
@@ -51,11 +51,11 @@ impl Sessions {
     }
 
     /// Why a Session with the Host cannot be started, unless there is one already.
-    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<NoAccess> {
+    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<Obstacle> {
         if self.has_session(host.id, cx) {
             return None;
         }
-        self.hosts.read(cx).access(host, cx).err()
+        self.hosts.read(cx).obstacle(host, cx)
     }
 
     /// Shows the tab of the Host. If its Session has ended, it connects again.

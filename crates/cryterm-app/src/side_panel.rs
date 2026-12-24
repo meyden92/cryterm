@@ -22,7 +22,7 @@ use crate::{
     conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
-    host_keys_view::{forget_question, host_key_details},
+    host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
     hosts_area::HostsArea,
     identity_details::identity_details,
@@ -31,7 +31,6 @@ use crate::{
     monitor_tile::monitor_tile,
     question::ask,
     running_time::live_for,
-    session_tab::JUMP_HOST,
     tag_chip::tag_chip,
 };
 
@@ -152,14 +151,16 @@ impl SidePanel {
 
     fn forget_button(&self, host: &Host) -> Button {
         let context = self.context.clone();
-        let (address, port) = (host.address.clone(), host.port);
+        let (address, port, jump_host) = (host.address.clone(), host.port, host.jump_host);
         let ask_to_forget = move |window: &mut Window, cx: &mut App| {
-            let question = forget_question(&address, port);
+            let hosts = context.hosts.read(cx);
+            let through = jump_host.and_then(|id| hosts.jump_host_name(id, cx));
+            let question = forget_question(&place(&address, port, through.as_deref()));
             let known_hosts = context.hosts.read(cx).known_hosts();
             let address = address.clone();
             // If it fails, the window tells.
             let forget = move |_: &mut Window, cx: &mut App| {
-                known_hosts.forget(&address, port, JUMP_HOST, cx).detach();
+                known_hosts.forget(&address, port, jump_host, cx).detach();
             };
             ask(question, forget, context.sessions.clone(), window, cx);
         };
@@ -324,8 +325,9 @@ impl RenderOnce for SidePanel {
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
         let hosts = self.context.hosts.read(cx);
-        let no_access = hosts.access(&host, cx).err();
-        let obstacle = no_access.map(|obstacle| {
+        let obstacle = hosts.obstacle(&host, cx);
+        let is_blocked = obstacle.is_some();
+        let obstacle = obstacle.map(|obstacle| {
             let text = obstacle.to_string();
             div()
                 .id("connect-obstacle")
@@ -344,14 +346,14 @@ impl RenderOnce for SidePanel {
         let connected_tab = matches!(self.subject, Subject::Session(_)) && live.is_some();
         let known = (!connected_tab).then(|| {
             let known_hosts = hosts.known_hosts();
-            known_hosts.keys(&host.address, host.port, JUMP_HOST, cx)
+            known_hosts.keys(&host.address, host.port, host.jump_host, cx)
         });
         let known = known.filter(|known| !known.as_ref().is_ok_and(Vec::is_empty));
         let forget = known.is_some().then(|| self.forget_button(&host));
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
                 .label("Open another session")
-                .disabled(no_access.is_some())
+                .disabled(is_blocked)
                 .on_click(first_click(|window, cx| {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
                 }))
@@ -361,6 +363,10 @@ impl RenderOnce for SidePanel {
             Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
         };
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
+        let through = match &self.subject {
+            Subject::Session(tab) => tab.read(cx).through(cx),
+            Subject::Host(_) | Subject::Key(_) => hosts.through(&host, cx),
+        };
         let contents = self.context.vault.read(cx).contents();
         let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
         let identities = self.context.identities.read(cx);
@@ -372,6 +378,10 @@ impl RenderOnce for SidePanel {
         let details = DetailList::new("host-details")
             .row("Address", host.address.clone())
             .row("Port", host.port.to_string());
+        let details = match through {
+            Some(through) => details.row("Through", through),
+            None => details,
+        };
         let details = match identity_name {
             Some(name) => details.row("Identity", name),
             None => details,

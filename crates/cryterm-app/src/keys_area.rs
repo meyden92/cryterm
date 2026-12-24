@@ -106,7 +106,8 @@ pub struct KeysArea {
     /// Takes the place of the Area.
     host_key_import: Option<(Entity<HostKeyImport>, Subscription)>,
     rows: RowSelection<KeysSelection>,
-    /// What the side panel shows instead of what is selected.
+    /// What the side panel shows instead of what is selected. It stays open behind
+    /// the other view.
     form: Option<OpenForm>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,

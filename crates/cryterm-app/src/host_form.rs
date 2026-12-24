@@ -14,6 +14,8 @@ use gpui_kit::{
         },
         menu::{DropdownMenu, PopupMenuItem},
         radio::{Radio, RadioGroup},
+        searchable_list::{SearchableListItem, SearchableVec},
+        select::{Select, SelectEvent, SelectState},
     },
     div,
     prelude::*,
@@ -25,6 +27,7 @@ use crate::{
     login_form::LoginForm,
     login_owner::LoginOwner,
     panel_form::{labelled, panel_form, save_label},
+    route::jump_host_name,
     suggestions::suggestions,
     tags_field::{Confirmed, TagsField},
     vault_form::named_problem,
@@ -52,6 +55,8 @@ pub(crate) struct HostForm {
     name: Entity<InputState>,
     address: Entity<InputState>,
     port: Entity<InputState>,
+    jump_host: Option<HostId>,
+    jump_host_menu: Entity<JumpHostMenu>,
     group: Entity<InputState>,
     tags: Entity<TagsField>,
     note: Entity<TextareaState>,
@@ -68,8 +73,30 @@ pub(crate) struct HostForm {
     focus: FocusHandle,
     _enter: [Subscription; 4],
     _submitted: Subscription,
+    _jump_host_events: [Subscription; 2],
     _enter_in_tags: Subscription,
     _vault_changes: Subscription,
+}
+
+type JumpHostMenu = SelectState<SearchableVec<JumpHostChoice>>;
+
+#[derive(Clone)]
+struct JumpHostChoice {
+    /// `None` for a direct connection.
+    id: Option<HostId>,
+    title: SharedString,
+}
+
+impl SearchableListItem for JumpHostChoice {
+    type Value = Option<HostId>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
 }
 
 /// What has been typed and chosen, without spaces around it.
@@ -79,6 +106,7 @@ struct Fields {
     name: String,
     address: String,
     port: String,
+    jump_host: Option<HostId>,
     group: String,
     tags: Vec<String>,
     note: String,
@@ -152,7 +180,33 @@ impl HostForm {
                 .rows(NOTE_LINES)
                 .default_value(original.note.clone())
         });
+        let id = host.map(|host| host.id);
+        let jump_host = original.jump_host;
+        let choices = jump_host_choices(&context, id, jump_host, cx);
+        let jump_host_menu = cx.new(|cx| {
+            let mut menu = SelectState::new(choices, None, window, cx).searchable(true);
+            menu.set_selected_value(&jump_host, window, cx);
+            menu
+        });
+        let chosen =
+            |form: &mut Self, _: Entity<_>, event: &SelectEvent<_>, cx: &mut Context<_>| {
+                let SelectEvent::Confirm(Some(jump_host)) = event else {
+                    return;
+                };
+                form.jump_host = *jump_host;
+                cx.notify();
+            };
         Self {
+            _jump_host_events: [
+                cx.subscribe(&jump_host_menu, chosen),
+                cx.observe_in(&context.hosts, window, |form, _, window, cx| {
+                    let choices = jump_host_choices(&form.context, form.host(), form.jump_host, cx);
+                    form.jump_host_menu
+                        .update(cx, |menu, cx| menu.set_items(choices, window, cx));
+                }),
+            ],
+            jump_host,
+            jump_host_menu,
             _enter_in_tags: cx.subscribe_in(&tags, window, |form, _, _: &Confirmed, window, cx| {
                 form.save(window, cx);
             }),
@@ -224,6 +278,7 @@ impl HostForm {
             name: text(&self.name),
             address: text(&self.address),
             port: text(&self.port),
+            jump_host: self.jump_host,
             group: text(&self.group),
             tags: self.tags.read(cx).tags(cx),
             note: self.note.read(cx).value().trim_end().to_owned(),
@@ -487,6 +542,35 @@ impl HostForm {
     }
 }
 
+/// A Host that is `chosen` but cannot be, for example because it is in the Trash, comes
+/// first, so that the user sees it and can take it away.
+fn jump_host_choices(
+    context: &AreaContext,
+    host: Option<HostId>,
+    chosen: Option<HostId>,
+    cx: &App,
+) -> SearchableVec<JumpHostChoice> {
+    let hosts = context.hosts.read(cx);
+    let choices = hosts.jump_host_choices(host, cx);
+    let contents = context.vault.read(cx).contents();
+    let unusual = chosen.filter(|id| !choices.iter().any(|choice| choice.id == *id));
+    let unusual = unusual.and_then(|id| Some((id, jump_host_name(contents?, id))));
+    let choices = choices.into_iter().map(|host| {
+        let title = format!("{} ({})", host.name, hosts.user_at_host(host, cx));
+        (host.id, title)
+    });
+    let choices = unusual.into_iter().chain(choices);
+    let choices = choices.map(|(id, title)| JumpHostChoice {
+        id: Some(id),
+        title: title.into(),
+    });
+    let direct = JumpHostChoice {
+        id: None,
+        title: "Direct".into(),
+    };
+    SearchableVec::new([direct].into_iter().chain(choices).collect::<Vec<_>>())
+}
+
 /// The order decides which key a program on the Host tries first.
 fn in_order(context: &AreaContext, chosen: &HashSet<KeyId>, cx: &App) -> Vec<KeyId> {
     let contents = context.vault.read(cx).contents().into_iter();
@@ -509,6 +593,7 @@ impl Fields {
             },
             address: host.address.clone(),
             port: host.port.to_string(),
+            jump_host: host.jump_host,
             group: host.group.clone().unwrap_or_default(),
             tags: host.tags.clone(),
             note: host.notes.trim_end().to_owned(),
@@ -539,6 +624,9 @@ impl Fields {
         }
         if self.port != original.port {
             host.port = port;
+        }
+        if self.jump_host != original.jump_host {
+            host.jump_host = self.jump_host;
         }
         if self.group != original.group {
             host.group = Some(self.group).filter(|group| !group.is_empty());
@@ -589,7 +677,7 @@ impl Render for HostForm {
                 .into_any_element(),
             false => self.own_login.clone().into_any_element(),
         };
-        let fields: [AnyElement; 9] = [
+        let fields: [AnyElement; 10] = [
             labelled("Name", input("Name", &self.name).id("host-name")).into_any_element(),
             labelled(
                 "Address",
@@ -610,6 +698,15 @@ impl Render for HostForm {
             labelled("Login", self.login_choice(cx)).into_any_element(),
             login,
             self.forwarding(cx).into_any_element(),
+            labelled(
+                "Connect through",
+                Select::new(&self.jump_host_menu)
+                    .id("choose-jump-host")
+                    .accessibility_label("Connect through")
+                    .search_placeholder("Search")
+                    .disabled(is_saving),
+            )
+            .into_any_element(),
             labelled("Tags", self.tags.clone()).into_any_element(),
             labelled(
                 "Note",

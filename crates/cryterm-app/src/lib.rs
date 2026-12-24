@@ -65,6 +65,7 @@ mod recovery_code_settings;
 mod recovery_code_view;
 mod renaming;
 mod restore_form;
+mod route;
 mod row_selection;
 mod running_time;
 mod runtime;
@@ -100,6 +101,7 @@ pub use known_hosts::KnownHosts;
 pub use quick_unlock::{
     Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
 };
+pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;

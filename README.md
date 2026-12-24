@@ -29,7 +29,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
 | `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
-| `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell. Also reads and writes the files of OpenSSH |
+| `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell. Also reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
@@ -44,6 +44,7 @@ The area "Hosts" holds the hosts in the vault:
 
 - **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user with one of the [SSH keys](#ssh-keys) in the vault, a [password](#passwords), both or neither, or an [identity](#identities). Without a name it is called by its address. Enter saves, except in the note, and Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
+- **Connect through** in the form takes another host as a [jump host](#jump-hosts).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
 - **Note** is free text about a host. The side panel shows it, also beside a session.
@@ -52,7 +53,7 @@ The area "Hosts" holds the hosts in the vault:
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
 
-Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". It keeps the key in the vault and from then on insists on it for this address and port, whichever host in the vault uses them. If it cannot save your answer, it does not log in.
+Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". It keeps the key in the vault and from then on insists on it for this address, port and [jump host](#jump-hosts), whichever host in the vault uses them. If it cannot save your answer, it does not log in.
 
 If a host shows another key, the app does not log in and offers no way around it: someone may be intercepting the connection. If you know that the host was reinstalled, choose "Forget host key" in the side panel. The app then asks again at the next connection. The side panel also shows the type and fingerprint of the trusted keys, in the area "Hosts" and beside a session that is not connected.
 
@@ -63,6 +64,18 @@ If a host shows another key, the app does not log in and offers no way around it
 - Hashed lines and patterns count for the hosts in the vault only. Revoked keys, certificate authorities and lines that cannot be read are left out.
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
+
+### Jump hosts
+
+A host that this computer cannot reach itself, for example in a private network, can be reached through another host of the vault. Choose that one under "Connect through" in the form. It can lead through a jump host itself, so a way can have any number of them. The form does not offer hosts that would make the way a circle.
+
+- Every host on the way is confirmed and logged in to like any other, with its own user, key and password. Dialogs and messages name the host they are about. The jump hosts see only encrypted data.
+- The address of a host counts as its jump host knows it. The same address behind two jump hosts is two machines, so each has a host key of its own.
+- Each session has its own connection to the jump hosts, and closing one leaves the others alone.
+- If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
+- A changed way counts from the next connection on.
+
+The import from an SSH config does not take over jump hosts yet.
 
 ### Import from an SSH config
 
@@ -279,13 +292,13 @@ In addition:
 | `just run` | Starts the app with your own vault |
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
-| `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
+| `just services` | Starts Postgres on `127.0.0.1:55432`, an SSH server to test with on `127.0.0.1:52222` and a second one that only the first can reach, as `hidden-host`, in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
 | `just check` | Checks formatting, lints, and the licenses, sources and known vulnerabilities of all dependencies |
 | `just test` | Runs the tests that need no Docker |
 | `just test-e2e` | Starts the services and runs the tests that need them |
 
-`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, and the user `guest` only with the password `development-only` and without agent forwarding.
+`docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, there and on `hidden-host`, and the user `guest` only with the password `development-only` and without agent forwarding.
 
 The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 
@@ -293,7 +306,7 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect. So do `cellar` and `attic`, which are `hidden-host`: `cellar` leads through `atlas`, and `attic` through both. The others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
 
 A vault that exists already stays as it is, and in a new one the examples are hosts like all others. To get them back, delete `.dev/data` and set up the vault again.
 

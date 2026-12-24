@@ -520,18 +520,6 @@ impl AppWindow {
                 self.show_area(index, window, cx);
                 area.update(cx, KeysArea::show_my_keys);
             }
-            Command::ShowHostKeys {
-                address,
-                port,
-                jump_host,
-            } => {
-                let (index, area) = self.find_area::<KeysArea>();
-                self.side_panel_open = true;
-                self.show_area(index, window, cx);
-                area.update(cx, |area, cx| {
-                    area.show_host_keys(&address, port, jump_host, window, cx);
-                });
-            }
             Command::ShowIdentity(id) => {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);
                 area.update(cx, |area, cx| area.show_identity(id, window, cx));
@@ -539,6 +527,16 @@ impl AppWindow {
             Command::NewIdentity => {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);
                 area.update(cx, |area, cx| area.new_identity(window, cx));
+            }
+            Command::ShowHostKeys {
+                address,
+                port,
+                jump_host,
+            } => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| {
+                    area.show_host_keys(&address, port, jump_host, window, cx);
+                });
             }
             Command::Connect(id) => {
                 let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
@@ -680,7 +678,7 @@ impl AppWindow {
     /// The Host that the window is about, if it has a Session and can have another.
     pub(crate) fn host_with_session(&self, cx: &App) -> Option<Host> {
         let host = self.side_panel(cx)?.host(cx)?;
-        let has_access = self.hosts.read(cx).access(&host, cx).is_ok();
+        let has_access = self.hosts.read(cx).obstacle(&host, cx).is_none();
         let has_session = self.sessions.read(cx).has_session(host.id, cx);
         (has_session && has_access).then_some(host)
     }

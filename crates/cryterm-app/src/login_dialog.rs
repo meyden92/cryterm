@@ -39,6 +39,8 @@ pub(crate) enum SavePlace {
 /// The content of the dialog.
 pub(crate) struct LoginDialog {
     question: LoginQuestion,
+    /// Tells where the Host is.
+    place: String,
     /// One for each question.
     fields: Vec<Entity<InputState>>,
     /// `None` if there is nothing to save, or no place for it.
@@ -50,6 +52,7 @@ pub(crate) struct LoginDialog {
 impl LoginDialog {
     pub fn new(
         question: LoginQuestion,
+        place: String,
         save_place: Option<SavePlace>,
         on_answers: impl Fn(LoginAnswers, &mut Window, &mut App) + 'static,
         window: &mut Window,
@@ -66,6 +69,7 @@ impl LoginDialog {
         Self {
             fields: fields.collect(),
             question,
+            place,
             save_place,
             save: false,
             on_answers: Box::new(on_answers),
@@ -215,13 +219,19 @@ impl EventEmitter<DismissEvent> for LoginDialog {}
 
 impl Render for LoginDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.question {
+        let content = match &self.question {
             LoginQuestion::Password(reason) => self.password(*reason, cx),
             LoginQuestion::FromHost {
                 name,
                 instructions,
                 prompts,
             } => self.host_questions(name, instructions, prompts, cx),
-        }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_M)
+            .child(note("login-host", self.place.clone()))
+            .child(content)
     }
 }
