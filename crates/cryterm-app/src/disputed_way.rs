@@ -1,16 +1,18 @@
 //! The question before a connection if two devices disagree on how to make it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
 use cryterm_ui::DetailList;
 use cryterm_vault::{
     Conflict, Contents, EntryId, EntryValue, HostId, HostLogin, HostValue, IdentityValue,
 };
+use gpui_kit::{App, Entity, Window, component::button::Button};
 
 use crate::{
+    Hosts, Sessions,
     conflict_section::disputed,
     history_section::{describe, why_not},
-    question::{Question, answer},
+    question::{Alternative, Question, answer, ask_with_alternative},
 };
 
 /// What the user has to agree to before a connection.
@@ -19,24 +21,92 @@ pub(crate) struct DisputedWay {
     /// What the user reads about each detail.
     details: Vec<(&'static str, String)>,
     /// What applies now for these details.
-    pub current: Vec<EntryValue>,
+    current: Vec<EntryValue>,
     /// The Conflicts to end if the other values are to apply. `None` if they cannot.
-    pub others: Option<Vec<Conflict>>,
+    others: Option<Vec<Conflict>>,
+}
+
+/// What the question says about going on.
+pub(crate) struct WayWords {
+    pub title: &'static str,
+    /// The button for the current values.
+    pub use_current: &'static str,
+    /// The button for the other ones.
+    pub use_others: &'static str,
 }
 
 impl DisputedWay {
-    pub fn question(&self) -> Question {
+    fn question(&self, words: &WayWords) -> Question<impl Fn() -> Button + 'static> {
+        let use_current = words.use_current;
         let details = self.details.iter();
         let details = details.fold(DetailList::new("disputed-way"), |list, (detail, values)| {
             list.row(*detail, values.clone())
         });
         Question {
-            title: "Connect with the current values?".into(),
+            title: words.title.into(),
             description: self.description.clone().into(),
             details: Some(details),
-            yes: || answer("Connect with current"),
+            yes: move || answer(use_current),
         }
     }
+}
+
+/// Lets the user decide. `on_decided` gets all values that they have read or chosen as
+/// those that apply, once these are in the Vault and unless it has locked since. If the
+/// other values cannot be written, the window tells.
+pub(crate) fn ask_about(
+    way: DisputedWay,
+    words: WayWords,
+    hosts: Entity<Hosts>,
+    on_decided: impl Fn(Rc<[EntryValue]>, &mut Window, &mut App) + 'static,
+    sessions: Entity<Sessions>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let on_decided = Rc::new(on_decided);
+    let question = way.question(&words);
+    let current: Rc<[_]> = way.current.into();
+    let alternative = way.others.map(|others| {
+        let (current, on_decided) = (current.clone(), on_decided.clone());
+        Alternative {
+            button: move || Button::new("use-others").label(words.use_others),
+            on_click: Rc::new(move |window, cx| {
+                let (others, on_decided) = (others.clone(), on_decided.clone());
+                use_others(others, &current, hosts.clone(), on_decided, window, cx);
+            }),
+        }
+    });
+    let on_yes = move |window: &mut Window, cx: &mut App| on_decided(current.clone(), window, cx);
+    ask_with_alternative(question, alternative, on_yes, sessions, window, cx);
+}
+
+/// `current` are all values that the user has read as those that apply.
+fn use_others(
+    others: Vec<Conflict>,
+    current: &[EntryValue],
+    hosts: Entity<Hosts>,
+    on_decided: Rc<impl Fn(Rc<[EntryValue]>, &mut Window, &mut App) + 'static>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let values = others.iter().map(|conflict| &conflict.other);
+    let decided = current.iter();
+    let decided = decided.filter(|it| values.clone().all(|other| !other.is_same_detail(it)));
+    let values: Rc<[_]> = values.clone().chain(decided).cloned().collect();
+    let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
+    window
+        .spawn(cx, async move |cx| {
+            if written.await.is_err() {
+                return;
+            }
+            // Fails when the window is gone.
+            let _ = cx.update(|window, cx| {
+                if hosts.read(cx).is_open(cx) {
+                    on_decided(values, window, cx);
+                }
+            });
+        })
+        .detach();
 }
 
 /// `None` if nobody disagrees on how to reach the Host and log in there. The name

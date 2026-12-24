@@ -456,7 +456,7 @@ impl AppWindow {
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).is_asking());
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let form_is_open = window.has_active_dialog(cx) && self.palette.is_none() && !tab_asks;
         if form_is_open && command != Command::Quit {
             return;
@@ -1061,7 +1061,9 @@ impl AppWindow {
     /// What the window shows while the Vault is open.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.sessions.read(cx).active().cloned();
-        let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
+        let asking = active
+            .as_ref()
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let other_dialog = self.palette.is_some() || self.close_question.is_some();
         let content = match active {
             Some(tab) => tab.into_any_element(),
