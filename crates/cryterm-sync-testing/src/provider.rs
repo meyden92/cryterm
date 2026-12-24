@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -23,7 +23,7 @@ use ring::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, task::JoinHandle, time::sleep};
 use url::{Url, form_urlencoded};
 
 use crate::{CLIENT_ID, CLIENT_SECRET, Relay, random};
@@ -64,6 +64,8 @@ pub enum Misbehavior {
     NoOfflineScope,
     /// Does not say which key it signed with, which is allowed with only one.
     NoKeyId,
+    /// Takes 3 s to describe itself, and 3 s more for its keys.
+    Slow,
 }
 
 struct Service {
@@ -207,6 +209,13 @@ impl Service {
         self.state.lock().unwrap()
     }
 
+    async fn wait_if_slow(&self) {
+        let is_slow = self.state().misbehavior == Some(Misbehavior::Slow);
+        if is_slow {
+            sleep(Duration::from_secs(3)).await;
+        }
+    }
+
     /// Unlike the address in the configuration it has a slash at the end, as
     /// with some real providers.
     fn issuer(&self) -> String {
@@ -215,6 +224,7 @@ impl Service {
 }
 
 async fn description(State(service): State<Arc<Service>>) -> Json<Value> {
+    service.wait_if_slow().await;
     let mut methods = vec!["client_secret_post"];
     if !service.state().only_post_credentials {
         methods.push("client_secret_basic");
@@ -230,6 +240,7 @@ async fn description(State(service): State<Arc<Service>>) -> Json<Value> {
 }
 
 async fn keys(State(service): State<Arc<Service>>) -> Json<Value> {
+    service.wait_if_slow().await;
     let state = service.state();
     let mut jwk = Jwk::from_encoding_key(&state.key.key, Algorithm::ES256).expect("a public key");
     if state.misbehavior == Some(Misbehavior::NoKeyId) {

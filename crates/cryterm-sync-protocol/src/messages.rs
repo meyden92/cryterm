@@ -239,7 +239,7 @@ pub struct OwnDevice {
     pub notice: Option<RemovalNotice>,
 }
 
-/// One message of a Device Approval.
+/// One message of a Device Approval. The numbers begin with 1 and have no gaps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalMessage {
     pub sequence: u32,
@@ -314,6 +314,13 @@ pub enum ErrorCode {
     TooManyRecoveryAttempts,
     /// The user has to sign in again on this device first.
     SignInTooOld,
+    /// There is no such device or Device Approval, or it is none of the
+    /// device's business.
+    NotFound,
+    /// Another approved device has answered the new one first.
+    Taken,
+    /// The Device Approval has taken more than 10 minutes.
+    Expired,
 }
 
 /// The body of every answer that is an error.

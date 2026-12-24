@@ -56,7 +56,8 @@ impl IntoResponse for Refusal {
             ErrorCode::ProtocolMismatch
             | ErrorCode::DeviceExists
             | ErrorCode::VaultExists
-            | ErrorCode::Stale => StatusCode::CONFLICT,
+            | ErrorCode::Stale
+            | ErrorCode::Taken => StatusCode::CONFLICT,
             ErrorCode::UnknownDevice | ErrorCode::SignedOut => StatusCode::UNAUTHORIZED,
             ErrorCode::NotApproved
             | ErrorCode::AlreadyApproved
@@ -66,7 +67,8 @@ impl IntoResponse for Refusal {
             | ErrorCode::SignInTooOld
             | ErrorCode::TooManyDevices => StatusCode::FORBIDDEN,
             ErrorCode::InvalidRequest | ErrorCode::InvalidCode => StatusCode::BAD_REQUEST,
-            ErrorCode::NoVault => StatusCode::NOT_FOUND,
+            ErrorCode::NoVault | ErrorCode::NotFound => StatusCode::NOT_FOUND,
+            ErrorCode::Expired => StatusCode::GONE,
             ErrorCode::TooManyRecoveryAttempts => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // The app learns these through the browser and not as an answer.

@@ -2,11 +2,12 @@
 //! other place decides this.
 
 use axum::{
-    extract::FromRequestParts,
+    extract::{FromRequestParts, Path},
     http::{HeaderMap, header::AUTHORIZATION, request::Parts},
 };
 use cryterm_sync_protocol::{DeviceId, DeviceState, DeviceToken, ErrorCode};
 use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::{
     SyncServer,
@@ -104,6 +105,81 @@ impl FromRequestParts<SyncServer> for AnyDevice {
     }
 }
 
+impl NotRemoved {
+    /// Begins a change to the devices of the user or their Vault. Only one at a
+    /// time goes on for each user, so nothing it reads changes until it is
+    /// committed.
+    pub async fn begin(
+        self,
+        server: &SyncServer,
+    ) -> Result<(Transaction<'static, Postgres>, Self), Refusal> {
+        let mut transaction = server.pool().begin().await?;
+        // Leaves the rows alone that only refer to the user.
+        let blocked =
+            sqlx::query_scalar("SELECT blocked FROM users WHERE id = $1 FOR NO KEY UPDATE")
+                .bind(self.user.0)
+                .fetch_one(&mut *transaction)
+                .await?;
+        if blocked {
+            return Err(Refusal(ErrorCode::SignedOut));
+        }
+        let device = self.check_again(&mut transaction).await?;
+        Ok((transaction, device))
+    }
+
+    /// Looks up the state once more. It can have changed since the request
+    /// began, and a device could take any time to send the rest of it.
+    pub async fn check_again(self, database: &mut PgConnection) -> Result<Self, Refusal> {
+        let state: Option<String> = sqlx::query_scalar("SELECT state FROM devices WHERE id = $1")
+            .bind(self.device.0)
+            .fetch_optional(database)
+            .await?;
+        match state.as_deref().map(device_state) {
+            None => Err(Refusal(ErrorCode::UnknownDevice)),
+            Some(DeviceState::Removed) => Err(Refusal(ErrorCode::Removed)),
+            Some(state) => Ok(Self { state, ..self }),
+        }
+    }
+}
+
+impl Approved {
+    /// Like [`NotRemoved::begin`].
+    pub async fn begin(
+        self,
+        server: &SyncServer,
+    ) -> Result<Transaction<'static, Postgres>, Refusal> {
+        let (transaction, device) = NotRemoved::from(self).begin(server).await?;
+        match device.state {
+            DeviceState::Approved => Ok(transaction),
+            _ => Err(Refusal(ErrorCode::NotApproved)),
+        }
+    }
+}
+
+impl From<Approved> for NotRemoved {
+    fn from(Approved { user, device }: Approved) -> Self {
+        Self {
+            user,
+            device,
+            state: DeviceState::Approved,
+        }
+    }
+}
+
+/// The device that the path names, which can belong to anyone.
+pub struct PathDevice(pub DeviceId);
+
+impl<S: Send + Sync> FromRequestParts<S> for PathDevice {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Refusal> {
+        match Path::from_request_parts(parts, state).await {
+            Ok(Path(device)) => Ok(Self(device)),
+            Err(_) => Err(Refusal(ErrorCode::NotFound)),
+        }
+    }
+}
+
 /// Finds the device by its token and notes that it was seen, if its state is
 /// allowed.
 async fn identify(
@@ -129,12 +205,7 @@ async fn identify(
         if blocked {
             return Err(Refusal(ErrorCode::SignedOut));
         }
-        let state = match state.as_str() {
-            "waiting" => DeviceState::Waiting,
-            "approved" => DeviceState::Approved,
-            "removed" => DeviceState::Removed,
-            other => unreachable!("the table allows no device state {other}"),
-        };
+        let state = device_state(&state);
         allowed(state).map_err(Refusal)?;
 
         if seen_long_ago {
@@ -150,6 +221,16 @@ async fn identify(
         })
     };
     in_time(identified).await
+}
+
+/// A device state as the table has it.
+pub fn device_state(state: &str) -> DeviceState {
+    match state {
+        "waiting" => DeviceState::Waiting,
+        "approved" => DeviceState::Approved,
+        "removed" => DeviceState::Removed,
+        other => unreachable!("the table allows no device state {other}"),
+    }
 }
 
 fn token(headers: &HeaderMap) -> Option<DeviceToken> {
