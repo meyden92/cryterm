@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: the app cannot turn it off yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
 
 ## Download a test build
 
@@ -193,6 +193,10 @@ From then on, signing in takes the place of the master password, and the old rec
 - **[Quick Unlock](#quick-unlock)** works without the sync server as well.
 
 A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+
+**Turn off sync…** under Settings > Sync ends the sync on this device alone. It sends the last changes and keeps the vault. Your other devices list it as no longer syncing. You choose a master password for it and get a new recovery code. Signing in and the former code do not open it any more. Without a connection it works too, but then the last changes stay on this device, and your other devices list it as before until you remove it there. If you have just reported a device as lost, do that again on another one.
+
+**Delete vault from server…** deletes the vault there for good, once you have typed `delete`. Every device keeps its own, which still opens as before, and offers to upload it again or to turn off the sync. If two devices upload theirs, the second one has to join the first.
 
 The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 

@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use cryterm_sync::{Stopped, remove_unknown_device};
+use cryterm_sync::{Connection, Stopped, remove_unknown_device, sign_off};
 use cryterm_sync_protocol::{Blob, DeviceId, DeviceInfo, DeviceState, RemovalNotice};
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer};
-use cryterm_vault::RemovalKind;
+use cryterm_vault::{JoinSync, RemovalKind};
 use tokio::time::timeout;
 
 const PROVED: Stopped = Stopped::Removed { verified: true };
@@ -49,6 +49,12 @@ async fn a_removed_device_loses_its_access_and_learns_who_did_it() {
     // It gets nothing any more.
     second.start();
     assert_eq!(second.stopped().await, PROVED);
+    // Such as when the user turns off its sync instead of deleting its Vault.
+    let join = second.with_vault(|vault| vault.contents().join_again(&vault.protection()));
+    let JoinSync { server, token, .. } = join.unwrap();
+    sign_off(&Connection::new(server, token).unwrap())
+        .await
+        .unwrap();
     first.wait_until_equal(&third).await;
     let is_removed = |device: &TestDevice| {
         let contents = device.contents();

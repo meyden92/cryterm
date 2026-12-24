@@ -4,7 +4,9 @@ use std::path::Path;
 
 use cryterm_sync::{SignInFor, SyncedVault};
 use cryterm_sync_protocol::{DeviceId, DeviceToken, ServerAddress};
-use cryterm_vault::{DeviceKeys, JoinSync, JoinedKey, Protection, RecoveryCode, Vault, VaultError};
+use cryterm_vault::{
+    DeviceKeys, JoinSync, JoinedKey, KdfCost, Password, Protection, RecoveryCode, Vault, VaultError,
+};
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 use tokio::sync::{mpsc, oneshot};
 
@@ -127,6 +129,17 @@ impl VaultState {
             }
         }
         self.sync_with(move |vault| vault.join_sync(join, joined), cx)
+    }
+
+    /// Turns the sync off, but only here: the Sync Server does not hear of it. After that,
+    /// the window shows the new Recovery Code like after [`Self::change_password`].
+    pub(crate) fn disable_sync(
+        &mut self,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let disable = move |vault: &mut Vault| vault.disable_sync(&password, KdfCost::calibrate());
+        self.set_password(disable, cx)
     }
 
     /// What this device needs to join the sync of the open Vault once more.

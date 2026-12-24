@@ -87,7 +87,8 @@ const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Devices",
-        hint: "All of these have the vault. Remove a device before you give it away.",
+        hint: "All of these have the vault. Remove a device before you give it away. This one leaves \
+               with “Turn off sync…”.",
         is_there: |vault| vault.sync_server().is_some(),
         view: |context, _, cx| cx.new(|cx| DevicesSection::new(context.clone(), cx)).into(),
     },

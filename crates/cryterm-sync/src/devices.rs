@@ -48,6 +48,19 @@ pub(crate) async fn remove_device(
     }
 }
 
+/// Takes this device from the Sync Server, which then does not know it any more. Nobody
+/// proves a removal here, because the device keeps its Vault.
+pub async fn sign_off(connection: &Connection) -> Result<(), SyncError> {
+    match connection
+        .send(Method::DELETE, "/device", None::<&()>)
+        .await
+    {
+        // It is gone already.
+        Err(SyncError::Refused(ErrorCode::UnknownDevice | ErrorCode::Removed)) => Ok(()),
+        result => result,
+    }
+}
+
 pub(crate) fn own_id(vault: &Vault) -> Result<DeviceId, VaultError> {
     match vault.protection() {
         Protection::SignIn { device, .. } => Ok(device),

@@ -1,13 +1,16 @@
 use cryterm_sync::{
-    APPROVAL_LIFETIME, ApprovalRequest, Stopped, SyncError, SyncStatus, is_open, list_devices,
-    remove_unknown_device, synchronize,
+    APPROVAL_LIFETIME, ApprovalRequest, Connection, Stopped, SyncError, SyncStatus, is_open,
+    list_devices, remove_unknown_device, sign_off, start_over, synchronize,
 };
 use cryterm_sync_protocol::{DeviceId, DeviceInfo};
-use cryterm_vault::{Contents, RemovalKind, Vault};
+use cryterm_vault::{Contents, Password, RemovalKind, Vault, VaultError};
 use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    select,
+    sync::{mpsc, oneshot, watch},
+};
 
-use crate::{VaultEvent, VaultState, runtime};
+use crate::{VaultEvent, VaultState, background::SYNC_QUIT_LIMIT, runtime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncEvent {
@@ -23,11 +26,17 @@ pub struct SyncState {
     changed: watch::Sender<()>,
     /// While the synced Vault is open.
     running: Option<Running>,
+    /// While this device leaves the sync.
+    leaving: Option<Task<()>>,
+    /// Whether the Sync Server still knows this device after the user has turned the sync off.
+    is_still_known: bool,
     _subscriptions: [Subscription; 2],
 }
 
 struct Running {
     status: SyncStatus,
+    /// The same, for those who wait for it.
+    statuses: watch::Receiver<SyncStatus>,
     stopped: Option<Stopped>,
     /// Of new devices that wait, one after the other.
     requests: Vec<Request>,
@@ -58,6 +67,8 @@ impl SyncState {
             vault,
             changed: watch::Sender::new(()),
             running: None,
+            leaving: None,
+            is_still_known: false,
         }
     }
 
@@ -73,7 +84,21 @@ impl SyncState {
 
     /// Whether it exchanges something with the Sync Server right now.
     pub(crate) fn is_syncing(&self) -> bool {
-        self.stopped().is_none() && self.status() == Some(&SyncStatus::Syncing)
+        let is_exchanging = self.stopped().is_none() && self.status() == Some(&SyncStatus::Syncing);
+        is_exchanging || self.leaving.is_some()
+    }
+
+    /// Whether the Sync Server has everything of this device. Without the synced Vault, too.
+    pub(crate) fn has_sent_all(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| {
+            running.stopped.is_none() && matches!(running.status, SyncStatus::UpToDate { .. })
+        })
+    }
+
+    /// Whether the other devices still list this one as before, although the user has turned
+    /// the sync off here.
+    pub(crate) fn is_still_known(&self) -> bool {
+        self.is_still_known
     }
 
     /// What the Sync Server knows of the devices of the Vault. `None` as long as it does not
@@ -154,6 +179,96 @@ impl SyncState {
         });
     }
 
+    /// Turns the sync off on this device, which keeps the Vault. What has just changed goes
+    /// out before, if that is possible right now. `Missing` unless the synced Vault is open.
+    pub(crate) fn turn_off(
+        &mut self,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let statuses = self
+            .running
+            .as_ref()
+            .map(|running| running.statuses.clone());
+        cx.spawn(async move |sync, cx| {
+            if let Some(mut statuses) = statuses {
+                select! {
+                    // Fails when the sync has stopped.
+                    _ = statuses.wait_for(|status| *status != SyncStatus::Syncing) => {}
+                    () = cx.background_executor().timer(SYNC_QUIT_LIMIT) => {}
+                }
+            }
+            // Goes on from here even if the Vault locks.
+            let left = sync.update(cx, |sync, cx| sync.leave(password, cx));
+            // Nobody has to know after the state is gone.
+            let left = left.map_err(|_| VaultError::Missing)?;
+            left.await.unwrap_or(Err(VaultError::Missing))
+        })
+    }
+
+    /// The Vault goes first: if anything goes wrong in between, this device still has it, and
+    /// is only listed on the Sync Server.
+    fn leave(
+        &mut self,
+        password: Password,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<(), VaultError>> {
+        let (done, is_done) = oneshot::channel();
+        let Some(device) = self.vault.read(cx).join_again() else {
+            let _ = done.send(Err(VaultError::Missing));
+            return is_done;
+        };
+        let turned_off = self
+            .vault
+            .update(cx, |vault, cx| vault.disable_sync(password, cx));
+        self.leaving = Some(cx.spawn(async move |sync, cx| {
+            let result = turned_off.await;
+            // Nobody has to wait for it.
+            let _ = done.send(result);
+            let is_known = result.is_ok() && {
+                let signed_off = runtime::spawn(async move {
+                    sign_off(&Connection::new(device.server, device.token)?).await
+                });
+                signed_off.await.is_err()
+            };
+            // Fails when the state is gone.
+            let _ = sync.update(cx, |sync, cx| {
+                sync.leaving = None;
+                sync.is_still_known = is_known;
+                cx.notify();
+            });
+        }));
+        is_done
+    }
+
+    /// Deletes the Vault on the Sync Server. All devices keep theirs, and their sync stops.
+    pub(crate) fn delete_from_server(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SyncError>> {
+        // Without it, the Vault has just locked, and nobody waits any more.
+        let Some(device) = self.vault.read(cx).join_again() else {
+            return Task::ready(Ok(()));
+        };
+        let deleted = runtime::spawn(async move {
+            start_over(&Connection::new(device.server, device.token)?).await
+        });
+        cx.spawn(async move |sync, cx| {
+            deleted.await?;
+            // It would find out by itself, but look offline for some seconds before. Fails when
+            // the state is gone.
+            let _ = sync.update(cx, |sync, cx| {
+                let reason = Stopped::VaultDeleted;
+                let stop = |running: &mut Running| {
+                    running.stopped = Some(reason);
+                    running._tasks = [Task::ready(()), Task::ready(()), Task::ready(())];
+                };
+                sync.tell(stop, SyncEvent::Stopped(reason), cx);
+            });
+            Ok(())
+        })
+    }
+
     /// A new device that waits for its Device Approval, unless another one has answered.
     pub(crate) fn request(&self) -> Option<ApprovalRequest> {
         let mut requests = self.running.as_ref()?.requests.iter();
@@ -216,6 +331,7 @@ impl SyncState {
         let is_synced = vault.contents().is_some() && vault.sync_server().is_some();
         if is_synced != self.running.is_some() {
             self.running = is_synced.then(|| self.run(cx));
+            self.is_still_known &= !is_synced;
             cx.notify();
         }
     }
@@ -224,6 +340,7 @@ impl SyncState {
         let access = self.vault.update(cx, |vault, cx| vault.access(cx));
         let status = SyncStatus::Syncing;
         let (sender, mut statuses) = watch::channel(status);
+        let current = statuses.clone();
         let (approvals, mut requests) = mpsc::channel(1);
         let (devices, mut known) = watch::channel(Vec::new());
         let changed = self.changed.subscribe();
@@ -257,6 +374,7 @@ impl SyncState {
         });
         Running {
             status,
+            statuses: current,
             stopped: None,
             requests: Vec::new(),
             devices: Vec::new(),

@@ -41,6 +41,7 @@ mod key_store;
 mod keys_area;
 mod known_hosts;
 mod last_used;
+mod leave_sync;
 mod lock_screen;
 mod lock_settings;
 pub mod logging;

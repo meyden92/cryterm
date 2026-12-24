@@ -360,6 +360,24 @@ impl Vault {
         self.sync_with(join, joined, Some(recovery_code))
     }
 
+    /// Turns the sync off. Only the password and the new Recovery Code open the Vault
+    /// afterwards, and nothing that opened it before. `WrongKind` if it is not synced.
+    ///
+    /// The Sync Server still knows this device, and what it needs to sign off is gone from
+    /// here.
+    pub fn disable_sync(
+        &mut self,
+        password: &Password,
+        cost: KdfCost,
+    ) -> Result<RecoveryCode, VaultError> {
+        let mut contents = self.contents.clone();
+        contents.sync.take().ok_or(VaultError::WrongKind)?;
+        contents.devices.clear();
+        contents.recovery = None;
+        contents.unconfirmed_recovery_code = None;
+        self.protect_with(password, cost, contents)
+    }
+
     fn sync_with(
         &mut self,
         join: JoinSync,
@@ -658,16 +676,19 @@ impl Vault {
     /// old Recovery Code and the old key do not open what is written from now
     /// on.
     pub fn change_password(&mut self, new_password: &Password) -> Result<RecoveryCode, VaultError> {
+        self.protect_with(new_password, self.header.cost()?, self.contents.clone())
+    }
+
+    fn protect_with(
+        &mut self,
+        password: &Password,
+        cost: KdfCost,
+        mut contents: Contents,
+    ) -> Result<RecoveryCode, VaultError> {
         let key = VaultKey::random();
-        let mut contents = self.contents.clone();
         contents.reseal(&self.key, &key)?;
-        let (header, recovery_code) = Header::for_vault(
-            self.header.vault_id,
-            self.header.cost()?,
-            &key,
-            new_password,
-        )
-        .map_err(not_written)?;
+        let (header, recovery_code) =
+            Header::for_vault(self.header.vault_id, cost, &key, password).map_err(not_written)?;
         self.write(header, key, contents)?;
         Ok(recovery_code)
     }

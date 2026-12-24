@@ -13,6 +13,7 @@ use crate::{
     AreaContext, SyncState, VaultState,
     deletion_form::{DeletionConfirmed, DeletionForm},
     join_view::{JoinView, Joined},
+    leave_sync::LeaveSync,
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{TURNED_DOWN, describe, unlock_secret, why_not_signed_in, why_stopped},
     turn_on_sync::TurnOnSync,
@@ -35,6 +36,7 @@ pub(crate) struct SyncSettings {
     /// While the user may delete the Vault, because the server says that this device was
     /// removed.
     deleting: Option<(Entity<DeletionForm>, Subscription)>,
+    leave: Entity<LeaveSync>,
     _changes: Subscription,
 }
 
@@ -43,6 +45,7 @@ impl SyncSettings {
         let vault = context.vault.clone();
         Self {
             turn_on: cx.new(|cx| TurnOnSync::new(vault.clone(), window, cx)),
+            leave: cx.new(|cx| LeaveSync::new(vault.clone(), context.sync.clone(), cx)),
             vault,
             signing_in: None,
             not_signed_in: None,
@@ -217,7 +220,13 @@ impl Render for SyncSettings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = div().flex().flex_col().gap(tokens::SPACE_M);
         let Some(server) = self.vault.read(cx).sync_server() else {
-            return settings.child(self.turn_on.clone());
+            let is_still_known = self.sync.read(cx).is_still_known();
+            let still_known = is_still_known.then(|| {
+                let text = "The sync is off on this device, but the server could not be told. Your \
+                            other devices list this one until you remove it there.";
+                named_problem("still-known", text)
+            });
+            return settings.children(still_known).child(self.turn_on.clone());
         };
         let label = |id: &'static str, role, text: String| {
             div()
@@ -230,10 +239,15 @@ impl Render for SyncSettings {
         let server = label("sync-server", Role::Label, server.to_string());
         let sync = self.sync.read(cx);
         let stopped = sync.stopped();
+        let is_leaving = !self.leave.read(cx).is_at_start();
         let (text, is_problem) = match (stopped, sync.status()) {
             (Some(Stopped::NeedsApproval { .. } | Stopped::VaultDeleted), _) => {
-                let view = self.joining.iter().map(|(view, _)| view.clone());
-                return settings.child(server).children(view);
+                let join = self.joining.as_ref().map(|(view, _)| view);
+                let can_leave = join.is_none_or(|view| view.read(cx).can_be_left());
+                return settings
+                    .child(server)
+                    .children(join.filter(|_| !is_leaving).cloned())
+                    .children(can_leave.then(|| self.leave.clone()));
             }
             (Some(reason), _) => (why_stopped(reason).to_owned(), true),
             (None, Some(status)) => describe(status),
@@ -245,9 +259,12 @@ impl Render for SyncSettings {
                 .text_color(tokens::TEXT_MUTED)
                 .into_any_element(),
         };
+        let stopped = stopped.filter(|_| !is_leaving);
+        let can_leave = self.signing_in.is_none() && self.deleting.is_none();
         settings
             .child(server)
             .child(status)
             .children(stopped.and_then(|reason| self.way_on(reason, cx)))
+            .children(can_leave.then(|| self.leave.clone()))
     }
 }
