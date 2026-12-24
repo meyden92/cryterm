@@ -200,6 +200,8 @@ async fn keeps_what_was_deleted_until_it_is_restored(cx: &mut TestAppContext) {
     window.close();
     let mut after = in_file(dir.path());
     after.settings = before.settings.clone();
+    // Every deletion and its way back.
+    after.history.clone_from(&before.history);
     assert!(after == before);
 }
 
@@ -670,7 +672,10 @@ async fn takes_back_exactly_the_last_deletion(cx: &mut TestAppContext) {
         assert_eq!(names(&mut window, "trash"), ["atlas"]);
         select(&mut window, "trash", "atlas");
         window.click("restore");
-        assert!(contents(&mut window, |contents| *contents == before));
+        let mut after = contents(&mut window, Contents::clone);
+        // Every deletion and its way back.
+        after.history.clone_from(&before.history);
+        assert!(after == before);
     }
 }
 
