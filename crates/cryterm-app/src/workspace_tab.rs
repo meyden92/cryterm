@@ -199,8 +199,10 @@ impl WorkspaceTab {
             if event.is_held || cx.platform_info().os != OperatingSystem::Mac {
                 return;
             }
-            self.answered_with = None;
         }
+        // Only the last key is repeated. GPUI on X11 can lose that a key was let go when
+        // Ctrl goes at the same moment.
+        self.answered_with = None;
         let enter_is_down = key == Some("enter");
         let to = self
             .terminals()

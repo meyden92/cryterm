@@ -357,6 +357,8 @@ async fn brings_twelve_sessions_back_four_at_a_time(cx: &mut TestAppContext) {
     let host = LoginHost::new("return-twelve", PASSWORD);
     let atlas = host.target("atlas");
     let mut window = connected(&atlas, cx).await;
+    // Only now is its password in the Vault, for the others.
+    window.wait_for_state(SessionState::Connected);
     for _ in 1..12 {
         open(&mut window, &atlas);
     }

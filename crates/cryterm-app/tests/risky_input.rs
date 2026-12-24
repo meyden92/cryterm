@@ -245,6 +245,22 @@ async fn takes_keys_that_stay_down_for_no_answer(cx: &mut TestAppContext) {
     assert_typed(&mut window, &host, "\r\x1b");
 }
 
+/// X11 can lose that Enter is let go when Ctrl goes at the same moment.
+#[gpui_kit::test]
+async fn takes_enter_after_other_keys_when_its_release_got_lost(cx: &mut TestAppContext) {
+    let host = LoginHost::new("risky-lost-release", PASSWORD);
+    let mut window = connected(production(host.target("atlas")), cx).await;
+    show_line(&mut window, &host, "$ reboot");
+    window.press("enter");
+    window.key_down(CONFIRM);
+    assert_eq!(question(&mut window), None);
+    assert_typed(&mut window, &host, "\r");
+    show_line(&mut window, &host, "$ ");
+    window.press("w");
+    window.press("enter");
+    assert_typed(&mut window, &host, "\rw\r");
+}
+
 /// macOS does not tell that Enter is let go while Cmd is down.
 #[gpui_kit::test]
 async fn takes_the_next_enter_after_an_answer_on_macos(cx: &mut TestAppContext) {

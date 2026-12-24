@@ -33,7 +33,11 @@ impl NameForm {
     ) -> Self {
         let name = name.into();
         Self {
-            name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
+            name: cx.new(|cx| {
+                let mut input = InputState::new(window, cx).default_value(name);
+                input.select_all(window, cx);
+                input
+            }),
             check: |name| name.is_empty().then_some("The key needs a name."),
             problem: None,
             explanation: None,

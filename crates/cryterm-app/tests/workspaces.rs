@@ -43,7 +43,6 @@ async fn known<'a, const N: usize>(
 fn save_as(window: &mut Window, name: &str) {
     window.press_keys(SAVE);
     assert_eq!(window.form_dialog().as_deref(), Some("Save workspace"));
-    window.press("secondary-a");
     window.input(name);
     window.click("submit-form");
 }
