@@ -85,10 +85,34 @@ impl Device<'_> {
         Ok(serde_json::from_slice(&body).unwrap())
     }
 
-    /// Sends a message to the approval of the new device.
+    /// The approval that the new device has now, or one that does not exist.
+    async fn current(&self, new: DeviceId) -> ApprovalId {
+        let mut database = PgConnection::connect(&self.server.database_url())
+            .await
+            .unwrap();
+        let approval = sqlx::query_scalar("SELECT id FROM approvals WHERE device_id = $1")
+            .bind(new.0)
+            .fetch_optional(&mut database)
+            .await
+            .unwrap();
+        ApprovalId(approval.unwrap_or([0; 16]))
+    }
+
+    /// Sends a message to the approval that the new device has now.
     async fn message(&self, new: DeviceId, sequence: u32, text: &str) -> Answer<()> {
+        let approval = self.current(new).await;
+        self.message_to(new, approval, sequence, text).await
+    }
+
+    async fn message_to(
+        &self,
+        new: DeviceId,
+        approval: ApprovalId,
+        sequence: u32,
+        text: &str,
+    ) -> Answer<()> {
         let message = self.sent(sequence, text);
-        let path = format!("/approvals/{new}/messages");
+        let path = format!("/approvals/{new}/messages?approval={approval}");
         let answer = self
             .credentials
             .send(self.server, Method::POST, &path, Some(&message))
@@ -112,22 +136,21 @@ impl Device<'_> {
         Ok(answer.messages)
     }
 
+    /// Approves the new device in the approval that it has now.
     async fn approve(&self, new: DeviceId) -> Answer<()> {
-        let path = format!("/approvals/{new}/approve");
+        let approval = self.current(new).await;
+        self.approve_in(new, approval).await
+    }
+
+    async fn approve_in(&self, new: DeviceId, approval: ApprovalId) -> Answer<()> {
+        let path = format!("/approvals/{new}/approve?approval={approval}");
         self.send(Method::POST, &path).await.map(drop)
     }
 
     /// Ends the approval that the new device has now.
     async fn end(&self, new: DeviceId) -> Answer<()> {
-        let mut database = PgConnection::connect(&self.server.database_url())
-            .await
-            .unwrap();
-        let approval = sqlx::query_scalar("SELECT id FROM approvals WHERE device_id = $1")
-            .bind(new.0)
-            .fetch_one(&mut database)
-            .await
-            .unwrap();
-        self.end_one(new, ApprovalId(approval)).await
+        let approval = self.current(new).await;
+        self.end_one(new, approval).await
     }
 
     async fn end_one(&self, new: DeviceId, approval: ApprovalId) -> Answer<()> {
@@ -625,6 +648,32 @@ async fn ending_an_approval_leaves_the_next_one_alone() {
     assert_eq!(new.messages(id, 0).await, Err(NOT_FOUND));
 }
 
+/// The new device has begun another one while the message was on its way.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn late_messages_and_approvals_leave_the_next_approval_alone() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let id = new.id;
+    let (old, other) = (as_device(&server, &laptop), as_device(&server, &desktop));
+    let new = as_device(&server, &new);
+    let first = new.begin().await.unwrap();
+    new.message(id, 1, "one").await.unwrap();
+    let second = new.begin().await.unwrap();
+
+    assert_eq!(new.message_to(id, first, 1, "one").await, Err(NOT_FOUND));
+    new.message_to(id, second, 1, "one").await.unwrap();
+    assert_eq!(old.message_to(id, first, 2, "two").await, Err(NOT_FOUND));
+    // Nobody has answered it, so another device can.
+    other.message_to(id, second, 2, "two").await.unwrap();
+    assert_eq!(other.approve_in(id, first).await, Err(NOT_FOUND));
+    assert_eq!(new.vault().await, Err(NOT_APPROVED));
+    other.approve_in(id, second).await.unwrap();
+    new.vault().await.unwrap();
+}
+
 /// Such as one that was locked when the new device began to wait.
 #[tokio::test]
 #[ignore = "needs Docker"]
@@ -770,7 +819,8 @@ async fn limits_the_messages_of_an_approval() {
     // In the name of another device.
     let mut message = new.sent(8, "text");
     message.sender = DeviceId([7; 16]);
-    let path = format!("/approvals/{id}/messages");
+    let approval = new.current(id).await;
+    let path = format!("/approvals/{id}/messages?approval={approval}");
     let answer = new
         .credentials
         .send(&server, Method::POST, &path, Some(&message))
