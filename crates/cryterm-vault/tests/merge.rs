@@ -485,6 +485,13 @@ fn host_keys_behind_a_jump_host_stay_if_it_stays() {
         let merged = merge(&vault, &base, one, other);
         assert!(merged.known_hosts == base.known_hosts);
     }
+    let replaced = changed(&renamed, |contents| {
+        contents.known_hosts[0].keys = vec!["new".into()];
+    });
+    for (one, other) in [(&purged, &replaced), (&replaced, &purged)] {
+        let merged = merge(&vault, &base, one, other);
+        assert!(merged.known_hosts == replaced.known_hosts);
+    }
     for (one, other) in [(&purged, &base), (&base, &purged)] {
         assert!(merge(&vault, &base, one, other).known_hosts.is_empty());
     }
