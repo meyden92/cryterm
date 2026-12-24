@@ -54,7 +54,8 @@ pub(crate) struct TerminalSettingsForm {
     font_size: Entity<InputState>,
     /// The installed fonts with a fixed width. Empty until they have been measured.
     families: Vec<SharedString>,
-    _measuring: Task<()>,
+    /// Begins when the form is first shown, because it loads every font.
+    measuring: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -131,7 +132,6 @@ impl TerminalSettingsForm {
                 .min(FontSize::MIN.into())
                 .max(FontSize::MAX.into())
         });
-        let measured = cx.global::<InstalledFonts>().fixed_width(cx);
         let mut form = Self {
             _subscriptions: [
                 cx.observe_in(&vault, window, |form, _, window, cx| {
@@ -168,18 +168,23 @@ impl TerminalSettingsForm {
             font,
             font_size,
             families: Vec::new(),
-            _measuring: cx.spawn_in(window, async move |form, cx| {
-                let families = measured.await;
-                // Fails when the window is gone.
-                let _ = form.update_in(cx, |form, window, cx| {
-                    form.families = families;
-                    form.refresh(window, cx);
-                });
-            }),
+            measuring: None,
         };
         form.refresh(window, cx);
         form.show_font_size(window, cx);
         form
+    }
+
+    fn measure_fonts(&self, window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        let measured = cx.global::<InstalledFonts>().fixed_width(cx);
+        cx.spawn_in(window, async move |form, cx| {
+            let families = measured.await;
+            // Fails when the window is gone.
+            let _ = form.update_in(cx, |form, window, cx| {
+                form.families = families;
+                form.refresh(window, cx);
+            });
+        })
     }
 
     pub fn chosen(&self) -> &OwnTerminalSettings {
@@ -422,7 +427,10 @@ const SAMPLE: &str = concat!(
 impl EventEmitter<Chosen> for TerminalSettingsForm {}
 
 impl Render for TerminalSettingsForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.measuring.is_none() {
+            self.measuring = Some(self.measure_fonts(window, cx));
+        }
         let preview = div()
             .h(PREVIEW_HEIGHT)
             .border_1()
