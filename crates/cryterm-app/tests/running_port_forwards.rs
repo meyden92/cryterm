@@ -5,7 +5,8 @@ mod support;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    time::{Duration, SystemTime},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use cryterm_app::{SessionState, logging};
@@ -371,7 +372,12 @@ async fn says_goodbye_when_the_app_quits(cx: &mut TestAppContext) {
     toggle(&mut window, "db");
     wait_for(&mut window, "db", RUNNING);
     window.quit();
-    assert_eq!(host.open_connections(), 0);
+    // It notices a moment later.
+    let started = Instant::now();
+    while host.open_connections() > 0 {
+        assert!(started.elapsed() < Duration::from_secs(5), "no goodbye");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[gpui_kit::test]
