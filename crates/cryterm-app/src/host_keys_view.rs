@@ -291,16 +291,18 @@ impl HostKeysView {
             jump_host,
             key,
         } = row.id.clone();
+        let through = jump_host.map(|_| row.through.as_str());
+        let place = place(&address, port, through);
         let question = match row.is_only_key {
-            true => forget_question(&address, port),
+            true => forget_question(&place),
             false => Question {
                 description: format!(
-                    "CryTerm then no longer accepts this key from {address}, port {port}. The \
+                    "CryTerm then no longer accepts this key from {place}. The \
                      other keys you trust for this address stay, and only without any does \
                      CryTerm ask again whether you trust the host."
                 )
                 .into(),
-                ..forget_question(&address, port)
+                ..forget_question(&place)
             },
         };
         let known_hosts = self.context.hosts.read(cx).known_hosts();
@@ -390,12 +392,19 @@ fn rows(contents: &Contents) -> Vec<Rc<Row>> {
     rows.collect()
 }
 
-/// What the user is asked before the last key of an address goes.
-pub(crate) fn forget_question(address: &str, port: u16) -> Question {
+/// What a host key counts for, as part of a sentence. `through` is the name of the
+/// Jump Host.
+pub(crate) fn place(address: &str, port: u16, through: Option<&str>) -> String {
+    let way = through.map_or(String::new(), |name| format!(" through {name}"));
+    format!("{address}, port {port}{way}")
+}
+
+/// What the user is asked before the last key of a [`place`] goes.
+pub(crate) fn forget_question(place: &str) -> Question {
     Question {
         title: "Forget the host key?".into(),
         description: format!(
-            "The next time you connect to {address}, port {port}, CryTerm shows you the key of \
+            "The next time you connect to {place}, CryTerm shows you the key of \
              the host and asks whether you trust it. Do this only if you know why the host has \
              another key, for example because it was reinstalled."
         )

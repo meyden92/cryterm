@@ -20,14 +20,13 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run, SessionState, SessionTab,
     first_click::first_click,
-    host_keys_view::{forget_question, host_key_details},
+    host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
     hosts_area::HostsArea,
     identity_details::identity_details,
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
-    panel_form::labelled,
     question::ask,
     running_time::live_for,
     tag_chip::tag_chip,
@@ -162,7 +161,9 @@ impl SidePanel {
         let context = self.context.clone();
         let (address, port, jump_host) = (host.address.clone(), host.port, host.jump_host);
         let ask_to_forget = move |window: &mut Window, cx: &mut App| {
-            let question = forget_question(&address, port);
+            let hosts = context.hosts.read(cx);
+            let through = jump_host.and_then(|id| Some(hosts.get(id, cx)?.name.as_str()));
+            let question = forget_question(&place(&address, port, through));
             let known_hosts = context.hosts.read(cx).known_hosts();
             let address = address.clone();
             // If it fails, the window tells.
@@ -379,15 +380,20 @@ impl RenderOnce for SidePanel {
             false => keys.join(", "),
         };
         // Its name is too long for a row of the list above.
-        let forwarding = labelled(
-            "Agent forwarding",
-            div()
-                .id("agent-forwarding")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(format!("Agent forwarding: {keys}"))
-                .child(keys),
-        );
+        let forwarding = div()
+            .id("agent-forwarding")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Agent forwarding: {keys}"))
+            .flex()
+            .gap(tokens::SPACE_S)
+            .child(div().flex_shrink_0().child("Agent forwarding"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("forwarded-keys", keys)),
+            );
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {
             Button::new("show-identity")

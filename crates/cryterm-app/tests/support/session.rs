@@ -290,6 +290,16 @@ impl<'a> Window<'a> {
         });
     }
 
+    pub fn release_mouse(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
     fn dispatch(&mut self, event: impl InputEvent) {
         self.draw();
         self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));

@@ -429,6 +429,20 @@ async fn tells_hosts_at_the_same_address_apart(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(inner.len(), 2);
     assert!(inner[0].keys != inner[1].keys);
+
+    // Only the key on the way of the selected one is forgotten.
+    let kept = inner[1].clone();
+    window.click_tab(0);
+    select(&mut window, &hosts[0]);
+    window.click("forget-host-key");
+    let question = window.elements(Role::AlertDialog).remove(0);
+    let place = format!("connect to {INNER}, port 22 through left, CryTerm");
+    let text = question.description().unwrap();
+    assert!(text.contains(&place), "{text}");
+    window.click("answer-yes");
+    let mut known = known_hosts(&mut window);
+    known.retain(|known| known.address == INNER);
+    assert!(known == [kept]);
 }
 
 #[gpui_kit::test]

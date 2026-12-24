@@ -22,7 +22,7 @@ const LOG_IN: &str = "ssh -o StrictHostKeyChecking=no -o LogLevel=ERROR dev@loca
 const SIGN: &str =
     "ssh-add -L | tail -1 > k.pub; echo text | ssh-keygen -q -Y sign -n git -f k.pub";
 
-/// A click on a question that is newer than this answers nothing.
+/// A click that begins on a question newer than this answers nothing.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
 
 const LOG_IN_QUESTION: &str = "“atlas” wants to use the key “github” to log in as dev";
@@ -350,6 +350,11 @@ async fn ignores_a_click_on_a_question_that_has_just_appeared(cx: &mut TestAppCo
     window.run_command(&format!("({LOG_IN} true; echo from-$((40 + 2)):$?) &"));
     window.wait_until("the host wants a key", |window| question(window).is_some());
     window.click("allow-key-request");
+    assert_eq!(question(&mut window).unwrap(), LOG_IN_QUESTION);
+    // The pointer is still on the button. When it is let go does not matter.
+    window.press_mouse();
+    window.advance_clock(TIME_TO_READ);
+    window.release_mouse();
     assert_eq!(question(&mut window).unwrap(), LOG_IN_QUESTION);
     // The next one waits behind it.
     window.run_command(&format!(
