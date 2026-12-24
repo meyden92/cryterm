@@ -354,7 +354,7 @@ async fn saves_the_host_while_its_session_goes_on(cx: &mut TestAppContext) {
     // A pasted line break is no Enter.
     let text = format!("ssh -p {} alice@127.0.0.1\n", host.port());
     window.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-    window.press("ctrl-v");
+    window.press("secondary-v");
     let entry = format!("Connect to alice@127.0.0.1:{}", host.port());
     assert_eq!(window.palette(), Some(vec![entry]));
     assert_eq!(window.titles(), ["Vault"]);
