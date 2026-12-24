@@ -41,9 +41,10 @@ impl Contents {
     }
 
     /// Hosts reached through this one keep it as their Jump Host. Without it
-    /// they would be connected to directly.
+    /// they would be connected to directly. The host keys of that way go with it.
     pub fn purge_host(&mut self, id: HostId) {
         self.hosts.retain(|host| host.id != id);
+        self.known_hosts.retain(|known| known.jump_host != Some(id));
     }
 
     /// The Hosts that use it get a login of their own with its user, but

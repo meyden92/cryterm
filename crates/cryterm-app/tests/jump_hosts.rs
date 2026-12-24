@@ -533,6 +533,119 @@ async fn names_the_host_that_is_the_reason(cx: &mut TestAppContext) {
 }
 
 /// The same with OpenSSH, and with a command that runs there.
+/// The one question that is open, with its text.
+fn question(window: &mut Window) -> (String, String) {
+    let dialogs = window.elements(Role::AlertDialog);
+    let [dialog] = dialogs.as_slice() else {
+        panic!("{} questions", dialogs.len());
+    };
+    let text = |text: Option<&str>| text.unwrap().to_owned();
+    (text(dialog.label()), text(dialog.description()))
+}
+
+fn can_connect(window: &mut Window, host: &VaultHost) -> bool {
+    select(window, host);
+    window.update(|window, _| window.find("connect").disabled() != Some(true))
+}
+
+/// Deletes for good what is selected in the Trash, or all of it, and returns the
+/// question.
+fn purge(window: &mut Window, button: &'static str) -> (String, String) {
+    window.click(button);
+    let question = question(window);
+    window.click("confirm-delete-for-good");
+    window.advance_clock(Duration::ZERO);
+    question
+}
+
+#[gpui_kit::test]
+async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAppContext) {
+    let new = |name: &str| target(&format!("behind-{name}"), 22).named(name);
+    let [mut bastion, gateway, other] = ["bastion", "gateway", "other"].map(new);
+    let mut behind = ["db", "cache", "mail", "web", "wiki", "build", "chat"].map(new);
+    for host in &mut behind {
+        host.jump_host = Some(bastion.id);
+    }
+    bastion.jump_host = Some(gateway.id);
+    // One in the Trash loses nothing.
+    let mut trashed = new("trashed");
+    trashed.jump_host = Some(gateway.id);
+    trashed.deleted_at = Some(std::time::SystemTime::now());
+    let db = behind[0].clone();
+    let mut all = behind.to_vec();
+    all.extend([&bastion, &gateway, &other, &trashed].map(Clone::clone));
+    let mut window = Window::open_with(all, cx).await;
+    let known = |jump_host| KnownHost {
+        address: INNER.to_owned(),
+        port: 22,
+        jump_host,
+        keys: vec!["ssh-ed25519 invented".to_owned()],
+    };
+    let entries = [None, Some(gateway.id), Some(bastion.id)].map(known);
+    window.vault(|vault, cx| {
+        let entries = entries.to_vec();
+        let change = |contents: &mut cryterm_vault::Contents| contents.known_hosts = entries;
+        vault.change(change, cx).detach();
+    });
+    window.advance_clock(Duration::ZERO);
+    let contents = |window: &mut Window| window.vault(|vault, _| vault.contents().unwrap().clone());
+    let before = contents(&mut window);
+
+    select(&mut window, &gateway);
+    window.click("delete-host");
+    let text = "bastion connects through gateway. It cannot connect until it is restored or you \
+                choose another way.";
+    let title = "Delete “gateway”?".to_owned();
+    assert_eq!(question(&mut window), (title, text.to_owned()));
+    // The keyboard starts at the button that changes nothing.
+    window.press("enter");
+    assert!(window.dialogs().is_empty());
+    assert!(contents(&mut window) == before);
+
+    select(&mut window, &bastion);
+    window.click("delete-host");
+    let text = "db, cache, mail, web, wiki and 2 more connect through bastion. They cannot \
+                connect until it is restored or you choose another way.";
+    let title = "Delete “bastion”?".to_owned();
+    assert_eq!(question(&mut window), (title, text.to_owned()));
+    window.click("confirm-delete-host");
+    assert!(!can_connect(&mut window, &db));
+    window.click("undo-delete");
+    assert!(can_connect(&mut window, &db));
+    assert!(contents(&mut window) == before);
+
+    // Nobody needs this one.
+    select(&mut window, &other);
+    window.click("delete-host");
+    assert!(window.dialogs().is_empty());
+    assert!(stored(&mut window, other.id).deleted_at.is_some());
+
+    select(&mut window, &bastion);
+    window.click("delete-host");
+    window.click("confirm-delete-host");
+    for host in &behind[2..] {
+        let id = host.id;
+        change(&mut window, id, |host| host.jump_host = None);
+    }
+    window.click_area("Trash");
+    let (_, text) = purge(&mut window, "empty-trash");
+    assert_eq!(
+        text,
+        "There is no way back, except from a backup. db and cache connect through bastion. They \
+         cannot connect until you choose another way."
+    );
+    assert!(known_hosts(&mut window) == entries[..2]);
+
+    // Another way makes it usable again.
+    window.click_area("Hosts");
+    assert!(!can_connect(&mut window, &db));
+    window.click("edit-host");
+    assert_eq!(open_choices(&mut window)[..2], ["Direct", "Missing host"]);
+    search_and_choose(&mut window, "gateway");
+    window.click("save-host");
+    assert!(can_connect(&mut window, &db));
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn runs_a_command_on_a_host_behind_two_others(cx: &mut TestAppContext) {

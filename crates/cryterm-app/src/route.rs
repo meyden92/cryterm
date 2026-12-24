@@ -125,5 +125,29 @@ pub(crate) fn through(contents: &Contents, host: &Host) -> Option<String> {
     (!names.is_empty()).then(|| names.join(ARROW))
 }
 
+/// Tells before a Host is deleted who cannot connect without it. `remedy` is what
+/// helps then. `None` if nobody depends on it.
+pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Option<String> {
+    let names = dependents.iter().map(|host| host.name.as_str());
+    let mut names: Vec<_> = names.take(NAMED_DEPENDENTS).collect();
+    let more = match dependents.len() - names.len() {
+        0 => names.pop()?.to_owned(),
+        more => format!("{more} more"),
+    };
+    let names = match names.is_empty() {
+        true => more,
+        false => format!("{} and {more}", names.join(", ")),
+    };
+    let (connect, they) = match dependents.len() {
+        1 => ("connects", "It"),
+        _ => ("connect", "They"),
+    };
+    Some(format!(
+        "{names} {connect} through {jump_host}. {they} cannot connect until {remedy}."
+    ))
+}
+
+const NAMED_DEPENDENTS: usize = 5;
+
 /// Between two Hosts on a way.
 pub(crate) const ARROW: &str = " → ";

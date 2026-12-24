@@ -72,6 +72,7 @@ A host that this computer cannot reach itself, for example in a private network,
 - Every host on the way is confirmed and logged in to like any other, with its own user, key and password. Dialogs and messages name the host they are about. The jump hosts see only encrypted data.
 - The address of a host counts as its jump host knows it. The same address behind two jump hosts is two machines, so each has a host key of its own.
 - Each session has its own connection to the jump hosts, and closing one leaves the others alone.
+- Before you delete a jump host, the app names the hosts behind it. Restoring it brings their way back.
 - If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
 - A changed way counts from the next connection on.
 
@@ -132,7 +133,7 @@ If the host does not allow agent forwarding, the tab says so.
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
 
 - **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and the question names them. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
