@@ -142,7 +142,9 @@ impl Render for LeaveSync {
                 .on_click(cx.listener(|view, _, _, cx| view.show(Step::Choosing, cx)));
             div().flex().child(cancel)
         });
-        let problem = self.problem.map(|text| named_problem("leaving-problem", text));
+        let problem = self
+            .problem
+            .map(|text| named_problem("leaving-problem", text));
         view.children(cancel).children(problem)
     }
 }
