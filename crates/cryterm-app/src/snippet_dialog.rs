@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run, Sessions, TerminalPane,
-    command_text::whole_command,
+    command_text::{FirstShown, whole_command},
     fill,
     form_dialog::{DialogForm, open_form},
     hosts_choice::HostsChoice,
@@ -428,6 +428,8 @@ impl Render for SnippetDialog {
                 "line",
                 &line,
                 PREVIEW_MAX_HEIGHT,
+                // Output can stand before what the user has begun.
+                FirstShown::End,
                 window,
                 cx,
             );
@@ -438,6 +440,7 @@ impl Render for SnippetDialog {
             "preview",
             &filled,
             PREVIEW_MAX_HEIGHT,
+            FirstShown::Start,
             window,
             cx,
         );
