@@ -65,16 +65,28 @@ impl Vault {
         let Some(sync) = &self.contents.sync else {
             return false;
         };
-        let lost = |devices: &[Device]| -> Vec<DeviceId> {
-            let lost = devices.iter().filter(|device| {
-                let kind = device.removed.map(|Removal { kind, .. }| kind);
-                kind == Some(RemovalKind::Lost)
-            });
-            lost.map(|device| device.id).collect()
-        };
-        let base = sync.base.as_ref().map(|base| lost(&base.shared.devices));
-        let is_new = |id| base.as_ref().is_some_and(|known| !known.contains(id));
-        sync.pending_key.is_some() || lost(&self.contents.devices).iter().any(is_new)
+        sync.pending_key.is_some() || self.has_new_loss(&self.contents.devices)
+    }
+
+    /// Whether one of these devices counts as lost that did not in the last common state.
+    fn has_new_loss(&self, devices: &[Device]) -> bool {
+        let sync = self.contents.sync.as_ref();
+        let base = sync.and_then(|sync| sync.base.as_ref());
+        base.is_some_and(|base| {
+            let known = lost(&base.shared.devices);
+            lost(devices).iter().any(|id| !known.contains(id))
+        })
+    }
+
+    /// Whether whoever has a lost device may know the key of this state. The app never brings
+    /// that about: it gives the Vault a new key together with the loss. But a changed one could
+    /// mark its own device as lost, so that no other device sees a need for a new key.
+    fn is_open_to_a_lost_device(&self, stored: &StoredVault, shared: &Shared) -> bool {
+        if self.generation() == Some(stored.generation) {
+            return self.has_new_loss(&shared.devices);
+        }
+        let maker = stored.wrap.as_ref().map(|wrap| wrap.sender);
+        maker.is_some_and(|maker| lost(&shared.devices).contains(&maker))
     }
 
     /// What is here now, encrypted with another key than what the Sync Server has. `None`
@@ -211,6 +223,11 @@ impl Vault {
             true => self.with_key(&joined)?,
             false => (self.header.clone(), self.contents.clone()),
         };
+        if self.is_open_to_a_lost_device(stored, &shared)
+            && let Some(sync) = &mut contents.sync
+        {
+            sync.pending_key = Some(self.next_key()?.1);
+        }
         // The one here belongs to the former key, or is missing after joining once more.
         let has_new_record = has_new_key || contents.recovery.is_none();
         if has_new_record {
@@ -294,4 +311,12 @@ impl Vault {
         contents.unconfirmed_recovery_code = made_here.map(|pending| pending.recovery_code);
         Ok((header, contents))
     }
+}
+
+fn lost(devices: &[Device]) -> Vec<DeviceId> {
+    let lost = devices.iter().filter(|device| {
+        let kind = device.removed.map(|Removal { kind, .. }| kind);
+        kind == Some(RemovalKind::Lost)
+    });
+    lost.map(|device| device.id).collect()
 }

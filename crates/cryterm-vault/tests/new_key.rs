@@ -199,6 +199,43 @@ fn a_new_key_reaches_every_device_but_the_lost_one() {
     }
 }
 
+/// The app of whoever has it is a changed one. The others give a device that is marked as lost
+/// no access any more, but it still knows the key.
+#[test]
+fn a_device_that_reports_itself_as_lost_costs_a_new_key_too() {
+    for (is_reported, has_made_the_key) in [(false, false), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ([mut own, mut other, mut thief], _, stored) = devices(dir.path());
+        if is_reported {
+            own.reports_lost(thief.id());
+        }
+        thief.reports_lost(thief.id());
+        let forged = if has_made_the_key {
+            accepted(&thief.new_key().unwrap(), 8, &own.vault)
+        } else {
+            StoredVault {
+                state: StateId([8; 16]),
+                sealed: thief.vault.prepare_push(None).unwrap().unwrap().sealed,
+                ..stored
+            }
+        };
+        assert_eq!(own.take_over(&forged), Ok(None));
+
+        let change = own.new_key().unwrap();
+        assert!(change.generation.number > forged.generation.number);
+        assert!(accepted(&change, 9, &thief.vault).wrap.is_none());
+        own.key_changed(&change, 9);
+        assert_eq!(own.vault.generation(), Some(change.generation));
+        assert!(own.vault.contents().unconfirmed_recovery_code.is_some());
+        let stored = accepted(&change, 9, &other.vault);
+        assert_eq!(other.take_over(&stored), Ok(None));
+        for device in [&mut own, &mut other] {
+            assert!(lost(&device.vault).contains(&thief.id()));
+            assert!(device.new_key().is_none());
+        }
+    }
+}
+
 #[test]
 fn the_new_key_applies_only_once_the_server_has_it() {
     let dir = tempfile::tempdir().unwrap();
