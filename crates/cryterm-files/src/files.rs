@@ -1,13 +1,13 @@
-use std::{collections::HashSet, path::Path, sync::Arc, time::SystemTime};
+use std::{collections::HashSet, path::Path, pin::pin, sync::Arc, time::SystemTime};
 
 use cryterm_ssh::{Change, EntryKind, Names, RemoteFileError, RemoteFiles, RemotePath, WriteStart};
-use futures_util::{StreamExt as _, stream};
+use futures_util::StreamExt as _;
 
 use crate::{
     FileError, FilePath, Problem,
     details::{Details, Node},
     device::{self, apart},
-    tree::{AT_ONCE, Tree},
+    tree::{Tree, each},
 };
 
 /// The files of this device or of a Host.
@@ -73,9 +73,10 @@ impl Files {
     pub async fn list(&self, folder: &FilePath) -> Result<FolderContents, FileError> {
         let (nodes, skipped) = self.read_folder(folder).await?;
         let names = self.names().await;
-        let entries = stream::iter(nodes)
-            .map(async |node| self.entry(node, &names).await)
-            .buffered(AT_ONCE);
+        let (nodes, names) = (&nodes, &names);
+        let entries = each(0..nodes.len(), |index| {
+            self.entry(nodes[index].clone(), names)
+        });
         Ok(FolderContents {
             entries: entries.collect().await,
             skipped,
@@ -91,14 +92,14 @@ impl Files {
         Ok(self.entry(node, &self.names().await).await)
     }
 
-    async fn names(&self) -> Names {
+    pub(crate) async fn names(&self) -> Names {
         match self {
             Self::Device => device::NAMES.clone(),
             Self::Host(files) => files.names().await,
         }
     }
 
-    async fn entry(&self, node: Node, names: &Names) -> Entry {
+    pub(crate) async fn entry(&self, node: Node, names: &Names) -> Entry {
         let Node { path, details } = node;
         let (owner, group) = details.owner.unzip();
         let owner = owner.map(|user| {
@@ -126,7 +127,7 @@ impl Files {
         }
     }
 
-    async fn leads_to_folder(&self, path: &FilePath) -> bool {
+    pub(crate) async fn leads_to_folder(&self, path: &FilePath) -> bool {
         let behind = self.stat_behind(path).await;
         behind.is_ok_and(|details| details.kind == EntryKind::Folder)
     }
@@ -181,13 +182,7 @@ impl Files {
         name: &str,
     ) -> Result<FilePath, FileError> {
         let path = folder.child(name.as_bytes())?;
-        match self.place(&path)? {
-            Place::Device(path) => {
-                let path = path.to_owned();
-                apart(move || Ok(std::fs::create_dir(path)?)).await?;
-            }
-            Place::Host(files, path) => files.create_folder(path).await?,
-        }
+        self.make_folder(&path).await?;
         Ok(path)
     }
 
@@ -308,13 +303,13 @@ impl Files {
             },
         };
         let mut problems = tree.problems;
-        let mut removals = stream::iter(&tree.others)
-            .map(async |node| (&node.path, self.remove(node).await))
-            .buffer_unordered(AT_ONCE);
+        let others = &tree.others;
+        let mut removals = pin!(each(0..others.len(), |index| async move {
+            (&others[index].path, self.remove(&others[index]).await)
+        }));
         while let Some((path, removed)) = removals.next().await {
             problems.extend(removed.err().map(|error| problem(path, error)));
         }
-        drop(removals);
         // Whatever has a problem stays, and so does the folder it is in, without a problem of
         // its own.
         let mut left: HashSet<_> = problems.iter().filter_map(|it| it.path.parent()).collect();
@@ -367,13 +362,13 @@ impl Files {
             problems.append(&mut tree.problems);
             // The rights of a folder may block the way to what is in it, so it comes after
             // that.
-            let mut others = stream::iter(&tree.others)
-                .map(|node| self.set_mode(node, ModeChange::applied_within, change))
-                .buffer_unordered(AT_ONCE);
-            while let Some(problem) = others.next().await {
+            let others = &tree.others;
+            let mut changes = pin!(each(0..others.len(), |index| {
+                self.set_mode(&others[index], ModeChange::applied_within, change)
+            }));
+            while let Some(problem) = changes.next().await {
                 problems.extend(problem);
             }
-            drop(others);
             for folder in tree.folders.iter().skip(1).rev() {
                 let changed = self.set_mode(folder, ModeChange::applied_within, change);
                 problems.extend(changed.await);
@@ -402,19 +397,11 @@ impl Files {
             if new == mode {
                 return Ok(());
             }
-            match self.place(&node.path)? {
-                Place::Device(path) => {
-                    let path = path.to_owned();
-                    apart(move || device::change_mode(&path, new)).await
-                }
-                Place::Host(files, path) => {
-                    let mode = Change {
-                        mode: Some(new),
-                        ..Change::default()
-                    };
-                    Ok(files.change(path, mode).await?)
-                }
-            }
+            let mode = Change {
+                mode: Some(new),
+                ..Change::default()
+            };
+            self.change(&node.path, mode).await
         };
         let error = changed.await.err()?;
         let path = node.path.clone();

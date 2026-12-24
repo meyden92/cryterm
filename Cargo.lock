@@ -1675,6 +1675,7 @@ dependencies = [
  "tokio",
  "tracing",
  "trash",
+ "unicode-normalization",
 ]
 
 [[package]]

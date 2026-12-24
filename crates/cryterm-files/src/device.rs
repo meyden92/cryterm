@@ -7,7 +7,7 @@ use std::{
     sync::LazyLock,
 };
 
-use cryterm_ssh::{Names, local_user, plain_text};
+use cryterm_ssh::{Change, Names, local_user, plain_text};
 use tokio::task;
 
 use crate::{
@@ -108,15 +108,60 @@ pub(crate) fn own_name(user: u32) -> Option<String> {
     (OWN.is_some_and(|(own, _)| own == user) && !name.is_empty()).then_some(name)
 }
 
-#[cfg(unix)]
-pub(crate) fn change_mode(path: &Path, mode: u32) -> Result<(), FileError> {
-    let permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
-    Ok(fs::set_permissions(path, permissions)?)
+/// The rights come last, because they may forbid the rest.
+pub(crate) fn change(path: &Path, change: Change) -> Result<(), FileError> {
+    if let Some((user, group)) = change.owner {
+        #[cfg(unix)]
+        std::os::unix::fs::chown(path, Some(user), Some(group))?;
+        #[cfg(not(unix))]
+        return Err(FileError::Unsupported);
+    }
+    if let Some(time) = change.modified {
+        to_change_time(path)?.set_modified(time)?;
+    }
+    if let Some(mode) = change.mode {
+        #[cfg(unix)]
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        #[cfg(not(unix))]
+        return Err(FileError::Unsupported);
+    }
+    Ok(())
 }
 
-#[cfg(not(unix))]
-pub(crate) fn change_mode(_path: &Path, _mode: u32) -> Result<(), FileError> {
-    Err(FileError::Unsupported)
+/// A file or a folder. The owner may change its time without writing to it.
+#[cfg(unix)]
+fn to_change_time(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path)
+}
+
+#[cfg(windows)]
+fn to_change_time(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    /// Without this, a folder cannot be opened.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+#[cfg(unix)]
+pub(crate) fn make_link(path: &Path, to: Vec<u8>, _to_folder: bool) -> Result<(), FileError> {
+    let to: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(to);
+    Ok(std::os::unix::fs::symlink(to, path)?)
+}
+
+#[cfg(windows)]
+pub(crate) fn make_link(path: &Path, to: Vec<u8>, to_folder: bool) -> Result<(), FileError> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    let to = String::from_utf8(to).map_err(|_| FileError::InvalidName)?;
+    Ok(match to_folder {
+        true => symlink_dir(to, path)?,
+        false => symlink_file(to, path)?,
+    })
 }
 
 /// Into the trash of the system. If there is none, the file stays.

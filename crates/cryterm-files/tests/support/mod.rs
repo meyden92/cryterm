@@ -50,6 +50,13 @@ impl Side {
         [Self::device(), Self::host().await]
     }
 
+    /// After the connection broke.
+    pub async fn connect_again(&mut self) {
+        if let Some(host) = &self.host {
+            self.files = Files::Host(host.files().await);
+        }
+    }
+
     pub fn the_host(&self) -> &FileHost {
         self.host.as_ref().expect("this is a host")
     }

@@ -1,10 +1,21 @@
-use futures_util::{StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, stream};
 
-use crate::{Files, Problem, details::Node};
+use crate::{FilePath, Files, Problem, details::Node};
 
 /// How many requests to a Host wait for an answer at the same time. It answers one after
 /// the other, so this only saves the time on the way.
-pub(crate) const AT_ONCE: usize = 16;
+const AT_ONCE: usize = 16;
+
+/// Does `work` for all these numbers, some at the same time.
+///
+/// They are numbers and not references, because the compiler could not see otherwise that the
+/// whole can go to another thread.
+pub(crate) fn each<F: Future>(
+    numbers: impl IntoIterator<Item = usize>,
+    work: impl FnMut(usize) -> F,
+) -> impl Stream<Item = F::Output> {
+    stream::iter(numbers).map(work).buffer_unordered(AT_ONCE)
+}
 
 /// Everything in a folder, without following a link.
 #[derive(Default)]
@@ -14,6 +25,8 @@ pub(crate) struct Tree {
     pub(crate) others: Vec<Node>,
     /// The folders that could not be read.
     pub(crate) problems: Vec<Problem>,
+    /// The folders with names that are none.
+    pub(crate) incomplete: Vec<FilePath>,
 }
 
 impl Tree {
@@ -23,15 +36,19 @@ impl Tree {
         let mut level = vec![root];
         // Not one in the other, because a hostile Host can go as deep as it likes.
         while !level.is_empty() {
-            let listings = stream::iter(&level).map(async |folder| {
-                let listing = files.read_folder(&folder.path).await;
-                (folder.path.clone(), listing)
+            let folders = &level;
+            let listings = each(0..level.len(), |index| async move {
+                let path = &folders[index].path;
+                (path.clone(), files.read_folder(path).await)
             });
-            let mut listings = listings.buffered(AT_ONCE);
+            let listings: Vec<_> = listings.collect().await;
             let mut next = Vec::new();
-            while let Some((path, listing)) = listings.next().await {
+            for (path, listing) in listings {
                 match listing {
-                    Ok((nodes, _)) => {
+                    Ok((nodes, skipped)) => {
+                        if skipped > 0 {
+                            tree.incomplete.push(path);
+                        }
                         for node in nodes {
                             match node.is_folder() {
                                 true => next.push(node),
@@ -42,7 +59,6 @@ impl Tree {
                     Err(error) => tree.problems.push(Problem { path, error }),
                 }
             }
-            drop(listings);
             tree.folders.append(&mut level);
             level = next;
         }
