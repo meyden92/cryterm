@@ -129,7 +129,7 @@ impl Render for SettingsArea {
                 .child(hint(section.hint))
                 .child(view.clone())
         });
-        div()
+        let sections = div()
             .id("settings")
             .size_full()
             .p(tokens::SPACE_XL)
@@ -138,7 +138,12 @@ impl Render for SettingsArea {
             .gap(tokens::SPACE_XL)
             .children(sections)
             .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .track_scroll(&self.scroll);
+        // Outside of what scrolls, or it would scroll as well.
+        div()
+            .relative()
+            .size_full()
+            .child(sections)
             .vertical_scrollbar(&self.scroll)
     }
 }

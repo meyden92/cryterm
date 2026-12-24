@@ -77,6 +77,11 @@ impl Relay {
         self.frozen.send_replace(true);
     }
 
+    /// Passes on again what comes over new connections, but not over the others.
+    pub fn thaw(&self) {
+        self.frozen.send_replace(false);
+    }
+
     /// Closes all connections, but accepts new ones.
     pub fn cut_connections(&self) {
         self.cut.send_replace(());

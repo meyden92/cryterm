@@ -7,7 +7,7 @@ use cryterm_sync::{Connection, Method, Stopped, SyncStatus, Unreachable};
 use cryterm_sync_protocol::{Pushed, ServerAddress};
 use cryterm_sync_testing::{TestDevice, TestProvider, TestServer};
 use cryterm_vault::{Contents, EntryValue, Host, HostId, HostLogin, HostValue, Login, Protection};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 async fn server() -> (TestProvider, TestServer) {
     let provider = TestProvider::start().await;
@@ -57,8 +57,8 @@ fn pushes(device: &TestDevice) -> u64 {
 #[ignore = "needs Docker"]
 async fn a_change_appears_on_the_other_device_within_two_seconds() {
     let (_provider, server) = server().await;
-    let first = TestDevice::first(&server).await;
-    let second = TestDevice::another(&first).await;
+    let mut first = TestDevice::first(&server).await;
+    let mut second = TestDevice::another(&first).await;
     first.wait_until_equal(&second).await;
     assert_eq!(first.contents().devices.len(), 2);
 
@@ -74,6 +74,8 @@ async fn a_change_appears_on_the_other_device_within_two_seconds() {
         }
     }
     first.wait_until_equal(&second).await;
+    first.wait_until_up_to_date().await;
+    second.wait_until_up_to_date().await;
 
     // After that there is silence.
     let before = (first.contents(), second.contents());
@@ -317,6 +319,42 @@ async fn comes_back_at_once_if_a_connection_that_works_is_cut() {
         device.wait_until_up_to_date().await;
         assert!(cut.elapsed() < Duration::from_millis(1500));
     }
+}
+
+/// Such as by a proxy that is not made for connections that stay open.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn waits_longer_if_every_connection_is_cut_at_once() {
+    let (_provider, server) = server().await;
+    let mut device = TestDevice::first(&server).await;
+    let mut pause = Duration::ZERO;
+    for _ in 0..4 {
+        server.cut_connections();
+        let is_offline = |status: &SyncStatus| matches!(status, SyncStatus::Offline { .. });
+        device.status.wait_for(is_offline).await.unwrap();
+        let cut = Instant::now();
+        device.wait_until_up_to_date().await;
+        pause = cut.elapsed();
+    }
+    assert!(pause > Duration::from_secs(3));
+}
+
+/// The connections from before are dead then, and nobody tells the device.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn connects_anew_once_the_computer_has_slept() {
+    let (_provider, server) = server().await;
+    let first = TestDevice::first(&server).await;
+    let second = TestDevice::another(&first).await;
+    second.stop_answers();
+    // Longer than any pause without a sleep. Nothing goes on in the runtime meanwhile.
+    std::thread::sleep(Duration::from_secs(16));
+    second.answer_again();
+    first.change(|contents| contents.hosts.push(host("gatehouse")));
+    let equal = first.wait_until_equal(&second);
+    timeout(Duration::from_secs(8), equal)
+        .await
+        .expect("it notices");
 }
 
 /// Whether the app crashes before the Vault is on the Sync Server, or before it

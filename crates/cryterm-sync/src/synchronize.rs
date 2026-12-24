@@ -97,32 +97,9 @@ pub async fn synchronize(
         ancestor: None,
     };
     loop {
-        let failure = select! {
-            Err(failure) = sync.stay_connected(&mut changed, &surroundings) => failure,
-            () = surroundings.changed() => {
-                sync.wait = FIRST_WAIT;
-                continue;
-            }
-        };
-        match failure {
-            Failure::Stopped(reason) => return reason,
-            Failure::Unreachable(reason) => sync.set_offline(reason),
-            Failure::NotSaved(error) => {
-                tracing::warn!("the vault is not synced: {error}");
-                sync.status.send_replace(SyncStatus::NotSaved(error));
-            }
-        }
-        let connected_at = sync.connected_at.take();
-        if connected_at.is_some_and(|at| at.elapsed() > STEADY) {
-            sync.wait = FIRST_WAIT;
-        }
-        // Otherwise all devices would come back at the same moment.
-        let random = getrandom::u32().expect("the operating system has randomness");
-        let share = f64::from(random) / f64::from(u32::MAX);
         select! {
-            () = sleep(sync.wait.mul_f64(0.5 + share / 2.)) => {
-                sync.wait = (sync.wait * 2).min(LONGEST_WAIT);
-            }
+            reason = sync.run_until_stopped(&mut changed) => return reason,
+            // Connects anew, and does not wait for it any longer.
             () = surroundings.changed() => sync.wait = FIRST_WAIT,
         }
     }
@@ -148,10 +125,33 @@ struct Synchronizer<V> {
 }
 
 impl<V: SyncedVault> Synchronizer<V> {
+    /// Connects again and again, but waits longer each time it does not help.
+    async fn run_until_stopped(&mut self, changed: &mut watch::Receiver<()>) -> Stopped {
+        loop {
+            let Err(failure) = self.stay_connected(changed).await;
+            match failure {
+                Failure::Stopped(reason) => return reason,
+                Failure::Unreachable(reason) => self.set_offline(reason),
+                Failure::NotSaved(error) => {
+                    tracing::warn!("the vault is not synced: {error}");
+                    self.status.send_replace(SyncStatus::NotSaved(error));
+                }
+            }
+            let connected_at = self.connected_at.take();
+            if connected_at.is_some_and(|at| at.elapsed() > STEADY) {
+                self.wait = FIRST_WAIT;
+            }
+            // Otherwise all devices would come back at the same moment.
+            let random = getrandom::u32().expect("the operating system has randomness");
+            let share = f64::from(random) / f64::from(u32::MAX);
+            sleep(self.wait.mul_f64(0.5 + share / 2.)).await;
+            self.wait = (self.wait * 2).min(LONGEST_WAIT);
+        }
+    }
+
     async fn stay_connected(
         &mut self,
         changed: &mut watch::Receiver<()>,
-        surroundings: &Surroundings,
     ) -> Result<Infallible, Failure> {
         let connection = self.run(connect).await??;
         // Before fetching, so that no state is missed in between.
@@ -162,7 +162,6 @@ impl<V: SyncedVault> Synchronizer<V> {
             }
             events => events?,
         };
-        surroundings.set_peer(events.peer());
         self.fetch(&connection).await?;
         self.push(&connection).await?;
 

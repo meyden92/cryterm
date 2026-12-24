@@ -257,12 +257,15 @@ async fn shows_how_the_sync_is_going(cx: &mut TestAppContext) {
         let problem = window.problem();
         problem.is_some_and(|text| text.starts_with("Offline. There is no connection"))
     };
-    sync.go_offline(&mut device);
-    window.wait_until("it is offline", is_offline);
-    window.advance_clock(A_WHILE / 2);
-    assert_indicated(&mut window, "Up to date");
-    sync.go_online(&mut device);
-    wait_until_up_to_date(&mut window);
+    // Twice for a short time is not once for a long time.
+    for _ in 0..2 {
+        sync.go_offline(&mut device);
+        window.wait_until("it is offline", is_offline);
+        window.advance_clock(A_WHILE / 2);
+        assert_indicated(&mut window, "Up to date");
+        sync.go_online(&mut device);
+        wait_until_up_to_date(&mut window);
+    }
     window.advance_clock(A_WHILE);
     assert_indicated(&mut window, "Up to date");
 

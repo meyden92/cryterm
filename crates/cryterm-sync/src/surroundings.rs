@@ -1,6 +1,5 @@
 use std::{
-    net::{IpAddr, SocketAddr, UdpSocket},
-    sync::Mutex,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, SystemTime},
 };
 
@@ -12,89 +11,65 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// still while the computer sleeps, the clock goes on.
 const TOLERANCE: Duration = Duration::from_secs(10);
 
-/// Notices what leaves an open connection dead without telling it.
+/// Somewhere in the internet, from ranges that are only for documentation.
+const FAR_AWAY: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+];
+
+/// Notices what leaves an open connection dead without telling it, and what makes a
+/// new one worth a try.
 pub struct Surroundings {
-    /// The Sync Server, or the proxy on the way there.
-    peer: Mutex<Option<SocketAddr>>,
-    own_address: fn(SocketAddr) -> Option<IpAddr>,
+    own_address: fn(IpAddr) -> Option<IpAddr>,
 }
 
 impl Surroundings {
     pub fn new() -> Self {
-        Self::with(own_address)
+        Self { own_address }
     }
 
-    fn with(own_address: fn(SocketAddr) -> Option<IpAddr>) -> Self {
-        Self {
-            peer: Mutex::new(None),
-            own_address,
-        }
-    }
-
-    pub fn set_peer(&self, peer: Option<SocketAddr>) {
-        *self.peer.lock().expect("nothing panics with the lock") = peer;
-    }
-
-    /// Waits until the computer has slept or reaches the Sync Server through
-    /// another network.
+    /// Waits until the computer has slept or is in another network.
     pub async fn changed(&self) {
-        let mut route = self.route();
+        let network = FAR_AWAY.map(self.own_address);
         loop {
             let before = SystemTime::now();
             sleep(CHECK_INTERVAL).await;
             let passed = before.elapsed();
-            if passed.is_ok_and(|passed| passed > CHECK_INTERVAL + TOLERANCE) {
+            let has_slept = passed.is_ok_and(|passed| passed > CHECK_INTERVAL + TOLERANCE);
+            if has_slept || FAR_AWAY.map(self.own_address) != network {
                 return;
             }
-            let now = self.route();
-            let has_same_peer = now.map(|(peer, _)| peer) == route.map(|(peer, _)| peer);
-            if has_same_peer && now != route {
-                return;
-            }
-            route = now;
         }
-    }
-
-    /// The peer, and the address of this computer that it gets to see.
-    fn route(&self) -> Option<(SocketAddr, Option<IpAddr>)> {
-        let peer = (*self.peer.lock().expect("nothing panics with the lock"))?;
-        Some((peer, (self.own_address)(peer)))
     }
 }
 
-/// The address of this computer that the peer gets to see. `None` without a network.
-/// Sends nothing.
-fn own_address(peer: SocketAddr) -> Option<IpAddr> {
-    let any: SocketAddr = match peer {
-        SocketAddr::V4(_) => ([0; 4], 0).into(),
-        SocketAddr::V6(_) => ([0; 16], 0).into(),
+/// The address of this computer that the other one gets to see. `None` without a
+/// network. Sends nothing.
+fn own_address(other: IpAddr) -> Option<IpAddr> {
+    let any: IpAddr = match other {
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let socket = UdpSocket::bind(any).ok()?;
-    socket.connect(peer).ok()?;
+    let socket = UdpSocket::bind(SocketAddr::new(any, 0)).ok()?;
+    socket.connect(SocketAddr::new(other, 443)).ok()?;
     Some(socket.local_addr().ok()?.ip())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::Cell,
-        net::{Ipv4Addr, TcpListener},
-        thread,
-    };
+    use std::{cell::Cell, thread};
 
     use tokio::time::{pause, timeout};
 
     use super::*;
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
 
     /// Here the time of the runtime goes on by itself, and that of the computer does not.
     #[tokio::test]
     async fn notices_that_the_computer_has_slept() {
         pause();
         let surroundings = Surroundings::new();
-        surroundings.set_peer(Some(PEER));
         assert!(timeout(DAY, surroundings.changed()).await.is_err());
         let sleeping = async {
             sleep(Duration::from_secs(1)).await;
@@ -111,14 +86,10 @@ mod tests {
     #[tokio::test]
     async fn notices_another_network() {
         pause();
-        let surroundings = Surroundings::with(|_| OWN_ADDRESS.get());
-        // Another peer is no other network.
-        let connecting = async {
-            sleep(DAY / 2).await;
-            surroundings.set_peer(Some(PEER));
+        let surroundings = Surroundings {
+            own_address: |_| OWN_ADDRESS.get(),
         };
-        let noticing = timeout(DAY, surroundings.changed());
-        assert!(tokio::join!(noticing, connecting).0.is_err());
+        assert!(timeout(DAY, surroundings.changed()).await.is_err());
         for address in [Some([192, 0, 2, 1]), Some([192, 0, 2, 2]), None] {
             let moving = async {
                 sleep(DAY / 2).await;
@@ -130,9 +101,8 @@ mod tests {
     }
 
     #[test]
-    fn knows_what_the_peer_gets_to_see() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let peer = listener.local_addr().unwrap();
-        assert_eq!(own_address(peer), Some(peer.ip()));
+    fn knows_what_others_get_to_see() {
+        let this = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(own_address(this), Some(this));
     }
 }

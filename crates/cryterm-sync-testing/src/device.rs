@@ -246,6 +246,12 @@ impl TestDevice {
         relay.expect("the device is online").freeze();
     }
 
+    /// Only over new connections. Those from before stay dead.
+    pub fn answer_again(&self) {
+        let relay = self.network.relay.as_ref();
+        relay.expect("the device is online").thaw();
+    }
+
     pub async fn go_online(&mut self) {
         let relay = Relay::start(self.network.relay_address, self.network.server).await;
         self.network.relay = Some(relay);

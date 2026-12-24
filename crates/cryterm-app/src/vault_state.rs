@@ -553,9 +553,9 @@ impl VaultState {
         })
     }
 
-    /// Deletes for good what has been in the Trash for too long, also on the Sync Server.
-    /// Writes nothing if there is no such thing. If it cannot be written, the next time will do. Does
-    /// nothing unless the Vault is open.
+    /// Deletes for good what has been in the Trash for too long, also on the Sync
+    /// Server. Writes nothing if there is no such thing. If it cannot be written, the
+    /// next time will do. Does nothing unless the Vault is open.
     fn purge_expired(&mut self, cx: &mut Context<Self>) {
         let purge = |vault: &mut Vault| {
             let mut contents = vault.contents().clone();

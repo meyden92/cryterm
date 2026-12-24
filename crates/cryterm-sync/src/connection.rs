@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 
 use cryterm_sync_protocol::{DeviceToken, Event, KEEP_ALIVE, ServerAddress};
 use reqwest::{
@@ -89,11 +89,6 @@ pub struct Events {
 }
 
 impl Events {
-    /// The Sync Server, or the proxy on the way there.
-    pub fn peer(&self) -> Option<SocketAddr> {
-        self.response.remote_addr()
-    }
-
     /// Waits for the next event. After an error the connection is of no use any
     /// more. Nothing is lost if the caller stops waiting.
     pub async fn next(&mut self) -> Result<Event, SyncError> {
