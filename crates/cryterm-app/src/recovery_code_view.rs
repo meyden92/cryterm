@@ -17,6 +17,11 @@ use crate::{
     vault_form::{hint, problem, typed_secret, vault_form},
 };
 
+/// What the code of a synced Vault is for.
+pub(crate) const SYNCED_CODE_HINT: &str = "It opens the vault when you cannot sign in, and brings \
+     it to a new device when you have no other one left. CryTerm shows it only now. If you lose it \
+     and all your devices, nobody can open the vault.";
+
 /// The user has written the Recovery Code down.
 pub(crate) struct Confirmed;
 

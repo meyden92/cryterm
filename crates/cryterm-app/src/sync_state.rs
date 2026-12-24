@@ -3,7 +3,7 @@ use cryterm_sync::{
     remove_unknown_device, synchronize,
 };
 use cryterm_sync_protocol::{DeviceId, DeviceInfo};
-use cryterm_vault::{Contents, RemovalKind};
+use cryterm_vault::{Contents, RemovalKind, Vault};
 use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
 use tokio::sync::{mpsc, watch};
 
@@ -137,6 +137,21 @@ impl SyncState {
             let _ = sync.update(cx, Self::refresh_devices);
             Ok(())
         })
+    }
+
+    /// Takes the Vault from a device that somebody else may have, and gives it a new key and
+    /// Recovery Code. The sync does that as soon as it can, and the window shows the code.
+    pub(crate) fn report_lost(&mut self, device: DeviceId, cx: &mut Context<Self>) {
+        let mark = move |contents: &mut Contents| contents.mark_removed(device, RemovalKind::Lost);
+        self.vault
+            .update(cx, |vault, cx| vault.change(mark, cx).detach());
+    }
+
+    /// The same without a lost device.
+    pub(crate) fn new_recovery_code(&mut self, cx: &mut Context<Self>) {
+        self.vault.update(cx, |vault, cx| {
+            vault.edit(Vault::request_new_key, cx).detach()
+        });
     }
 
     /// A new device that waits for its Device Approval, unless another one has answered.
