@@ -10,7 +10,7 @@ use cryterm_sync_protocol::{
     RecoveryProof, RemovalNotice, StateId, StoredVault, VaultId,
 };
 use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,8 @@ use tokio::{
 const NO_VAULT: (StatusCode, ErrorCode) = (StatusCode::NOT_FOUND, ErrorCode::NoVault);
 const STALE: (StatusCode, ErrorCode) = (StatusCode::CONFLICT, ErrorCode::Stale);
 const NOT_APPROVED: (StatusCode, ErrorCode) = (StatusCode::FORBIDDEN, ErrorCode::NotApproved);
+
+const REMOVED: (StatusCode, ErrorCode) = (StatusCode::FORBIDDEN, ErrorCode::Removed);
 
 const PROOF: [u8; 32] = [8; 32];
 
@@ -713,6 +715,34 @@ async fn a_device_changes_nothing_once_it_is_removed() {
     let path = format!("/approvals/{}?approval={approval}", new.id);
     let ended = laptop.send(Method::DELETE, &path, None::<&()>).await;
     ended.unwrap();
+}
+
+/// Otherwise it would get the Vault without a key, and ask for a new approval.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_device_that_is_removed_while_it_fetches_learns_of_that() {
+    let server = TestServer::start().await;
+    let (user, _, _) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+
+    // The request waits for this.
+    let mut database = database(&server).await;
+    let mut transaction = database.begin().await.unwrap();
+    sqlx::query("LOCK TABLE key_wraps")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let (fetched, ()) = join(as_device(&server, &desktop).fetch(), async {
+        wait_for_blocked_query(&mut transaction).await;
+        sqlx::query("UPDATE devices SET state = 'removed', unlock_secret = NULL WHERE id = $1")
+            .bind(desktop.id.0)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+    })
+    .await;
+    assert_eq!(fetched, Err(REMOVED));
 }
 
 #[tokio::test]

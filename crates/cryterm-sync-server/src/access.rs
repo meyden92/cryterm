@@ -140,6 +140,18 @@ impl NotRemoved {
             Some(state) => Ok(Self { state, ..self }),
         }
     }
+
+    fn approved(self) -> Result<Approved, Refusal> {
+        let Self {
+            user,
+            device,
+            state,
+        } = self;
+        match state {
+            DeviceState::Approved => Ok(Approved { user, device }),
+            _ => Err(Refusal(ErrorCode::NotApproved)),
+        }
+    }
 }
 
 impl Approved {
@@ -149,10 +161,14 @@ impl Approved {
         server: &SyncServer,
     ) -> Result<Transaction<'static, Postgres>, Refusal> {
         let (transaction, device) = NotRemoved::from(self).begin(server).await?;
-        match device.state {
-            DeviceState::Approved => Ok(transaction),
-            _ => Err(Refusal(ErrorCode::NotApproved)),
-        }
+        device.approved()?;
+        Ok(transaction)
+    }
+
+    /// Like [`NotRemoved::check_again`].
+    pub async fn check_again(self, database: &mut PgConnection) -> Result<Self, Refusal> {
+        let device = NotRemoved::from(self).check_again(database).await?;
+        device.approved()
     }
 }
 
