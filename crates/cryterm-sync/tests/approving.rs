@@ -127,6 +127,45 @@ async fn an_approval_that_ends_gives_no_access() {
     assert!(!new.has_access().await);
 }
 
+/// The server learns of the end only when the new device has asked again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn the_late_end_of_an_approval_leaves_the_next_one_alone() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let new = NewTestDevice::sign_in(&server).await;
+    for new_device_ends_it in [true, false] {
+        let mut joining = new.join();
+        let request = first.request().await;
+        let mut approving = first.approve(request);
+        joining.question().await.unwrap();
+        approving.question().await.unwrap();
+        if new_device_ends_it {
+            new.go_offline();
+        } else {
+            first.go_offline();
+        }
+        joining.result.abort();
+        approving.result.abort();
+        // The first try fails, and the next comes after a second.
+        sleep(Duration::from_millis(300)).await;
+        new.go_online();
+        first.go_online();
+
+        let mut joining = new.join();
+        let request = first.request().await;
+        let mut approving = first.approve(request);
+        joining.question().await.unwrap();
+        approving.question().await.unwrap();
+        sleep(Duration::from_millis(1500)).await;
+        assert!(!joining.result.is_finished());
+        assert!(!approving.result.is_finished());
+        joining.answer(false);
+        let there = Some(EndOfApproval::DeclinedThere);
+        assert_eq!(approving.result().await.err(), there);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]
 async fn exactly_one_of_two_devices_answers() {

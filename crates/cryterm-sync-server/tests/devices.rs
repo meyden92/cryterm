@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use cryterm_sync_protocol::{
-    ApprovalMessage, Blob, DeviceId, DeviceInfo, DeviceState, ErrorCode, Event, KeyChange,
-    KeyGeneration, KeyWrap, NewVault, OwnDevice, RemovalNotice, StoredVault, VaultId,
+    ApprovalId, ApprovalMessage, ApprovalMessages, Blob, DeviceId, DeviceInfo, DeviceState,
+    ErrorCode, Event, KeyChange, KeyGeneration, KeyWrap, NewVault, OwnDevice, RemovalNotice,
+    StoredVault, VaultId,
 };
 use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
 use futures_util::future::{join, join_all, join3};
@@ -79,8 +80,9 @@ impl Device<'_> {
         self.send(Method::DELETE, "/device").await.map(drop)
     }
 
-    async fn begin(&self) -> Answer<()> {
-        self.send(Method::POST, "/approvals").await.map(drop)
+    async fn begin(&self) -> Answer<ApprovalId> {
+        let body = self.send(Method::POST, "/approvals").await?;
+        Ok(serde_json::from_slice(&body).unwrap())
     }
 
     /// Sends a message to the approval of the new device.
@@ -106,7 +108,8 @@ impl Device<'_> {
     async fn messages(&self, new: DeviceId, after: u32) -> Answer<Vec<ApprovalMessage>> {
         let path = format!("/approvals/{new}?after={after}");
         let body = self.send(Method::GET, &path).await?;
-        Ok(serde_json::from_slice(&body).unwrap())
+        let answer: ApprovalMessages = serde_json::from_slice(&body).unwrap();
+        Ok(answer.messages)
     }
 
     async fn approve(&self, new: DeviceId) -> Answer<()> {
@@ -114,8 +117,21 @@ impl Device<'_> {
         self.send(Method::POST, &path).await.map(drop)
     }
 
+    /// Ends the approval that the new device has now.
     async fn end(&self, new: DeviceId) -> Answer<()> {
-        let path = format!("/approvals/{new}");
+        let mut database = PgConnection::connect(&self.server.database_url())
+            .await
+            .unwrap();
+        let approval = sqlx::query_scalar("SELECT id FROM approvals WHERE device_id = $1")
+            .bind(new.0)
+            .fetch_one(&mut database)
+            .await
+            .unwrap();
+        self.end_one(new, ApprovalId(approval)).await
+    }
+
+    async fn end_one(&self, new: DeviceId, approval: ApprovalId) -> Answer<()> {
+        let path = format!("/approvals/{new}?approval={approval}");
         self.send(Method::DELETE, &path).await.map(drop)
     }
 }
@@ -554,7 +570,8 @@ async fn does_not_hold_up_a_stop_while_a_device_waits() {
     server.restart().await;
     assert!(started.elapsed() < Duration::from_secs(3));
     let answer = waiting.await.unwrap().unwrap();
-    assert_eq!(answer.text().await.unwrap(), "[]");
+    let answer: ApprovalMessages = answer.json().await.unwrap();
+    assert_eq!(answer.messages, []);
 }
 
 #[tokio::test]
@@ -585,6 +602,27 @@ async fn a_new_approval_ends_the_one_before() {
     new.end(id).await.unwrap();
     assert_eq!(other.approve(id).await, Err(NOT_FOUND));
     assert_eq!(new.vault().await, Err(NOT_APPROVED));
+}
+
+/// The request to end it can arrive late.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn ending_an_approval_leaves_the_next_one_alone() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let id = new.id;
+    let (old, new) = (as_device(&server, &laptop), as_device(&server, &new));
+    let first = new.begin().await.unwrap();
+    let second = new.begin().await.unwrap();
+    new.message(id, 1, "one").await.unwrap();
+
+    for device in [&new, &old] {
+        assert_eq!(device.end_one(id, first).await, Err(NOT_FOUND));
+        assert_eq!(device.messages(id, 0).await, Ok(vec![new.sent(1, "one")]));
+    }
+    old.end_one(id, second).await.unwrap();
+    assert_eq!(new.messages(id, 0).await, Err(NOT_FOUND));
 }
 
 /// Such as one that was locked when the new device began to wait.

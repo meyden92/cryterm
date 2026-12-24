@@ -12,11 +12,11 @@ use std::time::Duration;
 
 pub use address::{AddressError, ServerAddress};
 pub use encoding::DecodeError;
-pub use ids::{DeviceId, KeyGeneration, StateId, VaultId};
+pub use ids::{ApprovalId, DeviceId, KeyGeneration, StateId, VaultId};
 pub use messages::{
-    ApprovalMessage, Blob, DeviceInfo, DeviceState, ErrorBody, ErrorCode, Event, Info, KeyChange,
-    KeyChanged, KeyWrap, NewVault, OwnDevice, PublicKey, Push, Pushed, RemovalNotice,
-    SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn, StoredVault,
+    ApprovalMessage, ApprovalMessages, Blob, DeviceInfo, DeviceState, ErrorBody, ErrorCode, Event,
+    Info, KeyChange, KeyChanged, KeyWrap, NewVault, OwnDevice, PublicKey, Push, Pushed,
+    RemovalNotice, SignInComplete, SignInReturn, SignInStart, SignedIn, SigningIn, StoredVault,
 };
 pub use secrets::{DeviceToken, RecoveryProof, UnlockSecret};
 

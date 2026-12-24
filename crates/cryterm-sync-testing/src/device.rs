@@ -342,8 +342,7 @@ impl TestDevice {
 
     /// Also cuts off an app that has the folder of this device.
     pub fn go_offline(&self) {
-        self.network.relay.set_upstream(None);
-        self.network.relay.cut_connections();
+        self.network.go_offline();
     }
 
     /// Reaches the server, but gets no answers any more.
@@ -357,7 +356,7 @@ impl TestDevice {
     }
 
     pub fn go_online(&self) {
-        self.network.relay.set_upstream(Some(self.network.server));
+        self.network.go_online();
     }
 }
 
@@ -403,6 +402,14 @@ impl NewTestDevice {
             .expect("the tables exist");
     }
 
+    pub fn go_offline(&self) {
+        self.network.go_offline();
+    }
+
+    pub fn go_online(&self) {
+        self.network.go_online();
+    }
+
     /// Closes all connections to the server. It can connect again.
     pub fn cut_connections(&self) {
         self.network.relay.cut_connections();
@@ -432,6 +439,15 @@ impl Network {
             database,
             relay,
         }
+    }
+
+    fn go_offline(&self) {
+        self.relay.set_upstream(None);
+        self.relay.cut_connections();
+    }
+
+    fn go_online(&self) {
+        self.relay.set_upstream(Some(self.server));
     }
 
     /// Signs a new device in through the browser.
