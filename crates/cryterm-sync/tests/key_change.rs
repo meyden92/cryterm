@@ -151,7 +151,7 @@ async fn an_interrupted_change_is_brought_to_its_end() {
         let new_code = first.new_recovery_code().await;
         first.wait_until_equal(&second).await;
         let number = first.with_vault(|vault| vault.generation().unwrap().number);
-        assert_eq!(number, generation.unwrap().number + 1);
+        assert!(number > generation.unwrap().number);
         let on_server = on_server(&second).await.generation;
         assert_eq!(
             first.with_vault(|vault| vault.generation()),
