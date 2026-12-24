@@ -141,7 +141,8 @@ impl Vault {
     ///
     /// Every Vault replaced this way is kept as `vault.cryterm.<number>.old`
     /// until one has been opened again, for which the one this returns does not
-    /// count. If anything goes wrong, the old one stays the Vault.
+    /// count. If anything goes wrong, the old one stays the Vault. Its open tabs
+    /// are deleted.
     pub fn replace_with_backup(
         dir: &Path,
         backup: Backup,
@@ -149,9 +150,14 @@ impl Vault {
         cost: KdfCost,
     ) -> Result<(Self, RecoveryCode), VaultError> {
         let lock = folder::lock(dir)?;
-        Self::write_new(dir, lock, password, cost, folder::replace, |key| {
+        let new = Self::write_new(dir, lock, password, cost, folder::replace, |key| {
             backup.into_contents(key, Contents::empty())
-        })
+        })?;
+        // No reason to keep the user out of the new Vault, which cannot read them.
+        if let Err(error) = folder::delete_open_tabs(dir) {
+            tracing::warn!(reason = %error.kind(), "the open tabs of a replaced vault could not be removed");
+        }
+        Ok(new)
     }
 
     fn write_new(
@@ -252,6 +258,10 @@ impl Vault {
             is_old_version: file.is_old_version,
             _lock: lock,
         }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn id(&self) -> VaultId {

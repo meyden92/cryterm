@@ -146,6 +146,11 @@ pub fn contents_key(key: &VaultKey) -> Key {
     derive(key.as_bytes(), None, "cryterm contents")
 }
 
+/// For the files of the open tabs.
+pub fn open_tabs_key(key: &VaultKey) -> Key {
+    derive(key.as_bytes(), None, "cryterm open tabs")
+}
+
 fn secrets_key(key: &VaultKey) -> Key {
     derive(key.as_bytes(), None, "cryterm sealed secret")
 }

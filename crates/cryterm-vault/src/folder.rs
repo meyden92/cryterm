@@ -23,6 +23,10 @@ const FILE_NAME: &str = "vault.cryterm";
 const LOCK_FILE_NAME: &str = "vault.cryterm.lock";
 /// At the beginning of the name of every other file that is kept in the folder.
 const PREFIX: &str = "vault.cryterm.";
+/// Which tabs are open.
+pub const OPEN_TABS: &str = "vault.cryterm.tabs";
+/// At the beginning of the name of the history of a terminal.
+pub const HISTORY_PREFIX: &str = "vault.cryterm.terminal-";
 /// At the end of the name of a Vault that was replaced with a Backup, after a
 /// number that is higher the later it was replaced.
 const OLD_SUFFIX: &str = ".old";
@@ -161,13 +165,33 @@ fn delete_old(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the Vault and every other file that may hold one. If one of them
+/// Deletes which tabs are open and everything that was written in their terminals.
+pub fn delete_open_tabs(dir: &Path) -> io::Result<()> {
+    remove_if_there(&dir.join(OPEN_TABS))?;
+    delete_histories(dir, |_| true)
+}
+
+/// Deletes the history of every terminal whose file has such a name.
+pub fn delete_histories(dir: &Path, is_gone: impl Fn(&str) -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str();
+        if name.is_some_and(|name| name.starts_with(HISTORY_PREFIX) && is_gone(name)) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the Vault, the open tabs and every other file that may hold a Vault. If one of them
 /// cannot be deleted, the Vault stays as well. Needs the lock.
 pub fn delete(dir: &Path) -> io::Result<()> {
     // Again, because the lock only logs a failure.
     remove_leftovers(dir)?;
     // Before the Vault: alone, one of them would become the Vault again.
     delete_old(dir)?;
+    delete_open_tabs(dir)?;
     remove_if_there(&dir.join(FILE_NAME))?;
     log_unsynced(sync_folder(dir));
     Ok(())

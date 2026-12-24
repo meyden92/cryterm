@@ -9,6 +9,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - The **Master Password** and the **Recovery Code**: each of them alone opens everything else.
 - The list of **Hosts** with addresses and user names: it shows an attacker where to go.
 - The trusted host keys: whoever can change them can pose as a **Host**.
+- What was written in the open terminals: it can hold secrets that a program has printed. It is kept on this device for the next start, as safe as the keys in the **Vault**, and in no **Backup** and on no **Sync Server**.
 
 ## Attackers
 
