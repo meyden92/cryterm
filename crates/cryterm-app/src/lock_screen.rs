@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use crate::{
     AutoLocker, Sessions, VaultEvent, VaultPhase, VaultState,
+    auto_locker::Slept,
     new_password_form::{NewPasswordForm, Purpose},
     recovery_code_form::RecoveryCodeForm,
     restore_form::RestoreForm,
@@ -140,10 +141,8 @@ impl LockScreen {
                         screen.unlock(window, cx);
                     }
                 }),
-                cx.observe_in(&auto_locker, window, |screen, auto_locker, window, cx| {
-                    if auto_locker.read(cx).is_asleep() {
-                        screen.ask_after_sleep(cx);
-                    }
+                cx.subscribe_in(&auto_locker, window, |screen, _, _: &Slept, window, cx| {
+                    screen.ask_after_sleep(cx);
                     screen.ask_by_itself(window, cx);
                 }),
                 // Unlike the field, it also gets the keys while the Vault is busy.
@@ -183,8 +182,8 @@ impl LockScreen {
         }
     }
 
-    /// The computer goes to sleep. The system would end a question that is open now, and
-    /// the user would find only the button when they come back.
+    /// The computer goes to sleep or wakes up. The system may end a question that was open
+    /// before, and the user would find only the button when they come back.
     fn ask_after_sleep(&mut self, cx: &mut Context<Self>) {
         let is_in_browser = matches!(self.signing_in, SigningIn::InBrowser { .. });
         if matches!(self.form, Form::Unlock) && !is_in_browser {

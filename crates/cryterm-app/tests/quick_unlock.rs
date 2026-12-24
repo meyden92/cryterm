@@ -496,6 +496,9 @@ async fn asks_once_after_the_computer_has_slept(cx: &mut TestAppContext) {
         window.settle();
         assert!(window.is_locked());
     };
+    let wait_until_closed = |window: &mut Window, quick_unlock: &TestQuickUnlock| {
+        window.wait_until("the dialog is closed", |_| !quick_unlock.is_asking());
+    };
     let wake = |window: &mut Window| window.auto_locker(|locker, cx| locker.handle_wake(cx));
     let (dir, quick_unlock) = switched_on();
     quick_unlock.close_withdrawn();
@@ -517,7 +520,8 @@ async fn asks_once_after_the_computer_has_slept(cx: &mut TestAppContext) {
         prepare(&mut window);
         let asked = quick_unlock.questions();
         sleep(&mut window);
-        assert!(!quick_unlock.is_asking(), "{name}");
+        wait_until_closed(&mut window, &quick_unlock);
+        assert_eq!(quick_unlock.questions(), asked, "{name}");
         wake(&mut window);
         if name == "another window is active" {
             window.settle();
@@ -530,9 +534,17 @@ async fn asks_once_after_the_computer_has_slept(cx: &mut TestAppContext) {
         assert_eq!(quick_unlock.questions(), asked + 1, "{name}");
     }
     // The system has not told before that it goes to sleep.
-    window.unlock();
-    wake(&mut window);
-    wait_for_question(&mut window, &quick_unlock);
+    for is_locked in [false, true] {
+        if !is_locked {
+            window.unlock();
+        }
+        let asked = quick_unlock.questions();
+        wake(&mut window);
+        wait_for_question(&mut window, &quick_unlock);
+        quick_unlock.refuse(QuickUnlockError::Cancelled);
+        window.settle();
+        assert_eq!(quick_unlock.questions(), asked + 1);
+    }
 }
 
 /// The rest of the password must not reach the host.
@@ -571,6 +583,7 @@ async fn leaves_the_terminal_without_keyboard_if_the_field_is_empty_while_typing
     quick_unlock.close_withdrawn();
     let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
     window.unlock();
+    window.wait_until("the dialog is closed", |_| !quick_unlock.is_asking());
     window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
     let ways: [(&str, bool, Act); 5] = [
         ("empties the field", false, |window| {

@@ -107,8 +107,11 @@ impl VaultState {
         self.quick_unlock.availability
     }
 
+    /// Whether it is on. Not before the system has answered whether it supports it.
     pub(crate) fn has_quick_unlock(&self) -> bool {
+        let availability = self.quick_unlock.availability;
         self.quick_unlock.envelope.is_some()
+            && availability.is_some_and(|it| it != Availability::Unsupported)
     }
 
     /// Whether the user can still open the locked Vault in the dialog of the system.
@@ -141,32 +144,19 @@ impl VaultState {
 
     /// Finds out whether Quick Unlock is on for the Vault in the folder.
     pub(super) fn find_quick_unlock(&mut self, vault: VaultId, cx: &mut Context<Self>) {
-        let read = move |state: &mut Self, availability, cx: &mut Context<Self>| {
-            if availability == Availability::Unsupported {
-                return;
-            }
-            let dir = state.dir.clone();
-            let finish = |state: &mut Self, envelope, cx: &mut Context<Self>| {
-                state.quick_unlock.envelope = envelope;
-                cx.notify();
-            };
-            state
-                .enqueue(move |_| read_envelope(&dir, vault), finish, cx)
-                .detach();
+        let dir = self.dir.clone();
+        let finish = |state: &mut Self, envelope, cx: &mut Context<Self>| {
+            state.quick_unlock.envelope = envelope;
+            cx.notify();
         };
-        Self::check_availability(read, cx);
+        self.enqueue(move |_| read_envelope(&dir, vault), finish, cx)
+            .detach();
+        self.check_quick_unlock(cx);
     }
 
-    /// Looks again whether Quick Unlock can be used, which the user can change.
+    /// Looks again whether Quick Unlock can be used, which the user can change. Nothing
+    /// else waits for the system, which may take forever.
     pub(crate) fn check_quick_unlock(&mut self, cx: &mut Context<Self>) {
-        Self::check_availability(|_, _, _| (), cx);
-    }
-
-    /// Nothing else waits for the system, which may take forever.
-    fn check_availability(
-        then: impl FnOnce(&mut Self, Availability, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
         let Some(unlocker) = cx.try_global::<QuickUnlocker>() else {
             return;
         };
@@ -179,7 +169,6 @@ impl VaultState {
             // Fails when the state is gone.
             let _ = state.update(cx, |state, cx| {
                 state.quick_unlock.availability = Some(availability);
-                then(state, availability, cx);
                 cx.notify();
             });
         })
@@ -367,14 +356,15 @@ impl VaultState {
     /// See [`Self::discard_former_key`] and [`Self::lock_out`].
     pub(super) fn discard_quick_unlock(&mut self, cx: &mut Context<Self>) {
         self.end_quick_unlock(cx);
-        if self.has_quick_unlock() {
+        let is_supported = self.quick_unlock.availability != Some(Availability::Unsupported);
+        // Also while the system has not answered yet.
+        if self.quick_unlock.envelope.is_some() && is_supported {
             self.quick_unlock.is_offered = true;
-        } else if self.contents().is_some() && self.quick_unlock.availability.is_some() {
+        } else if self.contents().is_some() {
             // It is off, but the user may be switching it on with the new password.
             return;
         }
-        // Nobody has looked for the envelope of a damaged Vault, or not yet because the
-        // system does not answer.
+        // Nobody has looked for the envelope of a damaged Vault.
         self.delete_useless_envelope(cx);
     }
 

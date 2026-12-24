@@ -1,4 +1,7 @@
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    sync::OnceLock,
+};
 
 use zeroize::Zeroizing;
 
@@ -66,23 +69,28 @@ pub fn seal(key: &[u8; 32]) -> Result<Vec<u8>, QuickUnlockError> {
     Ok(envelope)
 }
 
+/// The context is made where it is first needed, because that may take as long as any
+/// other call of the system.
+#[derive(Default)]
+pub struct Question(OnceLock<LaContext>);
+
 /// An `LAContext` that the bridge has made.
-pub struct Question(*mut c_void);
+struct LaContext(*mut c_void);
 
 // SAFETY: the context belongs to no thread. It is made to be invalidated while another
 // thread waits for its dialog.
-unsafe impl Send for Question {}
+unsafe impl Send for LaContext {}
 // SAFETY: the same.
-unsafe impl Sync for Question {}
+unsafe impl Sync for LaContext {}
 
-impl Default for Question {
-    fn default() -> Self {
+impl LaContext {
+    fn new() -> Self {
         // SAFETY: the function takes nothing and may be called from any thread.
         Self(unsafe { cryterm_quick_unlock_question() })
     }
 }
 
-impl Drop for Question {
+impl Drop for LaContext {
     fn drop(&mut self) {
         // SAFETY: the context is released only here, and nobody can use it any more.
         unsafe { cryterm_quick_unlock_release(self.0) }
@@ -97,13 +105,14 @@ impl Question {
     ) -> Result<Zeroizing<[u8; 32]>, QuickUnlockError> {
         let reason = CString::new(reason).expect("the reason has no zero byte");
         let mut key = Zeroizing::new([0; 32]);
+        let context = self.0.get_or_init(LaContext::new);
         call(|failure| {
             // SAFETY: the context is there until `self` is dropped. The bridge reads
             // as many bytes of the envelope as stated and the reason up to its zero
             // byte, writes 32 bytes to the key, and keeps no pointer.
             unsafe {
                 cryterm_quick_unlock_open(
-                    self.0,
+                    context.0,
                     envelope.as_ptr(),
                     envelope.len() as isize,
                     reason.as_ptr(),
@@ -116,8 +125,9 @@ impl Question {
     }
 
     pub fn withdraw(&self) {
+        let context = self.0.get_or_init(LaContext::new);
         // SAFETY: the context is there until `self` is dropped.
-        unsafe { cryterm_quick_unlock_withdraw(self.0) }
+        unsafe { cryterm_quick_unlock_withdraw(context.0) }
     }
 }
 

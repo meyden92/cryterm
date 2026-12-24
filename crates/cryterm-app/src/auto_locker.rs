@@ -5,8 +5,8 @@ use std::{
 
 use cryterm_vault::AutoLock;
 use gpui_kit::{
-    App, Context, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseEvent, MouseMoveEvent,
-    Pixels, Point, ScrollEvent, Styled, Subscription, Task, Window, canvas,
+    App, Context, DispatchPhase, Entity, EventEmitter, IntoElement, MouseDownEvent, MouseEvent,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, Styled, Subscription, Task, Window, canvas,
 };
 
 use crate::{VaultPhase, VaultState};
@@ -28,6 +28,11 @@ pub struct AutoLocker {
     pointer: Option<Point<Pixels>>,
     _subscriptions: [Subscription; 4],
 }
+
+/// The computer goes to sleep or, with [`AutoLocker::is_asleep`] being over, wakes up.
+pub(crate) struct Slept;
+
+impl EventEmitter<Slept> for AutoLocker {}
 
 struct Countdown {
     limit: Duration,
@@ -142,7 +147,7 @@ impl AutoLocker {
     /// The computer goes to sleep.
     pub fn handle_sleep(&mut self, cx: &mut Context<Self>) {
         self.is_asleep = true;
-        cx.notify();
+        cx.emit(Slept);
         match self.vault.read(cx).phase() {
             VaultPhase::Busy => self.slept_while_busy = true,
             VaultPhase::Open(_) | VaultPhase::Missing | VaultPhase::Locked(_) => {
