@@ -5,8 +5,8 @@ use std::{
 
 use cryterm_vault::AutoLock;
 use gpui_kit::{
-    App, Context, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseEvent, MouseMoveEvent,
-    Pixels, Point, ScrollEvent, Styled, Subscription, Task, Window, canvas,
+    App, Context, DispatchPhase, Entity, EventEmitter, IntoElement, MouseDownEvent, MouseEvent,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, Styled, Subscription, Task, Window, canvas,
 };
 
 use crate::{VaultPhase, VaultState};
@@ -22,10 +22,17 @@ pub struct AutoLocker {
     /// The computer went to sleep while the Vault was being opened, which nobody
     /// can stop. It has to lock right after that.
     slept_while_busy: bool,
+    /// Until the computer wakes up.
+    is_asleep: bool,
     /// Where the mouse was last seen.
     pointer: Option<Point<Pixels>>,
     _subscriptions: [Subscription; 4],
 }
+
+/// The computer goes to sleep or, with [`AutoLocker::is_asleep`] being over, wakes up.
+pub(crate) struct Slept;
+
+impl EventEmitter<Slept> for AutoLocker {}
 
 struct Countdown {
     limit: Duration,
@@ -50,20 +57,17 @@ impl Countdown {
 impl AutoLocker {
     pub fn new(vault: Entity<VaultState>, cx: &mut Context<Self>) -> Self {
         let locker = cx.weak_entity();
-        let on_sleep = {
-            let locker = locker.clone();
-            move |cx: &mut App| {
-                // Fails when the window is gone.
-                let _ = locker.update(cx, |locker, cx| locker.handle_sleep(cx));
-            }
-        };
+        let (sleeping, waking) = (locker.clone(), locker.clone());
         Self {
             _subscriptions: [
                 cx.observe(&vault, |locker, _, cx| locker.follow_vault(cx)),
-                cx.on_system_sleep(on_sleep.clone()),
-                // Also without a look at the time: the system may not have told
-                // before that it goes to sleep.
-                cx.on_system_wake(on_sleep),
+                // Both fail when the window is gone.
+                cx.on_system_sleep(move |cx| {
+                    let _ = sleeping.update(cx, |locker, cx| locker.handle_sleep(cx));
+                }),
+                cx.on_system_wake(move |cx| {
+                    let _ = waking.update(cx, |locker, cx| locker.handle_wake(cx));
+                }),
                 // Unlike a listener for keys, it also gets those of shortcuts.
                 cx.intercept_keystrokes(move |_, _, cx| {
                     // Fails when the window is gone.
@@ -75,6 +79,7 @@ impl AutoLocker {
             vault,
             countdown: None,
             slept_while_busy: false,
+            is_asleep: false,
             pointer: None,
         }
     }
@@ -134,14 +139,28 @@ impl AutoLocker {
         Some(remaining)
     }
 
-    /// The computer goes to sleep, or has been asleep.
+    /// While the computer sleeps, the system may end every question to the user.
+    pub(crate) fn is_asleep(&self) -> bool {
+        self.is_asleep
+    }
+
+    /// The computer goes to sleep.
     pub fn handle_sleep(&mut self, cx: &mut Context<Self>) {
+        self.is_asleep = true;
+        cx.emit(Slept);
         match self.vault.read(cx).phase() {
             VaultPhase::Busy => self.slept_while_busy = true,
             VaultPhase::Open(_) | VaultPhase::Missing | VaultPhase::Locked(_) => {
                 self.lock_for_sleep(cx);
             }
         }
+    }
+
+    /// The computer has been asleep. This locks as well, also without a look at the
+    /// time: the system may not have told before that it goes to sleep.
+    pub fn handle_wake(&mut self, cx: &mut Context<Self>) {
+        self.handle_sleep(cx);
+        self.is_asleep = false;
     }
 
     fn lock_for_sleep(&mut self, cx: &mut Context<Self>) {

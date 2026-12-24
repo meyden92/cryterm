@@ -2,18 +2,19 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use cryterm_app::{Availability, QuickUnlock, QuickUnlockError};
+use cryterm_app::{Availability, QuickUnlock, QuickUnlockError, QuickUnlockQuestion};
 use cryterm_vault::{Vault, VaultKey};
 
 /// Tells the envelopes of all devices apart.
 static NEXT_ENVELOPE: AtomicUsize = AtomicUsize::new(0);
 
 /// Stands in for the fingerprint check of one device. Every question waits until
-/// the test answers it. All clones are the same one.
+/// the test answers it, also if it is withdrawn, unless the test has it closed then.
+/// All clones are the same one.
 #[derive(Clone, Default)]
 pub struct TestQuickUnlock(Arc<Shared>);
 
@@ -27,6 +28,9 @@ struct Shared {
 struct Content {
     /// `None` if it works.
     availability: Option<Availability>,
+    /// Whether the check for it gets no answer.
+    hangs: bool,
+    closes_withdrawn: bool,
     seal_error: Option<QuickUnlockError>,
     keys: HashMap<Vec<u8>, [u8; 32]>,
     questions: usize,
@@ -45,6 +49,18 @@ impl TestQuickUnlock {
 
     pub fn set_availability(&self, availability: Availability) {
         self.0.content.lock().unwrap().availability = Some(availability);
+    }
+
+    /// From now on, it keeps every check of the availability waiting, or lets them go on
+    /// again.
+    pub fn hang(&self, hangs: bool) {
+        self.0.content.lock().unwrap().hangs = hangs;
+        self.0.changed.notify_all();
+    }
+
+    /// From now on, the dialog of a withdrawn question closes, like the real one.
+    pub fn close_withdrawn(&self) {
+        self.0.content.lock().unwrap().closes_withdrawn = true;
     }
 
     /// From now on, it seals nothing.
@@ -92,6 +108,11 @@ impl TestQuickUnlock {
 impl QuickUnlock for TestQuickUnlock {
     fn availability(&self) -> Availability {
         let content = self.0.content.lock().unwrap();
+        let content = self
+            .0
+            .changed
+            .wait_while(content, |content| content.hangs)
+            .unwrap();
         content.availability.unwrap_or(Availability::Available)
     }
 
@@ -106,21 +127,50 @@ impl QuickUnlock for TestQuickUnlock {
         Ok(envelope)
     }
 
+    fn question(&self) -> Arc<dyn QuickUnlockQuestion> {
+        Arc::new(TestQuestion {
+            system: self.clone(),
+            is_withdrawn: AtomicBool::new(false),
+        })
+    }
+}
+
+struct TestQuestion {
+    system: TestQuickUnlock,
+    is_withdrawn: AtomicBool,
+}
+
+impl TestQuestion {
+    fn is_closed(&self, content: &Content) -> bool {
+        content.closes_withdrawn && self.is_withdrawn.load(Ordering::Relaxed)
+    }
+}
+
+impl QuickUnlockQuestion for TestQuestion {
     fn open(&self, envelope: &[u8]) -> Result<VaultKey, QuickUnlockError> {
-        let mut content = self.0.content.lock().unwrap();
+        let shared = &self.system.0;
+        let mut content = shared.content.lock().unwrap();
         // Without a dialog, like the real one.
         let Some(key) = content.keys.get(envelope).map(VaultKey::from_bytes) else {
             return Err(QuickUnlockError::Invalidated);
         };
         content.questions += 1;
-        let mut content = self
-            .0
+        let mut content = shared
             .changed
-            .wait_while(content, |content| content.reply.is_none())
+            .wait_while(content, |content| {
+                content.reply.is_none() && !self.is_closed(content)
+            })
             .unwrap();
         content.answered += 1;
-        let reply = content.reply.take().unwrap();
-        self.0.changed.notify_all();
-        reply.map(|()| key)
+        let reply = content.reply.take();
+        shared.changed.notify_all();
+        reply.unwrap_or(Err(QuickUnlockError::Cancelled))?;
+        Ok(key)
+    }
+
+    fn withdraw(&self) {
+        let _content = self.system.0.content.lock().unwrap();
+        self.is_withdrawn.store(true, Ordering::Relaxed);
+        self.system.0.changed.notify_all();
     }
 }
