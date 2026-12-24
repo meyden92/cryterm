@@ -543,9 +543,7 @@ async fn tells_that_the_host_is_not_there(cx: &mut TestAppContext) {
         assert!(details.contains(&format!("\nHost: {host}\n")), "{details}");
         window.click("edit-port-forward");
         press(&mut window, "choose-host");
-        let choices = window.elements(Role::ListBoxOption).into_iter();
-        let mut choices = choices.filter(|choice| choice.path().contains(&"side-panel".into()));
-        let first = choices.next().unwrap();
+        let first = &window.elements(Role::ListItem)[0];
         assert_eq!((first.label(), first.selected()), (Some(host), Some(true)));
         window.press("escape");
         choose_host(&mut window, "harbor");
