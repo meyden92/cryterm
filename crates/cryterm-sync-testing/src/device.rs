@@ -10,7 +10,8 @@ use cryterm_sync::{
     SyncedVault, synchronize,
 };
 use cryterm_sync_protocol::{
-    DeviceId, ErrorCode, ServerAddress, SignedIn, StoredVault, UnlockSecret,
+    DeviceId, DeviceInfo, ErrorCode, RemovalNotice, ServerAddress, SignedIn, StoredVault,
+    UnlockSecret, VaultId,
 };
 use cryterm_vault::{
     Contents, DeviceKeys, Host, HostId, HostLogin, JoinSync, JoinedKey, Login, RecoveryCode, Vault,
@@ -61,6 +62,7 @@ pub struct TestDevice {
     pub status: watch::Receiver<SyncStatus>,
     /// New devices that wait for their Device Approval.
     pub(crate) requests: mpsc::Receiver<ApprovalRequest>,
+    devices: watch::Receiver<Vec<DeviceInfo>>,
     /// Empty while it is stopped.
     synchronizing: JoinSet<Stopped>,
     network: Network,
@@ -123,12 +125,7 @@ impl TestDevice {
             generation: vault.generation().expect("the vault is synced"),
             key: VaultKey::from_bytes(vault.key().as_bytes()),
         });
-        sqlx::query("UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2")
-            .bind(joined.vault_id.0)
-            .bind(new.join.keys.id.0)
-            .execute(&new.network.database)
-            .await
-            .expect("the tables exist");
+        new.is_approved(joined.vault_id).await;
         new.has_joined(joined).await
     }
 
@@ -149,6 +146,7 @@ impl TestDevice {
             changed: watch::Sender::new(()),
             status: watch::channel(SyncStatus::Syncing).1,
             requests: mpsc::channel(1).1,
+            devices: watch::channel(Vec::new()).1,
             synchronizing: JoinSet::new(),
             network,
         }
@@ -161,11 +159,14 @@ impl TestDevice {
         // More than any test has.
         let (approvals, requests) = mpsc::channel(100);
         self.requests = requests;
+        let (devices, watched) = watch::channel(Vec::new());
+        self.devices = watched;
         self.synchronizing.spawn(synchronize(
             self.vault.clone(),
             self.changed.subscribe(),
             status,
             approvals,
+            devices,
         ));
     }
 
@@ -190,13 +191,20 @@ impl TestDevice {
         self.dir.path()
     }
 
-    /// Has been removed by another device, which nobody has told this one.
-    pub async fn is_removed(&self) {
-        sqlx::query("UPDATE devices SET state = 'removed', unlock_secret = NULL WHERE id = $1")
-            .bind(self.id.0)
-            .execute(&self.network.database)
-            .await
-            .expect("the tables exist");
+    /// The server says that the device was removed, with this as the proof.
+    pub async fn is_removed(&self, notice: Option<RemovalNotice>) {
+        let (sender, sealed) = notice.map(|it| (it.sender.0, it.sealed.0)).unzip();
+        sqlx::query(
+            "UPDATE devices SET state = 'removed', unlock_secret = NULL, removal_sender = $1,
+                                removal_sealed = $2
+             WHERE id = $3",
+        )
+        .bind(sender)
+        .bind(sealed)
+        .bind(self.id.0)
+        .execute(&self.network.database)
+        .await
+        .expect("the tables exist");
     }
 
     /// The server has lost the device, such as with an old backup.
@@ -254,6 +262,18 @@ impl TestDevice {
         let stopped = timeout(PATIENCE, self.synchronizing.join_next()).await;
         let stopped = stopped.expect("the sync stops");
         stopped.expect("the sync has started").unwrap()
+    }
+
+    /// Waits until the server has told this about the devices.
+    pub async fn wait_for_devices(&mut self, condition: impl FnMut(&Vec<DeviceInfo>) -> bool) {
+        let waiting = timeout(PATIENCE, self.devices.wait_for(condition)).await;
+        waiting
+            .expect("the server tells it")
+            .expect("the sync runs");
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.id
     }
 
     /// What carries a Device Approval out with the Vault.
@@ -353,6 +373,16 @@ impl NewTestDevice {
             Err(SyncError::Refused(ErrorCode::NotApproved)) => false,
             Err(error) => panic!("{error}"),
         }
+    }
+
+    /// Nobody has given it the key.
+    pub async fn is_approved(&self, vault: VaultId) {
+        sqlx::query("UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2")
+            .bind(vault.0)
+            .bind(self.join.keys.id.0)
+            .execute(&self.network.database)
+            .await
+            .expect("the tables exist");
     }
 
     /// Closes all connections to the server. It can connect again.

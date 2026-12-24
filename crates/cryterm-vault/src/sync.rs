@@ -181,6 +181,26 @@ impl Shared {
 }
 
 impl Contents {
+    /// Nothing if there is no such device.
+    pub fn rename_device(&mut self, id: DeviceId, name: String) {
+        if let Some(device) = self.devices.iter_mut().find(|device| device.id == id) {
+            device.name = name;
+        }
+    }
+
+    /// The device keeps its place, so that the History still names it. Its access ends
+    /// only on the Sync Server.
+    pub fn mark_removed(&mut self, id: DeviceId, kind: RemovalKind) {
+        let at = SystemTime::now();
+        for device in self.devices.iter_mut().filter(|device| device.id == id) {
+            // It stays lost.
+            let removed = device
+                .removed
+                .filter(|known| known.kind != RemovalKind::Removed);
+            device.removed = removed.or(Some(Removal { at, kind }));
+        }
+    }
+
     pub fn shared(&self) -> Shared {
         // Without `..`, so that no new field is forgotten here.
         let Self {

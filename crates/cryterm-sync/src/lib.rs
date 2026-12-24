@@ -4,6 +4,7 @@
 
 mod approval;
 mod connection;
+mod devices;
 mod error;
 mod http;
 mod recovery;
@@ -16,6 +17,7 @@ pub use approval::{
     is_open, join,
 };
 pub use connection::{Connection, Events};
+pub use devices::{list_devices, remove_unknown_device};
 pub use error::{SyncError, Unreachable};
 pub use http::probe;
 pub use recovery::{recover, start_over};
