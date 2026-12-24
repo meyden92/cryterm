@@ -26,9 +26,20 @@ pub(crate) struct ShortcutSettings {
     sessions: Entity<Sessions>,
     /// The entry that the user is changing.
     change: Option<Change>,
-    /// Has the keyboard while [`Change::Recording`].
-    recorder: FocusHandle,
-    _vault_changes: [Subscription; 2],
+    capture: Option<Capture>,
+    /// The entry that was recorded last. Its row has the keyboard then.
+    recorded: Option<&'static str>,
+    row_focus: FocusHandle,
+    _subscriptions: [Subscription; 3],
+}
+
+/// Keeps keys from the commands and from the terminal.
+struct Capture {
+    /// What has ended the recording. As long as the user holds it, it is kept from
+    /// them as well.
+    held: Option<Keystroke>,
+    _keys: Subscription,
+    _blur: Subscription,
 }
 
 enum Change {
@@ -37,9 +48,6 @@ enum Change {
         id: &'static str,
         /// Why the last one cannot be used.
         refusal: Option<&'static str>,
-        /// Keeps the keys from the commands and from the terminal.
-        _keys: Subscription,
-        _blur: Subscription,
     },
     /// The combination belongs to another entry, and the user has to decide.
     Taken {
@@ -61,10 +69,20 @@ impl ShortcutSettings {
     pub fn new(context: AreaContext, cx: &mut Context<Self>) -> Self {
         let vault = context.vault;
         Self {
-            _vault_changes: [
+            _subscriptions: [
                 cx.observe(&vault, |_, _, cx| cx.notify()),
+                cx.observe_global::<ActiveShortcuts>(|settings, cx| {
+                    let active = cx.global::<ActiveShortcuts>();
+                    if let Some(Change::Taken { keys, holder, .. }) = &settings.change
+                        && active.holder(keys) != Some(*holder)
+                    {
+                        // Another device has changed what the question is about.
+                        settings.end_change(cx);
+                    }
+                }),
                 cx.subscribe(&vault, |settings, _, event, cx| {
                     if *event == VaultEvent::Locked {
+                        settings.stop_recording(cx);
                         settings.end_change(cx);
                     }
                 }),
@@ -72,7 +90,9 @@ impl ShortcutSettings {
             vault,
             sessions: context.sessions,
             change: None,
-            recorder: cx.focus_handle(),
+            capture: None,
+            recorded: None,
+            row_focus: cx.focus_handle(),
         }
     }
 
@@ -84,21 +104,57 @@ impl ShortcutSettings {
     fn record(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            cx.stop_propagation();
             // Fails when the window is gone.
-            let _ = settings.update(cx, |settings, cx| settings.take(id, &event.keystroke, cx));
+            let is_captured =
+                settings.update(cx, |settings, cx| settings.capture(&event.keystroke, cx));
+            if is_captured.unwrap_or(false) {
+                cx.stop_propagation();
+            }
         });
-        self.change = Some(Change::Recording {
-            id,
-            refusal: None,
+        self.change = Some(Change::Recording { id, refusal: None });
+        self.capture = Some(Capture {
+            held: None,
             _keys: keys,
             // Another area is shown, for example.
-            _blur: cx.on_blur(&self.recorder, window, |settings, _, cx| {
-                settings.end_change(cx);
+            _blur: cx.on_blur(&self.row_focus, window, |settings, _, cx| {
+                settings.stop_recording(cx);
             }),
         });
-        self.recorder.focus(window, cx);
+        self.recorded = Some(id);
+        self.row_focus.focus(window, cx);
         cx.notify();
+    }
+
+    fn stop_recording(&mut self, cx: &mut Context<Self>) {
+        self.capture = None;
+        if let Some(Change::Recording { .. }) = self.change {
+            self.end_change(cx);
+        }
+    }
+
+    /// Whether these keys are for the settings alone.
+    fn capture(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(capture) = &mut self.capture else {
+            return false;
+        };
+        if let Some(Change::Recording { id, .. }) = self.change {
+            capture.held = Some(keystroke.clone());
+            self.take(id, keystroke, cx);
+            return true;
+        }
+        let is_held = capture.held.as_ref() == Some(keystroke);
+        if !is_held {
+            self.capture = None;
+        }
+        is_held
+    }
+
+    /// Whatever the user presses next is meant for the app again, unless a recording
+    /// goes on.
+    fn release_keys(&mut self) {
+        if !matches!(self.change, Some(Change::Recording { .. })) {
+            self.capture = None;
+        }
     }
 
     /// Gives the entry the keys that were pressed, if it can have them.
@@ -218,6 +274,12 @@ impl ShortcutSettings {
             .test_support()
             .role(Role::Group)
             .aria_label(title)
+            .when(self.recorded == Some(id), |row| {
+                // macOS does not tell when a key is let go together with Cmd.
+                row.track_focus(&self.row_focus)
+                    .on_key_up(cx.listener(|settings, _, _, _| settings.release_keys()))
+                    .on_modifiers_changed(cx.listener(|settings, _, _, _| settings.release_keys()))
+            })
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XS)
@@ -248,8 +310,7 @@ impl ShortcutSettings {
             .test_support()
             .role(Role::Status)
             .aria_label(PROMPT)
-            .track_focus(&self.recorder)
-            .on_mouse_down_out(cx.listener(|settings, _, _, cx| settings.end_change(cx)))
+            .on_mouse_down_out(cx.listener(|settings, _, _, cx| settings.stop_recording(cx)))
             .child(PROMPT)
     }
 

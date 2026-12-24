@@ -172,12 +172,16 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
     }
 
     /// Without a mode for a blinking cursor, the chosen cursor decides, even one
-    /// that blinks: many programs unset the mode when they end, set or not.
+    /// that blinks: many programs unset the mode when they end, set or not. One that
+    /// the program wants steady stays so.
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         if mode != NamedPrivateMode::BlinkingCursor.into() {
             return self.0.unset_private_mode(mode);
         }
-        let shape = self.0.cursor_style().shape;
+        let CursorStyle { shape, blinking } = self.0.cursor_style();
+        if !blinking {
+            return;
+        }
         self.0.set_cursor_style(None);
         let chosen = self.0.cursor_style();
         if chosen.shape != shape {

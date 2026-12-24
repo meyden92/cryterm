@@ -971,10 +971,7 @@ impl AppWindow {
             .ghost()
             .small()
             .icon(IconName::PanelRight)
-            .tooltip(match Command::ToggleSidePanel.keys(cx) {
-                Some(keys) => format!("{action} ({})", Kbd::format(&keys)),
-                None => action.to_owned(),
-            })
+            .tooltip(with_keys(action, &Command::ToggleSidePanel, cx))
             .disabled(!has_side_panel)
             .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
         // In a bar of its own the Vault stays when the others scroll.
@@ -993,7 +990,7 @@ impl AppWindow {
             .ghost()
             .icon(IconName::Plus)
             .accessibility_label("New session")
-            .tooltip("New session")
+            .tooltip(with_keys("New session", &Command::NewSession, cx))
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
@@ -1388,6 +1385,14 @@ fn open_host(host: &Host, side: Option<Side>) -> Command {
 
 /// Closes the window once no secret is left in the clipboard. That needs the
 /// window's event loop on Linux, where it may have to serve the text itself.
+/// A tooltip that also tells the shortcut of the command, if it has one.
+fn with_keys(text: &str, command: &Command, cx: &App) -> String {
+    match command.keys(cx) {
+        Some(keys) => format!("{text} ({})", Kbd::format(&keys)),
+        None => text.to_owned(),
+    }
+}
+
 fn close(window: &mut Window, cx: &mut App) {
     let cleared = cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.cleared(cx));
     window

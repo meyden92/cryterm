@@ -259,7 +259,10 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
-| Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
+| Split the terminal to the right | `⌘D` | `Ctrl+Shift+D` |
+| Split the terminal downwards | `⇧⌘D` | `Ctrl+Shift+E` |
+| Go to the terminal on the left, right, above, below | `⌥⌘` and an arrow key | `Ctrl+Shift` and an arrow key |
+| Close the terminal | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |

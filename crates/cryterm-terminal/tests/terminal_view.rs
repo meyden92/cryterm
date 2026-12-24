@@ -1957,6 +1957,10 @@ async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContex
 
     terminal.set(blinking(CursorShape::Block), cx);
     assert!(!blinks("\x1b[2 q", cx));
+    assert!(
+        !blinks("\x1b[?12l", cx),
+        "the program still wants it steady"
+    );
     assert!(blinks("\x1b[0 q", cx));
     // What `endwin` of ncurses sends, so that every program ends with it.
     assert!(blinks("\x1b[?12l\x1b[?25h", cx));
@@ -1972,16 +1976,19 @@ async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContex
     assert!(!shows_cursor(&terminal, cx));
 }
 
-/// Shows a terminal and counts how often it is drawn.
+/// Shows a terminal, unless it is hidden, and counts how often it is drawn.
 struct CountingTerminal {
     terminal: Entity<TerminalView>,
+    is_hidden: bool,
     draws: Rc<Cell<usize>>,
 }
 
 impl Render for CountingTerminal {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.draws.set(self.draws.get() + 1);
-        self.terminal.clone()
+        div()
+            .size_full()
+            .children((!self.is_hidden).then(|| self.terminal.clone()))
     }
 }
 
@@ -1994,7 +2001,11 @@ async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestApp
             let draws = draws.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 let terminal = cx.new(|cx| TerminalView::new(window, cx));
-                cx.new(|_| CountingTerminal { terminal, draws })
+                cx.new(|_| CountingTerminal {
+                    terminal,
+                    is_hidden: false,
+                    draws,
+                })
             })
         })
         .await
@@ -2021,6 +2032,31 @@ async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestApp
     assert_eq!(draws_in_three_seconds(cx), 0, "it does not blink");
     terminal.set(blinking(CursorShape::Block), cx);
     assert_eq!(draws_in_three_seconds(cx), 6);
+    let set_input_enabled = |enabled, cx: &mut TestAppContext| {
+        let view = &terminal.view;
+        view.update(cx, |view, cx| view.set_input_enabled(enabled, cx));
+    };
+    set_input_enabled(false, cx);
+    assert_eq!(draws_in_three_seconds(cx), 0, "nobody can type");
+    set_input_enabled(true, cx);
+
+    // Like a tab that the user leaves and comes back to.
+    terminal.feed("\r", cx);
+    let show = |is_shown: bool, cx: &mut TestAppContext| {
+        root.update(cx, |root, cx| {
+            root.is_hidden = !is_shown;
+            cx.notify();
+        });
+        terminal.update(cx, |view, window, cx| match is_shown {
+            true => window.focus(&view.focus_handle(cx), cx),
+            false => window.blur(cx),
+        });
+        cx.run_until_parked();
+    };
+    show(false, cx);
+    wait(700, cx);
+    show(true, cx);
+    assert!(shows_cursor(&terminal, cx));
 
     terminal.update(cx, |_, window, cx| window.blur(cx));
     assert_eq!(draws_in_three_seconds(cx), 0, "without the keyboard");
