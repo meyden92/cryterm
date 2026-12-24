@@ -90,9 +90,24 @@ async fn lists_and_renames_the_devices(cx: &mut TestAppContext) {
         name(&first, device.id()) == "notebook"
     });
 
+    // An unchanged name does not undo what another device makes of it.
+    choose(&mut window, first.id(), 0);
+    rename(&first, first.id(), "den");
+    let own = "notebook, This device";
+    window.wait_until("the name is there", |window| {
+        window.tile_labels("devices")[1].starts_with("den, ")
+    });
+    window.press("enter");
+
     sync.go_offline(&mut device);
-    let offline = ["notebook, This device", "studio", "old laptop"];
-    wait_for_rows(&mut window, offline);
+    wait_for_rows(&mut window, [own, "den", "old laptop"]);
+    choose(&mut window, first.id(), 1);
+    window.click("confirm-removal");
+    wait_for_rows(&mut window, [own, "old laptop", "den, Removing…"]);
+    sync.go_online(&mut device);
+    window.wait_until("the device is shut out", |window| {
+        window.tile_labels("devices")[2] == "den, Removed"
+    });
 }
 
 #[gpui_kit::test]
@@ -174,6 +189,8 @@ async fn the_claim_of_the_server_deletes_nothing(cx: &mut TestAppContext) {
         status(device.dir()),
         Ok(VaultStatus::Present { .. })
     ));
+    window.click("delete-removed");
+    window.click("cancel-deletion");
     window.click("delete-removed");
     window.input("delete");
     window.click("delete-vault");

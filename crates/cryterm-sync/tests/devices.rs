@@ -1,10 +1,13 @@
 //! Which devices have the Vault, and taking it from one of them, over a real Sync Server.
 //! All tests need the Postgres from `compose.yaml`; `just test-e2e` runs them.
 
+use std::time::Duration;
+
 use cryterm_sync::{Stopped, remove_unknown_device};
 use cryterm_sync_protocol::{Blob, DeviceId, DeviceInfo, DeviceState, RemovalNotice};
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer};
 use cryterm_vault::RemovalKind;
+use tokio::time::timeout;
 
 const PROVED: Stopped = Stopped::Removed { verified: true };
 const CLAIMED: Stopped = Stopped::Removed { verified: false };
@@ -53,6 +56,23 @@ async fn a_removed_device_loses_its_access_and_learns_who_did_it() {
         devices.any(|it| it.id == id && it.removed.is_some())
     };
     assert!(is_removed(&third));
+}
+
+/// Whoever quits the app right after a removal only waits until then.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn is_not_up_to_date_before_the_removed_device_is_shut_out() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+    first.crash().await;
+    remove(&first, second.id());
+    first.start();
+    first.wait_until_up_to_date().await;
+    let is_shut_out = first.wait_for_devices(has_state(second.id(), DeviceState::Removed));
+    let at_once = timeout(Duration::ZERO, is_shut_out).await;
+    assert!(at_once.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

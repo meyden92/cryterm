@@ -52,6 +52,7 @@ pub(crate) struct DevicesSection {
 
 struct Renaming {
     device: DeviceId,
+    former_name: String,
     name: Entity<InputState>,
     _events: Subscription,
 }
@@ -67,11 +68,12 @@ struct Row {
 }
 
 /// Knows the state of a device in the Vault that is not this one. `known` is what the Sync
-/// Server tells, if it does.
-fn describe(device: &Device, known: Option<&[DeviceInfo]>) -> String {
+/// Server tells, if it does, and `is_sent` whether it has the removal in the Vault.
+fn describe(device: &Device, known: Option<&[DeviceInfo]>, is_sent: bool) -> String {
     let info = known.map(|known| known.iter().find(|info| info.id == device.id));
     match (device.removed, info) {
         (Some(_), Some(Some(info))) if info.state != DeviceState::Removed => "Removing…".to_owned(),
+        (Some(_), None) if !is_sent => "Removing…".to_owned(),
         (Some(_), _) => "Removed".to_owned(),
         // Offline, nobody knows.
         (None, None) => String::new(),
@@ -89,7 +91,13 @@ fn last_contact(info: &DeviceInfo) -> String {
 }
 
 /// This device first, and those that were removed at the end.
-fn rows(own: DeviceId, devices: &[Device], known: Option<&[DeviceInfo]>) -> Vec<Row> {
+fn rows(own: DeviceId, contents: &Contents, known: Option<&[DeviceInfo]>) -> Vec<Row> {
+    let devices = &contents.devices;
+    let base = contents.sync.as_ref().and_then(|sync| sync.base.as_ref());
+    let is_sent = |id| {
+        let mut sent = base.iter().flat_map(|base| &base.shared.devices);
+        sent.any(|device| device.id == id && device.removed.is_some())
+    };
     let in_vault = devices.iter().map(|device| {
         let is_own = device.id == own;
         Row {
@@ -97,7 +105,7 @@ fn rows(own: DeviceId, devices: &[Device], known: Option<&[DeviceInfo]>) -> Vec<
             name: Some(device.name.clone()),
             state: match is_own {
                 true => "This device".to_owned(),
-                false => describe(device, known),
+                false => describe(device, known, is_sent(device.id)),
             },
             is_own,
             is_removed: device.removed.is_some(),
@@ -143,7 +151,7 @@ impl DevicesSection {
         let (Some(own), Some(contents)) = (vault.own_device(), vault.contents()) else {
             return Vec::new();
         };
-        rows(own, &contents.devices, self.context.sync.read(cx).devices())
+        rows(own, contents, self.context.sync.read(cx).devices())
     }
 
     fn start_renaming(
@@ -153,6 +161,7 @@ impl DevicesSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let former_name = name.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
         name.update(cx, |name, cx| name.focus(window, cx));
         let events = cx.subscribe(&name, |section, _, event, cx| {
@@ -162,6 +171,7 @@ impl DevicesSection {
         });
         self.renaming = Some(Renaming {
             device,
+            former_name,
             name,
             _events: events,
         });
@@ -175,7 +185,8 @@ impl DevicesSection {
             return;
         };
         let name = renaming.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
+        // Otherwise it could undo what another device has made of the name meanwhile.
+        if name.is_empty() || name == renaming.former_name {
             return;
         }
         let rename = move |contents: &mut Contents| {

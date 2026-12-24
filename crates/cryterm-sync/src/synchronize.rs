@@ -179,8 +179,7 @@ impl<V: SyncedVault> Synchronizer<V> {
             events => events?,
         };
         self.fetch(&connection).await?;
-        self.push(&connection).await?;
-        self.follow_devices(&connection).await?;
+        self.finish(&connection).await?;
 
         let mut push_at = None;
         loop {
@@ -205,8 +204,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.push(&connection).await?;
-                    self.follow_devices(&connection).await?;
+                    self.finish(&connection).await?;
                 }
             }
         }
@@ -308,6 +306,14 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Err(error) => return Err(error.into()),
             }
         }
+        Ok(())
+    }
+
+    /// Leaves nothing to do on the Sync Server. Whoever quits the app waits for that, so a
+    /// removed device has lost its access by then.
+    async fn finish(&mut self, connection: &Connection) -> Result<(), Failure> {
+        self.push(connection).await?;
+        self.follow_devices(connection).await?;
         self.connected_at.get_or_insert_with(Instant::now);
         let at = SystemTime::now();
         self.status.send_replace(SyncStatus::UpToDate { at });

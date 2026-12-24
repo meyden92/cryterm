@@ -165,19 +165,22 @@ impl SyncSettings {
     /// What the user can do here about the reason why the sync has stopped.
     fn way_on(&self, reason: Stopped, cx: &mut Context<Self>) -> Option<AnyElement> {
         let way_on = div().flex().flex_col().gap(tokens::SPACE_M);
-        if let Some((view, _)) = &self.signing_in {
-            let cancel = cx.listener(|settings, _, _, cx| {
+        let under_way = match (&self.signing_in, &self.deleting) {
+            (Some((view, _)), _) => {
+                Some(("cancel-signing-in-again", view.clone().into_any_element()))
+            }
+            (None, Some((form, _))) => Some(("cancel-deletion", form.clone().into_any_element())),
+            (None, None) => None,
+        };
+        if let Some((cancel, view)) = under_way {
+            let on_click = cx.listener(|settings, _, _, cx| {
                 settings.signing_in = None;
+                settings.deleting = None;
                 cx.notify();
             });
-            let cancel = Button::new("cancel-signing-in-again")
-                .label("Cancel")
-                .on_click(cancel);
-            let way_on = way_on.child(view.clone()).child(div().flex().child(cancel));
+            let cancel = Button::new(cancel).label("Cancel").on_click(on_click);
+            let way_on = way_on.child(view).child(div().flex().child(cancel));
             return Some(way_on.into_any_element());
-        }
-        if let Some((form, _)) = &self.deleting {
-            return Some(way_on.child(form.clone()).into_any_element());
         }
         let button = match reason {
             Stopped::SignedOut => Button::new("sign-in-again")
