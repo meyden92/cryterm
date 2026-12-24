@@ -8,7 +8,7 @@ Early development. At the first start the app creates an encrypted vault with a 
 
 ## Download
 
-Every [release](https://github.com/meyden92/cryterm/releases) has the app for three systems:
+There is no release yet. Until then, a maintainer can start the [Package workflow](https://github.com/meyden92/cryterm/actions/workflows/package.yml), which keeps the packages for 14 days. To download one, sign in to GitHub, open a run and scroll down to "Artifacts". Every [release](https://github.com/meyden92/cryterm/releases) will have the same files:
 
 | File | System |
 | :-- | :-- |
