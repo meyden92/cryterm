@@ -97,6 +97,15 @@ impl TestServer {
         self.database.url()
     }
 
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The database, past the relay as well.
+    pub(crate) fn database(&self) -> PgPool {
+        self.database.pool.clone()
+    }
+
     pub fn sync_server(&self) -> &SyncServer {
         &self.running.as_ref().expect("the server is running").server
     }

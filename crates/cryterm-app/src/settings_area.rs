@@ -11,6 +11,7 @@ use crate::{
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
+    sync_settings::SyncSettings,
     vault_form::{WIDTH, hint},
 };
 
@@ -19,7 +20,7 @@ struct Section {
     title: &'static str,
     /// What the user should know before changing it.
     hint: &'static str,
-    /// Whether this system has it at all.
+    /// Whether this system and this Vault have it at all.
     is_there: fn(&VaultState) -> bool,
     /// Creates its view, once for every window.
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
@@ -39,9 +40,10 @@ const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Quick Unlock",
-        hint: "Opens the vault with your fingerprint, also after a restart. After 14 days, CryTerm \
-               asks for the master password again. Other programs of your user account can ask for \
-               your fingerprint as well, so cancel every request that you have not caused.",
+        hint: "Opens the vault with your fingerprint, also after a restart. If the vault has a \
+               master password, CryTerm asks for it again after 14 days. Other programs of your \
+               user account can ask for your fingerprint as well, so cancel every request that you \
+               have not caused.",
         is_there: |vault| {
             let availability = vault.quick_unlock_availability();
             availability.is_some_and(|it| it != Availability::Unsupported)
@@ -56,7 +58,7 @@ const SECTIONS: &[Section] = &[
         title: "Master password",
         hint: "With a new master password you also get a new recovery code, and the old one stops \
                working. Backups keep the password they were made with.",
-        is_there: |_| true,
+        is_there: |vault| vault.sync_server().is_none(),
         view: |context, window, cx| {
             let vault = context.vault.clone();
             cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
@@ -70,6 +72,14 @@ const SECTIONS: &[Section] = &[
                is lost or the vault is damaged.",
         is_there: |_| true,
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
+    },
+    Section {
+        title: "Sync",
+        hint: "Keeps the vault the same on all your devices, with a sync server that you or \
+               somebody you know runs. The server cannot read the vault. Instead of the master \
+               password, you sign in to open it.",
+        is_there: |_| true,
+        view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
     },
 ];
 

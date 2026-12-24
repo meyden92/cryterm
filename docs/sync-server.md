@@ -2,7 +2,7 @@
 
 This guide leads from an empty machine to a running sync server, and then through backups and updates. All commands run on the machine of the sync server, in the folder with its `compose.yaml`, unless a step says otherwise.
 
-The app cannot sync yet. Until it can, this guide ends with the check in step 4.
+The app can turn the sync on for a first device only, so use the sync server for trying it out until more devices can join.
 
 ## What you need
 

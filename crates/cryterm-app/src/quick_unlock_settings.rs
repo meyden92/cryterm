@@ -14,14 +14,19 @@ use gpui_kit::{
 use crate::{
     VaultEvent, VaultState,
     quick_unlock::Availability,
+    sign_in_view::{SignInEnded, SignInView},
+    sync_texts::unlock_secret,
     vault_form::{hint, named_problem, password_field, progress, typed_secret},
-    vault_state::explain,
+    vault_state::{Proof, explain},
 };
 
-/// Switches Quick Unlock on, which takes the Master Password, and off.
+/// Switches Quick Unlock on, which takes the Master Password or signing in, and off.
 pub(crate) struct QuickUnlockSettings {
     vault: Entity<VaultState>,
+    /// Only for a Vault with a Master Password.
     password: Entity<InputState>,
+    /// Only for a synced Vault, while the user signs in to switch it on.
+    signing_in: Option<(Entity<SignInView>, Subscription)>,
     problem: Option<String>,
     /// While the Vault is at it.
     switching: Option<Task<()>>,
@@ -45,6 +50,7 @@ impl QuickUnlockSettings {
                         VaultEvent::Locked => {
                             // The Vault goes on without it.
                             settings.switching = None;
+                            settings.signing_in = None;
                             settings.problem = None;
                             settings.clear(window, cx);
                         }
@@ -67,6 +73,7 @@ impl QuickUnlockSettings {
             ],
             vault,
             password,
+            signing_in: None,
             problem: None,
             switching: None,
         }
@@ -84,17 +91,36 @@ impl QuickUnlockSettings {
         }
         self.clear(window, cx);
         match Password::new(typed.as_str()) {
-            Ok(password) => {
-                let switched = self
-                    .vault
-                    .update(cx, |vault, cx| vault.switch_on_quick_unlock(password, cx));
-                self.follow(switched, cx);
-            }
+            Ok(password) => self.switch_on_with(Proof::Password(password), cx),
             Err(PasswordError::TooShort) => {
                 self.problem = Some(explain(VaultError::WrongSecret));
                 cx.notify();
             }
         }
+    }
+
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.vault.update(cx, |vault, cx| vault.sign_in(cx)) else {
+            return;
+        };
+        let ended = cx.subscribe(&view, |settings, _, ended: &SignInEnded, cx| {
+            settings.signing_in = None;
+            match unlock_secret(ended.0.clone()) {
+                Ok(secret) => settings.switch_on_with(Proof::SignIn(secret), cx),
+                Err(problem) => settings.problem = Some(problem.to_owned()),
+            }
+            cx.notify();
+        });
+        self.signing_in = Some((view, ended));
+        self.problem = None;
+        cx.notify();
+    }
+
+    fn switch_on_with(&mut self, proof: Proof, cx: &mut Context<Self>) {
+        let switched = self
+            .vault
+            .update(cx, |vault, cx| vault.switch_on_quick_unlock(proof, cx));
+        self.follow(switched, cx);
     }
 
     fn switch_off(&mut self, cx: &mut Context<Self>) {
@@ -143,6 +169,35 @@ impl QuickUnlockSettings {
             .when(is_busy, |form| form.child(progress("Switching it on…")))
             .into_any_element()
     }
+
+    fn sign_in_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let form = div().flex().flex_col().gap(tokens::SPACE_M);
+        if let Some((view, _)) = &self.signing_in {
+            return form
+                .child(view.clone())
+                .child(
+                    div().flex().child(
+                        Button::new("cancel-switching-on")
+                            .label("Cancel")
+                            .on_click(cx.listener(|settings, _, _, cx| {
+                                settings.signing_in = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .into_any_element();
+        }
+        let is_busy = self.switching.is_some();
+        form.child(
+            Button::new("switch-on-quick-unlock")
+                .primary()
+                .label("Sign in to switch on Quick Unlock")
+                .disabled(is_busy)
+                .on_click(cx.listener(|settings, _, _, cx| settings.sign_in(cx))),
+        )
+        .when(is_busy, |form| form.child(progress("Switching it on…")))
+        .into_any_element()
+    }
 }
 
 impl Render for QuickUnlockSettings {
@@ -156,6 +211,9 @@ impl Render for QuickUnlockSettings {
                 .into_any_element()
         } else {
             match vault.quick_unlock_availability() {
+                Some(Availability::Available) if vault.sync_server().is_some() => {
+                    self.sign_in_form(cx)
+                }
                 Some(Availability::Available) => self.password_form(cx),
                 Some(Availability::NotSetUp) => hint(
                     "It cannot be switched on, because no fingerprint is set up on this device. \

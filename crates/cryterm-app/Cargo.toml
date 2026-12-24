@@ -13,10 +13,13 @@ anyhow.workspace = true
 arboard.workspace = true
 cryterm-quick-unlock = { path = "../cryterm-quick-unlock" }
 cryterm-ssh = { path = "../cryterm-ssh" }
+cryterm-sync = { path = "../cryterm-sync" }
+cryterm-sync-protocol = { path = "../cryterm-sync-protocol" }
 cryterm-terminal = { path = "../cryterm-terminal" }
 cryterm-ui = { path = "../cryterm-ui" }
 cryterm-vault = { path = "../cryterm-vault" }
 dirs.workspace = true
+gethostname.workspace = true
 getrandom.workspace = true
 gpui-kit.workspace = true
 keyring.workspace = true
@@ -31,6 +34,7 @@ tracing-subscriber.workspace = true
 keyring-core.workspace = true
 
 [dev-dependencies]
+cryterm-sync-testing = { path = "../cryterm-sync-testing" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 russh.workspace = true
 tempfile.workspace = true

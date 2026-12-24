@@ -35,12 +35,45 @@ impl<S: Send + 'static> BackgroundQueue<S> {
         self.announce(cx).push(job);
     }
 
+    /// For jobs that do not come from the user interface. Once the queue is dropped,
+    /// it accepts none any more.
+    pub fn handle(&self, cx: &mut App) -> QueueHandle<S> {
+        QueueHandle {
+            jobs: self.jobs.downgrade(),
+            unfinished: unfinished_jobs(cx),
+        }
+    }
+
     /// For a job that only another one can push, when that one is finished.
     /// Quitting waits for it from now on.
     pub fn announce(&self, cx: &mut App) -> AnnouncedJob<S> {
         AnnouncedJob {
             jobs: self.jobs.clone(),
             unfinished: Unfinished::new(cx),
+        }
+    }
+}
+
+/// See [`BackgroundQueue::handle`].
+pub(crate) struct QueueHandle<S> {
+    jobs: mpsc::WeakUnboundedSender<Job<S>>,
+    unfinished: watch::Sender<usize>,
+}
+
+impl<S> QueueHandle<S> {
+    pub fn push(&self, job: impl FnOnce(&mut S) + Send + 'static) {
+        if let Some(jobs) = self.jobs.upgrade() {
+            let unfinished = Unfinished::counted(self.unfinished.clone());
+            AnnouncedJob { jobs, unfinished }.push(job);
+        }
+    }
+}
+
+impl<S> Clone for QueueHandle<S> {
+    fn clone(&self) -> Self {
+        Self {
+            jobs: self.jobs.clone(),
+            unfinished: self.unfinished.clone(),
         }
     }
 }
@@ -69,12 +102,19 @@ struct UnfinishedJobs(watch::Sender<usize>);
 
 impl Global for UnfinishedJobs {}
 
+fn unfinished_jobs(cx: &mut App) -> watch::Sender<usize> {
+    cx.default_global::<UnfinishedJobs>().0.clone()
+}
+
 /// Counts as one job until it is dropped.
 pub(crate) struct Unfinished(watch::Sender<usize>);
 
 impl Unfinished {
     pub fn new(cx: &mut App) -> Self {
-        let count = cx.default_global::<UnfinishedJobs>().0.clone();
+        Self::counted(unfinished_jobs(cx))
+    }
+
+    fn counted(count: watch::Sender<usize>) -> Self {
         count.send_modify(|count| *count += 1);
         Self(count)
     }
@@ -93,7 +133,7 @@ pub(crate) fn finish_before_quitting(cx: &mut App) {
 }
 
 fn finish_within(limit: Duration, cx: &mut App) {
-    let mut count = cx.default_global::<UnfinishedJobs>().0.subscribe();
+    let mut count = unfinished_jobs(cx).subscribe();
     let finished = async move {
         // The sender is in the App.
         let _ = count.wait_for(|count| *count == 0).await;
