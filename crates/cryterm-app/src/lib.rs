@@ -67,6 +67,7 @@ mod setup;
 mod side_panel;
 mod sign_in_view;
 mod start_over_form;
+mod sync_indicator;
 mod sync_settings;
 mod sync_state;
 mod sync_texts;

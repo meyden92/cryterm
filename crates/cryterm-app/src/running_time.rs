@@ -11,8 +11,8 @@ pub fn live_for(tab: &SessionTab, cx: &App) -> Option<String> {
     Some(format!("Live for {}", running_time(elapsed)))
 }
 
-/// How long a Session has been running, to the minute, such as "2 h 14 min".
-fn running_time(elapsed: Duration) -> String {
+/// How long something has been going on, to the minute, such as "2 h 14 min".
+pub(crate) fn running_time(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) => "less than 1 min".to_owned(),

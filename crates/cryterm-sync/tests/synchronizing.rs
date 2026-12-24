@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use cryterm_sync::{Connection, Method, Stopped, SyncStatus};
+use cryterm_sync::{Connection, Method, Stopped, SyncStatus, Unreachable};
 use cryterm_sync_protocol::{Pushed, ServerAddress};
 use cryterm_sync_testing::{TestDevice, TestProvider, TestServer};
 use cryterm_vault::{Contents, EntryValue, Host, HostId, HostLogin, HostValue, Login, Protection};
@@ -203,6 +203,41 @@ async fn a_lost_answer_makes_no_conflict() {
     let contents = second.contents();
     assert_eq!(contents.hosts[0].port, 2222);
     assert!(contents.conflicts.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn does_not_replace_what_it_cannot_read() {
+    let (_provider, server) = server().await;
+    let mut device = TestDevice::first(&server).await;
+    device.change(|contents| contents.hosts.push(host("gatehouse")));
+    device.wait_until_up_to_date().await;
+    let before = pushes(&device);
+    // The version comes first.
+    for (position, is_newer) in [(0, true), (100, false)] {
+        device.crash().await;
+        server.flip_byte_of_vaults(position).await;
+        device.start();
+        if is_newer {
+            assert_eq!(device.stopped().await, Stopped::UpdateApp);
+        } else {
+            let has_problem = |status: &SyncStatus| {
+                let reason = Unreachable::ServerProblem;
+                matches!(status, SyncStatus::Offline { reason: why, .. } if *why == reason)
+            };
+            device.status.wait_for(has_problem).await.unwrap();
+        }
+        device.change(|contents| contents.hosts[0].port += 1);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(pushes(&device), before);
+        server.flip_byte_of_vaults(position).await;
+    }
+    device.crash().await;
+    device.start();
+    device.wait_until_up_to_date().await;
+    assert_eq!(pushes(&device), before + 1);
+    let second = TestDevice::another(&device).await;
+    assert_eq!(second.contents().hosts[0].port, 24);
 }
 
 /// The devices have been offline since different moments, and come back in every order.

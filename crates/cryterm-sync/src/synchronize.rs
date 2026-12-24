@@ -87,7 +87,7 @@ pub async fn synchronize(
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
 ) -> Stopped {
-    let surroundings = Surroundings::default();
+    let surroundings = Surroundings::new();
     let mut sync = Synchronizer {
         vault,
         status,
@@ -181,7 +181,10 @@ impl<V: SyncedVault> Synchronizer<V> {
                     }
                     Event::Devices => {}
                 },
-                Ok(()) = changed.changed() => push_at = Some(Instant::now() + SEND_DELAY),
+                Ok(()) = changed.changed() => {
+                    push_at = Some(Instant::now() + SEND_DELAY);
+                    self.status.send_replace(SyncStatus::Syncing);
+                }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
                     self.push(&connection, None).await?;

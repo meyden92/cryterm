@@ -1,6 +1,6 @@
 use cryterm_ui::{SectionHeading, tokens};
 use gpui_kit::{
-    AnyView, App, Context, Entity, IntoElement, Render, Window,
+    AnyView, App, Context, Entity, IntoElement, Render, ScrollHandle, Window,
     component::scroll::ScrollableElement, div, prelude::*,
 };
 
@@ -25,6 +25,8 @@ struct Section {
     /// Creates its view, once for every window.
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
 }
+
+const SYNC: &str = "Sync";
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
@@ -74,7 +76,7 @@ const SECTIONS: &[Section] = &[
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
     },
     Section {
-        title: "Sync",
+        title: SYNC,
         hint: "Keeps the vault the same on all your devices, with a sync server that you or \
                somebody you know runs. The server cannot read the vault. Instead of the master \
                password, you sign in to open it.",
@@ -88,6 +90,7 @@ pub struct SettingsArea {
     /// The view of every section in [`SECTIONS`].
     views: Vec<AnyView>,
     vault: Entity<VaultState>,
+    scroll: ScrollHandle,
 }
 
 impl SettingsArea {
@@ -96,7 +99,17 @@ impl SettingsArea {
         Self {
             views: views.collect(),
             vault: context.vault.clone(),
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Scrolls to the section about the sync.
+    pub fn show_sync(&self, cx: &App) {
+        let vault = self.vault.read(cx);
+        let mut sections = SECTIONS.iter().filter(|section| (section.is_there)(vault));
+        let position = sections.position(|section| section.title == SYNC);
+        self.scroll
+            .scroll_to_top_of_item(position.expect("every Vault has this section"));
     }
 }
 
@@ -117,12 +130,15 @@ impl Render for SettingsArea {
                 .child(view.clone())
         });
         div()
+            .id("settings")
             .size_full()
             .p(tokens::SPACE_XL)
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
             .children(sections)
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .vertical_scrollbar(&self.scroll)
     }
 }

@@ -3,11 +3,16 @@
 
 mod support;
 
-use std::path::Path;
+#[cfg(unix)]
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::PermissionsExt,
+};
+use std::{path::Path, time::Duration};
 
 use cryterm_app::SessionState;
 use cryterm_vault::{Contents, Password, Vault, VaultError};
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, px, test::TestWindowExt};
 use support::{
     network::{accept, silent_host},
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts, data_dir_with_vault},
@@ -16,6 +21,18 @@ use support::{
 };
 
 const WRITE_DOWN: &str = "Write down your recovery code";
+
+/// Long enough for the sidebar to show what has changed.
+const A_WHILE: Duration = Duration::from_secs(5);
+
+#[track_caller]
+fn assert_indicated(window: &mut Window, text: &str) {
+    window.draw();
+    window.update(|window, _| {
+        let sidebar = window.within("navigation-bottom");
+        assert!(sidebar.try_find_by_label(text).is_some());
+    });
+}
 
 /// Opens the Vault in this folder in a new window, and the settings.
 async fn settings<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
@@ -220,6 +237,139 @@ async fn leaves_the_session_of_a_host_that_another_device_changes(cx: &mut TestA
             .iter()
             .any(|host| host.name == "atlas")
     });
+}
+
+/// The sidebar shows only what lasts, and leads to what the user can do.
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn shows_how_the_sync_is_going(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    let (mut device, store) = sync.another_device(&first);
+    let mut window = Window::start_with_key_store(device.dir(), &store, cx).await;
+    window.wait_until("the vault is open", |window| !window.is_locked());
+    window.click_area("Settings");
+    wait_until_up_to_date(&mut window);
+    window.advance_clock(A_WHILE);
+    assert_indicated(&mut window, "Up to date");
+
+    let is_offline = |window: &mut Window| {
+        let problem = window.problem();
+        problem.is_some_and(|text| text.starts_with("Offline. There is no connection"))
+    };
+    sync.go_offline(&mut device);
+    window.wait_until("it is offline", is_offline);
+    window.advance_clock(A_WHILE / 2);
+    assert_indicated(&mut window, "Up to date");
+    sync.go_online(&mut device);
+    wait_until_up_to_date(&mut window);
+    window.advance_clock(A_WHILE);
+    assert_indicated(&mut window, "Up to date");
+
+    sync.go_offline(&mut device);
+    window.wait_until("it is offline", is_offline);
+    window.advance_clock(A_WHILE);
+    assert_indicated(&mut window, "Offline for less than 1 min");
+    sync.go_online(&mut device);
+    wait_until_up_to_date(&mut window);
+    window.advance_clock(A_WHILE);
+
+    sync.sign_out(&device);
+    window.wait_until("it has stopped", |window| window.is_there("sign-in-again"));
+    window.advance_clock(A_WHILE);
+    assert_indicated(&mut window, "Sync needs you");
+    window.click_area("Hosts");
+    window.resize(1280., 500.);
+    window.click_area("Sync needs you");
+    window.draw();
+    window.update(|window, _| {
+        assert!(window.find("sign-in-again").bounds().bottom() < px(500.));
+    });
+    window.resize(1280., 2000.);
+    window.click("sign-in-again");
+    window.click("cancel-signing-in-again");
+    window.click("sign-in-again");
+    sync.sign_in_as("bob");
+    sync.sign_in(&mut window);
+    window.wait_until("it says why not", |window| {
+        window.is_there("sign-in-problem")
+    });
+    sync.sign_in_as("alice");
+    window.click("sign-in-again");
+    sync.sign_in(&mut window);
+    wait_until_up_to_date(&mut window);
+    window.press_lock();
+    window.assert_only_the_lock_screen_is_there();
+}
+
+/// Such as when the drive is full.
+#[cfg(unix)]
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn goes_on_once_the_vault_can_be_written_again(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    let (device, store) = sync.another_device(&first);
+    let mut window = Window::start_with_key_store(device.dir(), &store, cx).await;
+    window.wait_until("the vault is open", |window| !window.is_locked());
+    window.click_area("Settings");
+    wait_until_up_to_date(&mut window);
+    window.advance_clock(A_WHILE);
+
+    let set_mode = |mode| {
+        let mode = Permissions::from_mode(mode);
+        fs::set_permissions(device.dir(), mode).unwrap();
+    };
+    set_mode(0o500);
+    let host = target("full_drive", 22).named("atlas").host;
+    first.change(|contents| contents.hosts.push(host));
+    window.wait_until("it is not saved", |window| {
+        let problem = window.problem();
+        problem.is_some_and(|text| text.starts_with("Not synced. "))
+    });
+    assert!(host_names(&mut window).is_empty());
+    window.advance_clock(A_WHILE);
+    assert_indicated(&mut window, "Not saved");
+    set_mode(0o700);
+    wait_until_up_to_date(&mut window);
+    assert_eq!(host_names(&mut window), ["atlas"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn waits_a_moment_for_the_sync_before_it_quits(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    for answers in [true, false] {
+        let (device, store) = sync.another_device(&first);
+        cx.update(|cx| cx.clear_key_bindings());
+        let mut window = Window::start_with_key_store(device.dir(), &store, &mut *cx).await;
+        window.wait_until("the vault is open", |window| !window.is_locked());
+        window.click_area("Settings");
+        wait_until_up_to_date(&mut window);
+        if !answers {
+            device.stop_answers();
+        }
+        let name = format!("answers-{answers}");
+        let host = target("quit", 22).named(&name).host;
+        window.vault(|vault, cx| {
+            let add = |contents: &mut Contents| contents.hosts.push(host);
+            vault.change(add, cx).detach();
+        });
+        window.wait_until("it sends", |window| {
+            window.label("sync-status").as_deref() == Some("Syncing…")
+        });
+        window.press_quit();
+        assert!(window.is_open());
+        if answers {
+            window.wait_until("it has quit", |window| !window.is_open());
+        } else {
+            window.advance_clock(Duration::from_secs(2));
+            assert!(!window.is_open());
+        }
+        let has_it = first.contents().hosts.iter().any(|host| host.name == name);
+        assert_eq!(has_it, answers);
+    }
 }
 
 #[gpui_kit::test]

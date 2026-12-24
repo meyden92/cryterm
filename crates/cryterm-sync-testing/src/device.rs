@@ -166,6 +166,19 @@ impl TestDevice {
             .expect("the tables exist");
     }
 
+    /// The Sign-in Service no longer lets the user in, which the server tells every
+    /// device that connects.
+    pub async fn is_signed_out(&self) {
+        sqlx::query(
+            "UPDATE users SET blocked = true, refresh_token = NULL
+             WHERE id = (SELECT user_id FROM devices WHERE id = $1)",
+        )
+        .bind(self.id.0)
+        .execute(&self.network.database)
+        .await
+        .expect("the tables exist");
+    }
+
     /// Waits until the sync cannot go on.
     pub async fn stopped(&mut self) -> Stopped {
         let stopped = timeout(PATIENCE, self.synchronizing.join_next()).await;
@@ -215,6 +228,12 @@ impl TestDevice {
     pub async fn go_offline(&mut self) {
         let relay = self.network.relay.take().expect("the device is online");
         relay.stop().await;
+    }
+
+    /// Reaches the server, but gets no answers any more.
+    pub fn stop_answers(&self) {
+        let relay = self.network.relay.as_ref();
+        relay.expect("the device is online").freeze();
     }
 
     pub async fn go_online(&mut self) {

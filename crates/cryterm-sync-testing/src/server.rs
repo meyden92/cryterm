@@ -160,6 +160,19 @@ impl TestServer {
         self.start_again().await;
     }
 
+    /// Every Vault is another state that differs in this byte. Doing it twice gives the
+    /// former contents back.
+    pub async fn flip_byte_of_vaults(&self, position: i32) {
+        sqlx::query(
+            "UPDATE vaults SET sealed = set_byte(sealed, $1, get_byte(sealed, $1) # 255),
+                               state_id = decode(md5(random()::text), 'hex')",
+        )
+        .bind(position)
+        .execute(&self.database.pool)
+        .await
+        .expect("the tables exist");
+    }
+
     pub async fn snapshot(&self) -> Snapshot {
         Snapshot {
             schema: self.database.copy_tables().await,

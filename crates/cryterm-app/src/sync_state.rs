@@ -55,6 +55,19 @@ impl SyncState {
         self.running.as_ref()?.stopped
     }
 
+    /// Whether it exchanges something with the Sync Server right now.
+    pub(crate) fn is_syncing(&self) -> bool {
+        self.stopped().is_none() && self.status() == Some(&SyncStatus::Syncing)
+    }
+
+    /// Goes on after the user has done something about the reason why it has stopped.
+    pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        if self.stopped().is_some() {
+            self.running = Some(self.run(cx));
+            cx.notify();
+        }
+    }
+
     fn follow_vault(&mut self, cx: &mut Context<Self>) {
         let vault = self.vault.read(cx);
         let is_synced = vault.contents().is_some() && vault.sync_server().is_some();
