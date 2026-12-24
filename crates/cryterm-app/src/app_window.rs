@@ -4,9 +4,9 @@ use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError};
 use gpui_kit::{
-    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, DragMoveEvent,
-    Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
-    Subscription, Task, TestSupportExt, Window,
+    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Div,
+    DragMoveEvent, Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -20,6 +20,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use tokio::time::timeout;
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, FilesState, HostFiles, Hosts, Identities, PaneTarget,
@@ -37,13 +38,15 @@ use crate::{
     lock_screen::LockScreen,
     question,
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
+    runtime,
     secret_clipboard::ClipboardProblem,
     settings_area::SettingsArea,
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
     sync_indicator::SyncIndicator,
-    tab_drag::{TabDrag, TabDragPreview},
+    tab_drag::{DragPreview, TabDrag},
+    transfers::Transfers,
     vault_state::{KeyProblem, explain},
 };
 
@@ -88,6 +91,9 @@ pub struct AppWindow {
     snippets: Entity<Snippets>,
     sessions: Entity<Sessions>,
     files: Entity<HostFiles>,
+    transfers: Entity<Transfers>,
+    /// How many go on and have stopped, and whether one asks, as the window shows it.
+    shown_transfers: (usize, usize, bool),
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -107,6 +113,8 @@ pub struct AppWindow {
     close_question: Option<CloseQuestion>,
     /// The user wants to quit while [`Self::has_to_wait`] or the sync. Ends the wait.
     closing: Option<Task<()>>,
+    /// The window is about to close. Only [`Self::quit`] still waits.
+    quitting: Option<Task<()>>,
     /// The user has just locked the open Vault with [`Command::Lock`].
     is_locked_by_hand: bool,
     /// The Vault was opened with a finger while the user was typing the Master
@@ -119,7 +127,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
 }
 
 impl AppWindow {
@@ -132,6 +140,8 @@ impl AppWindow {
         let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let files = cx.new(|cx| HostFiles::new(hosts.clone(), sessions.clone(), cx));
+        let transfers =
+            cx.new(|cx| Transfers::new(files.clone(), hosts.clone(), sessions.clone(), window, cx));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
         let app_window = cx.weak_entity();
@@ -155,6 +165,7 @@ impl AppWindow {
                 snippets: snippets.clone(),
                 sessions: sessions.clone(),
                 files: files.clone(),
+                transfers: transfers.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
             };
@@ -167,6 +178,7 @@ impl AppWindow {
             palette: None,
             close_question: None,
             closing: None,
+            quitting: None,
             is_locked_by_hand: false,
             is_still_typing: false,
             revealed: None,
@@ -196,6 +208,9 @@ impl AppWindow {
                     app_window.let_files_ask(window, cx);
                 }),
                 cx.observe(&files, |_, _, cx| cx.notify()),
+                cx.observe_in(&transfers, window, |app_window, _, window, cx| {
+                    app_window.follow_transfers(window, cx);
+                }),
             ],
             sync_indicator,
             hosts,
@@ -203,6 +218,8 @@ impl AppWindow {
             snippets,
             sessions,
             files,
+            transfers,
+            shown_transfers: (0, 0, false),
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -316,6 +333,8 @@ impl AppWindow {
         let approval = self.approval.take();
         self.has_ended_approval |= approval.is_some_and(|it| it.read(cx).is_under_way());
         window.close_all_dialogs(cx);
+        self.transfers
+            .update(cx, |transfers, _| transfers.forget_dialog());
         // Hangs on the pointer above everything else, such as a tab with its name.
         cx.stop_active_drag(window);
     }
@@ -325,6 +344,8 @@ impl AppWindow {
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         self.files.update(cx, |files, cx| files.lock(window, cx));
+        self.transfers
+            .update(cx, |transfers, _| transfers.set_may_ask(false));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
         let was_removed = mem::take(&mut self.was_removed);
@@ -365,6 +386,8 @@ impl AppWindow {
     fn close_all_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sessions
             .update(cx, |sessions, cx| sessions.close_all(window, cx));
+        self.transfers
+            .update(cx, |transfers, cx| transfers.remove_all(window, cx));
         self.files
             .update(cx, |files, cx| files.close_all(window, cx));
     }
@@ -380,6 +403,25 @@ impl AppWindow {
         }
         self.files
             .update(cx, |files, cx| files.set_may_ask(is_visible, window, cx));
+        self.transfers
+            .update(cx, |transfers, _| transfers.set_may_ask(is_visible));
+    }
+
+    /// The progress alone does not concern the window.
+    fn follow_transfers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let transfers = self.transfers.read(cx);
+        let shown = (
+            transfers.active(),
+            transfers.stopped(),
+            transfers.needs_user(),
+        );
+        if self.shown_transfers != shown || transfers.has_waiting_question() {
+            self.shown_transfers = shown;
+            cx.notify();
+        }
+        if self.close_question.is_some() {
+            self.review_close_question(window, cx);
+        }
     }
 
     fn handle_vault_event(
@@ -751,7 +793,7 @@ impl AppWindow {
     /// Closes the window, with which the app ends. Waits for what
     /// [`Self::has_to_wait`] names and for the sync, but not forever.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_question.is_some() || self.closing.is_some() {
+        if self.close_question.is_some() || self.closing.is_some() || self.quitting.is_some() {
             return;
         }
         self.close_palette(window, cx);
@@ -778,20 +820,22 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected or a Local Shell runs, or a Recovery Code, a half filled form, an
-    /// unfinished import or an unfinished Backup would be lost.
+    /// Whether a Session is connected or a Local Shell runs, or an unfinished transfer, a
+    /// Recovery Code, a half filled form, an unfinished import or an unfinished Backup
+    /// would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         let mut terminals = self.sessions.read(cx).terminals(cx);
         terminals.any(|terminal| terminal.is_live(cx))
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
+            || self.transfers.read(cx).unfinished() > 0
             || !self.context().unsaved_input(cx).is_empty()
     }
 
     /// Asks before closing if there is a reason to.
     fn close_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_reason_to_ask(cx) {
-            return close(window, cx);
+            return self.quit(window, cx);
         }
         // It may be minimized. On Windows this simulates a press of Alt, which an
         // active window would take for a part of a shortcut.
@@ -817,6 +861,25 @@ impl AppWindow {
             dialog: ask_to_close(self, window, cx),
         });
         cx.notify();
+    }
+
+    /// Removes what transfers have half done and closes the window. A Host that does not
+    /// answer holds that up only for a while.
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open(window, cx);
+        self.transfers
+            .update(cx, |transfers, cx| transfers.remove_all(window, cx));
+        let transfers = self.transfers.read(cx);
+        if !transfers.is_cleaning() {
+            return close(window, cx);
+        }
+        let cleaned = transfers.cleaned();
+        let cleaned = runtime::spawn(async { timeout(QUIT_LIMIT, cleaned).await.is_ok() });
+        self.quitting = Some(cx.spawn_in(window, async move |_, cx| {
+            cleaned.await;
+            // Fails when the window is gone.
+            let _ = cx.update(close);
+        }));
     }
 
     /// Takes the question back when there is nothing left to ask. But the question
@@ -989,7 +1052,7 @@ impl AppWindow {
                 .on_click(self.show_on_click(Some(id)))
                 .on_drag(drag, move |_, _, _, cx| {
                     let title = title.clone();
-                    cx.new(|_| TabDragPreview(title))
+                    cx.new(|_| DragPreview(title))
                 })
                 // Every tab hears of every move.
                 .on_drag_move(
@@ -1088,9 +1151,51 @@ impl AppWindow {
                 div()
                     .flex_shrink_0()
                     .px(tokens::SPACE_S)
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_XS)
                     .occlude()
+                    .children(self.transfers_button(cx))
                     .child(toggle),
             )
+    }
+
+    /// Tells in every tab that something is copied or waits for the user.
+    fn transfers_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (active, stopped, needs_user) = self.shown_transfers;
+        let host_asks = self.files.read(cx).needs_user();
+        let texts = [
+            (active, "transfer is running", "transfers are running"),
+            (stopped, "transfer has stopped", "transfers have stopped"),
+        ];
+        let texts = texts.into_iter().filter(|(count, ..)| *count > 0);
+        let texts = texts.map(|(count, one, several)| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {several}"),
+        });
+        let question = host_asks.then(|| "A host asks you something".to_owned());
+        let texts: Vec<_> = texts.chain(question).collect();
+        if texts.is_empty() {
+            return None;
+        }
+        let text = SharedString::from(texts.join(", "));
+        let count = active + stopped;
+        let button = Button::new("show-transfers")
+            .small()
+            .ghost()
+            .icon(IconName::ArrowDownUp)
+            .when(count > 0, |button| button.label(count.to_string()))
+            .accessibility_label(text.clone())
+            .tooltip(text)
+            .when(needs_user || host_asks, |button| {
+                button.child(needs_answer_mark("needs-user"))
+            })
+            .on_click(cx.listener(|app_window, _, window, cx| {
+                let (index, area) = app_window.find_area::<FilesArea>();
+                area.update(cx, FilesArea::show_transfers);
+                app_window.show_area(index, window, cx);
+            }));
+        Some(button)
     }
 
     /// Moves the dragged tab to the side of the one at `index` where the pointer is.
@@ -1167,6 +1272,7 @@ impl AppWindow {
             snippets: self.snippets.clone(),
             sessions: self.sessions.clone(),
             files: self.files.clone(),
+            transfers: self.transfers.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
         }
@@ -1233,6 +1339,14 @@ impl AppWindow {
             window.defer(cx, move |window, cx| {
                 // Fails when the window is gone.
                 let _ = files.update(cx, |files, cx| files.review_questions(window, cx));
+            });
+        } else if self.transfers.read(cx).has_waiting_question() && !window.has_active_dialog(cx) {
+            let transfers = self.transfers.downgrade();
+            window.defer(cx, move |window, cx| {
+                if !window.has_active_dialog(cx) {
+                    // The same.
+                    let _ = transfers.update(cx, |transfers, cx| transfers.ask(window, cx));
+                }
             });
         }
         let screen = match &self.screen {
@@ -1539,6 +1653,7 @@ fn ask_to_close(
     let sessions = app_window.sessions.clone();
     let vault = app_window.vault.clone();
     let context = app_window.context();
+    let transfers = app_window.transfers.clone();
     let app_window = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let cancel = || {
@@ -1550,22 +1665,38 @@ fn ask_to_close(
             }
         };
         let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
+        let quit = {
+            let app_window = app_window.clone();
+            move |window: &mut Window, cx: &mut App| {
+                app_window
+                    .update(cx, |app_window, cx| app_window.quit(window, cx))
+                    .ok();
+            }
+        };
         let live = sessions.read(cx).terminals(cx);
         let live = live.filter(|terminal| terminal.is_live(cx));
         let (sessions, shells): (Vec<_>, Vec<_>) = live.partition(|it| it.shell().is_none());
         let running = [(sessions.len(), "session"), (shells.len(), "local shell")];
-        let (title, answer) = question::to_close(&running)
+        let transfers = transfers.read(cx).unfinished();
+        let (title, answer) = question::to_close(&running, &[(transfers, "transfer")])
             .unwrap_or_else(|| ("Quit CryTerm?".to_owned(), "Quit".to_owned()));
         let code = vault.read(cx).has_unconfirmed_code().then_some(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",
         );
+        let transfers =
+            (transfers > 0).then_some("What is not copied yet cannot be resumed after quitting.");
         let input = context.unsaved_input(cx);
         let backup = vault
             .read(cx)
             .is_saving_backup()
             .then_some("Your backup is not finished yet. If you quit now, you may not have it.");
-        let losses: Vec<_> = code.into_iter().chain(input).chain(backup).collect();
+        let losses: Vec<_> = code
+            .into_iter()
+            .chain(transfers)
+            .chain(input)
+            .chain(backup)
+            .collect();
         alert
             .title(title)
             .when(!losses.is_empty(), |alert| {
@@ -1595,7 +1726,7 @@ fn ask_to_close(
                         Button::new("close-sessions")
                             .primary()
                             .label(answer)
-                            .on_click(|_, window, cx| close(window, cx)),
+                            .on_click(move |_, window, cx| quit(window, cx)),
                     ),
             )
     })
@@ -1609,24 +1740,31 @@ pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut Ap
     window.prevent_default();
 }
 
+fn mark(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Image)
+        .size(tokens::SPACE_S)
+        .rounded_full()
+}
+
+fn needs_answer_mark(id: &'static str) -> impl IntoElement {
+    mark(id)
+        .test_support()
+        .aria_label("Needs an answer")
+        .bg(Hsla::from(tokens::TEXT))
+}
+
 /// Shows the state of the terminals beside the name of their tab, but first of all
 /// whether one needs the user.
 fn state_mark(tab: &WorkspaceTab, cx: &App) -> AnyElement {
-    let mark = div()
-        .id("state")
-        .test_support()
-        .role(Role::Image)
-        .size(tokens::SPACE_S)
-        .rounded_full();
     if tab.needs_answer(cx) {
-        return mark
-            .aria_label("Needs an answer")
-            .bg(Hsla::from(tokens::TEXT))
-            .into_any_element();
+        return needs_answer_mark("state").into_any_element();
     }
     match tab.is_live(cx) {
         true => LiveDot::new("state").into_any_element(),
-        false => mark
+        false => mark("state")
+            .test_support()
             .aria_label(tab.state_label(cx))
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))

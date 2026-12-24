@@ -194,9 +194,16 @@ impl HostFiles {
                 files.did_not_start(id, *reason, cx);
             }),
         ];
-        let obstacle = self.hosts.read(cx).obstacle(&host, cx);
+        let hosts = self.hosts.read(cx);
+        let is_in_trash = hosts.is_known(id, cx) && hosts.get(id, cx).is_none();
+        let obstacle = match is_in_trash {
+            true => Some(format!("{} is in the trash.", host.name)),
+            false => hosts
+                .obstacle(&host, cx)
+                .map(|obstacle| obstacle.to_string()),
+        };
         let (state, events) = match obstacle {
-            Some(obstacle) => (ended(obstacle.to_string()), Task::ready(())),
+            Some(obstacle) => (ended(obstacle), Task::ready(())),
             None => {
                 let hops = login_way.update(cx, |way, cx| {
                     way.set_may_ask(self.may_ask, window, cx);

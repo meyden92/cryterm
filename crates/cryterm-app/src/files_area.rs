@@ -1,7 +1,8 @@
 use cryterm_files::FilePath;
 use cryterm_vault::Host;
 use gpui_kit::{
-    Context, Entity, IntoElement, Pixels, Render, Subscription, Window,
+    App, Context, Entity, IntoElement, MouseButton, MouseMoveEvent, Pixels, PlatformInput, Render,
+    Subscription, Window,
     component::resizable::{h_resizable, resizable_panel},
     div,
     prelude::*,
@@ -12,6 +13,8 @@ use crate::{
     AreaContext,
     file_pane::{Browsing, FilePane, FilePaneEvent, Half},
     file_place::Place,
+    transfer_list::TransferList,
+    transfers::{FolderChanged, Transfers},
 };
 
 /// So that the name, the size and the date stay in view.
@@ -21,7 +24,9 @@ const PANE_MIN_WIDTH: Pixels = px(330.);
 pub(crate) struct FilesArea {
     left: Entity<FilePane>,
     right: Entity<FilePane>,
-    _switches: [Subscription; 2],
+    transfers: Entity<TransferList>,
+    _pane_events: [Subscription; 2],
+    _changes: Subscription,
 }
 
 impl FilesArea {
@@ -30,17 +35,66 @@ impl FilesArea {
         let [left, right] = [Half::Left, Half::Right].map(|half| {
             cx.new(|cx| FilePane::new(half, context.clone(), browsing.clone(), window, cx))
         });
-        let switch = |from: &Entity<FilePane>, to: &Entity<FilePane>, cx: &mut Context<Self>| {
-            let to = to.clone();
-            cx.subscribe_in(from, window, move |_, _, event, window, cx| match event {
-                FilePaneEvent::SwitchPane => to.update(cx, |pane, cx| pane.focus(window, cx)),
-            })
+        let transfers = cx.new(|cx| TransferList::new(context.clone(), cx));
+        let changes = |area: &mut Self,
+                       _: &Entity<Transfers>,
+                       FolderChanged { place, folder }: &FolderChanged,
+                       window: &mut Window,
+                       cx: &mut Context<Self>| {
+            area.reload_showing(place, folder, window, cx);
         };
         Self {
-            _switches: [switch(&left, &right, cx), switch(&right, &left, cx)],
+            _changes: cx.subscribe_in(&context.transfers, window, changes),
+            _pane_events: [&left, &right]
+                .map(|pane| cx.subscribe_in(pane, window, Self::handle_pane_event)),
             left,
             right,
+            transfers,
         }
+    }
+
+    fn handle_pane_event(
+        &mut self,
+        pane: &Entity<FilePane>,
+        event: &FilePaneEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let other = match *pane == self.left {
+            true => &self.right,
+            false => &self.left,
+        };
+        match event {
+            FilePaneEvent::SwitchPane => other.update(cx, |pane, cx| pane.focus(window, cx)),
+            FilePaneEvent::CopyToOtherSide(paths) => {
+                let from = pane.read(cx).place().cloned();
+                match (from, other.read(cx).folder().cloned()) {
+                    (Some(from), Some(folder)) => other.update(cx, |other, cx| {
+                        other.copy_here(from, paths.clone(), folder, window, cx);
+                    }),
+                    _ => pane.update(cx, |pane, cx| {
+                        pane.tell("The other side shows no folder yet.".to_owned(), cx);
+                    }),
+                }
+            }
+            FilePaneEvent::Changed {
+                place,
+                folders,
+                select,
+            } => {
+                for folder in folders {
+                    if !select.is_empty() && pane.read(cx).shows(place, folder) {
+                        pane.update(cx, |pane, _| pane.select_next(select.clone()));
+                    }
+                    self.reload_showing(place, folder, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Shows what is copied.
+    pub fn show_transfers(&mut self, cx: &mut Context<Self>) {
+        self.transfers.update(cx, TransferList::unfold);
     }
 
     /// Call it whenever the user is about to see the Area.
@@ -71,7 +125,7 @@ impl FilesArea {
     ) {
         for pane in [&self.left, &self.right] {
             pane.update(cx, |pane, cx| {
-                if pane.place() == Some(place) && pane.folder() == Some(folder) {
+                if pane.shows(place, folder) {
                     pane.reload(window, cx);
                 }
             });
@@ -80,16 +134,35 @@ impl FilesArea {
 }
 
 impl Render for FilesArea {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.has_active_drag() && window.last_input_was_keyboard() {
+            window.defer(cx, wake_pointer);
+        }
         let panel = |pane: &Entity<FilePane>| {
             resizable_panel()
                 .size_range(PANE_MIN_WIDTH..Pixels::MAX)
                 .child(pane.clone())
         };
-        div().size_full().child(
-            h_resizable("file-panes")
-                .child(panel(&self.left))
-                .child(panel(&self.right)),
-        )
+        let panes = h_resizable("file-panes")
+            .child(panel(&self.left))
+            .child(panel(&self.right));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(panes))
+            .child(self.transfers.clone())
     }
+}
+
+/// GPUI finds nothing below the pointer after a key was pressed, until the mouse moves in
+/// the window. It does not count files that come from another program as a move, so they
+/// could not be dropped.
+fn wake_pointer(window: &mut Window, cx: &mut App) {
+    let moved = MouseMoveEvent {
+        position: window.mouse_position(),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: window.modifiers(),
+    };
+    window.dispatch_event(PlatformInput::MouseMove(moved), cx);
 }

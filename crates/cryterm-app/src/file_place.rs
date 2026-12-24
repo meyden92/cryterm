@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::{AreaContext, groups::by_group};
+use crate::{AreaContext, Hosts, groups::by_group};
 
 pub(crate) const THIS_COMPUTER: &str = "This computer";
 
@@ -33,13 +33,18 @@ impl Place {
     }
 
     /// As the Host is called now.
-    pub fn name(&self, context: &AreaContext, cx: &App) -> SharedString {
+    pub fn name(&self, hosts: &Entity<Hosts>, cx: &App) -> SharedString {
         match self {
             Self::Device => THIS_COMPUTER.into(),
-            Self::Host(host) => {
-                let host = context.hosts.read(cx).current(host, cx);
-                SharedString::from(&host.name)
-            }
+            Self::Host(host) => SharedString::from(&hosts.read(cx).current(host, cx).name),
+        }
+    }
+
+    /// The same within a sentence.
+    pub fn name_in_text(&self, hosts: &Entity<Hosts>, cx: &App) -> SharedString {
+        match self {
+            Self::Device => "this computer".into(),
+            Self::Host(_) => self.name(hosts, cx),
         }
     }
 }

@@ -126,8 +126,8 @@ async fn can_be_used_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let folder = folder();
     let mut window = show(folder.path(), cx).await;
     window.wait_for_files(LEFT, &["Docs", "src", "apple", "Log2", "log10"]);
+    // It begins where the user was last.
     window.show_place(RIGHT, "This computer");
-    window.type_path(RIGHT, folder.path());
     window.wait_for_files(RIGHT, &["Docs", "src", "apple", "Log2", "log10"]);
     // From the right half to the left one.
     window.press("tab");

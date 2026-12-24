@@ -390,6 +390,16 @@ impl server::Handler for Handler {
         Ok(())
     }
 
+    /// Such as SFTP, which it does not have.
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        _name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_failure(channel)
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,

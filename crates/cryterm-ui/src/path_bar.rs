@@ -117,9 +117,9 @@ impl PathBar {
         cx.notify();
     }
 
-    /// Whether the user can type a path.
-    pub fn is_editing(&self) -> bool {
-        self.is_editing
+    /// Whether the keyboard is in the text field.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.is_editing && self.text.focus_handle(cx).is_focused(window)
     }
 
     /// Turns the bar into a text field with the whole path selected.

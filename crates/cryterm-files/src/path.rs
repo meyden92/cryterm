@@ -133,7 +133,7 @@ impl FilePath {
     }
 
     /// Whether it is `other` or somewhere in it, as far as the paths tell.
-    pub(crate) fn is_within(&self, other: &Self) -> bool {
+    pub fn is_within(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Device(path), Self::Device(other)) => path.starts_with(other),
             (Self::Host(_), Self::Host(_)) => self.parts().contains(other),

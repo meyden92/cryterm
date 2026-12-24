@@ -1,6 +1,10 @@
 //! What a File Pane lists, as rows of a table.
 
-use std::{cmp::Ordering, collections::HashMap, sync::Arc};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use cryterm_files::{Entry, EntryKind, FilePath};
 use cryterm_ui::{TruncatedText, tokens};
@@ -10,6 +14,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         Icon, SelectionKey,
+        menu::PopupMenu,
         table::{Column, TableDelegate, TableState},
     },
     div,
@@ -18,7 +23,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    file_pane::FilePane,
+    file_drag::{draggable, drop_target},
+    file_pane::{FilePane, Half, Named, Naming},
     file_texts::{mode_text, modified_text, size_text},
 };
 
@@ -233,6 +239,7 @@ impl Contents {
 }
 
 pub(crate) struct FileList {
+    half: Half,
     pane: WeakEntity<FilePane>,
     items: Vec<Item>,
     ids: Ids,
@@ -240,19 +247,26 @@ pub(crate) struct FileList {
     rows: Vec<usize>,
     pub sort: Sort,
     shows_hidden: bool,
+    /// The user is typing a name. Something new has a row of its own above all others.
+    pub naming: Option<Naming>,
+    /// Those to which something is happening.
+    pub muted: HashSet<FilePath>,
     /// Of the whole table.
     width: Pixels,
 }
 
 impl FileList {
-    pub fn new(pane: WeakEntity<FilePane>, shows_hidden: bool) -> Self {
+    pub fn new(half: Half, pane: WeakEntity<FilePane>, shows_hidden: bool) -> Self {
         Self {
+            half,
             pane,
             items: Vec::new(),
             ids: Ids::default(),
             rows: Vec::new(),
             sort: Sort::default(),
             shows_hidden,
+            naming: None,
+            muted: HashSet::new(),
             width: px(0.),
         }
     }
@@ -270,6 +284,7 @@ impl FileList {
     pub fn clear(&mut self) {
         self.items.clear();
         self.rows.clear();
+        self.naming = None;
     }
 
     /// For the same folder, so that the selection stays.
@@ -292,19 +307,39 @@ impl FileList {
         Some(&self.item(row)?.entry)
     }
 
+    /// `None` for something new.
     fn item(&self, row: usize) -> Option<&Item> {
+        let row = row.checked_sub(self.new_rows())?;
         self.items.get(*self.rows.get(row)?)
     }
 
+    /// How many rows stand above those of the files.
+    fn new_rows(&self) -> usize {
+        let naming = self.naming.as_ref();
+        usize::from(naming.is_some_and(|naming| !matches!(naming.named, Named::Existing(_))))
+    }
+
+    /// The row with the field for a name.
+    pub fn naming_row(&self) -> Option<usize> {
+        match &self.naming.as_ref()?.named {
+            Named::NewFolder | Named::NewFile => Some(0),
+            Named::Existing(path) => self.row_of(path),
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        self.new_rows() + self.rows.len()
+    }
+
     pub fn row_of(&self, path: &FilePath) -> Option<usize> {
-        let mut rows = 0..self.rows.len();
+        let mut rows = 0..self.row_count();
         rows.find(|row| self.item(*row).is_some_and(|item| item.entry.path == *path))
     }
 
     /// The next row from `start` on whose name begins like this, in any case. After the
     /// last one, it goes on with the first.
     pub fn row_with(&self, beginning: &str, start: usize) -> Option<usize> {
-        let count = self.rows.len();
+        let count = self.row_count();
         let beginning = beginning.to_lowercase();
         let mut rows = (0..count).map(|row| (start + row) % count);
         rows.find(|row| {
@@ -414,7 +449,7 @@ impl TableDelegate for FileList {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
+        self.row_count()
     }
 
     fn column(&self, index: usize, _: &App) -> Column {
@@ -443,9 +478,40 @@ impl TableDelegate for FileList {
         &mut self,
         row: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> Stateful<gpui_kit::Div> {
-        div().id(("file", row))
+        let line = div().id(("file", row));
+        let entry = self.entry(row).filter(|_| self.naming_row() != Some(row));
+        let Some(entry) = entry else {
+            return line;
+        };
+        let is_muted = self.muted.contains(&entry.path);
+        let line = line.when(is_muted, |line| line.opacity(0.5));
+        let line = draggable(line, entry, self.half, self.pane.clone());
+        if !is_folder(entry) {
+            return line;
+        }
+        let folder = entry.path.clone();
+        // So that the whole list is no target at the same time.
+        let line = line.when(cx.has_active_drag(), |line| {
+            line.block_mouse_except_scroll()
+        });
+        drop_target(line, &self.pane, move |_| Some(folder.clone()))
+    }
+
+    fn context_menu(
+        &mut self,
+        row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        match (self.entry(row), self.pane.upgrade()) {
+            (Some(entry), Some(pane)) => {
+                pane.update(cx, |_, cx| FilePane::context_menu(entry, menu, cx))
+            }
+            _ => menu,
+        }
     }
 
     fn render_td(
@@ -457,22 +523,31 @@ impl TableDelegate for FileList {
     ) -> impl IntoElement {
         let detail = DETAILS[column];
         let cell = div().w_full().min_w_0().text_size(tokens::FONT_SIZE_M);
-        let Some(entry) = self.entry(row) else {
+        let named = self.naming.as_ref();
+        let named = named.filter(|_| detail == Detail::Name && self.naming_row() == Some(row));
+        let entry = self.entry(row);
+        let icon = match (entry, named.map(|naming| &naming.named)) {
+            (Some(entry), _) => icon(entry),
+            (None, Some(Named::NewFolder)) => IconName::Folder,
+            (None, _) => IconName::File,
+        };
+        let with_icon = |cell: gpui_kit::Div| {
+            cell.flex().items_center().gap(tokens::SPACE_S).child(
+                Icon::new(icon)
+                    .flex_shrink_0()
+                    .size(tokens::FONT_SIZE_L)
+                    .text_color(tokens::TEXT_MUTED),
+            )
+        };
+        if let Some(naming) = named {
+            return with_icon(cell).child(naming.row(&self.pane));
+        }
+        let Some(entry) = entry else {
             return cell;
         };
         let text = detail.text(entry);
         match detail {
-            Detail::Name => cell
-                .flex()
-                .items_center()
-                .gap(tokens::SPACE_S)
-                .child(
-                    Icon::new(icon(entry))
-                        .flex_shrink_0()
-                        .size(tokens::FONT_SIZE_L)
-                        .text_color(tokens::TEXT_MUTED),
-                )
-                .child(TruncatedText::new("name", text)),
+            Detail::Name => with_icon(cell).child(TruncatedText::new("name", text)),
             _ => cell
                 .text_size(tokens::FONT_SIZE_S)
                 .text_color(tokens::TEXT_MUTED)
@@ -486,7 +561,9 @@ impl TableDelegate for FileList {
     }
 
     fn row_label(&self, row: usize, _: &App) -> Option<SharedString> {
-        let entry = self.entry(row)?;
+        let Some(entry) = self.entry(row) else {
+            return Some(self.naming.as_ref()?.label().into());
+        };
         let details = [Detail::Size, Detail::Modified].map(|detail| detail.text(entry));
         let details = details.into_iter().filter(|text| !text.is_empty());
         let parts = [entry.name.clone(), kind(entry).to_owned()];

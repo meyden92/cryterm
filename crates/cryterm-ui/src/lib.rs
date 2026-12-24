@@ -23,6 +23,7 @@ mod tag_row;
 pub mod terminal_themes;
 mod theme;
 pub mod tokens;
+mod transfer_row;
 mod truncated_text;
 
 pub use assets::Assets;
@@ -41,6 +42,7 @@ pub use production_mark::ProductionMark;
 pub use section_heading::SectionHeading;
 pub use tag_chip::TagChip;
 pub use tag_row::TagRow;
+pub use transfer_row::TransferRow;
 pub use truncated_text::TruncatedText;
 
 use gpui_kit::App;

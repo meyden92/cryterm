@@ -230,6 +230,11 @@ impl<'a> Window<'a> {
     /// Presses the mouse button on a tab and moves the tab, without letting go.
     pub fn start_dragging_tab(&mut self, position: usize) {
         let from = self.tab_bounds(position).center();
+        self.start_dragging(from);
+    }
+
+    /// The same with whatever is there.
+    pub fn start_dragging(&mut self, from: Point<Pixels>) {
         let pressed_button = Some(MouseButton::Left);
         let down = MouseDownEvent {
             button: MouseButton::Left,
@@ -679,12 +684,26 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    #[track_caller]
+    pub fn click_button(&mut self, label: &str) {
+        let buttons = self.elements(Role::Button);
+        let button = buttons.iter().find(|button| button.label() == Some(label));
+        let button = button.unwrap_or_else(|| panic!("no {label} in {buttons:?}"));
+        let id = button.path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
     pub fn choose_in_menu(&mut self, title: &str) {
         let items = self.elements(Role::MenuItem);
         let item = items.iter().find(|item| item.label() == Some(title));
         let item = item.unwrap_or_else(|| panic!("no {title} in {items:?}"));
-        let id = item.path().last().unwrap().clone();
-        self.update(|window, cx| window.click(id, cx));
+        // Other things have the same numbers.
+        let [.., menu, id] = item.path() else {
+            panic!("{item:?}");
+        };
+        let (menu, id) = (menu.clone(), id.clone());
+        self.update(|window, cx| window.within(menu).click(id, cx));
         self.cx.run_until_parked();
     }
 

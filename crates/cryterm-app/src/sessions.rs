@@ -335,7 +335,7 @@ impl Sessions {
         let shells = live.iter().filter(|it| it.shell().is_some()).count();
         let running = [(live.len() - shells, "session"), (shells, "local shell")];
         let names: Vec<_> = live.iter().map(|terminal| terminal.title(cx)).collect();
-        let question = question::to_close(&running).filter(|_| names.len() > 1);
+        let question = question::to_close(&running, &[]).filter(|_| names.len() > 1);
         let Some((title, answer)) = question else {
             return self.close(tab, window, cx);
         };

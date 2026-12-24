@@ -1,3 +1,6 @@
+mod changes;
+mod drops;
+
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -20,8 +23,13 @@ use gpui_kit::{
     prelude::*,
 };
 
+pub use changes::TrashForTests;
+use changes::{CopyToOtherSide, Delete, Notice, Rename};
+pub(crate) use changes::{Named, Naming, details_button, problem_list};
+
 use crate::{
     AreaContext, FilesState, Hold,
+    file_drag::drop_target,
     file_list::{Contents, FileList, is_folder},
     file_place::{Place, PlaceChosen, PlaceMenu},
     file_texts::count,
@@ -44,6 +52,12 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("enter", OpenEntry, context),
         KeyBinding::new("backspace", GoUp, context),
         KeyBinding::new("tab", SwitchPane, context),
+        KeyBinding::new("f2", Rename, context),
+        KeyBinding::new("f5", CopyToOtherSide, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-backspace", Delete, context),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("delete", Delete, context),
     ]);
 }
 
@@ -71,6 +85,15 @@ pub(crate) enum Half {
 pub(crate) enum FilePaneEvent {
     /// The keyboard should go to the other half.
     SwitchPane,
+    /// These files should be copied to where the other half is.
+    CopyToOtherSide(Vec<FilePath>),
+    /// Something in these folders has changed. The half with this event then selects
+    /// some of it.
+    Changed {
+        place: Place,
+        folders: Vec<FilePath>,
+        select: Vec<FilePath>,
+    },
 }
 
 /// How far the shown folder is.
@@ -110,6 +133,7 @@ pub(crate) struct FilePane {
     select_next: Vec<FilePath>,
     /// The beginning of a name, and when its last letter came.
     typed_name: Option<(String, Instant)>,
+    notice: Option<Notice>,
     table: Entity<TableState<FileList>>,
     path_bar: Entity<PathBar>,
     menu: Entity<PlaceMenu>,
@@ -127,7 +151,7 @@ impl FilePane {
         cx: &mut Context<Self>,
     ) -> Self {
         let pane = cx.weak_entity();
-        let list = FileList::new(pane, browsing.read(cx).shows_hidden);
+        let list = FileList::new(half, pane.clone(), browsing.read(cx).shows_hidden);
         let table = cx.new(|cx| {
             TableState::new(list, window, cx)
                 .multiple(true)
@@ -136,7 +160,15 @@ impl FilePane {
                 .col_resizable(false)
                 .col_selectable(false)
         });
-        let path_bar = cx.new(|cx| PathBar::new(window, cx));
+        let path_bar = cx.new(|cx| {
+            let mut bar = PathBar::new(window, cx);
+            bar.decorate_parts(move |index, part, _| {
+                drop_target(part, &pane, move |pane| {
+                    pane.folder.as_ref()?.parts().into_iter().nth(index)
+                })
+            });
+            bar
+        });
         let menu = cx.new(|cx| PlaceMenu::new(context.clone(), window, cx));
         let subscriptions = [
             cx.observe(&browsing, |pane, browsing, cx| {
@@ -159,7 +191,7 @@ impl FilePane {
             ),
             cx.subscribe_in(&table, window, |pane, _, event, window, cx| {
                 if let TableEvent::DoubleClickedRow(row) = event {
-                    pane.open(*row, window, cx);
+                    pane.open_row(*row, window, cx);
                 }
             }),
             cx.subscribe_in(&path_bar, window, |pane, _, event, window, cx| {
@@ -184,6 +216,7 @@ impl FilePane {
             typed_task: Task::ready(()),
             select_next: Vec::new(),
             typed_name: None,
+            notice: None,
             table,
             path_bar,
             menu,
@@ -219,6 +252,10 @@ impl FilePane {
 
     pub fn place(&self) -> Option<&Place> {
         self.place.as_ref()
+    }
+
+    pub fn shows(&self, place: &Place, folder: &FilePath) -> bool {
+        self.place.as_ref() == Some(place) && self.folder.as_ref() == Some(folder)
     }
 
     pub fn folder(&self) -> Option<&FilePath> {
@@ -405,15 +442,9 @@ impl FilePane {
         }
     }
 
-    /// The same, and selects these files after that.
-    pub fn reload_and_select(
-        &mut self,
-        paths: Vec<FilePath>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Selects these files as soon as the folder is read again.
+    pub fn select_next(&mut self, paths: Vec<FilePath>) {
         self.select_next = paths;
-        self.reload(window, cx);
     }
 
     fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -548,20 +579,27 @@ impl FilePane {
             // Fails when the window is gone.
             let _ = pane.update_in(cx, |pane, window, cx| match found {
                 Ok(()) => {
+                    // The user may have gone on to something else.
+                    let is_typing = bar.read(cx).is_typing(window, cx);
                     pane.go_to(folder, window, cx);
-                    pane.focus(window, cx);
+                    if is_typing {
+                        pane.focus(window, cx);
+                    }
                 }
                 Err(error) => bar.update(cx, |bar, cx| bar.set_problem(error.to_string(), cx)),
             });
         });
     }
 
-    fn open(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.table.read(cx).delegate().entry(row).cloned() else {
-            return;
-        };
-        if is_folder(&entry) {
-            return self.go_to(entry.path, window, cx);
+    fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.table.read(cx).delegate().entry(row).cloned() {
+            self.open(&entry, window, cx);
+        }
+    }
+
+    fn open(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if is_folder(entry) {
+            return self.go_to(entry.path.clone(), window, cx);
         }
         if let FilePath::Device(path) = &entry.path {
             cx.open_with_system(path);
@@ -578,6 +616,9 @@ impl FilePane {
 
     /// Jumps to a name that begins with what the user types.
     fn handle_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_naming(cx) {
+            return;
+        }
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let typed = keystroke.key_char.as_ref();
@@ -714,6 +755,17 @@ impl FilePane {
             .and_then(|host| production_mark(host, hosts, cx));
         let shows_hidden = self.browsing.read(cx).shows_hidden;
         let browsing = self.browsing.clone();
+        let pane = cx.entity();
+        let is_reachable = self.files(cx).is_some();
+        let create = move |label: &'static str, named: Named| {
+            let pane = pane.clone();
+            PopupMenuItem::new(label)
+                .disabled(!is_reachable)
+                .on_click(move |_, window, cx| {
+                    let named = named.clone();
+                    pane.update(cx, |pane, cx| pane.start_naming(named, window, cx));
+                })
+        };
         let first = div()
             .flex()
             .items_center()
@@ -727,7 +779,7 @@ impl FilePane {
                     .icon(IconName::RefreshCw)
                     .accessibility_label("Reload")
                     .tooltip("Reload")
-                    .disabled(self.files(cx).is_none())
+                    .disabled(!is_reachable)
                     .on_click(cx.listener(|pane, _, window, cx| pane.reload(window, cx))),
             )
             .child(
@@ -738,16 +790,19 @@ impl FilePane {
                     .accessibility_label("More")
                     .dropdown_menu(move |menu, _, _| {
                         let browsing = browsing.clone();
-                        menu.item(
-                            PopupMenuItem::new("Show hidden files")
-                                .checked(shows_hidden)
-                                .on_click(move |_, _, cx| {
-                                    browsing.update(cx, |browsing, cx| {
-                                        browsing.shows_hidden = !browsing.shows_hidden;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
+                        menu.item(create("New folder", Named::NewFolder))
+                            .item(create("New file", Named::NewFile))
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Show hidden files")
+                                    .checked(shows_hidden)
+                                    .on_click(move |_, _, cx| {
+                                        browsing.update(cx, |browsing, cx| {
+                                            browsing.shows_hidden = !browsing.shows_hidden;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
                     }),
             );
         div()
@@ -774,13 +829,16 @@ impl FilePane {
                 });
             });
         };
-        div()
+        let list = div()
+            .id("files-of-folder")
             .flex_1()
             .min_h_0()
-            .key_context(KEY_CONTEXT)
+            .key_context(KEY_CONTEXT);
+        let pane = cx.entity().downgrade();
+        drop_target(list, &pane, |pane| pane.folder.clone())
             .on_action(cx.listener(|pane, _: &OpenEntry, window, cx| {
                 if let Some(row) = pane.table.read(cx).selected_row() {
-                    pane.open(row, window, cx);
+                    pane.open_row(row, window, cx);
                 }
             }))
             .on_action(cx.listener(|pane, _: &GoUp, window, cx| {
@@ -789,7 +847,22 @@ impl FilePane {
                 }
             }))
             .on_action(cx.listener(|_, _: &SwitchPane, _, cx| cx.emit(FilePaneEvent::SwitchPane)))
+            .on_action(cx.listener(|pane, _: &CopyToOtherSide, _, cx| {
+                pane.copy_to_other_side(&pane.selected(cx), cx);
+            }))
+            .on_action(cx.listener(|pane, _: &Rename, window, cx| {
+                let table = pane.table.read(cx);
+                let row = table.selected_row();
+                let entry = row.and_then(|row| table.delegate().entry(row));
+                if let Some(path) = entry.map(|entry| entry.path.clone()) {
+                    pane.start_naming(Named::Existing(path), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|pane, _: &Delete, window, cx| {
+                pane.ask_to_delete(&pane.selected(cx), window, cx);
+            }))
             .on_key_down(cx.listener(Self::handle_key))
+            .test_support()
             .on_prepaint(hide_columns)
             .child(
                 DataTable::new(&self.table)
@@ -846,6 +919,7 @@ impl Render for FilePane {
             );
         };
         pane.child(self.head(place, cx))
+            .children(self.notice(cx))
             .child(self.list_of_files(cx))
             .children(self.skipped_notice())
     }

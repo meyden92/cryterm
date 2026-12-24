@@ -13,7 +13,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::Sessions;
+use crate::{Sessions, file_texts::count};
 
 pub(crate) struct Question<Yes = fn() -> Button> {
     pub title: SharedString,
@@ -29,24 +29,44 @@ pub(crate) fn answer(label: impl Into<SharedString>) -> Button {
 }
 
 /// The title of the question before this ends, and what the main button says. Takes how
-/// many of everything go on, with the name of a single one.
-pub(crate) fn to_close(running: &[(usize, &str)]) -> Option<(String, String)> {
-    let running: Vec<_> = running.iter().filter(|(count, _)| *count > 0).collect();
-    let answer = match running.as_slice() {
-        [(_, name)] => format!("Close {name}s"),
-        _ => "Close all".to_owned(),
-    };
-    let names = running.into_iter().map(|(count, name)| match count {
-        1 => format!("1 {name}"),
-        _ => format!("{count} {name}s"),
+/// many of everything go on, with the name of a single one: what is closed and what is
+/// stopped.
+pub(crate) fn to_close(
+    closed: &[(usize, &str)],
+    stopped: &[(usize, &str)],
+) -> Option<(String, String)> {
+    let [closed, stopped] = [closed, stopped].map(|running| {
+        let running = running.iter().filter(|(count, _)| *count > 0);
+        running.collect::<Vec<_>>()
     });
+    let answer = match (closed.as_slice(), stopped.as_slice()) {
+        ([(_, name)], []) => format!("Close {name}s"),
+        ([], [(_, name)]) => format!("Stop {name}s"),
+        ([], _) => "Stop all".to_owned(),
+        (_, []) => "Close all".to_owned(),
+        _ => "Close and stop all".to_owned(),
+    };
+    let title = match (list(&closed), list(&stopped)) {
+        (None, None) => return None,
+        (Some(closed), None) => format!("Close {closed}?"),
+        (None, Some(stopped)) => format!("Stop {stopped}?"),
+        (Some(names), Some(stopped)) => {
+            let comma = if closed.len() > 1 { "," } else { "" };
+            format!("Close {names}{comma} and stop {stopped}?")
+        }
+    };
+    Some((title, answer))
+}
+
+/// Such as "1 session and 2 local shells".
+fn list(running: &[&(usize, &str)]) -> Option<String> {
+    let names = running.iter().map(|(number, name)| count(*number, name));
     let names: Vec<_> = names.collect();
     let (last, others) = names.split_last()?;
-    let names = match others {
+    Some(match others {
         [] => last.clone(),
         _ => format!("{} and {last}", others.join(", ")),
-    };
-    Some((format!("Close {names}?"), answer))
+    })
 }
 
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;

@@ -13,10 +13,10 @@ const PREVIEW_WIDTH: Pixels = px(96.);
 /// What hangs on the pointer while the user drags a tab.
 pub(crate) struct TabDrag(pub Entity<WorkspaceTab>);
 
-/// Its name, below the pointer.
-pub(crate) struct TabDragPreview(pub SharedString);
+/// The name of what is dragged, below the pointer.
+pub(crate) struct DragPreview(pub SharedString);
 
-impl Render for TabDragPreview {
+impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(PREVIEW_WIDTH)
