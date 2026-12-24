@@ -101,6 +101,7 @@ impl Backup {
             recovery: rest.recovery,
             sync: rest.sync,
             unconfirmed_recovery_code: rest.unconfirmed_recovery_code,
+            last_key_number: rest.last_key_number,
             ..contents
         })
     }
@@ -146,6 +147,7 @@ impl PreparedBackup {
             recovery: _,
             sync: _,
             unconfirmed_recovery_code: _,
+            last_key_number: _,
         } = resealed;
         let written = BackupContents {
             created_at: SystemTime::now(),

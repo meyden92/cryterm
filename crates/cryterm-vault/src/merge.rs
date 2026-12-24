@@ -126,6 +126,7 @@ impl Shared {
             settings: Contents::empty().settings,
             sync: None,
             unconfirmed_recovery_code: None,
+            last_key_number: 0,
         };
         for entry in std::mem::take(&mut merge.purged) {
             match entry {
