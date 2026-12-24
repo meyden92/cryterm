@@ -88,6 +88,7 @@ pub async fn synchronize(
         status,
         approvals,
         wait: FIRST_WAIT,
+        connected_at: None,
     };
     loop {
         match sync.stay_connected(&mut changed).await {
@@ -97,6 +98,11 @@ pub async fn synchronize(
                 tracing::warn!("the vault is not synced: {error}");
                 sync.status.send_replace(SyncStatus::NotSaved(error));
             }
+        }
+        // Something on the way may accept every connection and drop it at once.
+        let connected_at = sync.connected_at.take();
+        if connected_at.is_some_and(|at| at.elapsed() > sync.wait) {
+            sync.wait = FIRST_WAIT;
         }
         // Otherwise all devices would come back at the same moment.
         let random = getrandom::u32().expect("the operating system has randomness");
@@ -119,6 +125,8 @@ struct Synchronizer<V> {
     approvals: mpsc::Sender<ApprovalRequest>,
     /// How long to wait after the next failure.
     wait: Duration,
+    /// When this connection had exchanged everything for the first time.
+    connected_at: Option<Instant>,
 }
 
 impl<V: SyncedVault> Synchronizer<V> {
@@ -220,7 +228,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Err(error) => return Err(error.into()),
             }
         }
-        self.wait = FIRST_WAIT;
+        self.connected_at.get_or_insert_with(Instant::now);
         let at = SystemTime::now();
         self.status.send_replace(SyncStatus::UpToDate { at });
         Ok(())

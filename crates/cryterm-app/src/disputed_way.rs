@@ -49,23 +49,41 @@ pub(crate) fn disputed_way(
     contents: &Contents,
 ) -> Option<DisputedWay> {
     let conflicts = on_the_way(host, contents);
-    if conflicts.is_empty() {
-        return decided_way(host, accepted?, contents);
-    }
-    let current = conflicts.iter();
+    let is_disputed = |value: &EntryValue| {
+        let mut conflicts = conflicts.iter();
+        conflicts.any(|conflict| conflict.other.is_same_detail(value))
+    };
+    // Another device may have decided some of it while the user was reading.
+    let decided = accepted.into_iter().flatten();
+    let decided = decided.filter(|value| !is_disputed(value));
+    let current = conflicts.iter().map(|conflict| &conflict.other);
+    let current = current.chain(decided);
     let current: Vec<_> = current
-        .filter_map(|conflict| contents.current_value(&conflict.other))
+        .filter_map(|value| contents.current_value(value))
         .collect();
-    if accepted.is_some_and(|accepted| accepted == current) {
+    let is_expected =
+        |value: &EntryValue| accepted.is_some_and(|accepted| accepted.contains(value));
+    if current.iter().all(is_expected) {
         return None;
     }
-    let details = conflicts.iter().filter_map(|conflict| {
-        let disputed = disputed(conflict, contents)?;
-        let owner = owner(&conflict.other, host, contents);
-        let (current, other) = (disputed.current, disputed.other);
-        let values = format!("{owner}{current}, or {other} from {}", disputed.device);
-        Some((disputed.detail, values))
-    });
+    let mut details: Vec<_> = conflicts
+        .iter()
+        .filter_map(|conflict| {
+            let disputed = disputed(conflict, contents)?;
+            let owner = owner(&conflict.other, host, contents);
+            let (current, other) = (disputed.current, disputed.other);
+            let values = format!("{owner}{current}, or {other} from {}", disputed.device);
+            Some((disputed.detail, values))
+        })
+        .collect();
+    let surprises = current.iter();
+    let surprises = surprises.filter(|value| !is_expected(value) && !is_disputed(value));
+    let has_surprises = surprises.clone().next().is_some();
+    details.extend(surprises.map(|value| {
+        let text = describe(value, contents);
+        let owner = owner(value, host, contents);
+        (text.detail, format!("{owner}{}", text.value))
+    }));
     let has_several = conflicts.iter().enumerate().any(|(index, conflict)| {
         let mut before = conflicts[..index].iter();
         before.any(|before| before.other.is_same_detail(&conflict.other))
@@ -77,49 +95,27 @@ pub(crate) fn disputed_way(
         Some(missing) => Some(why_not(missing)),
         None => has_several.then_some("There are several. Choose one in the side panel."),
     };
-    let mut description = format!(
-        "Two devices have changed how to connect to “{}” differently.",
-        name_of(host, contents)?
-    );
+    let name = name_of(host, contents)?;
+    let mut description = match conflicts.is_empty() {
+        true => {
+            format!("Another device has just decided how to connect to “{name}”, but not like you.")
+        }
+        false => format!("Two devices have changed how to connect to “{name}” differently."),
+    };
+    if has_surprises && !conflicts.is_empty() {
+        description = format!("{description} Another one has just decided a part of it.");
+    }
     if let Some(obstacle) = obstacle {
         description = format!("{description} The other values cannot be used here. {obstacle}");
     }
     Some(DisputedWay {
         description,
-        details: details.collect(),
-        current,
-        others: match obstacle {
-            Some(_) => None,
-            None => Some(conflicts.into_iter().cloned().collect()),
-        },
-    })
-}
-
-/// What another device has decided while the user was reading the question.
-fn decided_way(host: HostId, accepted: &[EntryValue], contents: &Contents) -> Option<DisputedWay> {
-    let current = accepted.iter();
-    let current: Vec<_> = current
-        .filter_map(|value| contents.current_value(value))
-        .collect();
-    let decided = current.iter().filter(|value| !accepted.contains(value));
-    let details: Vec<_> = decided
-        .map(|value| {
-            let text = describe(value, contents);
-            let owner = owner(value, host, contents);
-            (text.detail, format!("{owner}{}", text.value))
-        })
-        .collect();
-    if details.is_empty() {
-        return None;
-    }
-    let name = name_of(host, contents)?;
-    Some(DisputedWay {
-        description: format!(
-            "Another device has just decided how to connect to “{name}”, but not like you."
-        ),
         details,
         current,
-        others: None,
+        others: match obstacle {
+            None if !conflicts.is_empty() => Some(conflicts.into_iter().cloned().collect()),
+            _ => None,
+        },
     })
 }
 
