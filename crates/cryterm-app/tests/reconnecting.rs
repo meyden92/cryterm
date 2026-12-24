@@ -166,9 +166,11 @@ async fn stops_and_goes_ahead_when_the_user_wants(cx: &mut TestAppContext) {
         },
     ];
     for connect in connect {
+        host.set_answers(false);
         lose(&mut window, &host);
         connect(&mut window, &atlas);
         assert_eq!(window.state(), SessionState::Connecting);
+        host.set_answers(true);
         window.wait_for_state(SessionState::Connected);
     }
     assert_eq!(window.titles(), ["Vault", "atlas"]);

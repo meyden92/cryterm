@@ -60,4 +60,5 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and test
-        run: just test
+        # All failures at once, because another run would be expensive.
+        run: just test --no-fail-fast

@@ -581,7 +581,11 @@ async fn waits_for_a_port_that_the_host_still_holds(cx: &mut TestAppContext) {
     });
     assert_eq!(state(&mut window, "web"), RECONNECTING);
     drop(holder);
-    wait_for(&mut window, "web", RUNNING);
+    // Nobody knows how many attempts there were, and so how long the next wait is.
+    window.wait_until("it runs again", |window| {
+        window.advance_clock(Duration::from_secs(1));
+        state(window, "web") == RUNNING
+    });
     assert_eq!(talk(&mut program(there), "again"), "again");
 }
 

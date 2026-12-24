@@ -175,11 +175,11 @@ async fn leaves_an_ended_session_ended_and_starts_local_shells_anew(cx: &mut Tes
     };
     window.wait_until("the shell runs", is_running);
     window.run_command(match cfg!(windows) {
-        true => "set /A 40+2",
-        false => "echo $((40 + 2))",
+        true => "set /A 40000+2",
+        false => "echo $((40000 + 2))",
     });
     window.wait_until("the shell has answered", |window| {
-        window.active_screen().contains("42")
+        window.active_screen().contains("40002")
     });
     window.run_command("exit");
     window.wait_until("the shell is over", |window| !is_running(window));
@@ -191,7 +191,7 @@ async fn leaves_an_ended_session_ended_and_starts_local_shells_anew(cx: &mut Tes
     window.wait_until("the shell runs", is_running);
     let histories = histories(&mut window);
     assert!(histories[0].starts_with("from before"));
-    assert!(histories[1].contains("42"), "{histories:?}");
+    assert!(histories[1].contains("40002"), "{histories:?}");
     window.click_tab(1);
     window.look_at_shown();
     assert_eq!(window.state(), SessionState::NotBegun);
