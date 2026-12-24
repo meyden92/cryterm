@@ -899,6 +899,18 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
+async fn stays_in_view_whatever_the_hosts_are_filtered_by(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.click_tab(0);
+    window.click("filter");
+    window.input("no host is called like this");
+    assert!(window.is_there("no-match"));
+    assert_eq!(window.tiles("live-sessions").len(), 1);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
 async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
     let test_host = TestHost::shared();
     let atlas = test_host.named("atlas");
