@@ -311,6 +311,7 @@ impl Render for SnippetDialog {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_M)
+            .text_size(tokens::FONT_SIZE_M)
             .children(self.reason.map(|text| hint("snippet-reason", text)))
             .children(values)
             .child(labelled("Preview", preview))
