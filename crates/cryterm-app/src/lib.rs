@@ -75,6 +75,7 @@ mod open_files;
 mod output;
 mod panel_form;
 mod passphrase_form;
+mod permissions_form;
 mod programs;
 mod question;
 mod quick_target;

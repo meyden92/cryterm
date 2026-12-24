@@ -48,26 +48,28 @@ pub struct ModeChange {
     /// These bits get the values of `bits`, all others stay.
     pub mask: u32,
     pub bits: u32,
-    /// Also everything in a folder. There, only files that somebody can execute already
-    /// become executable.
+    /// Also everything in a folder. Then only files that somebody can execute already become
+    /// executable, and whoever may read a folder may also enter it.
     pub with_contents: bool,
 }
 
+const READ: u32 = 0o444;
 const EXECUTE: u32 = 0o111;
 
 impl ModeChange {
-    /// What becomes of `mode` for something in a folder that is changed with its contents.
-    fn applied_within(self, mode: u32, kind: EntryKind) -> u32 {
-        let can_be_executed = kind == EntryKind::Folder || mode & EXECUTE != 0;
-        let mask = match can_be_executed {
-            true => self.mask,
-            false => self.mask & !EXECUTE,
-        };
-        Self { mask, ..self }.applied(mode)
-    }
-
-    fn applied(self, mode: u32) -> u32 {
-        mode & !self.mask | self.bits & self.mask
+    /// What becomes of `mode`.
+    fn applied(self, mode: u32, kind: EntryKind) -> u32 {
+        let Self {
+            mut mask, mut bits, ..
+        } = self;
+        if self.with_contents {
+            match kind {
+                EntryKind::Folder => bits |= (bits & READ) >> 2,
+                _ if mode & EXECUTE == 0 => mask &= !EXECUTE,
+                _ => {}
+            }
+        }
+        mode & !mask | bits & mask
     }
 }
 
@@ -377,36 +379,27 @@ impl Files {
             // that.
             let others = &tree.others;
             let mut changes = pin!(each(0..others.len(), |index| {
-                self.set_mode(&others[index], ModeChange::applied_within, change)
+                self.set_mode(&others[index], change)
             }));
             while let Some(problem) = changes.next().await {
                 problems.extend(problem);
             }
             for folder in tree.folders.iter().skip(1).rev() {
-                let changed = self.set_mode(folder, ModeChange::applied_within, change);
-                problems.extend(changed.await);
+                problems.extend(self.set_mode(folder, change).await);
             }
-            problems.extend(
-                self.set_mode(&root, |change, mode, _| change.applied(mode), change)
-                    .await,
-            );
+            problems.extend(self.set_mode(&root, change).await);
         }
         problems
     }
 
-    async fn set_mode(
-        &self,
-        node: &Node,
-        applied: impl Fn(ModeChange, u32, EntryKind) -> u32,
-        change: ModeChange,
-    ) -> Option<Problem> {
+    async fn set_mode(&self, node: &Node, change: ModeChange) -> Option<Problem> {
         let Details { kind, mode, .. } = node.details;
         if kind == EntryKind::Link {
             return None;
         }
         let changed = async {
             let mode = mode.ok_or(FileError::Unsupported)?;
-            let new = applied(change, mode, kind);
+            let new = change.applied(mode, kind);
             if new == mode {
                 return Ok(());
             }

@@ -250,8 +250,14 @@ async fn changes_the_rights_of_a_folder_with_everything_in_it() {
         let paths = [side.at("site")];
         let problems = side.files.change_mode(&paths, change(0o777, 0o755)).await;
         assert_eq!(problems, []);
-        let modes = modes.map(|(path, _)| side.mode(path));
-        assert_eq!(modes, [0o600, 0o2755, 0o644, 0o755, 0o755, 0o644]);
+        let after = modes.map(|(path, _)| side.mode(path));
+        assert_eq!(after, [0o600, 0o2755, 0o644, 0o755, 0o755, 0o644]);
+
+        // Whoever can read a folder can also enter it.
+        let problems = side.files.change_mode(&paths, change(0o777, 0o640)).await;
+        assert_eq!(problems, []);
+        let after = modes.map(|(path, _)| side.mode(path));
+        assert_eq!(after, [0o600, 0o2750, 0o640, 0o640, 0o750, 0o640]);
 
         // The way into the folder ends only behind everything in it.
         let problems = side.files.change_mode(&paths, change(0o777, 0)).await;

@@ -3,7 +3,7 @@
 use gpui_kit::{
     App, DismissEvent, Entity, EventEmitter, Pixels, Render, SharedString, Window,
     component::{
-        WindowExt,
+        Disableable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::{DialogEntrance, DialogFooter, DialogId},
     },
@@ -25,6 +25,11 @@ pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
     /// Runs for Escape and for the other button.
     fn cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
+    }
+
+    /// Whether the main button can be pressed.
+    fn is_ready(&self) -> bool {
+        true
     }
 
     /// Another name for the main button, depending on what has been typed.
@@ -66,6 +71,7 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
     let title = title.into();
     window.open_dialog(cx, move |dialog, _, cx| {
         let main = form.read(cx).main_button(cx).unwrap_or(main);
+        let is_ready = form.read(cx).is_ready();
         let submit = || {
             let form = form.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -107,6 +113,7 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
                         Button::new("submit-form")
                             .primary()
                             .label(main)
+                            .disabled(!is_ready)
                             .on_click(move |_, window, cx| click(window, cx)),
                     ),
             )

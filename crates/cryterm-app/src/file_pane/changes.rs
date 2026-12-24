@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use cryterm_files::{Entry, FileError, FilePath, Files, Problem};
+use cryterm_files::{Entry, EntryKind, FileError, FilePath, Files, ModeChange, Problem};
 use cryterm_ui::{TruncatedText, tokens};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, Focusable, Global, Hsla, IntoElement, Role,
@@ -24,6 +24,8 @@ use crate::{
     file_list::is_folder,
     file_place::Place,
     file_texts::count,
+    form_dialog::open_form,
+    permissions_form::PermissionsForm,
     question::{self, Question},
     runtime,
 };
@@ -129,6 +131,9 @@ impl FilePane {
                     });
                 })
             };
+        // The rights there are of another kind.
+        let has_rights = !matches!(entry.path, FilePath::Device(_)) || !cfg!(windows);
+        let has_rights = has_rights && entry.kind != EntryKind::Link;
         let is_file_of_host = matches!(entry.path, FilePath::Host(_)) && !is_folder(entry);
         menu.item(single("Open", Self::open))
             .when(is_file_of_host, |menu| {
@@ -144,6 +149,11 @@ impl FilePane {
             .item(item("Copy path", |pane, entries, _, cx| {
                 pane.copy_paths(&entries, cx);
             }))
+            .when(has_rights, |menu| {
+                menu.item(item("Permissions…", |pane, entries, window, cx| {
+                    pane.ask_for_rights(entries, window, cx);
+                }))
+            })
             .separator()
             .item(item("Delete…", |pane, entries, window, cx| {
                 pane.ask_to_delete(&entries, window, cx);
@@ -353,14 +363,10 @@ impl FilePane {
         let forever = matches!(place, Place::Host(_)).then(|| "This cannot be undone.".to_owned());
         let description: Vec<_> = folders.into_iter().chain(forever).collect();
         let is_device = matches!(place, Place::Device);
-        let hosts = self.context.hosts.read(cx);
-        let is_production = place
-            .host()
-            .is_some_and(|host| hosts.is_production(host, cx));
         let question = Question {
             title: title.into(),
             description: description.join(" ").into(),
-            is_production,
+            is_production: self.is_production(cx),
             details: None,
             yes: move || {
                 let button = Button::new("confirm-delete-files");
@@ -380,6 +386,52 @@ impl FilePane {
             });
         };
         question::ask(question, on_yes, self.context.sessions.clone(), window, cx);
+    }
+
+    /// Links have no rights of their own.
+    fn ask_for_rights(
+        &mut self,
+        mut entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        entries.retain(|entry| entry.kind != EntryKind::Link);
+        let title = match entries.as_slice() {
+            [] => return,
+            [entry] => format!("Permissions of “{}”", entry.name),
+            entries => format!("Permissions of {}", count(entries.len(), "item")),
+        };
+        let is_production = self.is_production(cx);
+        let paths: Vec<_> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let (place, folder) = (self.place.clone(), self.folder.clone());
+        let pane = cx.entity();
+        let on_change = move |change: ModeChange, window: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| {
+                // Of what the user has seen.
+                if pane.place == place && pane.folder == folder {
+                    pane.change_rights(paths.clone(), change, cx);
+                    pane.focus(window, cx);
+                }
+            });
+        };
+        let form =
+            cx.new(|cx| PermissionsForm::new(&entries, is_production, on_change, window, cx));
+        let sessions = self.context.sessions.clone();
+        open_form(title, ("Apply", "Cancel"), form, sessions, window, cx);
+    }
+
+    fn change_rights(&mut self, paths: Vec<FilePath>, change: ModeChange, cx: &mut Context<Self>) {
+        let folders = self.folder.iter().cloned().collect();
+        let change_mode = move |files: Files, paths: Vec<_>| async move {
+            files.change_mode(&paths, change).await
+        };
+        self.change(paths, folders, "changed", change_mode, cx);
+    }
+
+    /// Whether it shows a production Host.
+    fn is_production(&self, cx: &App) -> bool {
+        let place = self.place.as_ref();
+        place.is_some_and(|place| place.is_production(&self.context.hosts, cx))
     }
 
     fn delete(&mut self, paths: Vec<FilePath>, cx: &mut Context<Self>) {

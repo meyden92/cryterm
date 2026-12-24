@@ -80,6 +80,7 @@ impl TransferList {
                 TransferState::Finished { problems } => !problems.is_empty(),
                 _ => false,
             });
+        row = row.production(entry.to.is_production(hosts, cx));
         let is_over = matches!(entry.state, TransferState::Finished { .. });
         if let Some(part) = part(&entry.progress).filter(|_| !is_over) {
             row = row.progress(part);

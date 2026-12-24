@@ -40,6 +40,11 @@ impl Place {
         }
     }
 
+    pub fn is_production(&self, hosts: &Entity<Hosts>, cx: &App) -> bool {
+        self.host()
+            .is_some_and(|host| hosts.read(cx).is_production(host, cx))
+    }
+
     /// The same within a sentence.
     pub fn name_in_text(&self, hosts: &Entity<Hosts>, cx: &App) -> SharedString {
         match self {

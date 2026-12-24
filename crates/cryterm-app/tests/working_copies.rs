@@ -461,7 +461,7 @@ mod programs {
         window.open_file(RIGHT, SCRIPT);
         window.choose_file(Some(editor.clone()));
         let file = told(&mut window, &editor);
-        assert_eq!(on_this_device(&data_dir), [file.clone()]);
+        assert_eq!(on_this_device(&data_dir), std::slice::from_ref(&file));
         assert_eq!(file.file_name().unwrap(), SCRIPT);
         assert_eq!(fs::read_to_string(&file).unwrap(), "script");
         assert_eq!(window.opened_file(), None);

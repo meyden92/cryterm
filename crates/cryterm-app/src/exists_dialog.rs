@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use cryterm_files::{Entry, ExistsAnswer, FilePath};
-use cryterm_ui::{DetailList, tokens};
+use cryterm_ui::{DetailList, ProductionMark, tokens};
 use gpui_kit::{
     App, Entity, Window,
     component::{
@@ -48,8 +48,11 @@ pub(crate) fn ask_about_existing(
         .row("Existing file", describe(target, source))
         .row("New file", describe(source, target));
     let for_all = cx.new(|_| false);
+    let target = entry.to.clone();
+    let hosts = hosts.clone();
     let dialog = window.open_alert_dialog(cx, move |alert, _, cx| {
         let is_for_all = *for_all.read(cx);
+        let is_production = target.is_production(&hosts, cx);
         let answer = |answer: ExistsAnswer, for_all: bool| {
             let transfers = transfers.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -77,6 +80,9 @@ pub(crate) fn ask_about_existing(
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_M)
+                    .when(is_production, |content| {
+                        content.child(div().flex().child(ProductionMark::new("production")))
+                    })
                     .child(details.clone())
                     .child(
                         Checkbox::new("answer-for-all")
