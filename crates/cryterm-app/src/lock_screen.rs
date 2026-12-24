@@ -149,7 +149,12 @@ impl LockScreen {
                 cx.intercept_keystrokes(move |_, _, cx| {
                     let now = cx.background_executor().now();
                     // Fails when the Vault is open.
-                    let _ = screen.update(cx, |screen, _| screen.last_key = Some(now));
+                    let _ = screen.update(cx, |screen, cx| {
+                        // Whoever signs in has no field for anything secret.
+                        if !matches!(screen.form, Form::Unlock) || !screen.is_synced(cx) {
+                            screen.last_key = Some(now);
+                        }
+                    });
                 }),
             ],
             vault,
