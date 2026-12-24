@@ -1,0 +1,117 @@
+use cryterm_sync::{ApprovalRequest, Stopped, SyncStatus, synchronize};
+use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
+use tokio::sync::{mpsc, watch};
+
+use crate::{VaultEvent, VaultState, runtime};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncEvent {
+    StatusChanged,
+    /// The sync does not go on without the user.
+    Stopped(Stopped),
+    ApprovalRequested(ApprovalRequest),
+}
+
+/// Keeps the Vault in sync while it is open, if the user has turned that on.
+pub struct SyncState {
+    vault: Entity<VaultState>,
+    /// Tells about what the user changes.
+    changed: watch::Sender<()>,
+    /// While the synced Vault is open.
+    running: Option<Running>,
+    _subscriptions: [Subscription; 2],
+}
+
+struct Running {
+    status: SyncStatus,
+    stopped: Option<Stopped>,
+    _tasks: [Task<()>; 2],
+}
+
+impl SyncState {
+    pub fn new(vault: Entity<VaultState>, cx: &mut Context<Self>) -> Self {
+        Self {
+            _subscriptions: [
+                cx.observe(&vault, |sync, _, cx| sync.follow_vault(cx)),
+                cx.subscribe(&vault, |sync, _, event, _| {
+                    if *event == VaultEvent::Changed {
+                        sync.changed.send_replace(());
+                    }
+                }),
+            ],
+            vault,
+            changed: watch::Sender::new(()),
+            running: None,
+        }
+    }
+
+    /// `None` unless a synced Vault is open.
+    pub fn status(&self) -> Option<&SyncStatus> {
+        self.running.as_ref().map(|running| &running.status)
+    }
+
+    /// Why the sync does not go on, if it does not.
+    pub fn stopped(&self) -> Option<Stopped> {
+        self.running.as_ref()?.stopped
+    }
+
+    fn follow_vault(&mut self, cx: &mut Context<Self>) {
+        let vault = self.vault.read(cx);
+        let is_synced = vault.contents().is_some() && vault.sync_server().is_some();
+        if is_synced != self.running.is_some() {
+            self.running = is_synced.then(|| self.run(cx));
+            cx.notify();
+        }
+    }
+
+    fn run(&self, cx: &mut Context<Self>) -> Running {
+        let access = self.vault.update(cx, |vault, cx| vault.access(cx));
+        let status = SyncStatus::Syncing;
+        let (sender, mut statuses) = watch::channel(status);
+        let (approvals, mut requests) = mpsc::channel(1);
+        let changed = self.changed.subscribe();
+        let stopped = runtime::spawn(synchronize(access, changed, sender, approvals));
+        let follow_status = cx.spawn(async move |sync, cx| {
+            // Until the sync has stopped.
+            while statuses.changed().await.is_ok() {
+                let status = *statuses.borrow_and_update();
+                let event = SyncEvent::StatusChanged;
+                // Fails when the state is gone.
+                let _ = sync.update(cx, |sync, cx| {
+                    sync.tell(|running| running.status = status, event, cx);
+                });
+            }
+            let reason = stopped.await;
+            let _ = sync.update(cx, |sync, cx| {
+                let stop = |running: &mut Running| running.stopped = Some(reason);
+                sync.tell(stop, SyncEvent::Stopped(reason), cx);
+            });
+        });
+        let follow_requests = cx.spawn(async move |sync, cx| {
+            while let Some(request) = requests.recv().await {
+                let event = SyncEvent::ApprovalRequested(request);
+                let _ = sync.update(cx, |_, cx| cx.emit(event));
+            }
+        });
+        Running {
+            status,
+            stopped: None,
+            _tasks: [follow_status, follow_requests],
+        }
+    }
+
+    fn tell(
+        &mut self,
+        change: impl FnOnce(&mut Running),
+        event: SyncEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(running) = &mut self.running {
+            change(running);
+            cx.emit(event);
+            cx.notify();
+        }
+    }
+}
+
+impl EventEmitter<SyncEvent> for SyncState {}

@@ -160,6 +160,13 @@ impl SyncRecord {
 }
 
 impl Shared {
+    /// How often this device had sent the Vault by then.
+    pub(crate) fn pushes_of(&self, device: DeviceId) -> u64 {
+        let mut devices = self.devices.iter();
+        let device = devices.find(|known| known.id == device);
+        device.map_or(0, |device| device.pushes)
+    }
+
     pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {
         sealed_secrets_mut(
             &mut self.hosts,

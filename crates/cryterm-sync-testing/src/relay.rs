@@ -8,8 +8,8 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-/// A TCP relay in front of Postgres or a [`TestProvider`](crate::TestProvider)
-/// that can fail in its place, so that the container stays up for other tests.
+/// A TCP relay in front of Postgres, a [`TestProvider`](crate::TestProvider) or a
+/// [`TestServer`](crate::TestServer) that can fail in its place, so that the container stays up for other tests.
 pub struct Relay {
     pub address: SocketAddr,
     frozen: watch::Sender<bool>,

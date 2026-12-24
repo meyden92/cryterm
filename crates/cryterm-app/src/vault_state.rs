@@ -6,9 +6,10 @@ use std::{
 };
 
 use cryterm_ssh::{PrivateKey, private_key_text};
+use cryterm_sync_protocol::UnlockSecret;
 use cryterm_vault::{
-    Backup, Contents, EntryId, KdfCost, KeyId, Password, RecoveryCode, SealedSecret, SecretText,
-    SshKey, Vault, VaultError, VaultId, VaultStatus, status,
+    Backup, Contents, EntryId, JoinSync, KdfCost, KeyId, Password, Protection, RecoveryCode,
+    SealedSecret, SecretText, SshKey, Vault, VaultError, VaultId, VaultStatus, status,
 };
 use gpui_kit::{App, Context, EventEmitter, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -17,7 +18,9 @@ use crate::background::BackgroundQueue;
 
 mod quick_unlock;
 mod stored_key;
+mod sync_access;
 
+pub(crate) use quick_unlock::Proof;
 use quick_unlock::QuickUnlockState;
 use stored_key::StoredKey;
 pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
@@ -76,6 +79,8 @@ type UnconfirmedCode = Arc<Mutex<Option<SealedSecret>>>;
 pub struct VaultState {
     dir: PathBuf,
     phase: VaultPhase,
+    /// What opens the Vault. `None` if there is none or it cannot be read.
+    protection: Option<Protection>,
     /// The one that was open last. Only who opens this one gets back what the window
     /// has kept while it was locked.
     last_open: Option<VaultId>,
@@ -128,6 +133,7 @@ impl VaultState {
         let state = Self {
             dir: dir.clone(),
             phase: VaultPhase::Busy,
+            protection: None,
             last_open: None,
             unconfirmed_code: UnconfirmedCode::default(),
             code_to_show: None,
@@ -143,7 +149,7 @@ impl VaultState {
             finished,
         };
         let find = |state: &mut Self, status, cx: &mut Context<Self>| {
-            state.set_phase(closed_phase(&status), cx);
+            state.close_with(&status, cx);
             if let Ok(VaultStatus::Present { id, .. }) = status {
                 state.ask_for_key(id, cx);
                 state.find_quick_unlock(id, cx);
@@ -216,7 +222,26 @@ impl VaultState {
             move |dir| {
                 let (mut created, code) = Vault::create(dir, &password, KdfCost::calibrate())?;
                 fill(&mut created);
-                Ok((created, code))
+                Ok((created, Some(code)))
+            },
+            cx,
+        )
+    }
+
+    /// Creates a Vault that is synced from the beginning and leaves it open. The user
+    /// has written the Recovery Code down before.
+    pub(crate) fn create_synced(
+        &mut self,
+        join: JoinSync,
+        recovery_code: RecoveryCode,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let fill = fill_new_vault(cx);
+        self.open_new_vault(
+            move |dir| {
+                let mut created = Vault::create_synced(dir, join, &recovery_code)?;
+                fill(&mut created);
+                Ok((created, None))
             },
             cx,
         )
@@ -235,15 +260,19 @@ impl VaultState {
             _ => Vault::create_from_backup,
         };
         self.open_new_vault(
-            move |dir| create(dir, backup, &password, KdfCost::calibrate()),
+            move |dir| {
+                let (created, code) = create(dir, backup, &password, KdfCost::calibrate())?;
+                Ok((created, Some(code)))
+            },
             cx,
         )
     }
 
-    /// Opens the Vault that `create` makes in the folder.
+    /// Opens the Vault that `create` makes in the folder. If there is a Recovery Code,
+    /// the user does not know it yet.
     fn open_new_vault(
         &mut self,
-        create: impl FnOnce(&Path) -> Result<(Vault, RecoveryCode), VaultError> + Send + 'static,
+        create: impl FnOnce(&Path) -> Result<(Vault, Option<RecoveryCode>), VaultError> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let replaces = matches!(self.phase, VaultPhase::Locked(_));
@@ -258,9 +287,11 @@ impl VaultState {
         self.enqueue(
             move |vault| match create(&dir) {
                 Ok((created, recovery_code)) => {
-                    keep(&unconfirmed_code, &recovery_code, &created);
+                    if let Some(code) = &recovery_code {
+                        keep(&unconfirmed_code, code, &created);
+                    }
                     let created = vault.insert(created);
-                    Ok(OpenedVault::new(created, Some(recovery_code)))
+                    Ok(OpenedVault::new(created, recovery_code))
                 }
                 // Another CryTerm may have created one.
                 Err(error) => Err((status(&dir), error)),
@@ -273,7 +304,7 @@ impl VaultState {
                         Ok(())
                     }
                     Err((status, error)) => {
-                        state.set_phase(closed_phase(&status), cx);
+                        state.close_with(&status, cx);
                         Err(error)
                     }
                 }
@@ -287,13 +318,43 @@ impl VaultState {
         password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let open = move |dir: &Path| {
+            let mut opened = Vault::unlock(dir, &password)?;
+            note_entered_password(&mut opened);
+            Ok(opened)
+        };
+        self.unlock_with(open, cx)
+    }
+
+    /// Opens a synced Vault with what the Sync Server gives out after signing in.
+    pub fn unlock_with_secret(
+        &mut self,
+        secret: UnlockSecret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.unlock_with(move |dir| Vault::unlock_with_secret(dir, &secret), cx)
+    }
+
+    /// Opens a synced Vault without the Sync Server. The code stays valid.
+    pub fn unlock_with_recovery_code(
+        &mut self,
+        code: RecoveryCode,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.unlock_with(move |dir| Vault::unlock_with_recovery_code(dir, &code), cx)
+    }
+
+    fn unlock_with(
+        &mut self,
+        open: impl FnOnce(&Path) -> Result<Vault, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
         self.set_busy(cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| {
-                let opened = vault.insert(Vault::unlock(&dir, &password)?);
-                note_entered_password(opened);
+                let opened = vault.insert(open(&dir)?);
                 let code = reveal(&unconfirmed_code, opened);
                 Ok(OpenedVault::new(opened, code))
             },
@@ -422,6 +483,7 @@ impl VaultState {
                 let phase = match result {
                     Ok(()) => {
                         state.confirm_recovery_code();
+                        state.protection = None;
                         cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
                     }
@@ -678,6 +740,7 @@ impl VaultState {
             cx.emit(VaultEvent::Replaced);
         }
         self.code_to_show = opened.code_to_show;
+        self.protection = Some(opened.protection);
         self.set_phase(VaultPhase::Open(Box::new(opened.contents)), cx);
         cx.emit(VaultEvent::Opened);
     }
@@ -687,6 +750,15 @@ impl VaultState {
     fn set_busy(&mut self, cx: &mut Context<Self>) {
         self.stop_asking_for_key();
         self.set_phase(VaultPhase::Busy, cx);
+    }
+
+    /// Before anybody has opened the Vault.
+    fn close_with(&mut self, status: &Result<VaultStatus, VaultError>, cx: &mut Context<Self>) {
+        self.protection = match status {
+            Ok(VaultStatus::Present { protection, .. }) => Some(protection.clone()),
+            _ => None,
+        };
+        self.set_phase(closed_phase(status), cx);
     }
 
     fn set_phase(&mut self, phase: VaultPhase, cx: &mut Context<Self>) {
@@ -727,6 +799,7 @@ impl EventEmitter<VaultEvent> for VaultState {}
 /// What a job tells about the Vault that it has opened.
 struct OpenedVault {
     id: VaultId,
+    protection: Protection,
     contents: Contents,
     code_to_show: Option<RecoveryCode>,
 }
@@ -735,6 +808,7 @@ impl OpenedVault {
     fn new(vault: &Vault, code_to_show: Option<RecoveryCode>) -> Self {
         Self {
             id: vault.id(),
+            protection: vault.protection(),
             contents: vault.contents().clone(),
             code_to_show,
         }
@@ -871,6 +945,10 @@ fn closed_phase(status: &Result<VaultStatus, VaultError>) -> VaultPhase {
         Err(error) => VaultPhase::Locked(Some(*error)),
     }
 }
+
+/// The Sync Server gives out only what this device has left there.
+pub(crate) const OTHER_SECRET: &str = "You are signed in, but the sync server has sent something \
+                                       that does not open this vault.";
 
 /// Why the Vault does not open or a change was not written, in words for the user.
 pub(crate) fn explain(error: VaultError) -> String {

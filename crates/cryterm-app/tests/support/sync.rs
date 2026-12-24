@@ -1,0 +1,97 @@
+use cryterm_sync_protocol::{DeviceToken, ServerAddress};
+use cryterm_sync_testing::{Misbehavior, TestDevice, TestProvider, TestServer, browse};
+use cryterm_vault::{AutoLock, DeviceKeys, JoinSync, RecoveryCode, Vault};
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
+
+use super::{key_store::TestKeyStore, session::Window};
+
+/// A folder with a synced Vault, for a server that knows nothing of it.
+pub fn data_dir_with_synced_vault(server: &str) -> (TempDir, RecoveryCode) {
+    let dir = tempfile::tempdir().unwrap();
+    let code = RecoveryCode::random();
+    let join = JoinSync {
+        server: ServerAddress::parse(server).unwrap(),
+        device_name: "test device".to_owned(),
+        keys: DeviceKeys::random(),
+        token: DeviceToken::new([7; 32]),
+    };
+    drop(Vault::create_synced(dir.path(), join, &code).unwrap());
+    (dir, code)
+}
+
+/// A Sync Server with a user who signs in without being asked anything. Needs the
+/// Postgres from `compose.yaml`.
+pub struct TestSync {
+    // Dropped before the runtime it runs on.
+    server: TestServer,
+    provider: TestProvider,
+    runtime: Runtime,
+}
+
+impl TestSync {
+    pub fn start() -> Self {
+        let runtime = Runtime::new().unwrap();
+        let (server, provider) = runtime.block_on(async {
+            let provider = TestProvider::start().await;
+            provider.sign_in_as("alice");
+            (TestServer::start_with(&provider).await, provider)
+        });
+        Self {
+            server,
+            provider,
+            runtime,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        self.server.url()
+    }
+
+    /// Everyone who signs in from now on is this user. At first it is `alice`.
+    pub fn sign_in_as(&self, user: &str) {
+        self.provider.sign_in_as(user);
+    }
+
+    /// The Sign-in Service takes whoever is signed in there already.
+    pub fn take_old_sign_ins(&self, takes_them: bool) {
+        let misbehavior = takes_them.then_some(Misbehavior::OldSignIn);
+        self.provider.misbehave(misbehavior);
+    }
+
+    /// Lets another device remove this one.
+    pub fn remove(&self, device: &TestDevice) {
+        self.runtime.block_on(device.is_removed());
+    }
+
+    /// The server gives this device something else than what opens its Vault.
+    pub fn give_another_unlock_secret(&self, device: &TestDevice) {
+        self.runtime.block_on(device.gets_another_unlock_secret());
+    }
+
+    /// A device that has turned the sync on.
+    pub fn first_device(&self) -> TestDevice {
+        self.runtime.block_on(TestDevice::first(&self.server))
+    }
+
+    /// Another device of the same user, on which the app does not run, and the
+    /// credential store that opens the Vault there.
+    pub fn another_device(&self, first: &TestDevice) -> (TestDevice, TestKeyStore) {
+        let mut device = self.runtime.block_on(TestDevice::another(first));
+        device.change(|contents| contents.settings.auto_lock = AutoLock::Never);
+        let id = device.with_vault(|vault| vault.id());
+        let key = self.runtime.block_on(device.quit());
+        let store = TestKeyStore::default();
+        store.put(id, &key);
+        (device, store)
+    }
+
+    /// Does in the browser what the window waits for.
+    pub fn sign_in(&self, window: &mut Window) {
+        window.wait_until("the browser is open", |window| {
+            window.label("vault-progress").as_deref() == Some("Continue in your browser…")
+        });
+        self.runtime
+            .block_on(browse(&window.opened_url().expect("it is open")));
+    }
+}

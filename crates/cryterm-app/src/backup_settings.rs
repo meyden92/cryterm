@@ -167,9 +167,13 @@ impl BackupSettings {
     }
 
     fn ask_to_restore(&self, backup: Backup, window: &mut Window, cx: &mut Context<Self>) {
+        let stays = match self.context.vault.read(cx).sync_server() {
+            Some(_) => "The same happens on all your devices. The settings stay",
+            None => "Your master password and the settings stay",
+        };
         let mut description = format!(
             "{} All hosts and keys that are in the vault now are lost for good, also those in \
-             the trash. Your master password and the settings stay, and sessions go on.",
+             the trash. {stays}, and sessions go on.",
             describe(&backup)
         );
         for unsaved in self.context.unsaved_input(cx) {

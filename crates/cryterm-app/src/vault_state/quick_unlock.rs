@@ -3,10 +3,13 @@
 
 use std::time::{Duration, SystemTime};
 
-use cryterm_vault::{Password, Vault, VaultError, VaultId, VaultKey};
+use cryterm_sync_protocol::UnlockSecret;
+use cryterm_vault::{Password, Protection, Vault, VaultError, VaultId, VaultKey};
 use gpui_kit::{Context, Task};
 
-use super::{OpenedVault, VaultPhase, VaultState, explain, note_entered_password, reveal};
+use super::{
+    OTHER_SECRET, OpenedVault, VaultPhase, VaultState, explain, note_entered_password, reveal,
+};
 use crate::quick_unlock::{
     Availability, QuickUnlockError, QuickUnlocker, delete_envelope, read_envelope, write_envelope,
 };
@@ -41,7 +44,7 @@ impl QuickUnlockProblem {
     }
 
     /// In words for the user.
-    pub fn explain(self) -> &'static str {
+    pub fn explain(self, is_synced: bool) -> &'static str {
         match self {
             Self::PasswordDue => {
                 "You last entered your master password more than 14 days ago. Enter it now, then \
@@ -50,6 +53,11 @@ impl QuickUnlockProblem {
             Self::ClockSetBack => {
                 "The clock of this computer is behind the time at which you last entered your \
                  master password. Enter it now, then Quick Unlock works again."
+            }
+            Self::Invalidated if is_synced => {
+                "Quick Unlock is off now, because the fingerprints on this device have changed or \
+                 its file no longer fits the vault. Sign in to unlock the vault. After that, you \
+                 can switch Quick Unlock on again in the settings."
             }
             Self::Invalidated => {
                 "Quick Unlock is off now, because the fingerprints on this device have changed or \
@@ -63,6 +71,13 @@ impl QuickUnlockProblem {
             Self::Failed => "Quick Unlock has failed.",
         }
     }
+}
+
+/// Shows that it is the user who switches Quick Unlock on.
+pub(crate) enum Proof {
+    Password(Password),
+    /// The user has just signed in.
+    SignIn(UnlockSecret),
 }
 
 /// Why the Vault stays locked although the user has confirmed.
@@ -158,14 +173,23 @@ impl VaultState {
     /// Switches Quick Unlock on for the open Vault, or tells the user why not.
     pub(crate) fn switch_on_quick_unlock(
         &mut self,
-        password: Password,
+        proof: Proof,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let system = QuickUnlocker::system(cx);
         let switch_on = move |vault: &mut Option<Vault>| {
             let vault = vault.as_mut().ok_or(explain(VaultError::Missing))?;
-            if !vault.verify_password(&password).map_err(explain)? {
-                return Err(explain(VaultError::WrongSecret));
+            match &proof {
+                Proof::Password(password) => {
+                    if !vault.verify_password(password).map_err(explain)? {
+                        return Err(explain(VaultError::WrongSecret));
+                    }
+                }
+                Proof::SignIn(secret) => {
+                    if !vault.verify_unlock_secret(secret).map_err(explain)? {
+                        return Err(OTHER_SECRET.to_owned());
+                    }
+                }
             }
             let sealed = match system {
                 Some(system) => system.seal(vault.key()),
@@ -174,13 +198,17 @@ impl VaultState {
             let envelope = sealed.map_err(|error| {
                 let problem = QuickUnlockProblem::of(error);
                 let problem = problem.unwrap_or(QuickUnlockProblem::Failed);
-                problem.explain().to_owned()
+                problem
+                    .explain(vault.protection() != Protection::Password)
+                    .to_owned()
             })?;
             write_envelope(vault, &envelope).map_err(|error| {
                 tracing::error!("the file of quick unlock is not written: {error}");
                 "The file of Quick Unlock cannot be written.".to_owned()
             })?;
-            note_entered_password(vault);
+            if let Proof::Password(_) = proof {
+                note_entered_password(vault);
+            }
             Ok((vault.contents().clone(), envelope))
         };
         let finish = |state: &mut Self, result, cx: &mut Context<Self>| {
@@ -270,9 +298,12 @@ impl VaultState {
                 VaultError::WrongSecret => Refusal::Problem(QuickUnlockProblem::Invalidated),
                 error => Refusal::Vault(error),
             })?;
-            let entered_at = opened.contents().settings.password_entered_at;
-            if let Some(problem) = why_password_is_due(entered_at, SystemTime::now()) {
-                return Err(Refusal::Problem(problem));
+            // Without a password nobody can forget it, and the server may be gone.
+            if opened.protection() == Protection::Password {
+                let entered_at = opened.contents().settings.password_entered_at;
+                if let Some(problem) = why_password_is_due(entered_at, SystemTime::now()) {
+                    return Err(Refusal::Problem(problem));
+                }
             }
             let opened = vault.insert(opened);
             let code = reveal(&unconfirmed_code, opened);
