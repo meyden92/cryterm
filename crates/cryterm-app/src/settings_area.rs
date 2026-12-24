@@ -12,6 +12,7 @@ use crate::{
     global_terminal_settings::GlobalTerminalSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
+    production_settings::ProductionSettings,
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
     recovery_code_settings::RecoveryCodeSettings,
@@ -135,6 +136,20 @@ const SECTIONS: &[Section] = &[
         view: |context, _, cx| {
             let vault = context.vault.clone();
             cx.new(|cx| FilesSettings::new(vault, cx)).into()
+        },
+    },
+    Section {
+        title: "Production hosts",
+        hint: "Before a command that matches one of these patterns goes to a production host, \
+               CryTerm asks, and also before pasted text with a line break does. The words of a \
+               pattern have to be in the command in this order. “*” stands for any characters in a \
+               word, and alone for any number of words. This catches mistakes, but not what an \
+               alias or a script does. Your own patterns apply on all your devices.",
+        is_there: |_| true,
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| ProductionSettings::new(vault, window, cx))
+                .into()
         },
     },
 ];

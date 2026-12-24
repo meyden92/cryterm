@@ -2,7 +2,7 @@ use cryterm_terminal::{TerminalView, UserInput};
 use cryterm_vault::Host;
 use gpui_kit::{AnyView, App, Context, Entity, EntityId, SharedString, Subscription, Window};
 
-use crate::{SessionPane, SessionState, ShellPane};
+use crate::{SessionPane, SessionState, ShellPane, risky_input::Risk};
 
 /// What runs in a terminal that the user opens.
 #[derive(Clone, PartialEq)]
@@ -125,10 +125,18 @@ impl TerminalPane {
         }
     }
 
-    /// Hands an input to what runs in the terminal.
-    pub fn send(&self, input: &UserInput, cx: &App) {
+    /// Why the user has to confirm an input before [`Self::send`].
+    pub(crate) fn risk_of(&self, input: &UserInput, cx: &App) -> Option<Risk> {
         match self {
-            Self::Session(session) => session.read(cx).send(input, cx),
+            Self::Session(session) => session.read(cx).risk_of(input, cx),
+            Self::LocalShell(_) => None,
+        }
+    }
+
+    /// Hands an input to what runs in the terminal.
+    pub(crate) fn send(&self, input: &UserInput, cx: &mut App) {
+        match self {
+            Self::Session(session) => session.update(cx, |session, cx| session.send(input, cx)),
             Self::LocalShell(shell) => shell.read(cx).send(input, cx),
         }
     }

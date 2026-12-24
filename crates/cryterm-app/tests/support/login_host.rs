@@ -43,14 +43,18 @@ pub struct LoginHost {
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
     size: Arc<Mutex<(u32, u32)>>,
+    shells: Shells,
     logins: Arc<Mutex<Logins>>,
     /// Whether the Host answers those who want to log in.
     answers: watch::Sender<bool>,
     /// Every new value ends the connections of the moment.
     hang_up: watch::Sender<()>,
     /// The Host lives in it.
-    _runtime: Runtime,
+    runtime: Runtime,
 }
+
+/// The terminals that have been opened.
+type Shells = Arc<Mutex<Vec<(server::Handle, ChannelId)>>>;
 
 /// The connections that have come.
 #[derive(Default)]
@@ -81,6 +85,7 @@ struct Handler {
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
     size: Arc<Mutex<(u32, u32)>>,
+    shells: Shells,
     logins: Arc<Mutex<Logins>>,
     /// Which one it is among them.
     connection: usize,
@@ -131,6 +136,7 @@ impl LoginHost {
         let received = Arc::default();
         let typed = Arc::default();
         let size = Arc::default();
+        let shells = Shells::default();
         let logins = Arc::<Mutex<Logins>>::default();
         let answers = watch::Sender::new(true);
         let handler = Handler {
@@ -140,6 +146,7 @@ impl LoginHost {
             received: Arc::clone(&received),
             typed: Arc::clone(&typed),
             size: Arc::clone(&size),
+            shells: Arc::clone(&shells),
             logins: Arc::clone(&logins),
             connection: 0,
             answers: answers.subscribe(),
@@ -174,10 +181,11 @@ impl LoginHost {
             received,
             typed,
             size,
+            shells,
             logins,
             answers,
             hang_up,
-            _runtime: runtime,
+            runtime,
         }
     }
 
@@ -205,6 +213,15 @@ impl LoginHost {
     /// What has come from the terminals.
     pub fn typed(&self) -> String {
         String::from_utf8(self.typed.lock().unwrap().clone()).unwrap()
+    }
+
+    /// Writes this to every terminal.
+    pub fn write(&self, output: &str) {
+        for (session, channel) in self.shells.lock().unwrap().iter() {
+            let output = output.as_bytes().to_vec();
+            // Fails when the connection is over.
+            let _ = self.runtime.block_on(session.data(*channel, output));
+        }
     }
 
     /// The columns and rows that a terminal has reported last.
@@ -395,6 +412,8 @@ impl server::Handler for Handler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        let shell = (session.handle(), channel);
+        self.shells.lock().unwrap().push(shell);
         session.channel_success(channel)
     }
 }

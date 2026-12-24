@@ -292,7 +292,7 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) -> Option<TerminalPane> {
         let tab = self.tab_with(id, cx)?.clone();
-        let terminal = tab.update(cx, |tab, cx| tab.remove(id, cx))?;
+        let terminal = tab.update(cx, |tab, cx| tab.remove(id, window, cx))?;
         terminal.set_shown(false, window, cx);
         if self.active == Some(tab.entity_id()) {
             // The keyboard was in the terminal that is gone.
@@ -326,7 +326,7 @@ impl Sessions {
         let Some(tab) = self.tab_with(id, cx).cloned() else {
             return;
         };
-        tab.update(cx, |tab, cx| tab.activate(id, cx));
+        tab.update(cx, |tab, cx| tab.activate(id, window, cx));
         self.show(Some(tab.entity_id()), window, cx);
     }
 

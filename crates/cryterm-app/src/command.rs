@@ -5,7 +5,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AppWindow, PaneTarget, QuickTarget, TerminalPane,
+    AppWindow, PaneTarget, QuickTarget, TerminalPane, risk_bar,
     shortcuts::{self, ActiveShortcuts},
 };
 
@@ -318,6 +318,7 @@ fn has_neighbour(window: &AppWindow, side: Side, cx: &App) -> bool {
 /// one.
 pub(crate) fn init(cx: &mut App) {
     shortcuts::apply(Shortcuts::default(), cx);
+    risk_bar::init(cx);
     cx.on_action(|Run(command), cx| {
         let command = command.clone();
         // The window is not free before the action has been dispatched.

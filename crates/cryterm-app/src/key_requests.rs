@@ -11,7 +11,7 @@ use cryterm_ssh::{PublicKey, SignaturePrompt, SignaturePurpose, parse_private_ke
 use cryterm_ui::tokens;
 use cryterm_vault::{Host, KeyId, SshKey};
 use gpui_kit::{
-    ClickEvent, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent, Render, Role,
+    App, ClickEvent, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent, Render, Role,
     SharedString, Task, TestSupportExt, Window,
     component::{Sizable, button::Button},
     div,
@@ -25,6 +25,11 @@ use crate::{Hosts, app_window::leave_keyboard};
 /// have been meant for the terminal or for the question before, and the Host
 /// decides when they change.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
+
+/// Whether a click on a question that is there since then may not be meant for it.
+pub(crate) fn is_new(since: Instant, cx: &App) -> bool {
+    cx.background_executor().now().duration_since(since) < TIME_TO_READ
+}
 
 /// Approvals and open questions of one session after the other. Shows the oldest
 /// question, or nothing.
@@ -271,9 +276,7 @@ impl Render for KeyRequests {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(|requests, event, window, cx| {
                     leave_keyboard(event, window, cx);
-                    let now = cx.background_executor().now();
-                    let is_new = |(_, since)| now.duration_since(since) < TIME_TO_READ;
-                    if requests.drawn.is_none_or(is_new) {
+                    if requests.drawn.is_none_or(|(_, since)| is_new(since, cx)) {
                         // The buttons do not get to know of the press.
                         cx.stop_propagation();
                     }

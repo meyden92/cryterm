@@ -144,6 +144,13 @@ impl Hosts {
         hosts.any(|host| host.id == id && host.is_production)
     }
 
+    /// What the user wants to be asked about on production Hosts, besides what CryTerm
+    /// always asks about.
+    pub(crate) fn risky_patterns<'a>(&self, cx: &'a App) -> &'a [String] {
+        let contents = self.contents(cx);
+        contents.map_or(&[], |contents| &contents.risky_patterns)
+    }
+
     /// How the terminal of this Host looks and behaves now, or that of anything else. A
     /// Host that is not in the Vault still has its own values. `None` while the Vault is
     /// locked.

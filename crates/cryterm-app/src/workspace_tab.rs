@@ -20,6 +20,8 @@ use gpui_kit::{
 
 use crate::{
     Command, Run, TerminalPane,
+    risk_bar::RiskBar,
+    risky_input::Risk,
     tab_drag::TabDrag,
     tiling::{self, fractions},
 };
@@ -46,6 +48,13 @@ struct DividerDrag {
     after: usize,
 }
 
+/// An input that goes to the Host only if the user confirms it.
+struct HeldInput {
+    terminal: TerminalPane,
+    input: UserInput,
+    bar: Entity<RiskBar>,
+}
+
 /// A terminal in the tab with what the tab wants to hear from it.
 struct Followed {
     id: EntityId,
@@ -63,6 +72,10 @@ pub struct WorkspaceTab {
     followed: Vec<Followed>,
     /// Where the terminals were last drawn.
     area: Bounds<Pixels>,
+    /// What waits for an answer.
+    held: Option<HeldInput>,
+    /// Whether nothing was entered since the last answer.
+    has_answered: bool,
     /// Where another tab would go if the user let go of it now.
     drop_place: Option<(EntityId, Side)>,
 }
@@ -79,18 +92,27 @@ impl WorkspaceTab {
             view: WorkspaceView::Split,
             saved_as: None,
             area: Bounds::default(),
+            held: None,
+            has_answered: false,
             drop_place: None,
         }
     }
 
     fn follow(terminal: &TerminalPane, window: &mut Window, cx: &mut Context<Self>) -> Followed {
         let id = terminal.id();
-        let input = cx.subscribe(&terminal.terminal(cx), move |tab, _, event, cx| {
-            if let TerminalViewEvent::Input(input) = event {
-                tab.enter(id, input, cx);
-            }
-        });
+        let input = cx.subscribe_in(
+            &terminal.terminal(cx),
+            window,
+            move |tab, _, event, window, cx| {
+                if let TerminalViewEvent::Input(input) = event {
+                    tab.enter(id, input, window, cx);
+                }
+            },
+        );
         let changes = terminal.observe(window, cx, |tab, window, cx| {
+            if tab.held.as_ref().is_some_and(|it| !it.terminal.is_live(cx)) {
+                tab.discard_held(window, cx);
+            }
             // The answer to its question makes room for the one of another.
             tab.review(window, cx);
             cx.notify();
@@ -102,10 +124,71 @@ impl WorkspaceTab {
     }
 
     /// Every input of the user goes this way. `from` is the terminal in which they type.
-    fn enter(&mut self, from: EntityId, input: &UserInput, cx: &mut Context<Self>) {
-        if let Some(terminal) = self.terminal(from) {
-            terminal.send(input, cx);
+    /// Nothing gets past an open question.
+    fn enter(
+        &mut self,
+        from: EntityId,
+        input: &UserInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.held.is_some() {
+            return self.focus(window, cx);
         }
+        // The keys of the answer may still be down.
+        let is_held = matches!(input, UserInput::Key(event) if event.is_held);
+        if self.has_answered && is_held {
+            return;
+        }
+        self.has_answered = false;
+        let Some(terminal) = self.terminal(from).cloned() else {
+            return;
+        };
+        match terminal.risk_of(input, cx) {
+            Some(risk) => self.hold_back(terminal, input.clone(), risk, window, cx),
+            None => terminal.send(input, cx),
+        }
+    }
+
+    fn hold_back(
+        &mut self,
+        terminal: TerminalPane,
+        input: UserInput,
+        risk: Risk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hosts = vec![terminal.title(cx)];
+        let tab = cx.weak_entity();
+        let on_answer = move |confirmed, window: &mut Window, cx: &mut App| {
+            // Fails when the tab is gone.
+            let _ = tab.update(cx, |tab, cx| tab.answer(confirmed, window, cx));
+        };
+        let bar = cx.new(|cx| RiskBar::new(risk, hosts, on_answer, window, cx));
+        self.held = Some(HeldInput {
+            terminal,
+            input,
+            bar,
+        });
+        cx.notify();
+    }
+
+    fn answer(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.discard_held(window, cx);
+        self.has_answered = true;
+        if let Some(held) = held.filter(|_| confirmed) {
+            held.terminal.send(&held.input, cx);
+        }
+    }
+
+    /// Takes the question away without sending anything.
+    fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<HeldInput> {
+        let held = self.held.take()?;
+        if held.bar.read(cx).has_focus(window, cx) {
+            self.focus(window, cx);
+        }
+        cx.notify();
+        Some(held)
     }
 
     /// From left to right and from top to bottom.
@@ -171,14 +254,19 @@ impl WorkspaceTab {
         self.terminals().any(|terminal| terminal.is_asking(cx))
     }
 
-    pub(crate) fn activate(&mut self, id: EntityId, cx: &mut Context<Self>) {
-        if self.terminal(id).is_some() {
+    pub(crate) fn activate(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active != id && self.terminal(id).is_some() {
+            self.discard_held(window, cx);
             self.active = id;
             cx.notify();
         }
     }
 
+    /// Gives the keyboard to the active terminal, or to the question above it.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(HeldInput { bar, .. }) = &self.held {
+            return bar.update(cx, |bar, cx| bar.focus(window, cx));
+        }
         let terminal = self.active().terminal(cx).focus_handle(cx);
         terminal.focus(window, cx);
     }
@@ -243,11 +331,17 @@ impl WorkspaceTab {
 
     /// Takes a terminal out of the tab without ending what runs in it. The last one
     /// stays. Whatever gets its place is active after the active one.
-    pub(crate) fn remove(&mut self, id: EntityId, cx: &mut Context<Self>) -> Option<TerminalPane> {
+    pub(crate) fn remove(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalPane> {
         let removed = self.terminal(id)?.clone();
         let former_place = self.place_of(id)?;
         let layout = self.layout.clone();
         self.layout = layout.without(|terminal| terminal.id() == id)?;
+        self.discard_held(window, cx);
         self.followed.retain(|followed| followed.id != id);
         if self.active == id {
             let places = self.places();
@@ -268,6 +362,8 @@ impl WorkspaceTab {
     pub(crate) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if shown {
             self.focus(window, cx);
+        } else {
+            self.discard_held(window, cx);
         }
         for terminal in self.layout.terminals() {
             terminal.set_shown(shown, window, cx);
@@ -406,6 +502,8 @@ impl WorkspaceTab {
         let is_alone = matches!(self.layout, Layout::Terminal(_));
         let drop_place = self.drop_place.filter(|_| cx.has_active_drag());
         let drop_side = drop_place.and_then(|(over, side)| (over == id).then_some(side));
+        let held = self.held.as_ref().filter(|held| held.terminal.id() == id);
+        let question = held.map(|held| held.bar.clone());
         let border = match id == self.active {
             true => tokens::BORDER_STRONG.into(),
             false => gpui_kit::transparent_black(),
@@ -425,14 +523,30 @@ impl WorkspaceTab {
             // Before whatever is pressed takes the keyboard itself.
             .capture_any_mouse_down(cx.listener(move |tab, _, window, cx| {
                 if tab.active != id {
-                    tab.activate(id, cx);
+                    tab.activate(id, window, cx);
                     tab.focus(window, cx);
                 }
             }))
             .on_drag_move(cx.listener(move |tab, event, _, cx| tab.follow_tab(id, event, cx)))
             .on_drop(cx.listener(|tab, drag, _, cx| tab.drop_tab(drag, cx)))
             .child(self.head(terminal, is_alone, cx))
-            .child(div().flex_1().min_h_0().child(terminal.content()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(terminal.content())
+                    // Above the terminal, so that its size stays.
+                    .children(question.map(|bar| {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .max_h_full()
+                            .child(bar)
+                    })),
+            )
             .children(drop_side.map(|side| drop_mark(side, cx)))
             .into_any_element()
     }

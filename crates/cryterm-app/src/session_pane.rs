@@ -22,6 +22,7 @@ use gpui_kit::{
     div,
     prelude::*,
 };
+use zeroize::Zeroizing;
 
 use crate::{
     Command, Hosts, Run, Start,
@@ -29,6 +30,7 @@ use crate::{
     key_requests::KeyRequests,
     login_way::{HostQuestion, LoginWay, NoStart},
     output::FeedTime,
+    risky_input::{Risk, Typed},
     route::ARROW,
     runtime::RUNTIME,
     vault_state::explain,
@@ -125,6 +127,7 @@ pub struct SessionPane {
     /// The title that the program on the Host has set.
     program_title: Option<String>,
     terminal: Entity<TerminalView>,
+    typed: Typed,
     /// `None` until the private key and the password are there.
     session: Option<Rc<SessionHandle>>,
     /// What the Host may do with the keys that are forwarded to it.
@@ -189,6 +192,7 @@ impl SessionPane {
             locked: false,
             program_title: None,
             terminal,
+            typed: Typed::new(),
             session: None,
             key_requests,
             forwarding_refused: false,
@@ -351,6 +355,7 @@ impl SessionPane {
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_shown(false, window, cx);
         self.locked = true;
+        self.typed.clear();
         // The system hands typed text to the terminal until the next frame.
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
@@ -521,11 +526,27 @@ impl SessionPane {
             .update(cx, |way, cx| way.ask(stop, question, window, cx));
     }
 
+    /// Why the user has to confirm an input before [`Self::send`]. Only a production Host
+    /// has risks, and a full screen program has no commands.
+    pub(crate) fn risk_of(&self, input: &UserInput, cx: &App) -> Option<Risk> {
+        if !self.is_production(cx) {
+            return None;
+        }
+        let terminal = self.terminal.read(cx);
+        let line = Zeroizing::new(terminal.command_line()?);
+        let bytes = Zeroizing::new(terminal.bytes_for(input, cx)?);
+        let own = self.hosts.read(cx).risky_patterns(cx);
+        self.typed.risk_of(input, &bytes, &line, own)
+    }
+
     /// Sends an input to the Host, in the way that the program there expects it.
-    pub(crate) fn send(&self, input: &UserInput, cx: &App) {
+    pub(crate) fn send(&mut self, input: &UserInput, cx: &App) {
         if let Some(session) = &self.session
             && let Some(bytes) = self.terminal.read(cx).bytes_for(input, cx)
         {
+            if self.is_production(cx) {
+                self.typed.follow(input, &bytes);
+            }
             session.send(bytes);
         }
     }
