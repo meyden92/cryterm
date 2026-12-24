@@ -1,4 +1,5 @@
-//! The values every view is drawn with. No color stands anywhere else.
+//! The values every view is drawn with. No color stands anywhere else but those of
+//! the terminal, in [`terminal_themes`](crate::terminal_themes).
 
 use gpui_kit::{Hsla, Pixels, px, rgb};
 

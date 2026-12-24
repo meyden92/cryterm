@@ -342,4 +342,14 @@ The sync server runs in Docker, with Postgres and a sign-in service such as Pock
 
 [GPL-3.0-only](LICENSE)
 
-The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Every package contains both license texts.
+The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Its terminal themes take their colors from these projects, all under the MIT License:
+
+- [Dracula for Alacritty](https://github.com/dracula/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Dracula))
+- [Nord for Alacritty](https://github.com/nordtheme/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Nord))
+- [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) ([license](crates/cryterm-ui/themes/LICENSE-Tokyo-Night))
+- [One Dark](https://github.com/atom/one-dark-syntax) ([license](crates/cryterm-ui/themes/LICENSE-One-Dark))
+- [Gruvbox](https://github.com/morhetz/gruvbox) ([license](crates/cryterm-ui/themes/LICENSE-Gruvbox))
+- [Solarized](https://github.com/altercation/solarized) ([license](crates/cryterm-ui/themes/LICENSE-Solarized))
+- [Catppuccin](https://github.com/catppuccin/palette) ([license](crates/cryterm-ui/themes/LICENSE-Catppuccin))
+
+Every package contains all of these license texts.
