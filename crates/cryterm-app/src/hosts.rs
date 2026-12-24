@@ -42,6 +42,9 @@ const TAG_MAX_LENGTH: usize = 50;
 /// What stands between two Tags.
 pub(crate) const TAG_SEPARATORS: [char; 3] = [',', '\n', '\r'];
 
+/// What the search finds a production Host by, as its mark says it.
+pub(crate) const PRODUCTION: &str = "Production";
+
 /// All Hosts in the open Vault that the user can choose from, which leaves out
 /// those in the Trash. The window tells if a change cannot be written.
 pub struct Hosts {
@@ -132,6 +135,12 @@ impl Hosts {
         hosts.find(|known| known.id == host.id).unwrap_or(host)
     }
 
+    /// Whether the user has marked the Host. One that is not saved never is.
+    pub fn is_production(&self, id: HostId, cx: &App) -> bool {
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.any(|host| host.id == id && host.is_production)
+    }
+
     /// The Hosts that contain every word of the text, each in any of their details,
     /// and that have all of these Tags. The case of letters makes no difference.
     pub fn matching<'a>(
@@ -152,7 +161,8 @@ impl Hosts {
             let details = [&host.name, &host.address, &host.notes].into_iter();
             let details = details.chain(login.map(|login| &login.user));
             let details = details.chain(&host.group).chain(&host.tags);
-            contains_words(&text, details.map(String::as_str))
+            let mark = host.is_production.then_some(PRODUCTION);
+            contains_words(&text, details.map(String::as_str).chain(mark))
         })
     }
 
@@ -491,7 +501,7 @@ impl Hosts {
         to: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change_group(from, Some(to), cx)
+        self.change_group(from, move |host| host.group = Some(to.clone()), cx)
     }
 
     /// Leaves the Hosts of the Group without one.
@@ -500,7 +510,18 @@ impl Hosts {
         name: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change_group(name, None, cx)
+        self.change_group(name, |host| host.group = None, cx)
+    }
+
+    /// Marks all Hosts of the Group as production or none of them.
+    pub fn mark_group(
+        &self,
+        name: String,
+        is_production: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let mark = move |host: &mut Host| host.is_production = is_production;
+        self.change_group(name, mark, cx)
     }
 
     /// Joins the Tag with the one that has the new name already, if there is one.
@@ -556,15 +577,14 @@ impl Hosts {
     /// with them.
     fn change_group(
         &self,
-        from: String,
-        to: Option<String>,
+        name: String,
+        change: impl Fn(&mut Host) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let change = move |contents: &mut Contents| {
             let hosts = contents.hosts.iter_mut();
-            for host in hosts.filter(|host| host.group.as_ref() == Some(&from)) {
-                host.group.clone_from(&to);
-            }
+            let hosts = hosts.filter(|host| host.group.as_ref() == Some(&name));
+            hosts.for_each(change);
         };
         self.change(change, cx)
     }

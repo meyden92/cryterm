@@ -4,7 +4,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    LiveDot, TruncatedText,
+    LiveDot, ProductionMark, TruncatedText,
     choice::{Choice, ClickHandler, focus_ring},
     tokens,
 };
@@ -22,6 +22,7 @@ pub struct MonitorTile {
     running_time: SharedString,
     picture: AnyElement,
     compact: bool,
+    is_production: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -39,6 +40,7 @@ impl MonitorTile {
             running_time: running_time.into(),
             picture: picture.into_any_element(),
             compact: false,
+            is_production: false,
             on_click: None,
         }
     }
@@ -46,6 +48,11 @@ impl MonitorTile {
     /// Shows a small picture beside the text instead of a large one above it.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    pub fn production(mut self, is_production: bool) -> Self {
+        self.is_production = is_production;
         self
     }
 
@@ -65,7 +72,11 @@ impl RenderOnce for MonitorTile {
             cx.focus_handle().tab_stop(true)
         });
         // Says nothing about the picture, which may show confidential things.
-        let label = format!("{}, {}", self.title, self.running_time);
+        let mark = match self.is_production {
+            true => ", production",
+            false => "",
+        };
+        let label = format!("{}{mark}, {}", self.title, self.running_time);
         let mut choice = Choice::new(self.id, label.into(), focus.read(cx));
         choice.on_click = self.on_click;
 
@@ -87,7 +98,14 @@ impl RenderOnce for MonitorTile {
                     .gap(tokens::SPACE_S)
                     .font_weight(FontWeight::MEDIUM)
                     .child(LiveDot::new("live"))
-                    .child(TruncatedText::new("title", self.title)),
+                    .child(TruncatedText::new("title", self.title))
+                    .when(self.is_production, |title| {
+                        let mark = ProductionMark::new("production");
+                        title.child(match self.compact {
+                            true => mark.short(),
+                            false => mark,
+                        })
+                    }),
             )
             .child(
                 div()

@@ -623,7 +623,7 @@ async fn renames_merges_and_dissolves_groups(cx: &mut TestAppContext) {
     }
     assert_eq!(names(&mut window), ["atlas", "birch", "mosel"]);
 
-    choose_for_group(&mut window, "Studio", 1);
+    choose_for_group(&mut window, "Studio", 2);
     assert_eq!(headings(&mut window), ["No group"]);
     assert_eq!(names(&mut window), ["atlas", "birch", "mosel"]);
 

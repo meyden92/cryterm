@@ -188,6 +188,8 @@ impl SessionPane {
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
             pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
+            // The mark of a production Host may come or go.
+            cx.notify();
         });
         let key_requests = cx.new(|cx| {
             let terminal = terminal.focus_handle(cx);
@@ -254,6 +256,11 @@ impl SessionPane {
     }
 
     /// The name of the terminal, by which the Sessions of a Host can be told apart.
+    /// Whether the user counts the Host as one now, whatever it was at the beginning.
+    pub(crate) fn is_production(&self, cx: &App) -> bool {
+        self.hosts.read(cx).is_production(self.host.id, cx)
+    }
+
     pub fn title(&self) -> SharedString {
         self.title.clone()
     }

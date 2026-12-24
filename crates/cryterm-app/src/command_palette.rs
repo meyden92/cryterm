@@ -1,7 +1,7 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
 use cryterm_terminal::MonitorElement;
-use cryterm_ui::{TruncatedText, tokens};
+use cryterm_ui::{ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{Host, Side, SshKey};
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, FontWeight, IntoElement, Keystroke, Pixels,
@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AppWindow, COMMANDS, Command, Hosts, PaneTarget, QuickTarget, Run, SessionPane,
-    Sessions, TerminalPane, parse_quick_target, quick_target::user_at_address,
+    Sessions, TerminalPane, hosts::PRODUCTION, parse_quick_target, quick_target::user_at_address,
 };
 
 const WIDTH: Pixels = px(600.);
@@ -196,6 +196,7 @@ fn quick_connect(text: &str, side: Option<Side>, hosts: &Hosts, cx: &App) -> Qui
             let entry = Entry {
                 title: format!("Connect to {place}").into(),
                 keywords: found_by.into(),
+                is_production: host.is_some_and(|host| host.is_production),
                 mark: Mark::Icon(IconName::SquareTerminal),
                 hint: host.map(|host| Hint::Text(SharedString::from(&host.name))),
                 command: Command::QuickConnect(target, side),
@@ -238,6 +239,7 @@ pub(crate) fn keys(target: &QuickTarget, side: Option<Side>, keys: &[&SshKey]) -
             None => "No key, ask for a password".into(),
         },
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(match key {
             Some(_) => IconName::KeyRound,
             None => IconName::SquareTerminal,
@@ -253,6 +255,7 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
         command: Command::ShowTerminal(terminal.id()),
         title: terminal.title(cx),
         keywords: Vec::new(),
+        is_production: terminal.is_production(cx),
         mark: match terminal {
             TerminalPane::Session(pane) => Mark::Session(pane.downgrade()),
         },
@@ -281,6 +284,7 @@ pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) ->
             command: then(host),
             title: SharedString::from(&host.name),
             keywords,
+            is_production: host.is_production,
             mark: Mark::Icon(IconName::Server),
             hint: Some(Hint::Text(address)),
         }
@@ -293,6 +297,7 @@ pub(crate) fn areas() -> CommandGroup {
         command: Command::ShowArea(index),
         title: area.name.into(),
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(area.icon),
         hint: None,
     });
@@ -307,6 +312,7 @@ pub(crate) fn commands(app_window: &AppWindow, cx: &App) -> CommandGroup {
         command: entry.command.clone(),
         title: entry.title.into(),
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(entry.icon),
         hint: entry.command.keys(cx).map(Hint::Shortcut),
     });
@@ -318,6 +324,7 @@ struct Entry {
     title: SharedString,
     /// What the search finds it by, besides its title.
     keywords: Vec<SharedString>,
+    is_production: bool,
     mark: Mark,
     hint: Option<Hint>,
 }
@@ -331,7 +338,8 @@ fn group(title: &'static str, entries: impl Iterator<Item = Entry>) -> CommandGr
     }
     let found_by = entries.iter().flat_map(|entry| {
         let keywords = entry.keywords.iter().cloned();
-        keywords.chain([entry.title.clone()])
+        let production = entry.is_production.then(|| PRODUCTION.into());
+        keywords.chain([entry.title.clone()]).chain(production)
     });
     let heading = CommandItem::new()
         .keywords(found_by)
@@ -356,10 +364,14 @@ impl Entry {
         let Self {
             command,
             title,
-            keywords,
+            mut keywords,
+            is_production,
             mark,
             hint,
         } = self;
+        if is_production {
+            keywords.push(PRODUCTION.into());
+        }
         CommandItem::new()
             .label(title.clone())
             .keywords(keywords)
@@ -378,7 +390,13 @@ impl Entry {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(TruncatedText::new("title", title.clone())),
+                            .flex()
+                            .items_center()
+                            .gap(tokens::SPACE_S)
+                            .child(TruncatedText::new("title", title.clone()))
+                            .when(is_production, |title| {
+                                title.child(ProductionMark::new("production"))
+                            }),
                     )
                     .children(hint.clone().map(Hint::render))
             })

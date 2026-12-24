@@ -1,7 +1,7 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
-use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
+use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, DragMoveEvent,
@@ -897,12 +897,21 @@ impl AppWindow {
                 .label(title.clone())
                 .prefix(state_mark(tab, cx))
                 .suffix(
-                    Button::new("close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .accessibility_label(format!("Close {title}"))
-                        .on_click(self.close_on_click(id)),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(tokens::SPACE_XS)
+                        .when(tab.is_production(cx), |suffix| {
+                            suffix.child(ProductionMark::new("production").short())
+                        })
+                        .child(
+                            Button::new("close")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .accessibility_label(format!("Close {title}"))
+                                .on_click(self.close_on_click(id)),
+                        ),
                 )
                 .tooltip(TruncatedText::tooltip("tab-title", title.clone()))
                 .on_click(self.show_on_click(Some(id)))
