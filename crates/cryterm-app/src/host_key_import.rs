@@ -11,7 +11,7 @@ use std::{
 
 use cryterm_ssh::{HostKey, KnownHostsEntry, KnownHostsFile, SkipReason, read_known_hosts};
 use cryterm_ui::{EmptyState, TruncatedText, tokens};
-use cryterm_vault::{Contents, HostId, KnownHost};
+use cryterm_vault::{Contents, HostId, KnownHost, Vault};
 use gpui_kit::{
     AnyElement, Context, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render, Role,
     Subscription, Task, TestSupportExt, UniformListScrollHandle, Window,
@@ -34,8 +34,11 @@ use crate::{
     vault_form::{NO_FILE_DIALOG, named_problem, progress},
 };
 
+const CHANGED: &str =
+    "The vault has changed meanwhile. Nothing has been imported. Look at the preview again.";
+
 /// Shows what a `known_hosts` file offers and takes over what the Vault does not know
-/// yet. Dropping it ends the import, unless the Vault has accepted it already.
+/// yet. Nothing is written once it is dropped.
 pub(crate) struct HostKeyImport {
     context: AreaContext,
     path: Option<PathBuf>,
@@ -46,6 +49,8 @@ pub(crate) struct HostKeyImport {
     reading: Option<Task<()>>,
     /// Writing the Vault.
     saving: Option<Task<()>>,
+    /// Gone together with the import, so that a job of the Vault can tell.
+    exists: Arc<()>,
     /// Why the last thing that the user wanted has not happened.
     failure: Option<&'static str>,
     focus: FocusHandle,
@@ -58,8 +63,7 @@ enum Step {
     NoFile(Option<io::ErrorKind>),
     Reading,
     Preview(Preview),
-    /// With the number of imported keys.
-    Done(usize, Offer),
+    Done(Offer),
 }
 
 struct Preview {
@@ -177,6 +181,7 @@ impl Basis {
             address,
             port,
             key,
+            is_revoked,
         } = entry;
         let lower = address.to_ascii_lowercase();
         let place = KnownPlace {
@@ -185,6 +190,9 @@ impl Basis {
             jump_host,
         };
         let shown = address_with_port(&place.address, port);
+        if is_revoked {
+            return offer.leave_out(line, false, format!("{shown}: its key is revoked"));
+        }
         match compare_known_key(&self.known_hosts, &place, &key) {
             Comparison::Known => offer.known += 1,
             Comparison::New => {
@@ -247,6 +255,7 @@ impl HostKeyImport {
             choosing: None,
             reading: None,
             saving: None,
+            exists: Arc::default(),
             failure: None,
             focus,
             scroll: UniformListScrollHandle::new(),
@@ -341,39 +350,50 @@ impl HostKeyImport {
         let Step::Preview(preview) = &self.step else {
             return;
         };
-        let count = preview.offer.new_keys();
         let new = preview.offer.new.clone();
-        // The Vault may have changed since the comparison.
-        let write = move |contents: &mut Contents| {
-            let left_out = new
-                .iter()
-                .map(|new| add_known_keys(contents, &new.place, &new.keys).len());
-            left_out.sum::<usize>()
+        let basis = preview.basis.clone();
+        let exists = Arc::downgrade(&self.exists);
+        let write = move |vault: &mut Vault| {
+            // Other jobs may come before this one, and what the user has seen would
+            // not count any more.
+            if exists.strong_count() == 0 || Basis::new(vault.contents()) != basis {
+                return Ok(false);
+            }
+            vault.change(move |contents| {
+                for NewKeys { place, keys } in &new {
+                    add_known_keys(contents, place, keys);
+                }
+                true
+            })
         };
         let vault = &self.context.vault;
-        let saved = vault.update(cx, |vault, cx| vault.edit(|vault| vault.change(write), cx));
+        let saved = vault.update(cx, |vault, cx| vault.edit(write, cx));
         self.failure = None;
+        // It would take the place of the summary.
+        self.reading = None;
         self.saving = Some(cx.spawn_in(window, async move |import, cx| {
             let saved = saved.await;
             // Fails when the window is gone.
             let _ = import.update_in(cx, |import, window, cx| {
                 import.saving = None;
-                match saved {
-                    Ok(left_out) => import.finish(count - left_out),
-                    Err(_) => {
-                        import.failure = Some(NOT_SAVED);
-                        import.compare_again(window, cx);
+                import.failure = match saved {
+                    Ok(true) => {
+                        import.finish();
+                        None
                     }
-                }
+                    Ok(false) => Some(CHANGED),
+                    Err(_) => Some(NOT_SAVED),
+                };
+                import.compare_again(window, cx);
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn finish(&mut self, imported: usize) {
+    fn finish(&mut self) {
         self.step = match mem::replace(&mut self.step, Step::Reading) {
-            Step::Preview(preview) => Step::Done(imported, preview.offer),
+            Step::Preview(preview) => Step::Done(preview.offer),
             step => step,
         };
     }
@@ -398,7 +418,7 @@ impl HostKeyImport {
             .disabled(is_saving)
             .on_click(cx.listener(|import, _, _, cx| import.close(cx)));
         import_head("Import host keys", self.path.as_deref())
-            .when(!matches!(self.step, Step::Done(..)), |head| {
+            .when(!matches!(self.step, Step::Done(_)), |head| {
                 head.child(choose).child(cancel)
             })
     }
@@ -406,14 +426,14 @@ impl HostKeyImport {
     /// The counts with a button, and below them what is left out.
     fn offer(&self, counts: String, button: Button, cx: &mut Context<Self>) -> AnyElement {
         let left_out = match &self.step {
-            Step::Preview(Preview { offer, .. }) | Step::Done(_, offer) => offer.left_out.len(),
+            Step::Preview(Preview { offer, .. }) | Step::Done(offer) => offer.left_out.len(),
             Step::NoFile(_) | Step::Reading => 0,
         };
         let lines = uniform_list(
             "lines",
             left_out,
             cx.processor(|import, range: Range<usize>, _, _| {
-                let (Step::Preview(Preview { offer, .. }) | Step::Done(_, offer)) = &import.step
+                let (Step::Preview(Preview { offer, .. }) | Step::Done(offer)) = &import.step
                 else {
                     return Vec::new();
                 };
@@ -498,8 +518,8 @@ impl HostKeyImport {
                     .on_click(cx.listener(|import, _, window, cx| import.start(window, cx)));
                 self.offer(counts, start, cx)
             }
-            Step::Done(imported, offer) => {
-                let counts = offer.counts(format!("Imported: {imported}"));
+            Step::Done(offer) => {
+                let counts = offer.counts(format!("Imported: {}", offer.new_keys()));
                 let finish = Button::new("finish-import")
                     .primary()
                     .label("Show host keys")

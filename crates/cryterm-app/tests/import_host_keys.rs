@@ -6,11 +6,11 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use cryterm_app::SessionState;
-use cryterm_vault::{HostId, KnownHost};
+use cryterm_vault::{Contents, HostId, KnownHost};
 use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
 use support::{generate_key, session::Window, target, test_host::TestHost, vault_host::VaultHost};
 
@@ -44,7 +44,7 @@ fn write(window: &Window, content: &str) -> PathBuf {
 
 fn trust(window: &mut Window, known_hosts: Vec<KnownHost>) {
     window.vault(|vault, cx| {
-        let change = |contents: &mut cryterm_vault::Contents| contents.known_hosts = known_hosts;
+        let change = |contents: &mut Contents| contents.known_hosts = known_hosts;
         vault.change(change, cx).detach();
     });
     window.advance_clock(Duration::ZERO);
@@ -100,13 +100,13 @@ async fn finds_the_way_of_every_key_and_replaces_none(cx: &mut TestAppContext) {
         known("ember.example.com", 22, None, &["ssh-ed25519 nonsense"]),
     ];
     trust(&mut window, confirmed.clone());
-    let rsa = support::unused_path("import-rsa");
+    let path = support::unused_path("import-ecdsa");
     let status = Command::new("ssh-keygen")
         .args(["-q", "-t", "ecdsa", "-C", "", "-N", "", "-f"])
-        .arg(&rsa)
+        .arg(&path)
         .status();
     assert!(status.unwrap().success());
-    let ecdsa = fs::read_to_string(rsa.with_extension("pub")).unwrap();
+    let ecdsa = fs::read_to_string(path.with_extension("pub")).unwrap();
     let ecdsa = ecdsa.trim();
     let path = write(
         &window,
@@ -137,7 +137,7 @@ async fn finds_the_way_of_every_key_and_replaces_none(cx: &mut TestAppContext) {
         "Line 10: a pattern, and for no host in the vault",
         "Line 11: revoked",
         "Line 12: a certificate authority",
-        "Line 13: revoked",
+        "Line 13: willow.example.com: its key is revoked",
     ];
     assert_eq!(left_out(&mut window), lines);
     // Nothing happens before the user wants it.
@@ -220,6 +220,44 @@ async fn takes_nothing_over_unless_the_user_goes_on(cx: &mut TestAppContext) {
     window.click_area("Keys");
     assert!(!window.is_there("host-key-import"));
     assert!(stored(&mut window).is_empty());
+}
+
+/// The user starts it while the Vault has something else to do.
+#[gpui_kit::test]
+async fn writes_nothing_that_the_user_has_not_seen(cx: &mut TestAppContext) {
+    let gateway = host("import-way-gateway", "gateway.example.com", 22);
+    let gateway_id = gateway.id;
+    let atlas = host("import-way-atlas", "10.0.0.5", 22);
+    let atlas_id = atlas.id;
+    let mut deleted = host("import-way-deleted", "10.0.0.5", 22);
+    deleted.jump_host = Some(gateway_id);
+    deleted.deleted_at = Some(SystemTime::now());
+    let mut window = Window::open_with(vec![gateway, atlas, deleted], cx).await;
+    let key = host_key("import-way");
+    write(&window, &format!("10.0.0.* {key}\n"));
+    open_import(&mut window);
+    assert_eq!(counts(&mut window), "New: 1, known already: 0, left out: 0");
+
+    window.vault(|vault, cx| {
+        let change = move |contents: &mut Contents| {
+            let mut hosts = contents.hosts.iter_mut();
+            hosts.find(|host| host.id == atlas_id).unwrap().jump_host = Some(gateway_id);
+        };
+        vault.change(change, cx).detach();
+    });
+    window.update(|window, cx| window.click("start-import", cx));
+    window.wait_until("it has stopped", |window| window.is_there("import-failure"));
+    assert!(stored(&mut window).is_empty());
+    window.advance_clock(Duration::ZERO);
+    window.update(|window, cx| window.click("start-import", cx));
+    window.press_lock();
+    window.unlock();
+    assert!(stored(&mut window).is_empty());
+
+    open_import(&mut window);
+    import(&mut window);
+    let expected = known("10.0.0.5", 22, Some(gateway_id), &[&key]);
+    assert!(stored(&mut window) == [expected]);
 }
 
 #[gpui_kit::test]

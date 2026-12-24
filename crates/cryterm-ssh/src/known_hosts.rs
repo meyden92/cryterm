@@ -27,7 +27,7 @@ struct Line {
     key: HostKey,
 }
 
-/// A trusted key for one address.
+/// The key of a line without a marker, for one address.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KnownHostsEntry {
     /// Counts from 1.
@@ -35,9 +35,11 @@ pub struct KnownHostsEntry {
     pub address: String,
     pub port: u16,
     pub key: HostKey,
+    /// Another line revokes the key for this address, so nobody may trust it.
+    pub is_revoked: bool,
 }
 
-/// A line that names no address with a trusted key.
+/// A line that names no address, or has a marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkippedLine {
     /// Counts from 1.
@@ -103,33 +105,32 @@ impl KnownHostsFile {
     /// Only once the whole file is read, because a key can be revoked further down.
     fn collect_entries(&mut self) {
         for line in &self.trusted {
-            let reason = match line.addresses() {
-                Err(reason) => reason,
+            match line.addresses() {
+                Err(reason) => self.skipped.push(SkippedLine {
+                    line: line.number,
+                    reason,
+                }),
                 Ok(addresses) => {
-                    let count = self.entries.len();
-                    for (address, port) in addresses {
-                        if !self.is_revoked(&line.key, &name(&address, port)) {
-                            self.entries.push(KnownHostsEntry {
-                                line: line.number,
-                                address,
-                                port,
-                                key: line.key.clone(),
-                            });
-                        }
-                    }
-                    if self.entries.len() > count {
-                        continue;
-                    }
-                    SkipReason::Revoked
+                    let entries = addresses.into_iter();
+                    let entries = entries.map(|(address, port)| self.entry(line, address, port));
+                    self.entries.extend(entries.collect::<Vec<_>>());
                 }
-            };
-            let line = line.number;
-            self.skipped.push(SkippedLine { line, reason });
+            }
         }
         self.skipped.sort_by_key(|skipped| skipped.line);
     }
 
-    /// Every address that a line names, without revoked keys.
+    fn entry(&self, line: &Line, address: String, port: u16) -> KnownHostsEntry {
+        KnownHostsEntry {
+            line: line.number,
+            is_revoked: self.is_revoked(&line.key, &name(&address, port)),
+            address,
+            port,
+            key: line.key.clone(),
+        }
+    }
+
+    /// Every address that a line names.
     pub fn entries(&self) -> &[KnownHostsEntry] {
         &self.entries
     }
@@ -139,28 +140,23 @@ impl KnownHostsFile {
         &self.skipped
     }
 
-    /// The trusted lines for an address, also hashed ones and patterns, but without
-    /// revoked keys. A line without a port counts for the standard port only, while
-    /// OpenSSH falls back to it for any other port.
+    /// The lines without a marker for an address, also hashed ones and patterns. A
+    /// line without a port counts for the standard port only, while OpenSSH falls back
+    /// to it for any other port.
     pub fn entries_for(&self, address: &str, port: u16) -> Vec<KnownHostsEntry> {
         let name = name(address, port);
         let lines = self.trusted.iter();
-        let lines =
-            lines.filter(|line| matches(&line.hosts, &name) && !self.is_revoked(&line.key, &name));
-        let entries = lines.map(|line| KnownHostsEntry {
-            line: line.number,
-            address: address.to_owned(),
-            port,
-            key: line.key.clone(),
-        });
-        entries.collect()
+        let lines = lines.filter(|line| matches(&line.hosts, &name));
+        lines
+            .map(|line| self.entry(line, address.to_owned(), port))
+            .collect()
     }
 
-    /// The keys of [`Self::entries_for`], each once.
+    /// The keys of [`Self::entries_for`] that are not revoked, each once.
     pub fn keys(&self, address: &str, port: u16) -> Vec<HostKey> {
         let mut keys = Vec::new();
         for entry in self.entries_for(address, port) {
-            if !keys.contains(&entry.key) {
+            if !entry.is_revoked && !keys.contains(&entry.key) {
                 keys.push(entry.key);
             }
         }
@@ -197,16 +193,18 @@ fn name(address: &str, port: u16) -> String {
     }
 }
 
-/// The other way around, for a name without a pattern.
-fn address_and_port(name: &str) -> Option<(String, u16)> {
-    let (address, port) = match name.strip_prefix('[') {
+/// The other way around, for a name without a pattern. `None` for one that OpenSSH
+/// never looks for, such as `[atlas]:22`.
+fn address_and_port(text: &str) -> Option<(String, u16)> {
+    let (address, port) = match text.strip_prefix('[') {
         Some(name) => {
             let (address, port) = name.split_once("]:")?;
-            (address, port.parse().ok().filter(|port| *port != 0)?)
+            (address, port.parse().ok()?)
         }
-        None => (name, STANDARD_PORT),
+        None => (text, STANDARD_PORT),
     };
-    (!address.is_empty()).then(|| (address.to_owned(), port))
+    let is_looked_for = !address.is_empty() && name(address, port).eq_ignore_ascii_case(text);
+    is_looked_for.then(|| (address.to_owned(), port))
 }
 
 /// Whether an entry is for `name`, which is in lower case.

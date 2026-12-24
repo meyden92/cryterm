@@ -158,22 +158,32 @@ fn lists_every_address_and_every_other_line() {
          willow.example.com {revoked}\r\n\
          |1|bm90IGEgc2FsdA==|bm90IGEgaGFzaCBhdCBhbGw= {good}\r\n\
          @revoked ember.example.com,willow.example.com {revoked}\r\n\
-         birch.example.com {good}",
+         birch.example.com {good}\r\n\
+         [harbor.example.com]:22 {good}\r\n\
+         [harbor.example.com]:02222 {good}",
         good = good.line,
         revoked = revoked.line
     );
     let file = read_known_hosts(&file("known-listed", content)).unwrap();
     let entries = file.entries().iter();
     let entries: Vec<_> = entries
-        .map(|entry| (entry.line, entry.address.as_str(), entry.port))
+        .map(|entry| {
+            (
+                entry.line,
+                entry.address.as_str(),
+                entry.port,
+                entry.is_revoked,
+            )
+        })
         .collect();
     let expected = [
-        (3, "atlas.example.com", 22),
-        (3, "192.0.2.1", 22),
-        (3, "2001:db8::1", 2222),
-        // Revoked for the other address only.
-        (9, "birch.example.com", 22),
-        (13, "birch.example.com", 22),
+        (3, "atlas.example.com", 22, false),
+        (3, "192.0.2.1", 22, false),
+        (3, "2001:db8::1", 2222, false),
+        (9, "ember.example.com", 22, true),
+        (9, "birch.example.com", 22, false),
+        (10, "willow.example.com", 22, true),
+        (13, "birch.example.com", 22, false),
     ];
     assert_eq!(entries, expected);
     let skipped = file.skipped().iter();
@@ -186,9 +196,11 @@ fn lists_every_address_and_every_other_line() {
         (6, SkipReason::Pattern),
         (7, SkipReason::CertAuthority),
         (8, SkipReason::Unreadable),
-        (10, SkipReason::Revoked),
         (11, SkipReason::Hashed),
         (12, SkipReason::Revoked),
+        // OpenSSH never looks for these.
+        (14, SkipReason::Unreadable),
+        (15, SkipReason::Unreadable),
     ];
     assert_eq!(skipped, expected);
 
