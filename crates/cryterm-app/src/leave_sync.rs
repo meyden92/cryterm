@@ -1,3 +1,4 @@
+use cryterm_sync::Stopped;
 use cryterm_ui::tokens;
 use gpui_kit::{
     Context, Entity, IntoElement, Render, Subscription, Task, Window, component::button::Button,
@@ -108,14 +109,16 @@ impl Render for LeaveSync {
                 let delete = Button::new("delete-from-server")
                     .label("Delete vault from server…")
                     .on_click(cx.listener(|view, _, window, cx| view.ask_to_delete(window, cx)));
-                let is_running = self.sync.read(cx).stopped().is_none();
+                // A lost device can make the Vault there look like one of a newer app.
+                let can_delete =
+                    matches!(self.sync.read(cx).stopped(), None | Some(Stopped::UpdateApp));
                 view.child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap(tokens::SPACE_M)
                         .child(turn_off)
-                        .children(is_running.then_some(delete)),
+                        .children(can_delete.then_some(delete)),
                 )
             }
             Step::TurningOff(form) => view

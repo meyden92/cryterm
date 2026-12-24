@@ -198,6 +198,13 @@ async fn a_removed_device_loses_its_access_although_the_sync_has_stopped(cx: &mu
     window.click("confirm-loss");
     wait_until_stopped(&mut window);
     assert_eq!(starts_again(&mut third), PROVED);
+
+    window.click("delete-from-server");
+    window.input("delete");
+    window.click("delete-vault");
+    window.wait_until("the own vault can take its place", |window| {
+        window.is_there("upload-vault")
+    });
 }
 
 /// It would only have to say so to make every device delete its Vault.

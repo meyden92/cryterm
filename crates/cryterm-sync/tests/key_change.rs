@@ -160,8 +160,8 @@ impl<V: SyncedVault> SyncedVault for ReportsLost<V> {
 async fn a_loss_that_is_reported_while_sending_costs_a_new_key_too() {
     let (_provider, server) = server().await;
     let (mut first, _) = first(&server).await;
-    // To connect, look for news, prepare what is sent, note that it has arrived, and compare
-    // the devices.
+    // To connect, look for news, prepare what is sent, compare the devices, and note that it
+    // has arrived.
     for uses in 1..=5 {
         first.start();
         let mut lost = TestDevice::another(&first).await;

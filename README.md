@@ -192,7 +192,7 @@ Settings > Devices lists the devices that have the vault, with the time of their
 
 **Report as lost…** is for a device that somebody else may have, also after it was removed. The vault gets a new key, which the other devices take over by themselves, and a new recovery code. Whoever has the lost device can read nothing that changes from then on. They may know what was in the vault before, so the app lists every SSH key and every saved password with the hosts that use them, for you to replace there. **What to replace** in the menu of the device shows the list again.
 
-A lost device can block the sync before you report it, with a vault on the server that no other device can read. Report it all the same: it loses its access even then, unless it has already taken that of this device. If the sync does not go on afterwards, delete the vault from the server as described below, which ends the access of every device, and upload yours again.
+A lost device can block the sync before you report it, with a vault on the server that no other device can read. Report it all the same: it loses its access even then, unless it has already taken that of this device. If the sync does not go on afterwards, delete the vault from the server as described below, and upload yours again. If the app asks for an approval instead, choose **I have neither**.
 
 **New recovery code…** under Settings > Recovery code changes the key as well, such as when somebody has seen the old code. It takes effect once the server has it, and until then the old code works. If the app ends before you have confirmed the new code, it comes back after the next unlocking. After every new key, [Quick Unlock](#quick-unlock) has to be switched on again on all devices.
 

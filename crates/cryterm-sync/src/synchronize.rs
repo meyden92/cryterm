@@ -315,6 +315,9 @@ impl<V: SyncedVault> Synchronizer<V> {
             let Some(outgoing) = outgoing.await? else {
                 break;
             };
+            // With one state after another, a removed device could keep this from getting
+            // through.
+            self.follow_devices(connection).await?;
             self.status.send_replace(SyncStatus::Syncing);
             let pushed = match outgoing {
                 Outgoing::KeyChange(key_change) => {
