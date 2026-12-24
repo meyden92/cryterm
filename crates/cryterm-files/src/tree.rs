@@ -1,10 +1,13 @@
 use futures_util::{Stream, StreamExt as _, stream};
 
-use crate::{FilePath, Files, Problem, details::Node};
+use crate::{FileError, FilePath, Files, Problem, details::Node};
 
 /// How many requests to a Host wait for an answer at the same time. It answers one after
 /// the other, so this only saves the time on the way.
 const AT_ONCE: usize = 16;
+
+/// More than any folder has, but not more than there is memory for.
+const MAX_FILES: usize = 5_000_000;
 
 /// Does `work` for all these numbers, some at the same time.
 ///
@@ -33,7 +36,8 @@ impl Tree {
     /// `root` is the first of the folders.
     pub(crate) async fn read(files: &Files, root: Node) -> Self {
         let mut tree = Self::default();
-        let mut level = vec![root];
+        let mut level = vec![root.clone()];
+        let mut count = 0;
         // Not one in the other, because a hostile Host can go as deep as it likes.
         while !level.is_empty() {
             let folders = &level;
@@ -41,11 +45,15 @@ impl Tree {
                 let path = &folders[index].path;
                 (path.clone(), files.read_folder(path).await)
             });
-            let listings: Vec<_> = listings.collect().await;
+            let mut listings = Box::pin(listings);
             let mut next = Vec::new();
-            for (path, listing) in listings {
+            while let Some((path, listing)) = listings.next().await {
                 match listing {
                     Ok((nodes, skipped)) => {
+                        count += nodes.len();
+                        if count > MAX_FILES {
+                            return Self::too_many(root.path);
+                        }
                         if skipped > 0 {
                             tree.incomplete.push(path);
                         }
@@ -59,9 +67,19 @@ impl Tree {
                     Err(error) => tree.problems.push(Problem { path, error }),
                 }
             }
+            drop(listings);
             tree.folders.append(&mut level);
             level = next;
         }
         tree
+    }
+
+    /// Nothing of it, because a part would look like everything.
+    fn too_many(path: FilePath) -> Self {
+        let error = FileError::TooMany;
+        Self {
+            problems: vec![Problem { path, error }],
+            ..Self::default()
+        }
     }
 }

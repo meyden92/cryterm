@@ -8,6 +8,7 @@ use russh::client::Handle;
 use tokio::{
     runtime, select,
     sync::{mpsc, oneshot, watch},
+    time::timeout,
 };
 
 use crate::{
@@ -16,6 +17,7 @@ use crate::{
     client::Client,
     connection::{Connection, Limits, broken, leave, log_in_along},
     owner::Question,
+    remote_files::ANSWER_TIMEOUT,
     session::is_granted,
 };
 
@@ -298,7 +300,11 @@ async fn open_channel(target: &Handle<Client>) -> Result<RemoteFiles, RemoteFile
             false => Err(russh::Error::RequestDenied),
         }
     };
-    let channel = opened.await.map_err(|error| match error {
+    // Also a request without an answer uses up one of the few channels.
+    let opened = timeout(ANSWER_TIMEOUT, opened)
+        .await
+        .map_err(|_| RemoteFileError::TimedOut)?;
+    let channel = opened.map_err(|error| match error {
         russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
             RemoteFileError::Unsupported
         }

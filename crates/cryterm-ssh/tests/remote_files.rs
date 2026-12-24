@@ -172,6 +172,18 @@ async fn leaves_out_names_that_are_none() {
     assert_eq!(listing.skipped, 4);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_a_folder_that_names_itself_without_end() {
+    let (folder, host) = start();
+    fs::write(folder.path().join("file"), "").unwrap();
+    for _ in 0..100_000 {
+        host.invent("/", b".", EntryKind::Folder);
+    }
+    let listing = host.files().await.list(&"/".into()).await.unwrap();
+    let names: Vec<_> = listing.entries.iter().map(|it| it.name.clone()).collect();
+    assert_eq!((names, listing.skipped), (vec![b"file".to_vec()], 0));
+}
+
 #[tokio::test]
 async fn renames_without_replacing_and_replaces_in_one_step() {
     let (folder, host) = start();

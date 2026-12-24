@@ -20,6 +20,8 @@ pub(crate) enum Writer {
     Device {
         file: tokio::fs::File,
         position: u64,
+        /// Whether to wait until it has reached the disk.
+        is_synced: bool,
     },
     Host(Box<RemoteWriter>),
 }
@@ -27,7 +29,7 @@ pub(crate) enum Writer {
 impl Writer {
     pub(crate) async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         match self {
-            Self::Device { file, position } => {
+            Self::Device { file, position, .. } => {
                 file.write_all(bytes).await?;
                 file.flush().await?;
                 *position += bytes.len() as u64;
@@ -45,9 +47,23 @@ impl Writer {
         }
     }
 
+    /// For a file that takes the place of another. Without that, a power cut could leave
+    /// neither of them.
+    pub(crate) fn synced(mut self) -> Self {
+        if let Self::Device { is_synced, .. } = &mut self {
+            *is_synced = true;
+        }
+        self
+    }
+
     /// Waits until everything is there.
     pub(crate) async fn finish(self) -> Result<(), FileError> {
         match self {
+            Self::Device {
+                file,
+                is_synced: true,
+                ..
+            } => Ok(file.sync_all().await?),
             Self::Device { .. } => Ok(()),
             Self::Host(writer) => Ok(writer.finish().await?),
         }
@@ -112,7 +128,11 @@ impl Files {
         // created after that.
         let mut file = tokio::fs::File::from_std(options.open(path)?);
         file.seek(io::SeekFrom::Start(position)).await?;
-        Ok(Writer::Device { file, position })
+        Ok(Writer::Device {
+            file,
+            position,
+            is_synced: false,
+        })
     }
 
     pub(crate) async fn change(&self, path: &FilePath, change: Change) -> Result<(), FileError> {
@@ -155,6 +175,10 @@ impl Files {
             Err(FileError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    pub(crate) fn is_host(&self) -> bool {
+        matches!(self, Self::Host(_))
     }
 
     /// Whether the same path is the same file in both.

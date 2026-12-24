@@ -175,6 +175,35 @@ async fn begins_anew_when_the_source_has_changed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn begins_anew_when_nobody_knows_whether_the_source_has_changed() {
+    let (mut from, mut to) = (Side::host().await, Side::device());
+    from.the_host().without_times();
+    from.write("file", content(SIZE));
+    from.the_host().hang_up_after(4_000_000);
+    let rest = first(&from, "file", &to).await.rest();
+    let changed = vec![7; SIZE];
+    from.write("file", &changed);
+    again(rest, &mut from, &mut to).await.finished();
+    assert!(to.read("file") == changed);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_behind_a_link_keeps_its_rights_also_later() {
+    let (mut from, mut to) = (Side::host().await, Side::device());
+    from.write("real/file", "x");
+    from.link("link", "real");
+    from.the_host().set_mode("/real", 0);
+    let (problems, rest) = first(&from, "link", &to).await.finished();
+    assert_eq!(problems.len(), 1);
+    from.the_host().set_mode("/real", 0o750);
+    let (problems, _) = again(rest, &mut from, &mut to).await.finished();
+    assert_eq!(problems, []);
+    assert_eq!(to.read("link/file"), b"x");
+    assert_eq!(to.mode("link"), 0o750);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn begins_anew_when_the_part_is_gone_or_too_long() {
     for is_gone in [true, false] {
         for (mut from, mut to) in directions().await {

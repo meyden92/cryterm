@@ -497,3 +497,42 @@ async fn needs_paths_that_belong_to_the_side() {
     };
     assert_eq!(problems[0].error, FileError::Unsupported);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_mix_what_a_file_was_and_what_it_became() {
+    // Written anew, and longer as a log.
+    for grows in [false, true] {
+        let (from, to) = (Side::host().await, Side::device());
+        from.write("file", content(5_000_000));
+        from.the_host().delay(Duration::from_millis(5));
+        let (handle, mut events) = copy(&from, &["file"], &to, "");
+        timeout(Duration::from_secs(20), async {
+            while handle.progress().bytes == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("it begins");
+        match grows {
+            true => from.write("file", content(5_100_000)),
+            false => from.write("file", content(4_900_000)),
+        }
+        let TransferEvent::Finished { problems, .. } = next(&mut events).await else {
+            panic!("it ends");
+        };
+        match grows {
+            true => {
+                assert_eq!(problems, []);
+                let copied = to.read("file");
+                assert!(copied.len() >= 5_000_000 && content(5_100_000).starts_with(&copied));
+            }
+            false => {
+                assert_eq!(
+                    failed(&problems),
+                    [("/file".to_owned(), FileError::Changed)]
+                );
+                assert_eq!(to.all(), [""; 0]);
+            }
+        }
+    }
+}

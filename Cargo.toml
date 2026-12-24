@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -51,6 +52,10 @@ unicode-normalization = "0.1"
 unicode-width = "0.2"
 url = { version = "2", features = ["serde"] }
 zeroize = "1"
+
+# With two changes against hostile Hosts, see vendor/README.md.
+[patch.crates-io]
+russh-sftp = { path = "vendor/russh-sftp" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -10,7 +10,7 @@ use std::{
 use cryterm_ssh::{EntryKind, RemoteFiles, RemotePath};
 use tokio::io::AsyncWriteExt as _;
 
-use crate::{Entry, FileError, FilePath, Files, name::is_name};
+use crate::{Entry, FileError, FilePath, Files, name::is_name, transfer::Track};
 
 /// The folder of the Working Copies of every CryTerm on this device, which other users
 /// cannot look into.
@@ -39,7 +39,7 @@ impl WorkingCopyFolder {
             number += 1;
         };
         create_private(&own)?;
-        let mut leftovers = files_in(&own)?;
+        let mut leftovers = files_in(&own);
         let mut locks = vec![own_lock];
         for entry in fs::read_dir(&path)? {
             let folder = entry?.path();
@@ -48,7 +48,7 @@ impl WorkingCopyFolder {
                 && let Some(lock) = lock(&folder)?
             {
                 locks.push(lock);
-                leftovers.append(&mut files_in(&folder)?);
+                leftovers.append(&mut files_in(&folder));
             }
         }
         Ok(Self {
@@ -116,6 +116,7 @@ impl WorkingCopyFolder {
             path,
             sent: state,
             polled: state,
+            upload: Track::default(),
         })
     }
 }
@@ -125,6 +126,8 @@ pub struct WorkingCopy {
     path: PathBuf,
     sent: CopyState,
     polled: CopyState,
+    /// How far the last upload got.
+    pub(crate) upload: Track,
 }
 
 /// Tells one content of a Working Copy from another.
@@ -173,10 +176,10 @@ impl WorkingCopy {
         Ok(there)
     }
 
-    /// Whether something of it is not on the Host.
+    /// Whether something of it is not on the Host. Also if the file is missing, because a
+    /// program may just be about to write a new one.
     pub fn has_changes(&self) -> io::Result<bool> {
-        let now = self.state()?;
-        Ok(now.0.is_some() && now != self.sent)
+        Ok(self.state()? != self.sent)
     }
 
     pub fn state(&self) -> io::Result<CopyState> {
@@ -213,15 +216,20 @@ fn lock(folder: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// Everything in the folders of the Working Copies in the folder of one CryTerm.
-fn files_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for copy in fs::read_dir(folder)? {
-        for file in fs::read_dir(copy?.path())? {
-            files.push(file?.path());
+/// Everything in the folders of the Working Copies in the folder of one CryTerm. Whatever
+/// cannot be read stays where it is, but is no reason not to open other files.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let read = |folder: &Path| match fs::read_dir(folder) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(error) => {
+            tracing::warn!(kind = ?error.kind(), "old working copies could not be read");
+            Vec::new()
         }
-    }
-    Ok(files)
+    };
+    let copies = read(folder).into_iter();
+    // The system may have put files of its own beside them, such as `.DS_Store`.
+    let copies = copies.filter(|copy| copy.is_dir());
+    copies.flat_map(|copy| read(&copy)).collect()
 }
 
 /// Each Working Copy has a folder of its own.

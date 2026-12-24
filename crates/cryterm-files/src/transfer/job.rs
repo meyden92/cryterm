@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     ops::Range,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use super::{
     TransferEvent,
     exists::{ExistsAnswer, ExistsPrompt},
-    file::{Copy, Places, Track},
+    file::{Copy, Places, Track, place_number},
     is_the_end,
     measure::Measure,
 };
@@ -44,6 +44,8 @@ pub(super) struct Job {
     incomplete: Vec<FilePath>,
     for_all: Mutex<Option<ExistsAnswer>>,
     places: Places,
+    /// Which file was the first to go to a place, by [`place_number`].
+    first: Mutex<HashMap<u64, usize>>,
     measure: Arc<Measure>,
     /// Whether what was read about the sources may be old.
     is_resumed: bool,
@@ -130,6 +132,7 @@ impl Job {
             incomplete: Vec::new(),
             for_all: Mutex::default(),
             places: Places::default(),
+            first: Mutex::default(),
             measure: Arc::default(),
             is_resumed: false,
         }
@@ -224,7 +227,10 @@ impl Job {
             }
             if self.is_resumed {
                 // It could not be read before, and that may have been because of its rights.
-                let details = from.stat(&folder.node.path).await;
+                let details = match folder.parent {
+                    Some(_) => from.stat(&folder.node.path).await,
+                    None => from.stat_behind(&folder.node.path).await,
+                };
                 let folder = &mut self.folders[index];
                 let examined = details.map(|details| folder.node.details = details);
                 if let State::Failed(error) = State::after(examined)? {
@@ -431,7 +437,7 @@ impl Job {
         let file = &self.files[index];
         let copy = self.copy(file, from, to);
         self.measure.begin(index, file.path.name_text());
-        let outcome = self.try_to_copy(file, answer, &copy).await;
+        let outcome = self.try_to_copy(index, answer, &copy).await;
         self.measure.end_one(index);
         match &outcome {
             Ok(Outcome::Done) => self.measure.done(),
@@ -449,11 +455,12 @@ impl Job {
 
     async fn try_to_copy(
         &self,
-        file: &File,
+        index: usize,
         mut answer: Option<ExistsAnswer>,
         copy: &Copy<'_>,
     ) -> Result<Outcome, FileError> {
         let Copy { from, to, .. } = copy;
+        let file = &self.files[index];
         if self.is_resumed {
             let details = match file.parent {
                 Some(_) => from.stat(&file.path).await?,
@@ -473,6 +480,7 @@ impl Job {
         let folder = folder.ok_or(FileError::NotFound)?;
         let name = file.path.name()?;
         let target = folder.child(&name)?;
+        self.first().entry(place_number(&target)).or_insert(index);
         if answer.is_none() {
             // Nothing can be in the way in a folder that was not there before. If it is,
             // the copy cannot get its name, which is soon enough.
@@ -490,7 +498,7 @@ impl Job {
             };
             self.check_replaceable(file, &there, &target, from, to)
                 .await?;
-            answer = self.for_all();
+            answer = self.answer_for_all(index, &target);
             if answer.is_none() {
                 return Ok(Outcome::Exists(there));
             }
@@ -533,7 +541,7 @@ impl Job {
         }
         // The link may be from an earlier copy of the same folder. A Host that sends a file
         // of this name now could write to wherever it wanted.
-        let is_foreign = matches!(from, Files::Host(_)) && !from.is_same(to);
+        let is_foreign = from.is_host() && !from.is_same(to);
         if is_foreign && file.parent.is_some() {
             let folder = to.resolve(&self.target).await?;
             if !to.resolve(target).await?.is_within(&folder) {
@@ -551,31 +559,29 @@ impl Job {
         to: &Files,
         events: &Events,
     ) -> (usize, Result<ExistsAnswer, FileError>) {
-        // Another answer may have been for this one as well.
-        if let Some(answer) = self.for_all() {
-            return (index, Ok(answer));
-        }
         let file = &self.files[index];
-        let entries = async {
+        let target = async {
             let folder = self.folder_for(file.parent);
             let folder = folder.ok_or(FileError::NotFound)?;
-            let source = Node {
-                path: file.path.clone(),
-                details: file.track.details(),
-            };
-            let target = Node {
-                path: folder.child(&file.path.name()?)?,
-                details: there,
-            };
-            Ok((
-                from.entry(source, &from.names().await).await,
-                to.entry(target, &to.names().await).await,
-            ))
+            let path = folder.child(&file.path.name()?)?;
+            // Another file of this transfer may have taken its place meanwhile.
+            let details = to.exists(&path).await?.unwrap_or(there);
+            Ok(Node { path, details })
         };
-        let (source, target) = match entries.await {
-            Ok(entries) => entries,
+        let target = match target.await {
+            Ok(target) => target,
             Err(error) => return (index, Err(error)),
         };
+        // Another answer may have been for this one as well.
+        if let Some(answer) = self.answer_for_all(index, &target.path) {
+            return (index, Ok(answer));
+        }
+        let source = Node {
+            path: file.path.clone(),
+            details: file.track.details(),
+        };
+        let source = from.entry(source, &from.names().await).await;
+        let target = to.entry(target, &to.names().await).await;
         let (prompt, answer) = ExistsPrompt::new(source, target);
         // If nobody listens, nobody answers either.
         let _ = events.send(TransferEvent::Exists(prompt));
@@ -586,8 +592,16 @@ impl Job {
         (index, Ok(answer))
     }
 
-    fn for_all(&self) -> Option<ExistsAnswer> {
-        *self.for_all.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Such an answer is not for what this transfer has copied itself: two of its files may
+    /// have the same name, and then one of them would be lost.
+    fn answer_for_all(&self, index: usize, target: &FilePath) -> Option<ExistsAnswer> {
+        let answer = *self.for_all.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_first = self.first().get(&place_number(target)) == Some(&index);
+        answer.filter(|answer| is_first || *answer != ExistsAnswer::Replace)
+    }
+
+    fn first(&self) -> MutexGuard<'_, HashMap<u64, usize>> {
+        self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn make_links(&mut self, from: &Files, to: &Files) -> Result<(), FileError> {
@@ -732,7 +746,7 @@ impl Folder {
             Err(error) => return Err(error),
         }
         if self.is_new.load(Relaxed) {
-            // Nobody else can look into it even for a moment, but files can go into it.
+            // The rights it has in the end might keep the files out that go into it.
             let mode = self.node.details.mode.map(|mode| mode | 0o700);
             to.make_like(&target, copied(mode, None)).await?;
         }
@@ -767,6 +781,12 @@ impl File {
 impl Link {
     async fn make(&self, folder: &FilePath, from: &Files, to: &Files) -> Result<(), FileError> {
         let leads_to = from.read_link(&self.path).await?;
+        // Windows logs in there with the name and the password of the user as soon as
+        // anything looks at the link.
+        let is_of_network = matches!(leads_to[..], [b'/' | b'\\', b'/' | b'\\', ..]);
+        if cfg!(windows) && is_of_network && from.is_host() && !to.is_host() {
+            return Err(FileError::NotAllowed);
+        }
         let leads_to_folder = from.leads_to_folder(&self.path).await;
         let target = folder.child(&self.path.name()?)?;
         match to

@@ -5,8 +5,6 @@ mod file;
 mod job;
 mod measure;
 
-use std::path::Path;
-
 use cryterm_ssh::{RemoteFiles, RemotePath};
 use tokio::{
     runtime,
@@ -16,8 +14,9 @@ use tokio::{
 pub use exists::{ExistsAnswer, ExistsPrompt};
 pub use measure::Progress;
 
-use crate::{Entry, FileError, FilePath, Files, Problem, details::Details};
-use file::{Copy, Places, Track};
+use crate::{Entry, FileError, FilePath, Files, Problem, WorkingCopy, details::Details};
+pub(crate) use file::Track;
+use file::{Copy, Places};
 use job::Job;
 use measure::Measure;
 
@@ -148,10 +147,10 @@ impl TransferEvents {
     }
 }
 
-/// Puts one file in the place of another, which keeps its rights and its owner. If there is
-/// none, it creates one with the rights in `mode`. Returns what is there now.
+/// Puts a Working Copy in the place of a file, which keeps its rights and its owner. If there
+/// is none, it creates one with the rights in `mode`. Returns what is there now.
 pub async fn replace_file(
-    source: &Path,
+    source: &WorkingCopy,
     to: &RemoteFiles,
     path: &RemotePath,
     mode: Option<u32>,
@@ -164,10 +163,10 @@ pub async fn replace_file(
     .await
 }
 
-/// Puts one file beside another, whose rights are in `mode`. It gets the same name with a
-/// number. Returns what is there now.
+/// Puts a Working Copy beside a file, whose rights are in `mode`. It gets the same name with
+/// a number. Returns what is there now.
 pub async fn put_file_beside(
-    source: &Path,
+    source: &WorkingCopy,
     to: &RemoteFiles,
     path: &RemotePath,
     mode: Option<u32>,
@@ -180,26 +179,29 @@ pub async fn put_file_beside(
 }
 
 async fn put_file(
-    source: &Path,
+    source: &WorkingCopy,
     to: &RemoteFiles,
     mode: Option<u32>,
     put: impl AsyncFnOnce(&Copy) -> Result<FilePath, FileError>,
 ) -> Result<Entry, FileError> {
-    let source = FilePath::Device(source.to_owned());
+    let track = &source.upload;
+    let source = FilePath::Device(source.path().to_owned());
     let to = Files::Host(to.clone());
     let details = Files::Device.stat_behind(&source).await?;
+    track.again(Details { mode, ..details });
     let copy = Copy {
         from: &Files::Device,
         source: &source,
         to: &to,
-        track: &Track::new(Details { mode, ..details }),
+        track,
         places: &Places::default(),
         measure: &Measure::default(),
     };
     match put(&copy).await {
         Ok(target) => to.details_behind(&target).await,
         Err(error) => {
-            // What matters is why it did not work.
+            // What matters is why it did not work. If the connection is lost, the next try
+            // removes what is half done, or completes it.
             let _ = copy.discard().await;
             Err(error)
         }

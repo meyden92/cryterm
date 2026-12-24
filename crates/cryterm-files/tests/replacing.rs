@@ -2,10 +2,14 @@
 
 mod support;
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use cryterm_files::{
-    EntryKind, ExistsAnswer, FileError, FilePath, Order, Problem, TransferEvent, WorkingCopyFolder,
+    EntryKind, ExistsAnswer, FileError, Files, Order, Problem, TransferEvent, WorkingCopyFolder,
     put_file_beside, replace_file, start,
 };
 use support::{Side, content};
@@ -247,15 +251,18 @@ async fn a_link_stays_and_what_it_leads_to_is_replaced() {
 #[tokio::test(flavor = "multi_thread")]
 async fn replaces_also_when_the_new_file_cannot_take_the_place() {
     for has_replace in [true, false] {
-        let (from, to) = (Side::device(), Side::host().await);
+        let (from, mut to) = (Side::device(), Side::host().await);
+        if !has_replace {
+            to.the_host().without_replace();
+            to.connect_again().await;
+        }
         let host = to.the_host();
         from.write("etc/config", "new");
         to.write("etc/config", "a longer old one");
         host.set_mode("/etc/config", 0o606);
-        match has_replace {
+        if has_replace {
             // The folder takes no new files, as `/etc` for most users.
-            true => host.set_mode("/etc", 0o555),
-            false => host.without_replace(),
+            host.set_mode("/etc", 0o555);
         }
         let (_, problems) = copy(&from, &["etc"], &to, REPLACE).await;
         assert_eq!(problems, []);
@@ -346,12 +353,93 @@ async fn asks_when_the_target_takes_two_names_for_the_same() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_all_is_not_for_two_files_of_the_same_transfer() {
+    for to in Side::both().await {
+        let from = Side::device();
+        from.write("a/x", "1");
+        from.write("b/x", "2");
+        to.write("x", "old");
+        let answers = &[
+            (ExistsAnswer::Replace, true),
+            (ExistsAnswer::KeepBoth, false),
+        ];
+        let (asked, problems) = copy(&from, &["a/x", "b/x"], &to, answers).await;
+        assert_eq!((asked.len(), problems), (2, vec![]));
+        assert_eq!(to.all(), ["x", "x (2)"]);
+        let mut contents = [to.read("x"), to.read("x (2)")];
+        contents.sort();
+        assert_eq!(contents, [b"1", b"2"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_survives_when_it_is_copied_onto_itself_over_two_hosts() {
+    let from = Side::host().await;
+    from.write("file", content(3_000_000));
+    let mut to = from.same().await;
+    to.the_host().without_replace();
+    to.connect_again().await;
+    copy(&from, &["file"], &to, REPLACE).await;
+    assert!(from.read("file") == content(3_000_000));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_what_the_source_is_when_its_turn_comes() {
+    let (from, to) = (Side::host().await, Side::device());
+    from.write("file", "listed");
+    to.write("file", "old");
+    let order = Order {
+        from: from.files.clone(),
+        sources: vec![from.at("file")],
+        to: to.files.clone(),
+        folder: to.root.clone(),
+    };
+    let (_handle, mut events) = start(order, &Handle::current());
+    let Some(TransferEvent::Exists(prompt)) = events.next().await else {
+        panic!("it asks");
+    };
+    from.write("file", "changed since then");
+    let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let file = fs::File::options().write(true).open(from.disk.join("file"));
+    file.unwrap().set_modified(time).unwrap();
+    prompt.answer(ExistsAnswer::Replace, false);
+    let end = events.next().await;
+    assert!(matches!(end, Some(TransferEvent::Finished { problems, .. }) if problems.is_empty()));
+    assert_eq!(to.read("file"), b"changed since then");
+    let copied = to.files.details(&to.at("file")).await.unwrap();
+    assert_eq!(copied.modified, Some(time));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removes_what_a_broken_upload_has_left_with_the_next_one() {
+    let (device, mut host) = (Side::device(), Side::host().await);
+    let folder = WorkingCopyFolder::open(device.disk.join("copies")).unwrap();
+    let copy = folder.create(&"/config".into()).unwrap();
+    host.write("config", "old");
+    for (index, size) in [3_000_000, 3_000_000, 2_000_000].into_iter().enumerate() {
+        let is_broken = index < 2;
+        fs::write(copy.path(), content(size)).unwrap();
+        if is_broken {
+            host.the_host().hang_up_after(1_000_000);
+        }
+        let Files::Host(files) = &host.files else {
+            unreachable!();
+        };
+        let uploaded = replace_file(&copy, files, &"/config".into(), None).await;
+        assert_eq!(uploaded.is_err(), is_broken);
+        assert!(host.all().len() <= 2, "{:?}", host.all());
+        host.connect_again().await;
+    }
+    assert_eq!(host.all(), ["config"]);
+    assert!(host.read("config") == content(2_000_000));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn puts_a_working_copy_back() {
     let (device, host) = (Side::device(), Side::host().await);
-    let FilePath::Device(source) = device.at("config") else {
-        unreachable!();
-    };
-    device.write("config", "new content");
+    let folder = WorkingCopyFolder::open(device.disk.join("copies")).unwrap();
+    let source = folder.create(&"/etc/config".into()).unwrap();
+    fs::write(source.path(), "new content").unwrap();
     host.write("etc/config", "old");
     host.the_host().set_mode("/etc/config", 0o604);
     let cryterm_files::Files::Host(files) = &host.files else {

@@ -35,6 +35,7 @@ pub(crate) struct Disk {
     pub(crate) invented: Vec<(String, Vec<u8>, EntryKind)>,
     pub(crate) is_root: bool,
     pub(crate) ignores_case: bool,
+    pub(crate) has_no_times: bool,
 }
 
 /// Something on the disk, whether it exists or not.
@@ -78,6 +79,7 @@ impl Disk {
             invented: Vec::new(),
             is_root: false,
             ignores_case: false,
+            has_no_times: false,
         }
     }
 
@@ -241,13 +243,14 @@ impl Disk {
         let (user, group) = self.owner(place);
         let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
         let modified = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let modified = (!self.has_no_times).then_some(modified.as_secs() as u32);
         Ok(FileAttributes {
             size: Some(metadata.len()),
             uid: Some(user),
             gid: Some(group),
             permissions: Some(mode | bits_of(kind)),
-            atime: Some(modified.as_secs() as u32),
-            mtime: Some(modified.as_secs() as u32),
+            atime: modified,
+            mtime: modified,
             ..FileAttributes::default()
         })
     }

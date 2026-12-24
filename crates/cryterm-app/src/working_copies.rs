@@ -795,8 +795,8 @@ async fn upload_to(
     // So that nothing is lost that is saved meanwhile.
     let state = copy.state()?;
     let there = match way {
-        Way::KeepBoth => put_file_beside(copy.path(), host, file, there.mode).await?,
-        Way::IfSame | Way::Replace => replace_file(copy.path(), host, file, there.mode).await?,
+        Way::KeepBoth => put_file_beside(copy, host, file, there.mode).await?,
+        Way::IfSame | Way::Replace => replace_file(copy, host, file, there.mode).await?,
     };
     Ok(Outcome::Uploaded { there, state })
 }

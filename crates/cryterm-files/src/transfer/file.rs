@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// What is known about a file that is being copied, also after its transfer has stopped.
-pub(super) struct Track(Mutex<Tracked>);
+pub(crate) struct Track(Mutex<Tracked>);
 
 struct Tracked {
     /// Of the source.
@@ -26,6 +26,20 @@ struct Tracked {
     begun: Option<Begun>,
     /// How much of it the [`Measure`] counts.
     copied: u64,
+}
+
+/// Before anything is known about the source.
+impl Default for Track {
+    fn default() -> Self {
+        Self::new(Details {
+            kind: EntryKind::File,
+            size: 0,
+            modified: None,
+            mode: None,
+            owner: None,
+            is_hidden: false,
+        })
+    }
 }
 
 /// A file that is not whole yet, or does not have its name yet.
@@ -60,6 +74,12 @@ impl Track {
         self.get().details = details;
     }
 
+    /// For another try, whose [`Measure`] counts from the beginning.
+    pub(super) fn again(&self, details: Details) {
+        let mut track = self.get();
+        (track.details, track.copied) = (details, 0);
+    }
+
     fn begun(&self) -> Option<Begun> {
         self.get().begun.clone()
     }
@@ -76,18 +96,17 @@ impl Track {
 pub(super) struct Places([tokio::sync::Mutex<()>; 16]);
 
 impl Places {
-    /// Names that any system may take for the same have the same one.
     fn of(&self, path: &FilePath) -> &tokio::sync::Mutex<()> {
-        let mut hasher = DefaultHasher::new();
-        folded_name(path).hash(&mut hasher);
-        &self.0[hasher.finish() as usize % self.0.len()]
+        &self.0[place_number(path) as usize % self.0.len()]
     }
 }
 
-fn folded_name(path: &FilePath) -> String {
-    let name = path.name().unwrap_or_default();
-    let name = String::from_utf8_lossy(&name).nfd().collect::<String>();
-    name.to_lowercase()
+/// Paths that any system may take for the same have the same number.
+pub(super) fn place_number(path: &FilePath) -> u64 {
+    let text = path.text().nfd().collect::<String>().to_lowercase();
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(super) struct Copy<'a> {
@@ -142,6 +161,7 @@ impl Copy<'_> {
             }
         };
         self.fill(writer, begin).await?;
+        let source = self.track.details();
         self.to
             .make_like(&part, copied(source.mode, source.modified))
             .await?;
@@ -215,9 +235,14 @@ impl Copy<'_> {
         // The owner cannot be the same for a new file, or the folder takes no new ones. So
         // the old one gets the new content, and only here somebody could find half of it.
         self.discard().await?;
-        let reader = self.from.read(self.source, 0).await?;
-        let writer = self.to.write(&real, WriteStart::Over).await?;
-        pour(reader, writer, |length, _| self.moved(length, None)).await?;
+        // Two Hosts can be the same computer. If both files are the same one, emptying it
+        // would lose everything.
+        let start = match old.size == self.from.stat_behind(self.source).await?.size {
+            true => WriteStart::At(0),
+            false => WriteStart::Over,
+        };
+        let writer = self.to.write(&real, start).await?;
+        self.fill(writer, 0).await?;
         self.to
             .make_like(&real, copied(None, self.track.details().modified))
             .await
@@ -236,7 +261,7 @@ impl Copy<'_> {
         let Some((part, writer, begin)) = begun else {
             return Ok(false);
         };
-        self.fill(writer, begin).await?;
+        self.fill(writer.synced(), begin).await?;
         let change = copied(old.mode, self.track.details().modified);
         if possible(self.to.change_copy(&part, change).await)?.is_none() {
             return Ok(false);
@@ -285,6 +310,8 @@ impl Copy<'_> {
         let source = self.track.details();
         let is_usable = begun.part.parent().as_ref() == Some(folder)
             && begun.is_replacement == is_replacement
+            // Without a time, nobody knows whether it is still the same file.
+            && source.modified.is_some()
             && (begun.size, begun.modified) == (source.size, source.modified);
         if is_usable
             && let Some(part) = self.to.exists(&begun.part).await?
@@ -326,17 +353,50 @@ impl Copy<'_> {
     }
 
     async fn fill(&self, writer: Writer, begin: u64) -> Result<(), FileError> {
-        let reader = self.from.read(self.source, begin).await?;
-        pour(reader, writer, |length, confirmed| {
-            self.moved(length, Some(confirmed));
+        // It may have been some time since the folder was read.
+        let (reader, looked) =
+            tokio::join!(self.from.read(self.source, begin), self.look_again(begin));
+        looked?;
+        pour(reader?, writer, |length, confirmed| {
+            self.moved(length, confirmed);
         })
         .await?;
+        self.check_unchanged().await?;
         let mut track = self.track.get();
         let copied = track.copied;
         if let Some(begun) = &mut track.begun {
             begun.confirmed = copied;
         }
         Ok(())
+    }
+
+    async fn look_again(&self, begin: u64) -> Result<(), FileError> {
+        let now = self.from.stat_behind(self.source).await?;
+        let mut track = self.track.get();
+        let before = track.details;
+        if (now.size, now.modified) == (before.size, before.modified) {
+            return Ok(());
+        }
+        if begin > 0 {
+            return Err(FileError::Changed);
+        }
+        (track.details.size, track.details.modified) = (now.size, now.modified);
+        if let Some(begun) = &mut track.begun {
+            (begun.size, begun.modified) = (now.size, now.modified);
+        }
+        self.measure.correct_total(before.size, now.size);
+        Ok(())
+    }
+
+    /// Fails if the copy may have one half of the old content and one of the new. A file that
+    /// only grows, such as a log, is as good as any other.
+    async fn check_unchanged(&self) -> Result<(), FileError> {
+        let now = self.from.stat_behind(self.source).await?;
+        let before = self.track.details();
+        match now.size > before.size || (now.size, now.modified) == (before.size, before.modified) {
+            true => Ok(()),
+            false => Err(FileError::Changed),
+        }
     }
 
     /// Removes what is half done.
@@ -355,10 +415,10 @@ impl Copy<'_> {
         Ok(())
     }
 
-    fn moved(&self, length: u64, confirmed: Option<u64>) {
+    fn moved(&self, length: u64, confirmed: u64) {
         let mut track = self.track.get();
         track.copied += length;
-        if let (Some(begun), Some(confirmed)) = (&mut track.begun, confirmed) {
+        if let Some(begun) = &mut track.begun {
             begun.confirmed = confirmed;
         }
         self.measure.moved(length);

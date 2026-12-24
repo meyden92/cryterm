@@ -96,6 +96,7 @@ fn waits_until_a_program_has_written_everything() {
     fs::remove_file(copy.path()).unwrap();
     assert!(!copy.poll_changed().unwrap());
     assert!(!copy.poll_changed().unwrap());
+    assert!(copy.has_changes().unwrap(), "it may be just about to come");
     fs::write(copy.path(), "done").unwrap();
     assert!(!copy.poll_changed().unwrap());
     assert!(copy.poll_changed().unwrap());
@@ -187,6 +188,17 @@ fn keeps_what_is_left_until_it_may_be_deleted() {
     assert!(folder.leftovers().is_empty());
     assert!(left.iter().all(|path| !path.exists()));
     assert!(new.path().exists());
+}
+
+#[test]
+fn opens_whatever_else_is_in_the_folder() {
+    let place = Place::new();
+    let left = copy(&place.open(), "a", "1").path().to_owned();
+    fs::write(place.path.join(".DS_Store"), "").unwrap();
+    fs::write(place.path.join("1/.DS_Store"), "").unwrap();
+    // Not even its name can be read as root, which is how the tests may run.
+    fs::write(place.path.join("2"), "").unwrap();
+    assert_eq!(place.open().leftovers(), [left]);
 }
 
 #[test]

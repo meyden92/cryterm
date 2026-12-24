@@ -29,7 +29,7 @@ const WRITE_SIZE: u32 = 32 * 1024;
 
 /// How long the Host may take for an answer. With a slow upload, 64 requests are on
 /// their way before it.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How much of the lists of users and groups is read.
 const MAX_LIST_OF_NAMES: u64 = 1024 * 1024;

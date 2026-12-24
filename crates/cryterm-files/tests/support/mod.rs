@@ -46,6 +46,18 @@ impl Side {
         }
     }
 
+    /// Another way to the files of `self`, which only looks like another Host.
+    pub async fn same(&self) -> Self {
+        let host = FileHost::start(&self.disk, "secret");
+        Self {
+            files: Files::Host(host.files().await),
+            root: FilePath::Host("/".into()),
+            disk: self.disk.clone(),
+            host: Some(host),
+            _folder: TempDir::new().unwrap(),
+        }
+    }
+
     pub async fn both() -> [Self; 2] {
         [Self::device(), Self::host().await]
     }

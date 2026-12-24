@@ -244,6 +244,11 @@ impl FileHost {
         self.shared.disk().ignores_case = true;
     }
 
+    /// Does not tell when a file was changed.
+    pub fn without_times(&self) {
+        self.shared.disk().has_no_times = true;
+    }
+
     /// Accepts the login, but has no SFTP.
     pub fn without_sftp(&self) {
         self.shared.behavior().without_sftp = true;

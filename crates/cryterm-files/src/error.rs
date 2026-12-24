@@ -20,6 +20,10 @@ pub enum FileError {
     InvalidName,
     #[error("This is not possible here.")]
     Unsupported,
+    #[error("It was changed while it was copied.")]
+    Changed,
+    #[error("There are too many files in it.")]
+    TooMany,
     #[error("The host did not answer in time.")]
     TimedOut,
     #[error("The connection to the host was lost.")]
@@ -40,6 +44,8 @@ impl fmt::Debug for FileError {
             Self::NoSpace => "NoSpace",
             Self::InvalidName => "InvalidName",
             Self::Unsupported => "Unsupported",
+            Self::Changed => "Changed",
+            Self::TooMany => "TooMany",
             Self::TimedOut => "TimedOut",
             Self::ConnectionLost => "ConnectionLost",
             Self::Refused(_) => "Refused(..)",

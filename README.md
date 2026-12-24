@@ -31,7 +31,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
 | `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell. Also connects for the files of a host, and shows, reads and changes them over SFTP, and reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
-| `crates/cryterm-files` | Files of this device and of a host in one way: shows, creates, renames, moves and deletes them and changes their rights |
+| `crates/cryterm-files` | Files of this device and of a host in one way: shows, creates, renames, moves and deletes them, changes their rights and copies them between any two of these. Also the copies of files that another program edits |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the vault the same as on the server |
