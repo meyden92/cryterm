@@ -403,9 +403,6 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     let mut window = connected(production(test_host.named("atlas")), cx).await;
     window.wait_for_prompt();
     window.wait_for_size_on_host();
-    window.change_elsewhere(|contents| {
-        contents.risky_patterns = vec!["deploy-*".to_owned()];
-    });
 
     // From the history, and longer than the terminal is wide.
     let long = "x".repeat(400);
@@ -428,8 +425,11 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     window.press("ctrl-u");
 
     // Completed by the shell.
-    window.run_command("clear; echo echo do''ne > dep''loy-all; chmod +x dep''loy-all");
+    window.run_command("clear; echo echo do''ne > deploy-all; chmod +x deploy-all");
     window.wait_for_prompt();
+    window.change_elsewhere(|contents| {
+        contents.risky_patterns = vec!["deploy-*".to_owned()];
+    });
     window.input("./dep");
     window.press("tab");
     window.wait_until("the shell completes the name", |window| {
