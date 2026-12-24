@@ -134,3 +134,35 @@ fn keeps_its_form_when_the_terminals_change() {
         nested()
     );
 }
+
+/// Also if it is much deeper than `serde_json` reads by itself.
+#[test]
+fn can_be_read_again_however_deep_it_is() {
+    let deep = (0..200).fold(Terminal('z'), |layout, depth| {
+        let axis = [Horizontal, Vertical][depth % 2];
+        split(axis, [(300, Terminal('a')), (700, layout)])
+    });
+    for layout in [Terminal('a'), nested(), deep] {
+        let json = serde_json::to_string(&layout).unwrap();
+        assert_eq!(serde_json::from_str::<Layout<char>>(&json).unwrap(), layout);
+    }
+}
+
+#[test]
+fn refuses_a_list_that_is_not_one_layout() {
+    let split = r#"{"Split":{"axis":"Vertical","shares":[500,500]}}"#;
+    let terminal = r#"{"Terminal":"a"}"#;
+    for nodes in [
+        vec![],
+        vec![terminal, terminal],
+        vec![split, terminal],
+        vec![terminal, split, terminal, terminal],
+        vec![terminal, terminal, split],
+    ] {
+        let json = format!("[{}]", nodes.join(","));
+        assert!(
+            serde_json::from_str::<Layout<char>>(&json).is_err(),
+            "{json}"
+        );
+    }
+}

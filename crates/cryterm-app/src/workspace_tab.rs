@@ -377,7 +377,8 @@ impl WorkspaceTab {
         }
     }
 
-    pub(crate) fn lock(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard_held(window, cx);
         for terminal in self.terminals() {
             terminal.lock(window, cx);
         }

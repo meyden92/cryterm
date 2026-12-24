@@ -405,6 +405,7 @@ impl SessionPane {
     /// Gets the private keys and the passwords, and then opens a session with the Host.
     fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
+        self.typed.clear();
         self.forwarding_refused = false;
         let hops = self.login_way.update(cx, |way, cx| {
             way.begin(self.host.clone(), Start::ByHand, cx)
@@ -440,6 +441,8 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) -> Option<(SessionEvents, FeedTime)> {
         let target = hops.pop()?;
+        // It may have changed in the queue.
+        self.host = self.login_way.read(cx).way().last()?.host.clone();
         let forwarded_keys = self
             .key_requests
             .update(cx, |requests, cx| requests.begin(&self.host, cx));

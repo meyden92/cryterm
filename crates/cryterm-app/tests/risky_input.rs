@@ -427,7 +427,7 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     window.press("ctrl-u");
 
     // Completed by the shell.
-    window.run_command("clear; echo echo do''ne > deploy-all; chmod +x deploy-all");
+    window.run_command("clear; echo echo do''ne > dep''loy-all; chmod +x dep''loy-all");
     window.wait_for_prompt();
     window.input("./dep");
     window.press("tab");
