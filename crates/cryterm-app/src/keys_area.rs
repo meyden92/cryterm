@@ -924,7 +924,7 @@ fn rename_key(shown: SshKey, name: String, contents: &mut Contents) {
 
 /// The Hosts that log in with the key or may forward it, without those in the
 /// Trash.
-fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host> {
+pub(crate) fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host> {
     let uses_key = move |login: &Login| login.key == Some(id);
     contents.hosts.iter().filter(move |host| {
         host.deleted_at.is_none()

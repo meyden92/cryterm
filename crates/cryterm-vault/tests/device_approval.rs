@@ -7,8 +7,8 @@ use std::path::Path;
 
 use cryterm_sync_protocol::{Blob, DeviceId, RemovalNotice};
 use cryterm_vault::{
-    ApprovalError, Approver, DeviceKeys, Existing, JoinedKey, Newcomer, RecoveryCode, Removal,
-    RemovalKind, Vault, VaultError, VaultKey,
+    ApprovalError, Approver, DeviceKeys, JoinedKey, Newcomer, RecoveryCode, Removal, RemovalKind,
+    Vault, VaultError, VaultKey,
 };
 use support::{create, join_sync, time};
 
@@ -63,6 +63,22 @@ fn two_honest_devices_show_the_same_number_and_share_the_key() {
     }
     let numbers: Vec<_> = sent.iter().map(|message| message.0[0]).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn the_name_of_a_new_device_leaves_room_for_the_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = synced(dir.path());
+    let keys = DeviceKeys::random();
+    let name = format!("computer\n\n{}", "x".repeat(1000));
+    let (newcomer, message) = Newcomer::start(keys.id, &keys.private_key, &name);
+    let (approver, message) = Approver::start(&vault, keys.id, &message).unwrap();
+    let (_, message) = newcomer.commitment(&message).unwrap();
+    let (approver, _) = approver.nonce(&message).unwrap();
+    assert_eq!(
+        approver.device_name(),
+        format!("computer{}", "x".repeat(56))
+    );
 }
 
 #[test]
@@ -239,8 +255,8 @@ fn only_a_known_device_that_is_still_there_can_remove_another() {
     let join = join_sync("second computer");
     let (joined, _) = approve(&first, &join.keys, |_, message| message).unwrap();
     let (id, public_key) = (join.keys.id, join.keys.private_key.public_key());
-    let folder = Existing::Folder(dir.path().join("second"));
-    let mut second = Vault::join_sync(folder, join, joined).unwrap();
+    let folder = dir.path().join("second");
+    let mut second = Vault::create_joined(&folder, join, joined).unwrap();
     let sender = first.contents().devices[0].clone();
     let own = second.contents().devices[0].clone();
     assert_eq!(own.id, id);

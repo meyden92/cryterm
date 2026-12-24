@@ -1,0 +1,152 @@
+//! Which devices have the Vault, and taking it from one of them, over a real Sync Server.
+//! All tests need the Postgres from `compose.yaml`; `just test-e2e` runs them.
+
+use std::time::Duration;
+
+use cryterm_sync::{Connection, Stopped, remove_unknown_device, sign_off};
+use cryterm_sync_protocol::{Blob, DeviceId, DeviceInfo, DeviceState, RemovalNotice};
+use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer};
+use cryterm_vault::{JoinSync, RemovalKind};
+use tokio::time::timeout;
+
+const PROVED: Stopped = Stopped::Removed { verified: true };
+const CLAIMED: Stopped = Stopped::Removed { verified: false };
+
+async fn server() -> (TestProvider, TestServer) {
+    let provider = TestProvider::start().await;
+    provider.sign_in_as("alice");
+    let server = TestServer::start_with(&provider).await;
+    (provider, server)
+}
+
+fn remove(device: &TestDevice, other: DeviceId) {
+    device.change(|contents| contents.mark_removed(other, RemovalKind::Removed));
+}
+
+fn has_state(id: DeviceId, state: DeviceState) -> impl FnMut(&Vec<DeviceInfo>) -> bool {
+    move |devices| devices.iter().any(|it| it.id == id && it.state == state)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_removed_device_loses_its_access_and_learns_who_did_it() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let mut second = TestDevice::another(&first).await;
+    let third = TestDevice::another(&first).await;
+    let id = second.id();
+    first.change(|contents| contents.rename_device(id, "old laptop".to_owned()));
+    first.wait_until_equal(&second).await;
+    let contents = second.contents();
+    let mut devices = contents.devices.iter();
+    assert_eq!(devices.find(|it| it.id == id).unwrap().name, "old laptop");
+
+    remove(&first, id);
+    assert_eq!(second.stopped().await, PROVED);
+    first
+        .wait_for_devices(has_state(id, DeviceState::Removed))
+        .await;
+    // It gets nothing any more.
+    second.start();
+    assert_eq!(second.stopped().await, PROVED);
+    // Such as when the user turns off its sync instead of deleting its Vault.
+    let join = second.with_vault(|vault| vault.contents().join_again(&vault.protection()));
+    let JoinSync { server, token, .. } = join.unwrap();
+    sign_off(&Connection::new(server, token).unwrap())
+        .await
+        .unwrap();
+    first.wait_until_equal(&third).await;
+    let is_removed = |device: &TestDevice| {
+        let contents = device.contents();
+        let mut devices = contents.devices.iter();
+        devices.any(|it| it.id == id && it.removed.is_some())
+    };
+    assert!(is_removed(&third));
+}
+
+/// Whoever quits the app right after a removal only waits until then.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn is_not_up_to_date_before_the_removed_device_is_shut_out() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+    first.crash().await;
+    remove(&first, second.id());
+    first.start();
+    first.wait_until_up_to_date().await;
+    let is_shut_out = first.wait_for_devices(has_state(second.id(), DeviceState::Removed));
+    let at_once = timeout(Duration::ZERO, is_shut_out).await;
+    assert!(at_once.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_removal_is_brought_to_its_end() {
+    let (_provider, mut server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let mut second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+    let backup = server.snapshot().await;
+
+    remove(&first, second.id());
+    // Before the server has heard of it.
+    first.crash().await;
+    first.start();
+    assert_eq!(second.stopped().await, PROVED);
+
+    // The backup knows nothing of the removal.
+    server.roll_back_to(&backup).await;
+    second.start();
+    assert_eq!(second.stopped().await, PROVED);
+}
+
+/// It would only have to say so to make every device delete its Vault.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn the_server_alone_cannot_prove_a_removal() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let mut lost = TestDevice::another(&first).await;
+    first.wait_until_equal(&lost).await;
+    lost.crash().await;
+    let of_lost = lost.with_vault(|vault| vault.removal_notice(first.id()).unwrap());
+    first.change(|contents| contents.mark_removed(lost.id(), RemovalKind::Lost));
+    first
+        .wait_for_devices(has_state(lost.id(), DeviceState::Removed))
+        .await;
+    let made_up = RemovalNotice {
+        sender: first.id(),
+        sealed: Blob(vec![7; 100]),
+    };
+    for notice in [None, Some(made_up), Some(of_lost)] {
+        first.is_removed(notice).await;
+        server.cut_connections();
+        assert_eq!(first.stopped().await, CLAIMED);
+        first.start();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_device_that_is_not_in_the_vault_can_be_removed() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let unknown = NewTestDevice::sign_in(&server).await;
+    unknown
+        .is_approved(first.with_vault(|vault| vault.id()))
+        .await;
+    server.cut_connections();
+    let id = unknown.join.keys.id;
+    first
+        .wait_for_devices(has_state(id, DeviceState::Approved))
+        .await;
+    assert!(unknown.has_access().await);
+    let removed = remove_unknown_device(first.access(), id).await;
+    assert_eq!(removed, Some(Ok(())));
+    server.cut_connections();
+    first
+        .wait_for_devices(has_state(id, DeviceState::Removed))
+        .await;
+}
