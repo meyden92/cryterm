@@ -923,7 +923,7 @@ async fn tells_when_the_key_in_the_vault_cannot_be_used(cx: &mut TestAppContext)
     assert_eq!(window.tabs()[1].1.as_deref(), Some("Ended"));
 }
 
-/// A debug build takes about 0.2 s for each step. The limit leaves room for a busy
+/// A debug build takes about 0.1 s for each step. The limit leaves room for a busy
 /// machine.
 #[gpui_kit::test]
 async fn stays_usable_with_a_hundred_hosts(cx: &mut TestAppContext) {

@@ -170,7 +170,7 @@ impl FilePane {
                 pane.focus(window, cx);
             }),
         ];
-        let mut pane = Self {
+        Self {
             half,
             context,
             browsing,
@@ -188,14 +188,13 @@ impl FilePane {
             path_bar,
             menu,
             _subscriptions: subscriptions,
-        };
-        pane.show_start(window, cx);
-        pane
+        }
     }
 
-    /// What it shows before the user has chosen anything.
-    fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.half == Half::Left {
+    /// What it shows as long as the user has chosen nothing. Call it when the user is about
+    /// to see it, so that the files are not older than that.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.half == Half::Left && self.place.is_none() {
             self.show(Place::Device, None, window, cx);
         }
     }
@@ -216,7 +215,6 @@ impl FilePane {
         self.typed_task = Task::ready(());
         self.menu.update(cx, |menu, cx| menu.show(None, window, cx));
         self.clear(cx);
-        self.show_start(window, cx);
     }
 
     pub fn place(&self) -> Option<&Place> {

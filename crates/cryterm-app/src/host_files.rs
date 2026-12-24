@@ -240,6 +240,8 @@ impl HostFiles {
         cx: &mut Context<Self>,
     ) -> Option<FilesEvents> {
         let connection = self.connections.get_mut(&host)?;
+        // It may have changed in the queue.
+        connection.host = connection.login_way.read(cx).way().last()?.host.clone();
         let options = FilesOptions {
             target: hops.pop()?,
             jump_hosts: hops,

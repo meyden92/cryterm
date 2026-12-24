@@ -43,6 +43,13 @@ impl FilesArea {
         }
     }
 
+    /// Call it whenever the user is about to see the Area.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for pane in [&self.left, &self.right] {
+            pane.update(cx, |pane, cx| pane.start(window, cx));
+        }
+    }
+
     /// Shows the files of the Host in the half that does already, or else on the right.
     pub fn browse(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let mut panes = [&self.right, &self.left].into_iter();

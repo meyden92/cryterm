@@ -47,7 +47,7 @@ const BACKUP_VERSION_2_PASSWORD: &str = "example password of backup version 2";
 
 const VERSION_3: &[u8] = include_bytes!("data/version-3.cryterm");
 const VERSION_3_PASSWORD: &str = "example password of version 3";
-const VERSION_3_RECOVERY_CODE: &str = "NK1J-C669-AYRQ-J7C7-0FGH-2KVB-T3CZ-1WKJ";
+const VERSION_3_RECOVERY_CODE: &str = "D4GT-ZQVX-TTSQ-N1AW-PT7D-23D6-9X1V-Z5RR";
 
 const SYNCED_VERSION_3: &[u8] = include_bytes!("data/version-3-synced.cryterm");
 const SYNCED_VERSION_3_SECRET: [u8; 32] = [13; 32];
@@ -536,8 +536,7 @@ fn refuses_a_field_it_does_not_know() {
         "/hosts/0/terminal",
         "/hosts/0/terminal/cursor",
         "/workspaces/0",
-        "/workspaces/0/layout/Split",
-        "/workspaces/0/layout/Split/parts/0",
+        "/workspaces/0/layout/0/Split",
         "/port_forwards/0",
         "/port_forwards/0/rule/Local",
         "/port_forwards/0/rule/Local/bind",
@@ -651,6 +650,7 @@ fn an_older_backup_brings_no_entries_of_version_3() {
         assert!(contents.port_forwards.is_empty());
         assert!(contents.snippets.is_empty());
         // The Backup says nothing about these, so what the user has chosen stays.
+        assert!(!contents.risky_patterns.is_empty());
         assert!(contents.terminal == support::terminal_settings());
         assert!(contents.shortcuts == support::shortcuts());
         assert_eq!(contents.settings.programs.len(), 1);

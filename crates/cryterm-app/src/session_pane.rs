@@ -11,9 +11,8 @@ use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, U
 use cryterm_ui::tokens;
 use cryterm_vault::{self as vault, Host, VaultError};
 use gpui_kit::{
-    App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, Global,
-    IntoElement, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
-    Window,
+    App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, IntoElement,
+    Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -32,7 +31,6 @@ use crate::{
     route::ARROW,
     runtime::RUNTIME,
 };
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -415,6 +413,8 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) -> Option<(SessionEvents, FeedTime)> {
         let target = hops.pop()?;
+        // It may have changed in the queue.
+        self.host = self.login_way.read(cx).way().last()?.host.clone();
         let forwarded_keys = self
             .key_requests
             .update(cx, |requests, cx| requests.begin(&self.host, cx));

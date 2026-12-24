@@ -371,10 +371,13 @@ impl AppWindow {
 
     /// The connections for files may ask while the user sees what they are for.
     fn let_files_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (files_area, _) = self.find_area::<FilesArea>();
+        let (index, area) = self.find_area::<FilesArea>();
         let is_visible = matches!(self.screen, Screen::Open)
             && self.sessions.read(cx).active().is_none()
-            && self.area == files_area;
+            && self.area == index;
+        if is_visible {
+            area.update(cx, |area, cx| area.start(window, cx));
+        }
         self.files
             .update(cx, |files, cx| files.set_may_ask(is_visible, window, cx));
     }

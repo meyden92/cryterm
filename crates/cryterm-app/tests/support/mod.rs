@@ -1,6 +1,7 @@
 #![allow(dead_code, reason = "every test binary uses a part of it")]
 
 pub mod clipboard;
+pub mod files;
 pub mod key_store;
 pub mod log;
 pub mod login_host;

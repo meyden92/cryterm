@@ -10,8 +10,8 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionPane, SessionState, Sessions,
-    StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
+    AppWindow, AutoLocker, HostFiles, QuickUnlocker, SecretClipboard, SessionPane, SessionState,
+    Sessions, StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -455,6 +455,17 @@ impl<'a> Window<'a> {
             self.vault(|vault, cx| vault.change(|contents| contents.hosts.push(added), cx));
         change.await.unwrap();
         host
+    }
+
+    /// Does something with the connections for files.
+    pub fn files<R>(
+        &mut self,
+        action: impl FnOnce(&mut HostFiles, &mut gpui_kit::Window, &mut Context<HostFiles>) -> R,
+    ) -> R {
+        self.app_window(|app_window, window, cx| {
+            let files = app_window.read(cx).files().clone();
+            files.update(cx, |files, cx| action(files, window, cx))
+        })
     }
 
     /// Does something with the sessions of the window, and waits until a new one
@@ -1235,6 +1246,11 @@ impl<'a> Window<'a> {
     /// What the app has opened in the browser last.
     pub fn opened_url(&self) -> Option<String> {
         self.cx.opened_url()
+    }
+
+    /// The file that another program was asked to open last.
+    pub fn opened_file(&self) -> Option<PathBuf> {
+        self.cx.opened_path()
     }
 
     /// Quits the app. The tabs are kept until then, so that no session ends
