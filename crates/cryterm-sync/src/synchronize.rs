@@ -177,16 +177,34 @@ impl<V: SyncedVault> Synchronizer<V> {
         changed: &mut watch::Receiver<()>,
     ) -> Result<Infallible, Failure> {
         let connection = self.run(connect).await??;
+        let Err(failure) = self.exchange(&connection, changed).await;
+        // A removed device may be what is in the way, and must not keep its access with that.
+        let has_answered = !matches!(
+            failure,
+            Failure::Unreachable(reason) if reason != Unreachable::ServerProblem
+        );
+        if has_answered {
+            // Whatever goes wrong with that as well, the first failure is the one that counts.
+            let _ = self.follow_devices(&connection).await;
+        }
+        Err(failure)
+    }
+
+    async fn exchange(
+        &mut self,
+        connection: &Connection,
+        changed: &mut watch::Receiver<()>,
+    ) -> Result<Infallible, Failure> {
         // Before fetching, so that no state is missed in between.
         let mut events = match connection.events().await {
             Err(SyncError::Refused(ErrorCode::NotApproved)) => {
-                self.create(&connection).await?;
+                self.create(connection).await?;
                 connection.events().await?
             }
             events => events?,
         };
-        self.fetch(&connection).await?;
-        self.finish(&connection).await?;
+        self.fetch(connection).await?;
+        self.finish(connection).await?;
 
         let mut push_at = None;
         loop {
@@ -194,7 +212,7 @@ impl<V: SyncedVault> Synchronizer<V> {
             select! {
                 event = events.next() => match event? {
                     Event::Vault { .. } => {
-                        self.fetch(&connection).await?;
+                        self.fetch(connection).await?;
                         // What only this device has goes out with what the user may
                         // be changing at this moment.
                         push_at.get_or_insert_with(|| Instant::now() + SEND_DELAY);
@@ -203,7 +221,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                     Event::Approval { device } => {
                         let _ = self.approvals.send(ApprovalRequest { device }).await;
                     }
-                    Event::Devices => self.follow_devices(&connection).await?,
+                    Event::Devices => self.follow_devices(connection).await?,
                 },
                 Ok(()) = changed.changed() => {
                     push_at = Some(Instant::now() + SEND_DELAY);
@@ -211,7 +229,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.finish(&connection).await?;
+                    self.finish(connection).await?;
                 }
             }
         }
@@ -297,6 +315,9 @@ impl<V: SyncedVault> Synchronizer<V> {
             let Some(outgoing) = outgoing.await? else {
                 break;
             };
+            // With one state after another, a removed device could keep this from getting
+            // through.
+            self.follow_devices(connection).await?;
             self.status.send_replace(SyncStatus::Syncing);
             let pushed = match outgoing {
                 Outgoing::KeyChange(key_change) => {

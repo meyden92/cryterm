@@ -1,13 +1,22 @@
 //! Which devices have the Vault, and taking it from one of them, over a real Sync Server.
 //! All tests need the Postgres from `compose.yaml`; `just test-e2e` runs them.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use cryterm_sync::{Connection, Stopped, remove_unknown_device, sign_off};
-use cryterm_sync_protocol::{Blob, DeviceId, DeviceInfo, DeviceState, RemovalNotice};
+use cryterm_sync::{
+    Connection, Method, Stopped, SyncError, SyncStatus, SyncedVault, remove_unknown_device,
+    sign_off, synchronize,
+};
+use cryterm_sync_protocol::{
+    Blob, DeviceId, DeviceInfo, DeviceState, Push, Pushed, RemovalNotice, StoredVault,
+};
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer};
-use cryterm_vault::{JoinSync, RemovalKind};
-use tokio::time::timeout;
+use cryterm_vault::{JoinSync, RemovalKind, Vault, VaultError};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::timeout,
+};
 
 const PROVED: Stopped = Stopped::Removed { verified: true };
 const CLAIMED: Stopped = Stopped::Removed { verified: false };
@@ -100,6 +109,92 @@ async fn a_removal_is_brought_to_its_end() {
     server.roll_back_to(&backup).await;
     second.start();
     assert_eq!(second.stopped().await, PROVED);
+}
+
+/// Whoever has it can put something on the server that no other device can read.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_lost_device_cannot_keep_its_access_by_blocking_the_sync() {
+    // The version comes first.
+    for (position, stops) in [(0, true), (100, false)] {
+        let (_provider, server) = server().await;
+        let mut first = TestDevice::first(&server).await;
+        let mut lost = TestDevice::another(&first).await;
+        first.wait_until_equal(&lost).await;
+        first.crash().await;
+        server.flip_byte_of_vaults(position).await;
+        first.start();
+        if stops {
+            assert_eq!(first.stopped().await, Stopped::UpdateApp);
+        }
+        first.change(|contents| contents.mark_removed(lost.id(), RemovalKind::Lost));
+        if stops {
+            first.start();
+        }
+        assert_eq!(lost.stopped().await, PROVED);
+    }
+}
+
+/// Whoever has the lost device sends another state each time the other one has used its Vault,
+/// so that whatever that sends comes too late.
+#[derive(Clone)]
+struct AlwaysLate<V> {
+    vault: V,
+    lost: Arc<Connection>,
+}
+
+impl<V: SyncedVault> SyncedVault for AlwaysLate<V> {
+    async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Vault) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        let result = self.vault.run(job).await;
+        let send_another = async {
+            let stored: StoredVault = self.lost.send(Method::GET, "/vault", None::<&()>).await?;
+            let push = Push {
+                expected: stored.state,
+                sealed: stored.sealed,
+            };
+            let pushed = self.lost.send(Method::PUT, "/vault", Some(&push));
+            pushed.await.map(|_: Pushed| ())
+        };
+        // Until it has lost its access.
+        let _: Result<(), SyncError> = send_another.await;
+        result
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_lost_device_cannot_keep_its_access_by_being_faster_every_time() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::first(&server).await;
+    let mut lost = TestDevice::another(&first).await;
+    first.wait_until_equal(&lost).await;
+    first.crash().await;
+    lost.crash().await;
+    first.change(|contents| contents.mark_removed(lost.id(), RemovalKind::Lost));
+
+    let join = lost.with_vault(|vault| vault.contents().join_again(&vault.protection()));
+    let JoinSync { server, token, .. } = join.unwrap();
+    let vault = AlwaysLate {
+        vault: first.access(),
+        lost: Arc::new(Connection::new(server, token).unwrap()),
+    };
+    let (status, mut watched) = watch::channel(SyncStatus::Syncing);
+    let mut synchronizing = JoinSet::new();
+    synchronizing.spawn(synchronize(
+        vault,
+        watch::Sender::new(()).subscribe(),
+        status,
+        mpsc::channel(1).0,
+        watch::Sender::new(Vec::new()),
+    ));
+    let is_up_to_date = |status: &SyncStatus| matches!(status, SyncStatus::UpToDate { .. });
+    let waiting = timeout(Duration::from_secs(20), watched.wait_for(is_up_to_date)).await;
+    waiting.expect("the sync gets through").unwrap();
+    lost.start();
+    assert_eq!(lost.stopped().await, PROVED);
 }
 
 /// It would only have to say so to make every device delete its Vault.
