@@ -2,7 +2,7 @@ use std::{cell::RefCell, mem, rc::Rc};
 
 use cryterm_terminal::MonitorElement;
 use cryterm_ui::{TruncatedText, tokens};
-use cryterm_vault::{Host, SshKey};
+use cryterm_vault::{Host, Side, SshKey};
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, FontWeight, IntoElement, Keystroke, Pixels,
     Role, SharedString, TestSupportExt, WeakEntity, Window,
@@ -54,7 +54,14 @@ pub(crate) struct Offer {
     pub placeholder: &'static str,
     pub nothing_found: SharedString,
     /// Set if the search field also takes a target of Quick Connect.
-    pub quick_connect: Option<Entity<Hosts>>,
+    pub quick_connect: Option<QuickConnect>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QuickConnect {
+    pub hosts: Entity<Hosts>,
+    /// Where the terminal comes beside the active one, instead of into a new tab.
+    pub side: Option<Side>,
 }
 
 /// The entry of Quick Connect, or an empty group.
@@ -117,10 +124,10 @@ pub(crate) fn open(
                 }
             });
         let list = match offer.quick_connect.clone() {
-            Some(hosts) => {
+            Some(QuickConnect { hosts, side }) => {
                 let (quick_entry, state) = (quick_entry.clone(), state.downgrade());
                 list.on_query(move |text, window, cx| {
-                    let entry = quick_connect(text, hosts.read(cx), cx);
+                    let entry = quick_connect(text, side, hosts.read(cx), cx);
                     if entry.is_new {
                         // Until it is selected, Enter must not run what the search has
                         // found, such as another Host. Fails when the palette is gone.
@@ -175,7 +182,7 @@ pub(crate) fn open(
     })
 }
 
-fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
+fn quick_connect(text: &str, side: Option<Side>, hosts: &Hosts, cx: &App) -> QuickEntry {
     // The search has to find the entry by whatever the user has typed.
     let found_by = [SharedString::from(text.trim().to_owned())];
     match parse_quick_target(text) {
@@ -191,7 +198,7 @@ fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
                 keywords: found_by.into(),
                 mark: Mark::Icon(IconName::SquareTerminal),
                 hint: host.map(|host| Hint::Text(SharedString::from(&host.name))),
-                command: Command::QuickConnect(target),
+                command: Command::QuickConnect(target, side),
             };
             QuickEntry {
                 group: CommandGroup::new().item(entry.into_item()),
@@ -223,9 +230,9 @@ fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
 }
 
 /// The ways to log in to the target.
-pub(crate) fn keys(target: &QuickTarget, keys: &[&SshKey]) -> CommandGroup {
+pub(crate) fn keys(target: &QuickTarget, side: Option<Side>, keys: &[&SshKey]) -> CommandGroup {
     let entry = |key: Option<&SshKey>| Entry {
-        command: Command::ConnectWith(target.clone(), key.map(|key| key.id)),
+        command: Command::ConnectWith(target.clone(), key.map(|key| key.id), side),
         title: match key {
             Some(key) => SharedString::from(&key.name),
             None => "No key, ask for a password".into(),

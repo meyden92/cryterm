@@ -38,7 +38,7 @@ pub use history::{
     CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Entry, EntryId, EntryValue,
     HostValue, IdentityValue, KeyValue, MissingReference,
 };
-pub use layout::{Layout, LayoutPart, SplitAxis, WorkspaceId, WorkspaceView};
+pub use layout::{Layout, LayoutPart, Side, SplitAxis, WorkspaceId, WorkspaceView};
 pub use merge::{Merged, Resolution};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
 pub use sync::{

@@ -201,6 +201,21 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The cell with the cursor in the window, unless the user has scrolled it away.
+    pub fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
+        let cursor = self.terminal.cursor_position()?;
+        let origin = self.origin + self.offset_of(cursor.line, cursor.column);
+        Some(Bounds::new(origin, self.cell_size))
+    }
+
+    /// Where the cell lies in the terminal.
+    fn offset_of(&self, line: usize, column: usize) -> Point<Pixels> {
+        point(
+            self.cell_size.width * column as f32,
+            self.cell_size.height * line as f32,
+        )
+    }
+
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
     }
@@ -563,11 +578,7 @@ impl EntityInputHandler for TerminalView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let cursor = self.terminal.cursor_position()?;
-        let column = cursor.column + range.start;
-        let offset = point(
-            self.cell_size.width * column as f32,
-            self.cell_size.height * cursor.line as f32,
-        );
+        let offset = self.offset_of(cursor.line, cursor.column + range.start);
         Some(Bounds::new(element_bounds.origin + offset, self.cell_size))
     }
 

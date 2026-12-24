@@ -11,7 +11,7 @@ use cryterm_ssh::{
     WindowSize, parse_private_key,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, UserInput};
-use cryterm_ui::{DetailList, TruncatedText, tokens};
+use cryterm_ui::{DetailList, tokens};
 use cryterm_vault::{self as vault, Host, SecretText, VaultError};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, Focusable,
@@ -279,6 +279,16 @@ impl SessionPane {
 
     pub fn state(&self) -> SessionState {
         self.state
+    }
+
+    /// What the program on the Host calls itself, or else who has logged in where.
+    pub(crate) fn heading(&self, cx: &App) -> String {
+        let title = self.program_title.clone();
+        title.unwrap_or_else(|| format!("{}@{}", self.user(cx), self.host.address))
+    }
+
+    pub(crate) fn is_connecting(&self) -> bool {
+        self.state == SessionState::Connecting || self.state.needs_answer()
     }
 
     /// Whether a dialog above the window asks what this session has to know.
@@ -983,11 +993,6 @@ impl EventEmitter<ReconnectRequested> for SessionPane {}
 
 impl Render for SessionPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self
-            .program_title
-            .clone()
-            .unwrap_or_else(|| format!("{}@{}", self.user(cx), self.host.address));
-        let connecting = self.state == SessionState::Connecting || self.state.needs_answer();
         let row = || {
             div()
                 .flex()
@@ -999,26 +1004,6 @@ impl Render for SessionPane {
                 .border_color(tokens::BORDER)
         };
 
-        let bar = row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(TruncatedText::new("session-title", title)),
-            )
-            .child(
-                div()
-                    .text_color(tokens::TEXT_MUTED)
-                    .child(self.state.label()),
-            )
-            .when(connecting, |bar| {
-                bar.child(
-                    Button::new("cancel-connecting")
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, cx| tab.cancel(cx))),
-                )
-            });
         let obstacle = self.hosts.read(cx).obstacle(&self.host, cx);
         let is_blocked = obstacle.is_some();
         let is_at_jump_host = self.is_at_jump_host();
@@ -1104,7 +1089,6 @@ impl Render for SessionPane {
             .size_full()
             .flex()
             .flex_col()
-            .child(bar)
             .children(ended)
             .children(forwarding_refused)
             .child(

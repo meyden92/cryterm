@@ -85,8 +85,11 @@ mod sync_indicator;
 mod sync_settings;
 mod sync_state;
 mod sync_texts;
+mod tab_drag;
 mod tag_chip;
 mod tags_field;
+mod terminal_pane;
+mod tiling;
 mod trash_area;
 mod turn_on_sync;
 mod upload_view;
@@ -110,8 +113,9 @@ pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboar
 pub use session_pane::{SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use sync_state::{SyncEvent, SyncState};
+pub use terminal_pane::{PaneTarget, TerminalPane};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
-pub use workspace_tab::{PaneTarget, TerminalPane, WorkspaceTab};
+pub use workspace_tab::WorkspaceTab;
 
 use std::path::PathBuf;
 
