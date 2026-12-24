@@ -103,14 +103,25 @@ impl Monitor {
 pub(super) struct Open {
     monitor: Arc<Monitor>,
     is_counted: bool,
+    others: Others,
+}
+
+/// Whether those who want to connect as well show while russh stands still.
+#[derive(Clone, Copy)]
+pub(super) enum Others {
+    /// They come to this device.
+    Show,
+    /// They come to the Host, and what it says about them is not read.
+    AreHidden,
 }
 
 impl Open {
-    pub(super) fn new(monitor: &Arc<Monitor>) -> Self {
+    pub(super) fn new(monitor: &Arc<Monitor>, others: Others) -> Self {
         monitor.open.send_modify(|open| *open += 1);
         Self {
             monitor: Arc::clone(monitor),
             is_counted: true,
+            others,
         }
     }
 
@@ -120,9 +131,12 @@ impl Open {
 
     /// Resolves once a program that has read nothing since then has to make way for
     /// others, from when on it does not count any more. Of several that all stand still,
-    /// the last one may stay.
+    /// the last one may stay, unless there may be others that do not show.
     pub(super) async fn makes_way(&mut self, last_read: Instant) {
         sleep_until(last_read + PATIENCE).await;
+        if let Others::AreHidden = self.others {
+            return;
+        }
         let mut open = self.monitor.open.subscribe();
         while self.is_counted {
             let has_others = open.wait_for(|open| *open > 1).await.is_ok();

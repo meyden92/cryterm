@@ -1,13 +1,13 @@
 //! Carries data between a program and a channel.
 
-use std::{collections::VecDeque, io, pin::pin};
+use std::{collections::VecDeque, io, pin::pin, time::Duration};
 
 use russh::{Channel, ChannelMsg, ChannelWriteHalf, client::Msg};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpStream, tcp::ReadHalf},
     select,
-    time::Instant,
+    time::{Instant, timeout},
 };
 
 use super::{
@@ -21,6 +21,9 @@ const BUFFER: usize = 4 * 1024 * 1024;
 
 /// How many bytes of a program go into one message.
 const CHUNK: usize = 32 * 1024;
+
+/// How long the Host may take to close a channel on which both sides have finished.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What to expect from the Host.
 #[derive(PartialEq, Eq)]
@@ -98,6 +101,14 @@ pub(super) async fn transfer(
                 break;
             }
         }
+    }
+    drop(open);
+    if has_sent && host == Host::HasFinished {
+        // The first to close is the Host, because russh keeps what it knows of a channel
+        // that closes here first for as long as the connection lasts.
+        let closed =
+            async { while !matches!(from_host.wait().await, Some(ChannelMsg::Close) | None) {} };
+        let _ = timeout(CLOSE_TIMEOUT, closed).await;
     }
     // russh waits for room in the channel. Without a reader it goes on.
     drop(from_host);

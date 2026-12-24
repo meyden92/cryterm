@@ -2,16 +2,20 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{
+    future::pending,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use cryterm_ssh::{EndReason, FailureReason, ForwardEnd, ForwardRule, Stop};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use support::forward_host::{
-    Forward, Machine, echo, endpoint, free_port, numbers, options, silent,
+    Forward, Machine, echo, endpoint, free_port, numbers, options, serve, silent,
 };
 
 /// The port on the Host.
@@ -126,6 +130,41 @@ async fn turns_away_who_comes_when_there_is_no_more_room() {
     channels.pop().unwrap().close().await.unwrap();
     forward.shows("room", |activity| activity.open == 127).await;
     connect().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_destination_that_stops_reading_holds_up_the_others_only_for_a_while() {
+    let machine = Machine::start("remote-stuck").await;
+    let is_first = AtomicBool::new(true);
+    let destination = serve(move |mut stream| {
+        let is_stuck = is_first.swap(false, Ordering::Relaxed);
+        async move {
+            if is_stuck {
+                pending::<()>().await;
+            }
+            let (mut from, mut to) = stream.split();
+            let _ = tokio::io::copy(&mut from, &mut to).await;
+        }
+    });
+    let forward = Forward::running(options(&[&machine], remote(destination.await))).await;
+    let host = machine.session();
+    let connect = || host.channel_open_forwarded_tcpip("127.0.0.1", PORT.into(), "a", 1);
+    let mut stuck = connect().await.unwrap().into_stream();
+    let sending = tokio::spawn(async move { stuck.write_all(&vec![7; 64 * 1024 * 1024]).await });
+    let is_full = |count: u64| count >= 4 * 1024 * 1024;
+    let shows = forward.shows("a full buffer", |activity| is_full(activity.received));
+    shows.await;
+    sleep(Duration::from_secs(1)).await;
+
+    let other = timeout(Duration::from_secs(12), connect()).await;
+    let mut other = other.expect("an answer in time").unwrap().into_stream();
+    other.write_all(b"hello").await.unwrap();
+    let mut answer = [0; 5];
+    other.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"hello");
+    let failure = forward.handle.activity().last_failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::StoppedReading);
+    drop(sending);
 }
 
 #[tokio::test]

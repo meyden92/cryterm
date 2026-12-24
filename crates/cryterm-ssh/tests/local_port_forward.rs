@@ -262,6 +262,20 @@ async fn a_program_that_stops_reading_holds_up_the_others_only_for_a_while() {
 }
 
 #[tokio::test]
+async fn goes_on_after_more_than_one_gibibyte() {
+    let machine = Machine::start("local-much").await;
+    let (forward, port) = forward_to(&machine, endless().await).await;
+    for _ in 0..8 {
+        let mut program = connect(port).await;
+        tokio::spawn(async move { tokio::io::copy(&mut program, &mut tokio::io::sink()).await });
+    }
+    while forward.handle.activity().received < 1200 * MIB as u64 {
+        assert!(!forward.handle.is_ended());
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_program_that_is_alone_may_pause_for_long() {
     let machine = Machine::start("local-pause").await;
     let size = 24 * MIB;
@@ -414,8 +428,9 @@ async fn tells_whose_connection_is_lost() {
 async fn tells_why_it_cannot_log_in() {
     let machine = Machine::start("local-login").await;
     let other = Machine::start("local-login-other").await;
+    let port = free_port().await;
     let connecting = |change: &dyn Fn(&mut ForwardOptions)| {
-        let mut options = options(&[&machine], local(41_000, DATABASE));
+        let mut options = options(&[&machine], local(port, DATABASE));
         change(&mut options);
         Forward::start(options)
     };

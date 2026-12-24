@@ -26,7 +26,7 @@ use crate::{
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Applies to every connection on the way.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Limits {
     /// How much a Host may send on one channel before it hears from this side.
     pub(crate) receive_window: u32,
@@ -34,6 +34,7 @@ pub(crate) struct Limits {
     /// receive windows of all channels that are open at the same time, also those to the
     /// agent, and what the packets add to them.
     pub(crate) read_ahead: usize,
+    pub(crate) key_limits: russh::Limits,
     pub(crate) timings: SessionTimings,
 }
 
@@ -102,7 +103,7 @@ pub(crate) async fn log_in_along<T>(
     };
     for (index, hop) in jump_hosts.into_iter().enumerate() {
         let stop = Stop::JumpHost(index);
-        let connecting = log_in_to(hop, path, limits, owner(stop), None);
+        let connecting = log_in_to(hop, path, &limits, owner(stop), None);
         let result = without_pauses(connect_timeout, asked.clone(), connecting).await;
         let connection = result.unwrap_or(Err((stop, EndReason::TimedOut)))?;
         path.push(connection);
@@ -110,7 +111,7 @@ pub(crate) async fn log_in_along<T>(
 
     let stop = Stop::Target;
     let connecting = async {
-        let connection = log_in_to(target, path, limits, owner(stop), guest).await?;
+        let connection = log_in_to(target, path, &limits, owner(stop), guest).await?;
         // Before anything starts, so that the goodbye is not left out if it never does.
         path.push(connection);
         let target = &path.last().expect("has just been added").handle;
@@ -124,7 +125,7 @@ pub(crate) async fn log_in_along<T>(
 async fn log_in_to(
     hop: Hop,
     path: &[Connection],
-    limits: Limits,
+    limits: &Limits,
     owner: Owner,
     guest: Option<Guest>,
 ) -> Result<Connection, (Stop, EndReason)> {
@@ -168,7 +169,12 @@ async fn log_in_to(
             Transport::new(channel.into_stream(), write_timeout, limits.read_ahead)
         }
     };
-    let config = config(timings, limits.receive_window, &hop.known_host_keys);
+    let config = config(
+        timings,
+        limits.receive_window,
+        limits.key_limits.clone(),
+        &hop.known_host_keys,
+    );
     let client = Client {
         known_host_keys: hop.known_host_keys,
         owner: owner.clone(),

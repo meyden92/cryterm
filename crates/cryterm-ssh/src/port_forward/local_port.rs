@@ -22,7 +22,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How many programs may wait until they are accepted.
 const BACKLOG: u32 = 128;
 
-/// A port that nobody else can open, but that still turns away everyone.
+/// A port that belongs to CryTerm, but that still turns away everyone. On Linux others
+/// may open it as well until CryTerm listens, which then fails.
 pub(super) struct ReservedPort(Vec<TcpSocket>);
 
 impl ReservedPort {

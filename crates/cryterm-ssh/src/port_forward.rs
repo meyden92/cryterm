@@ -30,7 +30,7 @@ pub(crate) use remote_port::{RemoteChannel, RemotePort};
 pub use monitor::{Activity, Failure, FailureReason};
 
 use local_port::{LocalPort, ReservedPort};
-use monitor::{Monitor, Open};
+use monitor::{Monitor, Open, Others};
 use transfer::transfer;
 
 /// Events that wait for the owner.
@@ -44,6 +44,19 @@ const RECEIVE_WINDOW: u32 = 1024 * 1024;
 
 /// Has room for the windows of all connections, and for what the packets add to them.
 const READ_AHEAD: usize = MAX_CONNECTIONS * RECEIVE_WINDOW as usize + 4 * 1024 * 1024;
+
+/// When to renew the keys, if the Host does not do so before. With several busy channels
+/// that has to be left to the Host: russh hangs up when more than twice the receive window
+/// arrives after it has asked for new keys. OpenSSH renews them after 1 GiB or 64 GiB,
+/// depending on the cipher, and never because of the time.
+///
+/// Every packet needs a number that was not used with the same key, and there are 2^32.
+/// For those of the Host it takes care itself.
+const KEY_LIMITS: russh::Limits = russh::Limits {
+    rekey_write_limit: 1 << 32,
+    rekey_read_limit: usize::MAX,
+    rekey_time_limit: Duration::MAX,
+};
 
 /// How long a program may take to say where it wants to connect to.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -300,6 +313,7 @@ async fn forward(
     let limits = Limits {
         receive_window: RECEIVE_WINDOW,
         read_ahead: READ_AHEAD,
+        key_limits: KEY_LIMITS,
         timings: options.timings,
     };
     let is_open = log_in_along(
@@ -381,7 +395,7 @@ async fn serve_port(
                 Ok(program) => {
                     let destination = destination.clone();
                     let host = Arc::clone(host);
-                    let open = Open::new(monitor);
+                    let open = Open::new(monitor, Others::Show);
                     programs.spawn(carry_to_host(program, destination, host, open));
                 }
                 Err(error) => {
@@ -458,7 +472,7 @@ async fn serve_remote_port(
                     monitor.fail(destination, FailureReason::TooManyConnections);
                     continue;
                 }
-                let open = Open::new(monitor);
+                let open = Open::new(monitor, Others::AreHidden);
                 programs.spawn(carry_to_device(channel, destination, connect_timeout, open));
             }
             else => return,

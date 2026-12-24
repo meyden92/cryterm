@@ -87,6 +87,12 @@ impl Machine {
         let config = Arc::new(Config {
             keys: vec![key],
             auth_rejection_time: Duration::ZERO,
+            // Like OpenSSH with AES, so that CryTerm's own limits show.
+            limits: russh::Limits {
+                rekey_write_limit: usize::MAX,
+                rekey_read_limit: usize::MAX,
+                rekey_time_limit: Duration::MAX,
+            },
             ..Config::default()
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -268,7 +274,8 @@ async fn carry(channel: Channel<Msg>, stream: TcpStream) {
     }
 }
 
-/// What this thread logs, of every level, as long as this lives.
+/// What CryTerm logs on this thread, of every level, as long as this lives. What russh
+/// logs is not in it.
 pub struct Log {
     text: LogText,
     _guard: DefaultGuard,
@@ -280,6 +287,8 @@ impl Log {
         let writer = text.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
+            // Its digits could be those of a port.
+            .without_time()
             .with_writer(move || writer.clone())
             .finish();
         Self {
