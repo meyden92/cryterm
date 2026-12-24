@@ -668,6 +668,7 @@ async fn inserts_a_snippet_without_running_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn ignores_enter_until_it_is_released_and_pressed_again(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
     let terminal = Fixture::open(cx).await;
     let dispatch = |event: PlatformInput, cx: &mut TestAppContext| {
         terminal.update(cx, |_, window, cx| window.dispatch_event(event, cx));

@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Command, Run, TerminalPane, Workspaces,
+    Command, Run, SessionPane, TerminalPane, Workspaces,
     risk_bar::{Answer, RiskBar, RiskQuestion},
     risky_input::Risk,
     row_selection::RowSelection,
@@ -183,6 +183,13 @@ impl WorkspaceTab {
         cx: &mut Context<Self>,
     ) {
         if self.held.is_some() {
+            // Only that of a Session that has just connected gets here.
+            if let UserInput::Run(_) = input
+                && let Some(pane) = self.terminal(from).and_then(TerminalPane::session)
+            {
+                pane.clone().update(cx, SessionPane::snippet_held_up);
+                return;
+            }
             return self.focus(window, cx);
         }
         let key = match input {

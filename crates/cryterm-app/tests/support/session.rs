@@ -1100,19 +1100,23 @@ impl<'a> Window<'a> {
         self.look_at_shown();
     }
 
-    /// Presses Enter for so long that it repeats before it is released. X11 does not
-    /// mark the repetition. Unlike with [`Self::press`], the app reacts before that.
+    /// Presses Enter for so long that it repeats before it is released. Only macOS is sure
+    /// to mark the repetition. Unlike with [`Self::press`], the app reacts before that.
     pub fn hold_enter(&mut self) {
         let keystroke = Keystroke::parse("enter").unwrap();
-        let down = KeyDownEvent {
+        let os = self.update(|_, cx| cx.platform_info().os);
+        let down = |is_held| KeyDownEvent {
             keystroke: keystroke.clone(),
-            is_held: false,
+            is_held,
             prefer_character_input: false,
         };
         let events = [
-            down.clone().to_platform_input(),
-            down.to_platform_input(),
-            KeyUpEvent { keystroke }.to_platform_input(),
+            down(false).to_platform_input(),
+            down(os == OperatingSystem::Mac).to_platform_input(),
+            KeyUpEvent {
+                keystroke: keystroke.clone(),
+            }
+            .to_platform_input(),
         ];
         for event in events {
             self.update(|window, cx| window.dispatch_event(event, cx));

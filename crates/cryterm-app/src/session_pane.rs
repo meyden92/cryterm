@@ -456,6 +456,12 @@ impl SessionPane {
         }
     }
 
+    /// Its command found a question open, past which nothing gets.
+    pub(crate) fn snippet_held_up(&mut self, cx: &mut Context<Self>) {
+        self.snippet = SnippetToRun::HasNotRun;
+        cx.notify();
+    }
+
     /// It must not run any more unless it has already.
     fn forget_snippet(&mut self) {
         if let SnippetToRun::Waits(_) = self.snippet {

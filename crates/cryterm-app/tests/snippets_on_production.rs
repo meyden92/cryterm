@@ -6,10 +6,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use cryterm_app::SessionState;
 use cryterm_vault::{HostId, Snippet, SnippetId};
-use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
+use gpui_kit::{OperatingSystem, Role, TestAppContext, test::TestWindowExt};
 use support::{
     login_host::LoginHost,
-    session::{Keys, Window},
+    session::{Keys, Window, run_on},
     splits::{PASSWORD, SPLIT_RIGHT, log_in, log_in_once, split_known, start},
 };
 
@@ -215,6 +215,8 @@ async fn runs_on_no_host_until_all_are_confirmed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn takes_no_held_enter_for_an_answer(cx: &mut TestAppContext) {
+    // As X11 tells of keys that are held.
+    run_on(OperatingSystem::Linux, cx);
     let host = LoginHost::new("snippets-production-held", PASSWORD);
     let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
     window.toggle_palette();
@@ -256,6 +258,41 @@ async fn waits_for_the_answer_to_an_open_question(cx: &mut TestAppContext) {
     window.click("run-snippet");
     window.press(CONFIRM);
     assert_typed(&mut window, &host, "rebootuptime\r");
+
+    window.click("terminal");
+    window.input("reboot");
+    window.press("enter");
+    assert!(window.is_there("risky-input"));
+    window.toggle_palette();
+    window.choose("uptime");
+    assert_eq!(window.shown_area(), "Snippets");
+    assert_typed(&mut window, &host, "rebootuptime\rreboot");
+}
+
+#[gpui_kit::test]
+async fn does_not_run_beside_an_open_question(cx: &mut TestAppContext) {
+    let hosts = start("snippets-production-beside", ["atlas", "birch"]);
+    let targets = hosts.iter().map(|(_, target)| target.clone());
+    let mut window = Window::open_with(targets.collect(), cx).await;
+    log_in_once(&mut window, &hosts);
+    let update = snippet("update", "apt upgrade");
+    window.change_elsewhere(|contents| contents.snippets = vec![update]);
+    mark(&mut window, hosts[0].1.id, true);
+    hosts[1].0.set_answers(false);
+    open_hosts_dialog(&mut window);
+    tick(&mut window, "birch");
+    window.press("enter");
+    window.click_tab(1);
+    split_known(&mut window, SPLIT_RIGHT, "atlas");
+    window.input("reboot");
+    window.press("enter");
+    assert!(window.is_there("risky-input"));
+    hosts[1].0.set_answers(true);
+    window.wait_until("birch is connected", |window| {
+        window.is_there("snippet-not-run")
+    });
+    assert!(window.is_there("risky-input"));
+    assert_eq!(hosts[1].0.typed(), "");
 }
 
 #[gpui_kit::test]
