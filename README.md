@@ -316,7 +316,7 @@ In addition:
 
 `docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, there and on `hidden-host`, and the user `guest` only with the password `development-only` and without agent forwarding.
 
-The CI runs `just check` and `just test-e2e` on Linux, and `just test` on Windows and Linux. On macOS, `just test` runs only at night, in a workflow of its own that can also be started by hand. No pull request is tested there, so do that yourself before you open one. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
+The CI runs `just check`, `just test` and `just test-e2e` on Linux, for every pull request and on `main`, unless only documents have changed. On Windows and macOS, `just test` runs only at night, in the Nightly workflow, if `main` has changed since it last passed. No pull request is tested there, so do that yourself before you open one, or start the workflow by hand for your branch. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
 
