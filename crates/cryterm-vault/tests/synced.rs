@@ -713,6 +713,30 @@ fn a_state_beside_the_own_one_undoes_nothing_silently() {
     assert!(conflicts.any(|it| it.other == EntryValue::Host(host, HostValue::Port(2022))));
 }
 
+/// The Sync Server does not know the device any more, and cannot tell whether that has
+/// arrived.
+#[test]
+fn what_a_forgotten_device_has_sent_in_vain_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let upload = vault.prepare_upload().unwrap();
+    let server = vault.open_shared(&stored(&upload)).unwrap();
+    vault.accept(StateId([1; 16]), server.clone()).unwrap();
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    vault.prepare_push(None).unwrap().unwrap();
+    let new = join_sync("harbor computer");
+    vault.register_again(new.keys, new.token).unwrap();
+
+    let other = changed_elsewhere(&server, |server| {
+        server.hosts[1].name = "ferry".to_owned();
+    });
+    vault.accept(StateId([2; 16]), other).unwrap();
+    assert_eq!(port(&vault), 2022);
+    assert_eq!(vault.contents().hosts[1].name, "ferry");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_state_that_cannot_be_saved_does_not_count_as_synced() {
