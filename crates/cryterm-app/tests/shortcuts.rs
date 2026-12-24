@@ -16,6 +16,14 @@ use support::{
 /// Commands have buttons with the same ID elsewhere.
 const SECTION: &str = "Keyboard shortcuts";
 
+/// How GPUI Kit shows these keys on the system that the test runs on. It does not
+/// know the one that the test asks for.
+const CTRL_SHIFT: &str = if cfg!(target_os = "macos") {
+    "⌃⇧"
+} else {
+    "Ctrl+Shift+"
+};
+
 async fn open(cx: &mut TestAppContext) -> Window<'_> {
     let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
@@ -149,17 +157,17 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     let mut window = open(cx).await;
     record(&mut window, "new-host", "ctrl-shift-l");
     assert!(!window.is_locked());
-    let taken = "Ctrl+Shift+L belongs to “Lock vault”.";
+    let taken = format!("{CTRL_SHIFT}L belongs to “Lock vault”.");
     assert_eq!(
         label(&mut window, "new-host", "note").as_deref(),
-        Some(taken)
+        Some(taken.as_str())
     );
     click(&mut window, "new-host", "leave");
     assert!(stored(&mut window) == Shortcuts::default());
 
     record(&mut window, "new-host", "ctrl-shift-l");
     click(&mut window, "new-host", "use-here");
-    assert_eq!(keys(&mut window, "new-host"), "Ctrl+Shift+L");
+    assert_eq!(keys(&mut window, "new-host"), format!("{CTRL_SHIFT}L"));
     assert_eq!(keys(&mut window, "lock"), "None");
     window.press("ctrl-shift-l");
     assert!(!window.is_locked());
@@ -170,7 +178,7 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     record(&mut window, "new-session", "ctrl-shift-l");
     window.press("tab");
     window.press("enter");
-    assert_eq!(keys(&mut window, "new-session"), "Ctrl+Shift+L");
+    assert_eq!(keys(&mut window, "new-session"), format!("{CTRL_SHIFT}L"));
     assert_eq!(keys(&mut window, "new-host"), "None");
     // It is still in the row, though the button that was pressed is gone.
     window.press("tab");
@@ -278,20 +286,23 @@ async fn follows_the_other_devices_and_settles_their_conflicts(cx: &mut TestAppC
         mac.insert("lock".to_owned(), None);
     });
     // The first one in the list wins.
-    assert_eq!(keys(&mut window, "new-host"), "Ctrl+Shift+W");
+    assert_eq!(keys(&mut window, "new-host"), format!("{CTRL_SHIFT}W"));
     for row in ["toggle-side-panel", "close-terminal"] {
         assert_eq!(keys(&mut window, row), "None", "{row}");
-        let note = "Ctrl+Shift+W belongs to “New host”.";
-        assert_eq!(label(&mut window, row, "note").as_deref(), Some(note));
+        let note = format!("{CTRL_SHIFT}W belongs to “New host”.");
+        assert_eq!(label(&mut window, row, "note"), Some(note));
     }
     let note = label(&mut window, "import-hosts", "note").unwrap();
     assert_eq!(note, "CryTerm cannot read this shortcut.");
-    assert_eq!(keys(&mut window, "lock"), "Ctrl+Shift+L");
+    assert_eq!(keys(&mut window, "lock"), format!("{CTRL_SHIFT}L"));
 
     // What this app does not know stays.
     record(&mut window, "new-host", "f6");
     assert!(stored(&mut window).other.contains_key("of-a-newer-app"));
-    assert_eq!(keys(&mut window, "toggle-side-panel"), "Ctrl+Shift+W");
+    assert_eq!(
+        keys(&mut window, "toggle-side-panel"),
+        format!("{CTRL_SHIFT}W")
+    );
     window.press("ctrl-shift-l");
     assert!(window.is_locked());
 }
