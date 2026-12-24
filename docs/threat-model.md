@@ -21,7 +21,8 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 | Uses the unattended, unlocked computer | Full once the **Vault** has locked itself, none before. The user can switch this lock off, or keep the **Vault** open across restarts, and then has no protection here. |
 | Reads the clipboard, logs, crash reports or swapped-out memory | Reduced: secrets stay there as briefly and as rarely as possible. |
 | Runs malware under the user's account | Reduced: nothing while the **Vault** is locked, but malware that is present while it is open or being opened can take everything. With **Quick Unlock** it can also ask for the user's finger itself while the **Vault** is locked, and takes everything if the user confirms. |
-| Controls a **Host** the user connects to | Full for private keys, which never leave the device. None for a password or one-time code the user sends to it. With **Agent Forwarding** it sees the public part of the keys chosen for it and, once the user has approved a key, can sign with it until the **Session** ends, but not while the **Vault** is locked. |
+| Controls a **Host** the user connects to | Full for private keys, which never leave the device. None for a password or one-time code the user sends to it. With **Agent Forwarding** it sees the public part of the keys chosen for it and, once the user has approved a key, can sign with it until the **Session** ends, but not while the **Vault** is locked. A remote **Port Forward** lets it reach the one destination that is entered there, and nothing else. |
+| Uses another account or program on the same computer | None for a local or dynamic **Port Forward**: whoever can reach its port can use it, also while the **Vault** is locked. If it listens on more than this device, that is everybody in the network. |
 | Has administrator rights on the device, or forces the user to unlock | None |
 
 ## Consequences

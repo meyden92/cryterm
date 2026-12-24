@@ -10,6 +10,7 @@ use cryterm_sync_testing::TestDevice;
 use cryterm_vault::{Contents, RecoveryCode, RemovalKind, Vault, VaultStatus, status};
 use gpui_kit::TestAppContext;
 use support::{
+    forwards::{RUNNING, answers, forward, free_port, local, toggle, wait_for},
     login_host::LoginHost,
     quick_unlock::TestQuickUnlock,
     session::{PASSWORD, Window, confirm_recovery_code},
@@ -159,6 +160,16 @@ async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut Tes
     window.input("correct horse");
     window.press("enter");
     window.wait_for_state(SessionState::Connected);
+    let port = free_port();
+    let db = forward("db", target.id, local(port, "db"));
+    window.change_elsewhere(|contents| contents.port_forwards.push(db));
+    window.click_tab(0);
+    window.click_area("Forwarding");
+    toggle(&mut window, "db");
+    wait_for(&mut window, "db", "Waiting for your answer");
+    window.input("correct horse");
+    window.press("enter");
+    wait_for(&mut window, "db", RUNNING);
 
     // Whoever has the device now may not be the one who has entered the code.
     device.go_offline();
@@ -175,6 +186,7 @@ async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut Tes
     });
     window.assert_only_the_lock_screen_is_there();
     window.sessions(|sessions, _, _| assert!(sessions.tabs().is_empty()));
+    window.wait_until("the port is closed", |_| !answers(port));
     window.wait_until("the key is gone", |_| store.key(vault).is_none());
     window.click("sign-in-to-unlock");
     sync.sign_in(&mut window);

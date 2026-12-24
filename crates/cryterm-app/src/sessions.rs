@@ -6,7 +6,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window}
 
 use crate::{
     Hosts, SessionState, SessionTab,
-    disputed_way::{WayWords, ask_about},
+    disputed_way::{Goal, WayWords, ask_about},
     route::Obstacle,
     session_tab::ReconnectRequested,
 };
@@ -100,7 +100,11 @@ impl Sessions {
                 _ => return,
             },
         };
-        if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
+        if let Some(way) = self
+            .hosts
+            .read(cx)
+            .disputed_way(Goal::Host(host), accepted, cx)
+        {
             let words = WayWords {
                 title: "Connect with the current values?",
                 use_current: "Connect with current",

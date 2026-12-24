@@ -178,6 +178,38 @@ Match all
 }
 
 #[test]
+fn notes_port_forwards_of_every_kind_once() {
+    let hosts = "\
+Host local
+    LocalForward 5432 db.internal:5432
+    LocalForward 127.0.0.1:8080 localhost:80
+Host remote
+    RemoteForward 8080 localhost:3000
+Host proxy-on-the-host
+    RemoteForward 1080
+Host dynamic
+    DynamicForward 1080
+Host all
+    LocalForward 5432 db.internal:5432
+    RemoteForward 8080 localhost:3000
+    DynamicForward 1080
+Host none
+    Port 2222
+";
+    let notes = |config: &str| {
+        let hosts = read(config).hosts.into_iter();
+        hosts.map(|host| host.notes).collect::<Vec<_>>()
+    };
+    let noted = vec![Note::PortForwards];
+    let mut expected = vec![noted.clone(); 5];
+    expected.push(Vec::new());
+    assert_eq!(notes(hosts), expected);
+
+    let for_all = format!("{hosts}Host *\n    DynamicForward 1081\n");
+    assert_eq!(notes(&for_all), vec![noted; 6]);
+}
+
+#[test]
 fn follows_includes_relative_to_the_config() {
     let files = Files::new(&[
         (

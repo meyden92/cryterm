@@ -27,7 +27,7 @@ async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 async fn leads_to_every_area(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    let upcoming = ["Snippets", "Files", "Forwarding"];
+    let upcoming = ["Snippets", "Files"];
     let mut hints = HashSet::new();
     for area in upcoming {
         window.click_area(area);

@@ -1,5 +1,4 @@
 use std::{
-    mem,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -28,10 +27,10 @@ use crate::{
     Command, Hosts, Run, Start,
     app_window::notice,
     key_requests::KeyRequests,
-    login_way::{HostQuestion, LoginWay, NoStart},
+    login_way::{HasPlace, HostQuestion, LoginWay, NoStart},
+    open_connections::{OpenConnection, remember},
     route::ARROW,
     runtime::RUNTIME,
-    vault_state::explain,
 };
 
 /// Output is shown in pieces this small, between which the time is checked. A
@@ -54,26 +53,6 @@ const FEED_PAUSE: Duration = Duration::from_millis(4);
 struct FeedTime(Rc<Mutex<Duration>>);
 
 impl Global for FeedTime {}
-
-/// Every session that is not over yet. The app quits after its window and with it
-/// the tabs are gone, but still has to say goodbye to the Hosts.
-#[derive(Default)]
-struct OpenSessions(Vec<Rc<SessionHandle>>);
-
-impl Global for OpenSessions {}
-
-/// Ends all sessions and waits until the Hosts have been told.
-pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
-    let sessions = mem::take(&mut cx.default_global::<OpenSessions>().0);
-    for session in &sessions {
-        session.close();
-    }
-    async move {
-        for session in sessions {
-            session.ended().await;
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -159,7 +138,7 @@ pub struct SessionTab {
     running: Option<Running>,
     /// Gets the private key and the password first.
     session_events: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl SessionTab {
@@ -183,6 +162,12 @@ impl SessionTab {
                 tab.state = SessionState::Connecting;
             }
             cx.notify();
+        });
+        let begins = cx.subscribe(&login_way, |tab, _, _: &HasPlace, cx| {
+            let hosts = &tab.hosts;
+            hosts
+                .update(cx, |hosts, cx| hosts.mark_used(tab.host.id, cx))
+                .detach();
         });
         let ends = cx.subscribe(&login_way, |tab, _, reason: &NoStart, cx| {
             tab.state = (*reason).into();
@@ -219,6 +204,7 @@ impl SessionTab {
             _subscriptions: [
                 terminal_events,
                 answers,
+                begins,
                 ends,
                 vault_changes,
                 request_changes,
@@ -449,9 +435,7 @@ impl SessionTab {
         };
         let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
         let session = Rc::new(session);
-        let open_sessions = &mut cx.default_global::<OpenSessions>().0;
-        open_sessions.retain(|session| !session.is_ended());
-        open_sessions.push(Rc::clone(&session));
+        remember(OpenConnection::Session(Rc::clone(&session)), cx);
         self.session = Some(session);
         Some((events, cx.default_global::<FeedTime>().clone()))
     }
@@ -605,40 +589,22 @@ impl Render for SessionTab {
         let obstacle = self.hosts.read(cx).obstacle(&self.host, cx);
         let is_blocked = obstacle.is_some();
         let login_way = self.login_way.read(cx);
-        let jump_host = login_way.jump_host();
-        let host = jump_host.map_or("this host", |host| &host.name);
+        let no_start = match self.state {
+            SessionState::UnreadablePassword => Some(NoStart::UnreadablePassword),
+            SessionState::UnreadableHostKey => Some(NoStart::UnreadableHostKey),
+            SessionState::UnsavedHostKey(error) => Some(NoStart::UnsavedHostKey(error)),
+            _ => None,
+        };
         let end = match self.state {
             SessionState::Ended(reason) => Some(login_way.explain(reason, true)),
-            SessionState::UnreadablePassword => Some(format!(
-                "The password of {host} cannot be read from the vault."
-            )),
-            SessionState::UnreadableHostKey if jump_host.is_some() => Some(format!(
-                "The host key of {host} that you trusted cannot be read from the vault, so CryTerm \
-                 did not connect. Choose “Show host keys” to forget it and be asked again."
-            )),
-            SessionState::UnreadableHostKey => Some(
-                "The host key you trusted cannot be read from the vault, so CryTerm did not \
-                 connect. Choose “Forget host key” in the side panel to be asked about it again."
-                    .to_owned(),
-            ),
-            SessionState::UnsavedHostKey(error) => Some(format!(
-                "Your trust in {} is not saved, so CryTerm did not log in. {}",
-                jump_host.map_or("the host", |host| &host.name),
-                explain(error)
-            )),
-            _ => None,
+            _ => no_start.map(|reason| login_way.explain_no_start(reason, true)),
         };
         let is_about_known_keys = matches!(
             self.state,
             SessionState::Ended(EndReason::HostKeyChanged) | SessionState::UnreadableHostKey
         );
         let show_host_keys = is_about_known_keys.then(|| {
-            let host = jump_host.unwrap_or(&self.host);
-            let command = Command::ShowHostKeys {
-                address: host.address.clone(),
-                port: host.port,
-                jump_host: host.jump_host,
-            };
+            let command = Command::show_host_keys(login_way.jump_host().unwrap_or(&self.host));
             Button::new("show-host-keys")
                 .small()
                 .label("Show host keys")
@@ -651,7 +617,7 @@ impl Render for SessionTab {
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
             (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::WithoutKey, None, None) => {
-                Some(format!("The key of {host} cannot be read from the vault."))
+                Some(login_way.explain_no_start(NoStart::WithoutKey, true))
             }
             _ => None,
         }

@@ -4,7 +4,7 @@ use cryterm_ui::{
     DetailList, EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
 use cryterm_vault::{
-    Contents, DAYS_IN_TRASH, EntryId, HostLogin, IdentityId, Login, days_left_in_trash,
+    Contents, DAYS_IN_TRASH, EntryId, HostId, HostLogin, IdentityId, Login, days_left_in_trash,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, Render, Role, SharedString,
@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, VaultState,
     question::{Alternative, Question, answer, ask, ask_with_alternative},
-    route::cut_off,
+    route::{cannot_start, cut_off, dependents, port_forwards_through, sentences},
     row_selection::RowSelection,
 };
 
@@ -93,8 +93,8 @@ fn purge(ids: &[EntryId], contents: &mut Contents) {
     }
 }
 
-/// What the entry needs and is in the Trash as well: its Identity and its keys,
-/// those of its Identity included.
+/// What the entry needs and is in the Trash as well: its Host, its Identity and its
+/// keys, and what those need.
 fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
     let key = |login: &Login| login.key.map(EntryId::Key);
     let identity = |id: IdentityId| {
@@ -103,20 +103,28 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
         let key = identity.and_then(|identity| key(&identity.login));
         [EntryId::Identity(id)].into_iter().chain(key).collect()
     };
+    let host = |id: HostId| {
+        let host = contents.hosts.iter().find(|host| host.id == id);
+        host.map_or_else(Vec::new, |host| {
+            let mut used: Vec<_> = match &host.login {
+                HostLogin::Own(login) => key(login).into_iter().collect(),
+                HostLogin::Identity(id) => identity(*id),
+            };
+            used.extend(host.forwarded_keys.iter().copied().map(EntryId::Key));
+            used
+        })
+    };
     let used: Vec<_> = match id {
-        // Without its Hosts, a Workspace or a Port Forward still tells which one is missing.
-        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => {
-            Vec::new()
-        }
+        // Without its Hosts, a Workspace still tells which one is missing.
+        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::Snippet(_) => Vec::new(),
         EntryId::Identity(id) => identity(id),
-        EntryId::Host(id) => {
-            let host = contents.hosts.iter().find(|host| host.id == id);
-            host.map_or_else(Vec::new, |host| {
-                let mut used = match &host.login {
-                    HostLogin::Own(login) => key(login).into_iter().collect(),
-                    HostLogin::Identity(id) => identity(*id),
-                };
-                used.extend(host.forwarded_keys.iter().copied().map(EntryId::Key));
+        EntryId::Host(id) => host(id),
+        EntryId::PortForward(id) => {
+            let mut forwards = contents.port_forwards.iter();
+            let forward = forwards.find(|forward| forward.id == id);
+            forward.map_or_else(Vec::new, |forward| {
+                let mut used = host(forward.host);
+                used.push(EntryId::Host(forward.host));
                 used
             })
         }
@@ -302,27 +310,39 @@ impl TrashArea {
         ask(question, purge, self.context.sessions.clone(), window, cx);
     }
 
-    /// Tells who cannot connect without the Hosts among the entries.
+    /// Tells what does not work without the Hosts among the entries.
     fn cut_off(&self, ids: &[EntryId], cx: &App) -> Option<String> {
-        let hosts = self.context.hosts.read(cx);
-        let mut dependents = Vec::new();
+        let contents = self.context.vault.read(cx).contents()?;
+        let mut cut_off_hosts = Vec::new();
         let mut jump_hosts = Vec::new();
+        let mut forwards = Vec::new();
+        let mut hosts_of_forwards = Vec::new();
         for entry in self.entries(cx) {
             if let EntryId::Host(id) = entry.id
                 && ids.contains(&entry.id)
             {
-                let behind = hosts.dependents(id, cx);
+                let behind = dependents(contents, id);
                 if !behind.is_empty() {
-                    jump_hosts.push(entry.name);
-                    dependents.extend(behind);
+                    jump_hosts.push(entry.name.clone());
+                    cut_off_hosts.extend(behind);
+                }
+                let through = port_forwards_through(contents, id);
+                if !through.is_empty() {
+                    hosts_of_forwards.push(entry.name);
+                    forwards.extend(through);
                 }
             }
         }
-        let jump_host = match jump_hosts.as_slice() {
-            [name] => name,
-            _ => "hosts in the trash",
+        let one_or_several = |names: Vec<String>| match <[_; 1]>::try_from(names) {
+            Ok([name]) => name,
+            Err(_) => "hosts in the trash".to_owned(),
         };
-        cut_off(&dependents, jump_host, "you choose another way")
+        let jump_host = one_or_several(jump_hosts);
+        let host = one_or_several(hosts_of_forwards);
+        sentences([
+            cut_off(&cut_off_hosts, &jump_host, "you choose another way"),
+            cannot_start(&forwards, &host, "you choose another host"),
+        ])
     }
 
     fn row(&mut self, entry: Entry, is_tab_stop: bool, cx: &Context<Self>) -> ListRow {

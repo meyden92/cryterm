@@ -13,7 +13,7 @@ use tokio::{
 use crate::{
     HostKey, HostKeyPrompt, Login, LoginPrompt, SignaturePrompt,
     agent::Agent,
-    client::Client,
+    client::{Client, Guest},
     connection::{Connection, Limits, broken, leave, log_in_along},
     owner::Question,
 };
@@ -356,6 +356,7 @@ async fn connect(
     let limits = Limits {
         receive_window: RECEIVE_WINDOW,
         read_ahead: READ_AHEAD,
+        key_limits: russh::Limits::default(),
         timings: options.timings,
     };
     let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());
@@ -376,7 +377,7 @@ async fn connect(
         path,
         limits,
         Arc::new(events.clone()),
-        agent,
+        agent.map(Guest::Agent),
         shell,
     )
     .await

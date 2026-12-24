@@ -66,7 +66,8 @@ pub struct ConfiguredHost {
     pub notes: Vec<Note>,
 }
 
-/// Something that changes how OpenSSH connects to a Host and is not taken over.
+/// Something that changes how OpenSSH connects to a Host, or what it does with the
+/// connection, and is not taken over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
     /// It cannot be read, so the way to the Host is missing.
@@ -76,6 +77,8 @@ pub enum Note {
     HostKeyAlias,
     /// The trusted keys are not in the `known_hosts` beside the config.
     UserKnownHostsFile,
+    /// Any number of `LocalForward`, `RemoteForward` and `DynamicForward`.
+    PortForwards,
     /// Settings that apply under a condition. They are taken over if it can be
     /// checked without a command or the network, and is met.
     Match,
@@ -619,6 +622,12 @@ fn configured_host(
     }
     if params.user_known_hosts_file.is_some() {
         notes.push(Note::UserKnownHostsFile);
+    }
+    if !(params.local_forward.is_empty()
+        && params.remote_forward.is_empty()
+        && params.dynamic_forward.is_empty())
+    {
+        notes.push(Note::PortForwards);
     }
     if depends_on_match {
         notes.push(Note::Match);
