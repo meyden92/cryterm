@@ -164,6 +164,7 @@ async fn every_device_keeps_the_vault_that_is_deleted_there(cx: &mut TestAppCont
     window.click("cancel-leaving");
     delete_from_server(&mut window);
     window.wait_until("it can go there again", |window| {
+        assert_eq!(window.problem(), None);
         window.is_there("upload-vault")
     });
     assert!(window.is_there("turn-off-sync"));
