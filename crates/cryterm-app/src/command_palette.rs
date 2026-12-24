@@ -258,6 +258,7 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
         is_production: terminal.is_production(cx),
         mark: match terminal {
             TerminalPane::Session(pane) => Mark::Session(pane.downgrade()),
+            TerminalPane::LocalShell(_) => Mark::Icon(IconName::SquareTerminal),
         },
         hint: Some(Hint::Text("Go to tab".into())),
     });
@@ -271,7 +272,18 @@ pub(crate) fn targets(
     cx: &App,
 ) -> Vec<CommandGroup> {
     let to_host = |host: &Host| then(PaneTarget::Host(Box::new(host.clone())));
-    vec![hosts(app_window.hosts().read(cx), to_host, cx)]
+    let local_shell = Entry {
+        command: then(PaneTarget::LocalShell),
+        title: "Local shell".into(),
+        keywords: Vec::new(),
+        is_production: false,
+        mark: Mark::Icon(IconName::SquareTerminal),
+        hint: None,
+    };
+    vec![
+        hosts(app_window.hosts().read(cx), to_host, cx),
+        group("This computer", [local_shell].into_iter()),
+    ]
 }
 
 pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) -> CommandGroup {

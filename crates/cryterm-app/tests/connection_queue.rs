@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use cryterm_app::{ConnectionQueue, Place, SessionState, Start, TerminalPane};
+use cryterm_app::{ConnectionQueue, Place, SessionState, Start};
 use cryterm_ssh::{EndReason, SessionTimings};
 use gpui_kit::{Task, TestAppContext};
 use support::{login_host::LoginHost, session::Window, vault_host::VaultHost};
@@ -34,8 +34,9 @@ async fn take_all_places(window: &mut Window<'_>) -> Vec<Place> {
 
 fn states(window: &mut Window) -> Vec<SessionState> {
     window.sessions(|sessions, _, cx| {
-        let panes = sessions.terminals(cx).filter_map(TerminalPane::session);
-        panes.map(|pane| pane.read(cx).state()).collect()
+        let tabs = sessions.tabs().iter();
+        tabs.map(|tab| tab.read(cx).active().session().unwrap().read(cx).state())
+            .collect()
     })
 }
 

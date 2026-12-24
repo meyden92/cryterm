@@ -2,42 +2,48 @@ use cryterm_terminal::{TerminalView, UserInput};
 use cryterm_vault::Host;
 use gpui_kit::{AnyView, App, Context, Entity, EntityId, SharedString, Subscription, Window};
 
-use crate::{SessionPane, SessionState};
+use crate::{SessionPane, SessionState, ShellPane};
 
 /// What runs in a terminal that the user opens.
 #[derive(Clone, PartialEq)]
 pub enum PaneTarget {
     Host(Box<Host>),
+    LocalShell,
 }
 
 /// A terminal in a tab, with what runs in it.
 #[derive(Clone, PartialEq)]
 pub enum TerminalPane {
     Session(Entity<SessionPane>),
+    LocalShell(Entity<ShellPane>),
 }
 
 impl TerminalPane {
     pub fn id(&self) -> EntityId {
         match self {
             Self::Session(session) => session.entity_id(),
+            Self::LocalShell(shell) => shell.entity_id(),
         }
     }
 
     pub fn title(&self, cx: &App) -> SharedString {
         match self {
             Self::Session(session) => session.read(cx).title(),
+            Self::LocalShell(shell) => shell.read(cx).title(),
         }
     }
 
     pub(crate) fn is_production(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).is_production(cx),
+            Self::LocalShell(_) => false,
         }
     }
 
     pub fn terminal(&self, cx: &App) -> Entity<TerminalView> {
         match self {
             Self::Session(session) => session.read(cx).terminal().clone(),
+            Self::LocalShell(shell) => shell.read(cx).terminal().clone(),
         }
     }
 
@@ -45,6 +51,15 @@ impl TerminalPane {
     pub fn session(&self) -> Option<&Entity<SessionPane>> {
         match self {
             Self::Session(session) => Some(session),
+            Self::LocalShell(_) => None,
+        }
+    }
+
+    /// The Local Shell in it, unless something else runs there.
+    pub(crate) fn shell(&self) -> Option<&Entity<ShellPane>> {
+        match self {
+            Self::Session(_) => None,
+            Self::LocalShell(shell) => Some(shell),
         }
     }
 
@@ -52,6 +67,7 @@ impl TerminalPane {
     pub(crate) fn waits(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).state().needs_answer(),
+            Self::LocalShell(_) => false,
         }
     }
 
@@ -60,6 +76,7 @@ impl TerminalPane {
     pub fn needs_answer(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).needs_answer(cx),
+            Self::LocalShell(_) => false,
         }
     }
 
@@ -67,6 +84,7 @@ impl TerminalPane {
     pub(crate) fn heading(&self, cx: &App) -> String {
         match self {
             Self::Session(session) => session.read(cx).heading(cx),
+            Self::LocalShell(shell) => shell.read(cx).heading(),
         }
     }
 
@@ -74,6 +92,7 @@ impl TerminalPane {
     pub(crate) fn is_connecting(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).is_connecting(),
+            Self::LocalShell(_) => false,
         }
     }
 
@@ -81,24 +100,28 @@ impl TerminalPane {
     pub(crate) fn is_asking(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).is_asking(cx),
+            Self::LocalShell(_) => false,
         }
     }
 
     pub(crate) fn is_live(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).state() == SessionState::Connected,
+            Self::LocalShell(shell) => shell.read(cx).is_running(),
         }
     }
 
     pub fn has_ended(&self, cx: &App) -> bool {
         match self {
             Self::Session(session) => session.read(cx).has_ended(),
+            Self::LocalShell(shell) => shell.read(cx).has_ended(),
         }
     }
 
     pub(crate) fn state_label(&self, cx: &App) -> &'static str {
         match self {
             Self::Session(session) => session.read(cx).state().label(),
+            Self::LocalShell(shell) => shell.read(cx).state_label(),
         }
     }
 
@@ -106,6 +129,7 @@ impl TerminalPane {
     pub fn send(&self, input: &UserInput, cx: &App) {
         match self {
             Self::Session(session) => session.read(cx).send(input, cx),
+            Self::LocalShell(shell) => shell.read(cx).send(input, cx),
         }
     }
 
@@ -114,6 +138,7 @@ impl TerminalPane {
             Self::Session(session) => {
                 session.update(cx, |session, cx| session.set_shown(shown, window, cx));
             }
+            Self::LocalShell(_) => {}
         }
     }
 
@@ -122,24 +147,28 @@ impl TerminalPane {
             Self::Session(session) => {
                 session.update(cx, |session, cx| session.review_question(window, cx));
             }
+            Self::LocalShell(_) => {}
         }
     }
 
     pub(crate) fn lock(&self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Session(session) => session.update(cx, |session, cx| session.lock(window, cx)),
+            Self::LocalShell(shell) => shell.update(cx, |shell, cx| shell.lock(cx)),
         }
     }
 
     pub(crate) fn unlock(&self, cx: &mut App) {
         match self {
             Self::Session(session) => session.update(cx, |session, cx| session.unlock(cx)),
+            Self::LocalShell(shell) => shell.update(cx, |shell, cx| shell.unlock(cx)),
         }
     }
 
     pub(crate) fn cancel(&self, cx: &mut App) {
         match self {
             Self::Session(session) => session.update(cx, |session, cx| session.cancel(cx)),
+            Self::LocalShell(shell) => shell.read(cx).close(),
         }
     }
 
@@ -154,6 +183,9 @@ impl TerminalPane {
             Self::Session(session) => cx.observe_in(session, window, move |view, _, window, cx| {
                 on_change(view, window, cx);
             }),
+            Self::LocalShell(shell) => cx.observe_in(shell, window, move |view, _, window, cx| {
+                on_change(view, window, cx);
+            }),
         }
     }
 
@@ -161,6 +193,7 @@ impl TerminalPane {
     pub(crate) fn content(&self) -> AnyView {
         match self {
             Self::Session(session) => session.clone().into(),
+            Self::LocalShell(shell) => shell.clone().into(),
         }
     }
 }

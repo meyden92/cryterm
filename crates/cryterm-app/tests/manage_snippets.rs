@@ -103,8 +103,8 @@ fn default_fields(window: &mut Window) -> Vec<String> {
         .collect()
 }
 
-/// Chooses an entry in the menu of a Group with the keyboard.
-fn choose_for_group(window: &mut Window, group: &str, entry: &str) {
+/// Opens the menu of a Group with the keyboard and chooses the entry at this position.
+fn choose_for_group(window: &mut Window, group: &str, position: usize) {
     let label = format!("Group {group}");
     window.wait_until("the menu has the keyboard", |window| {
         window.press("tab");
@@ -112,7 +112,10 @@ fn choose_for_group(window: &mut Window, group: &str, entry: &str) {
         buttons.any(|button| button.focused() == Some(true) && button.label() == Some(&label))
     });
     window.press("enter");
-    window.choose_in_menu(entry);
+    for _ in 0..=position {
+        window.press("down");
+    }
+    window.press("enter");
 }
 
 #[gpui_kit::test]
@@ -313,7 +316,7 @@ async fn asks_before_what_was_typed_is_lost(cx: &mut TestAppContext) {
     select(&mut window, "logs");
     assert_eq!(window.dialogs(), ["Discard your changes?"]);
     window.click("answer-no");
-    assert!(window.is_there("snippet-form"));
+    assert!(window.is_there("snippet-form-title"));
 
     window.press_close_button();
     assert!(window.is_open());
@@ -433,7 +436,7 @@ async fn renames_merges_and_dissolves_groups(cx: &mut TestAppContext) {
     let mut window = Window::open_with(vec![host], cx).await;
     window.change_elsewhere(|contents| contents.snippets = snippets);
     window.click_area("Snippets");
-    choose_for_group(&mut window, "Homelab", "Rename");
+    choose_for_group(&mut window, "Homelab", 0);
     assert_eq!(window.form_dialog().unwrap(), "Rename “Homelab”");
     type_anew(&mut window, "Lab");
     window.press("enter");
@@ -443,14 +446,14 @@ async fn renames_merges_and_dissolves_groups(cx: &mut TestAppContext) {
     let host = contents(&mut window, |contents| contents.hosts[0].group.clone());
     assert_eq!(host.as_deref(), Some("Homelab"));
 
-    choose_for_group(&mut window, "Lab", "Rename");
+    choose_for_group(&mut window, "Lab", 0);
     type_anew(&mut window, "Studio");
     window.press("enter");
     assert_eq!(window.dialogs(), ["Merge “Lab” into “Studio”?"]);
     window.click("answer-yes");
     assert_eq!(groups(&mut window), ["Studio"]);
 
-    choose_for_group(&mut window, "Studio", "Dissolve");
+    choose_for_group(&mut window, "Studio", 1);
     assert_eq!(groups(&mut window), [""; 0]);
     assert_eq!(names(&mut window), ["dump", "logs"]);
     assert!(stored(&mut window, "trashed").group.is_none());

@@ -13,8 +13,10 @@ use crate::{
 #[derive(Clone, PartialEq)]
 pub enum Command {
     OpenCommandPalette,
-    /// Opens the Command Palette with nothing but the Hosts.
+    /// Opens the Command Palette with nothing but what a new terminal can be for.
     NewSession,
+    /// Opens a Local Shell in a new tab.
+    NewLocalShell,
     /// Opens another Session with the Host that the window is about.
     OpenAnotherSession,
     /// Opens the form for a new Host.
@@ -132,6 +134,17 @@ pub const COMMANDS: &[CommandEntry] = &[
         title: "New session",
         icon: IconName::Plus,
         shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        id: "new-local-shell",
+        command: Command::NewLocalShell,
+        title: "New local shell",
+        icon: IconName::SquareTerminal,
+        shortcut: Some(Shortcut {
+            mac: "cmd-t",
+            other: "ctrl-shift-t",
+        }),
         is_offered: |_, _| true,
     },
     CommandEntry {
