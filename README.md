@@ -29,7 +29,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
 | `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
-| `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell. Also reads and writes the files of OpenSSH |
+| `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell. Also shows, reads and changes the files of a host over SFTP, and reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
@@ -37,6 +37,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
 | `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, a sign-in service that asks for no password, and devices that keep a vault in sync |
+| `crates/cryterm-files-testing` | Hosts for tests that show a folder over SFTP, can break in any way and be hostile |
 
 ## Hosts
 

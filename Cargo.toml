@@ -29,6 +29,7 @@ keyring-core = "1.1"
 reqwest = { version = "0.13", default-features = false }
 ring = "0.17"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 secmem-proc = "0.3"
 serde = { version = "1", features = ["derive"] }

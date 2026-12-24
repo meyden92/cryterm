@@ -3,7 +3,7 @@ const MAX_CHARS: usize = 1000;
 
 /// A text of the Host as a single line of limited length that only goes in the
 /// direction of its own letters, so that it cannot pose as anything else.
-pub(crate) fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let characters = text.chars().filter_map(|character| match character {
         // Without a space, the words around them would become one.
         '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
