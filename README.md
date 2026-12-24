@@ -176,9 +176,9 @@ The server cannot read the vault, nor let a device in by itself. An approval end
 If you have no other device any more, the new one offers two other ways:
 
 - **Use the recovery code** gets the vault without another device. The code never leaves the device and stays valid. After ten wrong ones you have to wait up to an hour.
-- **I have neither** deletes the vault on the server for good, once you have typed `delete`. A vault on this device takes its place, otherwise you begin with an empty one, with a new recovery code. If you signed in more than ten minutes ago, you have to sign in again first. Your other devices keep what they have and say that there is another vault now.
+- **I have neither** deletes the vault on the server for good, once you have typed `delete`. A vault on this device takes its place, otherwise you begin with an empty one, with a new recovery code. If you signed in more than ten minutes ago, you have to sign in again first. Your other devices keep what they have and tell why they need access again.
 
-If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet.
+If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet. If there is no vault on the server any more either, **Upload this vault** puts it there again.
 
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 

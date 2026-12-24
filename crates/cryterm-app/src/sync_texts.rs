@@ -108,8 +108,9 @@ pub(crate) fn why_stopped(reason: Stopped) -> &'static str {
     match reason {
         Stopped::SignedOut => "The sync has stopped, because you are not signed in any more.",
         Stopped::NeedsApproval { is_other: false } => {
-            "There is a vault of yours on this server already. Another device of yours has to \
-             approve this one before both have the same."
+            "The sync has stopped, because this device has no access to the vault on the server \
+             any more, such as after starting over on another device. What is here stays. \
+             Another device of yours has to approve this one before both have the same."
         }
         Stopped::NeedsApproval { is_other: true } => {
             "There is another vault on the server than the one that this device was synced with, \
@@ -124,7 +125,8 @@ pub(crate) fn why_stopped(reason: Stopped) -> &'static str {
         Stopped::UpdateServer => UPDATE_SERVER,
         Stopped::Removed { .. } => "The sync has stopped, because this device was removed.",
         Stopped::VaultDeleted => {
-            "The sync has stopped, because the vault on the server was deleted. This one stays."
+            "The sync has stopped, because there is no vault on the server any more. This one stays, \
+             and it can take its place."
         }
         Stopped::TooLarge => "The sync has stopped, because the vault is too large for it.",
     }

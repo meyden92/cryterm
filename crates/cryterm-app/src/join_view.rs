@@ -32,8 +32,8 @@ pub(crate) struct JoinView {
     /// `None` if the open Vault is synced already. What it has must not outlive its
     /// locking here.
     new_device: Option<JoinSync>,
-    /// Whether the open Vault was synced, but not with the one on the server.
-    is_other: bool,
+    /// Why this device has no access.
+    reason: Stopped,
     step: Step,
     problem: Option<String>,
     _vault_events: Subscription,
@@ -89,14 +89,15 @@ impl JoinView {
             }),
             vault,
             new_device,
-            is_other: false,
+            reason: Stopped::NeedsApproval { is_other: false },
             step: Step::Choosing,
             problem: None,
         }
     }
 
-    pub fn set_other(&mut self, is_other: bool) {
-        self.is_other = is_other;
+    /// For an open Vault that has been synced already.
+    pub fn set_reason(&mut self, reason: Stopped) {
+        self.reason = reason;
     }
 
     /// Whether it shows a Recovery Code, which has a title of its own.
@@ -223,7 +224,7 @@ impl JoinView {
         let confirmed = cx.subscribe_in(
             &form,
             window,
-            |view, _, _: &DeletionConfirmed, window, cx| view.start_over(window, cx),
+            |view, _, _: &DeletionConfirmed, window, cx| view.upload(true, window, cx),
         );
         let step = Step::StartingOver {
             form,
@@ -237,9 +238,11 @@ impl JoinView {
         self.vault.read(cx).contents().is_some()
     }
 
-    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts what is on this device on the server, or a new Vault if there is none. Unless
+    /// it `replaces` the one there, there must be none.
+    fn upload(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (vault, new_device) = (self.vault.clone(), self.new_device.clone());
-        let view = cx.new(|cx| UploadView::new(vault, new_device, true, window, cx));
+        let view = cx.new(|cx| UploadView::new(vault, new_device, replaces, window, cx));
         view.update(cx, |view, cx| view.focus(window, cx));
         let ended = cx.subscribe(&view, |view, _, ended: &UploadEnded, cx| match &ended.0 {
             Ok(()) => cx.emit(Joined),
@@ -279,8 +282,17 @@ impl Render for JoinView {
         let view = div().flex().flex_col().gap(tokens::SPACE_M);
         let view = match &self.step {
             Step::Choosing => {
-                let is_other = self.is_other;
-                let text = why_stopped(Stopped::NeedsApproval { is_other });
+                let text = match self.new_device {
+                    Some(_) => {
+                        "There is a vault of yours on this server already. Another device of \
+                         yours has to approve this one before both have the same."
+                    }
+                    None => why_stopped(self.reason),
+                };
+                let upload = Button::new("upload-vault")
+                    .primary()
+                    .label("Upload this vault")
+                    .on_click(cx.listener(|view, _, window, cx| view.upload(false, window, cx)));
                 let ask = Button::new("ask-another-device")
                     .primary()
                     .label("Approve on another device")
@@ -306,9 +318,10 @@ impl Render for JoinView {
                         .flex()
                         .flex_wrap()
                         .gap(tokens::SPACE_M)
-                        .child(ask)
-                        .child(use_code)
-                        .child(start_over),
+                        .map(|choices| match self.reason {
+                            Stopped::VaultDeleted => choices.child(upload),
+                            _ => choices.child(ask).child(use_code).child(start_over),
+                        }),
                 )
             }
             Step::Waiting(_) => view.child(progress("Waiting for another device…")).child(hint(

@@ -168,7 +168,10 @@ impl UploadView {
             None => Task::ready(Err(VaultError::Missing)),
         });
         cx.spawn(async move |upload, cx| {
-            let result = saved.await.map_err(explain);
+            let result = saved.await.map_err(|error| match error {
+                VaultError::Missing => "The vault was locked meanwhile. Try it again.".to_owned(),
+                error => explain(error),
+            });
             // Fails when the window shows the new Vault.
             let _ = upload.update(cx, |_, cx| cx.emit(UploadEnded(result)));
         })
