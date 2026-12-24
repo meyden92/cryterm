@@ -153,7 +153,10 @@ impl<V: SyncedVault> Synchronizer<V> {
                 event = events.next() => match event? {
                     Event::Vault { .. } => {
                         self.fetch(&connection).await?;
-                        self.push(&connection).await?;
+                        // Otherwise the user is still changing something.
+                        if push_at.is_none() && matches!(changed.has_changed(), Ok(false)) {
+                            self.push(&connection).await?;
+                        }
                     }
                     // Nobody has to listen.
                     Event::Approval { device } => {

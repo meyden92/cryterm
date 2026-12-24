@@ -97,6 +97,29 @@ async fn many_changes_in_a_row_are_sent_once() {
     assert_eq!(pushes(&first), before + 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn news_from_another_device_does_not_hasten_sending() {
+    let (_provider, server) = server().await;
+    let first = TestDevice::first(&server).await;
+    let second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+    let before = pushes(&first);
+    second.change(|contents| contents.hosts.push(host("boathouse")));
+    let started = Instant::now();
+    let mut typed = 0;
+    while !names(&first.contents()).contains(&"boathouse") {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        first.change(|contents| contents.hosts.push(host(&format!("host-{typed}"))));
+        typed += 1;
+        sleep(Duration::from_millis(20)).await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    first.change(|contents| contents.hosts.push(host("gatehouse")));
+    first.wait_until_equal(&second).await;
+    assert_eq!(pushes(&first), before + 1);
+}
+
 /// Both send at the same moment, so one of them builds on a state that is no
 /// longer the latest.
 #[tokio::test(flavor = "multi_thread")]
