@@ -10,10 +10,12 @@ use std::{
 };
 
 use cryterm_vault::{
-    AutoLock, Backup, HostLogin, KdfCost, RecoveryCode, Vault, VaultError, VaultStatus, status,
+    AutoLock, Backup, Contents, HostLogin, KdfCost, Protection, RecoveryCode, Vault, VaultError,
+    VaultStatus, status,
 };
 use support::{
-    HOST_PASSWORD, IDENTITY_PASSWORD, PASSWORD, PRIVATE_KEY, contents, create, password,
+    HOST_PASSWORD, IDENTITY_PASSWORD, OTHER_PASSWORD, PASSWORD, PAST_PASSWORD, PRIVATE_KEY,
+    contents, create, fill_with_sync, password, passwords_beside_the_entries,
 };
 
 const BACKUP_PASSWORD: &str = "password of the backup";
@@ -138,6 +140,48 @@ fn restoring_replaces_the_contents_and_nothing_else() {
     Vault::reset_password(&current_dir, &code, &new_password).unwrap();
 }
 
+/// The devices of a Vault and what one of them knows about its sync belong to
+/// the Vault, not to what is in it.
+#[test]
+fn a_backup_keeps_the_past_but_nothing_about_the_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let (mut old, _) = create(&dir.path().join("old"));
+    fill_with_sync(&mut old);
+    write_backup(&old, &path).unwrap();
+    let kept = old.contents();
+    let past = [PAST_PASSWORD, OTHER_PASSWORD];
+    let of_past = |contents: &Contents| {
+        let changes = contents.history.iter().map(|change| change.id);
+        let conflicts = contents.conflicts.iter().map(|conflict| conflict.id);
+        (changes.collect::<Vec<_>>(), conflicts.collect::<Vec<_>>())
+    };
+
+    let new_password = password(NEW_PASSWORD);
+    let (new, _) = Vault::create_from_backup(
+        &dir.path().join("new"),
+        open_backup(&path).unwrap(),
+        &new_password,
+        KdfCost::MINIMUM,
+    )
+    .unwrap();
+    assert_eq!(of_past(new.contents()), of_past(kept));
+    assert_eq!(passwords_beside_the_entries(&new), past);
+    let nothing = new.contents();
+    assert!(nothing.devices.is_empty() && nothing.sync.is_none());
+    assert!(nothing.recovery.is_none() && nothing.unconfirmed_recovery_code.is_none());
+
+    let (mut current, _) = create(&dir.path().join("current"));
+    fill_with_sync(&mut current);
+    let before = current.contents().clone();
+    current.restore(open_backup(&path).unwrap()).unwrap();
+    let after = current.contents();
+    assert_eq!(of_past(after), of_past(kept));
+    assert!(after.devices == before.devices && after.sync == before.sync);
+    assert!(after.recovery == before.recovery);
+    assert!(after.unconfirmed_recovery_code == before.unconfirmed_recovery_code);
+}
+
 #[test]
 fn a_restore_that_cannot_be_written_does_not_happen() {
     let dir = tempfile::tempdir().unwrap();
@@ -232,7 +276,7 @@ fn a_backup_replaces_only_what_cannot_be_a_vault() {
         // Its kind may be somewhere else.
         (
             "newer version",
-            with(&backup, 7, 2),
+            with(&backup, 7, 3),
             Some(VaultError::NewerVersion),
         ),
         ("older backup", backup.clone(), None),
@@ -369,7 +413,7 @@ fn a_backup_that_was_changed_is_not_opened() {
     };
     let last = bytes.len() - 1;
     for (name, changed, expected) in [
-        ("version", with(7, 2), VaultError::NewerVersion),
+        ("version", with(7, 3), VaultError::NewerVersion),
         ("unknown kind", with(9, 3), VaultError::Damaged),
         ("header", with(50, !bytes[50]), VaultError::Damaged),
         ("content", with(last, !bytes[last]), VaultError::Damaged),
@@ -388,13 +432,13 @@ fn a_backup_that_was_changed_is_not_opened() {
 fn a_backup_with_excessive_cost_is_rejected_before_any_work() {
     use sha2::{Digest, Sha256};
     // Without the envelope of a Recovery Code.
-    const HEADER_LENGTH: usize = 166;
+    const HEADER_LENGTH: usize = 167;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let (vault, _) = filled(&dir.path().join("vault"));
     write_backup(&vault, &path).unwrap();
     let mut bytes = fs::read(&path).unwrap();
-    bytes[30..34].copy_from_slice(&65_u32.to_le_bytes());
+    bytes[31..35].copy_from_slice(&65_u32.to_le_bytes());
     let checksum = Sha256::digest(&bytes[..HEADER_LENGTH - 32]);
     bytes[HEADER_LENGTH - 32..HEADER_LENGTH].copy_from_slice(&checksum);
     fs::write(&path, bytes).unwrap();
@@ -503,7 +547,11 @@ fn a_replacement_cut_short_brings_the_newest_vault_back() {
     fs::rename(path("vault.cryterm"), path("vault.cryterm.10.old")).unwrap();
     fs::write(path("vault.cryterm.9.old"), "replaced before").unwrap();
 
-    assert_eq!(status(dir.path()), Ok(VaultStatus::Present(id)));
+    let present = VaultStatus::Present {
+        id,
+        protection: Protection::Password,
+    };
+    assert_eq!(status(dir.path()), Ok(present));
     let new_password = password(NEW_PASSWORD);
     let error = Vault::create(dir.path(), &new_password, KdfCost::MINIMUM).unwrap_err();
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));

@@ -2,7 +2,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::contents::{Contents, HostId, HostLogin, IdentityId, KeyId, Login, logins_mut};
+use crate::{
+    contents::{Contents, HostId, HostLogin, IdentityId, KeyId, Login, logins_mut},
+    history::EntryId,
+};
 
 /// How long the Trash keeps what is in it.
 pub const DAYS_IN_TRASH: u64 = 30;
@@ -19,8 +22,9 @@ pub fn days_left_in_trash(deleted_at: SystemTime, now: SystemTime) -> u64 {
 }
 
 /// Restoring takes one thing out of the Trash as it was, but not the Identity
-/// and keys it uses. Purging deletes one for good, whether it is in the Trash
-/// or not. An ID that does not exist changes nothing.
+/// and keys it uses. Purging deletes one for good, with its History and
+/// Conflicts, whether it is in the Trash or not. An ID that does not exist
+/// changes nothing.
 impl Contents {
     pub fn restore_host(&mut self, id: HostId) {
         for host in self.hosts.iter_mut().filter(|host| host.id == id) {
@@ -45,6 +49,7 @@ impl Contents {
     pub fn purge_host(&mut self, id: HostId) {
         self.hosts.retain(|host| host.id != id);
         self.known_hosts.retain(|known| known.jump_host != Some(id));
+        self.forget(EntryId::Host(id));
     }
 
     /// The Hosts that use it get a login of their own with its user, but
@@ -61,6 +66,7 @@ impl Contents {
                 }
             }
         }
+        self.forget(EntryId::Identity(id));
     }
 
     /// Hosts and Identities that use it are left without a key, and it is no
@@ -73,6 +79,7 @@ impl Contents {
         for login in logins_mut(&mut self.hosts, &mut self.identities) {
             login.key.take_if(|key| *key == id);
         }
+        self.forget(EntryId::Key(id));
     }
 
     /// Purges what has been in the Trash for more than 30 days. A deletion
