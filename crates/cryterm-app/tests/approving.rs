@@ -8,7 +8,7 @@ use std::path::Path;
 use cryterm_app::SessionState;
 use cryterm_sync::EndOfApproval;
 use cryterm_sync_testing::{TestApproval, TestDevice};
-use cryterm_vault::{Contents, Password, Vault, VaultError};
+use cryterm_vault::{AutoLock, Contents, Password, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
     key_store::TestKeyStore,
@@ -103,8 +103,18 @@ async fn a_vault_becomes_one_with_that_of_the_other_devices(cx: &mut TestAppCont
     let mut first = sync.first_device();
     add_host(&first, "atlas");
     let dir = data_dir_with_hosts(vec![target("borealis", 2022).named("borealis")]);
-    let mut window = Window::start(dir.path(), cx).await;
-    window.unlock();
+    // The user has chosen to keep it open.
+    let store = TestKeyStore::default();
+    let password = Password::new(PASSWORD).unwrap();
+    let mut vault = Vault::unlock(dir.path(), &password).unwrap();
+    vault
+        .change(|contents| contents.settings.auto_lock = AutoLock::Never)
+        .unwrap();
+    let id = vault.id();
+    store.put(id, vault.key());
+    drop(vault);
+    let mut window = Window::start_with_key_store(dir.path(), &store, cx).await;
+    window.wait_until("the vault is open", |window| !window.is_locked());
     open_settings(&mut window);
     window.click("sync-address");
     window.press("secondary-a");
@@ -145,6 +155,10 @@ async fn a_vault_becomes_one_with_that_of_the_other_devices(cx: &mut TestAppCont
     assert_eq!(shown_names(&mut window), both);
     window.wait_until("the other device has it as well", |_| {
         host_names(&first.contents()) == both
+    });
+    let new_id = first.with_vault(|vault| vault.id());
+    window.wait_until("the store has the other key", |_| {
+        store.key(id).is_none() && store.key(new_id).is_some()
     });
     window.close();
     assert!(!password_opens(dir.path()));
