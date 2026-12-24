@@ -94,6 +94,36 @@ async fn a_new_device_can_begin_anew() {
     assert_eq!(names(&lost), ["gatehouse"]);
 }
 
+/// The vault was deleted there on purpose. Whoever comes second has to join the first.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn only_one_device_puts_the_vault_there_again() {
+    let (_provider, server) = server().await;
+    let mut first = first(&server, &RecoveryCode::random(), "gatehouse").await;
+    let mut second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+    let connect = |device: &TestDevice| {
+        let join = device.with_vault(|vault| vault.contents().join_again(&vault.protection()));
+        let join = join.unwrap();
+        let connection = cryterm_sync::Connection::new(join.server.clone(), join.token.clone());
+        (connection.unwrap(), join)
+    };
+    start_over(&connect(&first).0).await.unwrap();
+    for device in [&mut first, &mut second] {
+        assert_eq!(device.stopped().await, Stopped::VaultDeleted);
+        assert_eq!(names(device), ["gatehouse"]);
+        let (_, join) = connect(device);
+        device
+            .with_vault(|vault| vault.enable_sync(join, &RecoveryCode::random()))
+            .unwrap();
+    }
+    first.start();
+    first.wait_until_up_to_date().await;
+    second.start();
+    assert_eq!(second.stopped().await, SAME_VAULT);
+    assert_eq!(names(&second), ["gatehouse"]);
+}
+
 /// Such as after an old backup of the server.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]

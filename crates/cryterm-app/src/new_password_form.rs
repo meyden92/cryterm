@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    VaultEvent, VaultPhase, VaultState,
+    SyncState, VaultEvent, VaultPhase, VaultState,
     backup_texts::why_not_opened,
     vault_form::{password_field, problem, progress, typed_new_password, typed_secret},
     vault_state::explain,
@@ -29,6 +29,8 @@ pub(crate) enum Purpose {
     Change,
     /// For the locked Vault, with the Recovery Code.
     Reset,
+    /// For the open Vault, which is not synced any more after that.
+    TurnOffSync,
 }
 
 /// What the form says for each purpose.
@@ -71,6 +73,14 @@ impl Purpose {
             },
             Self::Change => set("Current master password"),
             Self::Reset => set("Recovery code"),
+            Self::TurnOffSync => Texts {
+                proof: None,
+                password: "Master password",
+                repeated: "Repeat the master password",
+                button_id: "confirm-turning-off",
+                button: "Turn off sync",
+                progress: "Turning the sync off…",
+            },
         }
     }
 }
@@ -81,6 +91,7 @@ enum Typed {
     Restore(Password),
     Change { current: Password, new: Password },
     Reset { code: RecoveryCode, new: Password },
+    TurnOffSync(Password),
 }
 
 /// Why no Vault has come of the Backup. It has to be opened again.
@@ -93,6 +104,8 @@ pub(crate) struct NewPasswordForm {
     purpose: Purpose,
     /// Only for [`Purpose::Restore`], until it has been submitted.
     backup: Option<Backup>,
+    /// Only for [`Purpose::TurnOffSync`].
+    sync: Option<Entity<SyncState>>,
     /// Not used for a new Vault.
     proof: Entity<InputState>,
     password: Entity<InputState>,
@@ -150,6 +163,7 @@ impl NewPasswordForm {
             vault,
             purpose,
             backup: None,
+            sync: None,
             proof,
             password,
             repeated,
@@ -171,10 +185,23 @@ impl NewPasswordForm {
         }
     }
 
+    /// The form for [`Purpose::TurnOffSync`].
+    pub fn for_synced_vault(
+        vault: Entity<VaultState>,
+        sync: Entity<SyncState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            sync: Some(sync),
+            ..Self::new(vault, Purpose::TurnOffSync, window, cx)
+        }
+    }
+
     /// Gives the first field the keyboard.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.purpose {
-            Purpose::Create | Purpose::Restore => &self.password,
+            Purpose::Create | Purpose::Restore | Purpose::TurnOffSync => &self.password,
             Purpose::Change | Purpose::Reset => &self.proof,
         };
         focus(first, window, cx);
@@ -197,15 +224,28 @@ impl NewPasswordForm {
         self.problem = None;
         // Nothing of it stays on the screen, whatever comes of it.
         self.clear(window, cx);
-        let set = self.vault.update(cx, |vault, cx| match typed {
-            Typed::Create(password) => vault.create(password, cx),
+        let set = match typed {
+            Typed::Create(password) => self
+                .vault
+                .update(cx, |vault, cx| vault.create(password, cx)),
             Typed::Restore(password) => {
                 let backup = backup.expect("the form is gone after its first attempt");
-                vault.create_from_backup(backup, password, cx)
+                self.vault.update(cx, |vault, cx| {
+                    vault.create_from_backup(backup, password, cx)
+                })
             }
-            Typed::Change { current, new } => vault.change_password(current, new, cx),
-            Typed::Reset { code, new } => vault.reset_password(code, new, cx),
-        });
+            Typed::Change { current, new } => self
+                .vault
+                .update(cx, |vault, cx| vault.change_password(current, new, cx)),
+            Typed::Reset { code, new } => self
+                .vault
+                .update(cx, |vault, cx| vault.reset_password(code, new, cx)),
+            Typed::TurnOffSync(password) => {
+                let sync = self.sync.as_ref();
+                sync.expect("the form has it for this purpose")
+                    .update(cx, |sync, cx| sync.turn_off(password, cx))
+            }
+        };
         self.setting = Some(cx.spawn_in(window, async move |form, cx| {
             let result = set.await;
             // Fails when the window is gone.
@@ -230,6 +270,7 @@ impl NewPasswordForm {
         match self.purpose {
             Purpose::Create => Ok(Typed::Create(self.new_password(cx)?)),
             Purpose::Restore => Ok(Typed::Restore(self.new_password(cx)?)),
+            Purpose::TurnOffSync => Ok(Typed::TurnOffSync(self.new_password(cx)?)),
             Purpose::Change => {
                 let current = Password::new(proof.as_str())
                     .map_err(|PasswordError::TooShort| self.explain(VaultError::WrongSecret))?;
@@ -281,7 +322,7 @@ impl Render for NewPasswordForm {
         let proof = texts.proof.map(|label| {
             let field = match self.purpose {
                 Purpose::Reset => Input::new(&self.proof).aria_label(label).readonly(is_busy),
-                Purpose::Create | Purpose::Restore | Purpose::Change => {
+                Purpose::Create | Purpose::Restore | Purpose::Change | Purpose::TurnOffSync => {
                     password_field(label, &self.proof, InputContentType::Password, is_busy)
                 }
             };

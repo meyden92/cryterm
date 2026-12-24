@@ -449,6 +449,21 @@ impl VaultState {
         new_password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let change = move |vault: &mut Vault| {
+            if !vault.verify_password(&current)? {
+                return Err(VaultError::WrongSecret);
+            }
+            vault.change_password(&new_password)
+        };
+        self.set_password(change, cx)
+    }
+
+    /// Runs `change`, after which the open Vault has a new Master Password.
+    fn set_password(
+        &mut self,
+        change: impl FnOnce(&mut Vault) -> Result<RecoveryCode, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
         if self.contents().is_none() {
             return Task::ready(Err(VaultError::Missing));
         }
@@ -457,24 +472,22 @@ impl VaultState {
         self.enqueue(
             move |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
-                if !vault.verify_password(&current)? {
-                    return Err(VaultError::WrongSecret);
-                }
-                let new_code = vault.change_password(&new_password)?;
+                let new_code = change(vault)?;
                 keep(&unconfirmed_code, &new_code, vault);
                 note_entered_password(vault);
-                Ok((vault.contents().clone(), new_code))
+                Ok((vault.protection(), vault.contents().clone(), new_code))
             },
             |state, result, cx| {
                 state.is_setting_password = false;
                 cx.notify();
                 // It may have been locked since the call.
                 let is_open = state.contents().is_some();
-                if result.is_ok() {
+                if let Ok((protection, ..)) = &result {
+                    state.protection = Some(protection.clone());
                     state.discard_former_key(cx);
                 }
                 match result {
-                    Ok((contents, new_code)) if is_open => {
+                    Ok((_, contents, new_code)) if is_open => {
                         state.code_to_show = Some(new_code);
                         state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                         cx.emit(VaultEvent::Changed);

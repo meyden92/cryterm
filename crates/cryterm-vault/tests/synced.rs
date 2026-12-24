@@ -150,6 +150,70 @@ fn only_signing_in_and_the_new_code_open_a_synced_vault() {
 }
 
 #[test]
+fn without_the_sync_only_the_password_and_the_new_code_open_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced {
+        mut vault,
+        code: old_code,
+        secret,
+    } = synced(dir.path());
+    vault.request_new_key().unwrap();
+    let (id, before) = (vault.id(), vault.contents().clone());
+    let old_key = VaultKey::from_bytes(vault.key().as_bytes());
+    let code = vault
+        .disable_sync(&password(PASSWORD), KdfCost::MINIMUM)
+        .unwrap();
+    assert!(entries(vault.contents()) == entries(&before));
+    let after = vault.contents().clone();
+    assert!(after.sync.is_none() && after.recovery.is_none() && after.devices.is_empty());
+    assert!(after.unconfirmed_recovery_code.is_none());
+    let error = vault.disable_sync(&password(PASSWORD), KdfCost::MINIMUM);
+    assert_eq!(error.err(), Some(VaultError::WrongKind));
+    drop(vault);
+
+    let path = dir.path();
+    let protection = Protection::Password;
+    assert_eq!(status(path), Ok(VaultStatus::Present { id, protection }));
+    let error = |result: Result<Vault, _>| result.unwrap_err();
+    let kind = VaultError::WrongKind;
+    assert_eq!(error(Vault::unlock_with_secret(path, &secret)), kind);
+    let wrong = VaultError::WrongSecret;
+    assert_eq!(error(Vault::unlock_with_key(path, &old_key)), wrong);
+    let reset = |code| Vault::reset_password(path, code, &password(PASSWORD));
+    assert_eq!(reset(&old_code).err(), Some(wrong));
+
+    let vault = Vault::unlock(path, &password(PASSWORD)).unwrap();
+    assert_eq!(*vault.contents(), after);
+    assert_secrets_open(&vault);
+    drop(vault);
+    assert!(reset(&code).is_ok());
+}
+
+/// The others have gone on meanwhile.
+#[test]
+fn a_device_comes_back_after_turning_the_sync_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let (id, before) = (vault.id(), vault.contents().clone());
+    vault
+        .disable_sync(&password(PASSWORD), KdfCost::MINIMUM)
+        .unwrap();
+    let joined = JoinedKey {
+        vault_id: id,
+        generation: KeyGeneration {
+            number: 5,
+            id: [5; 16],
+        },
+        key: VaultKey::from_bytes(&[5; 32]),
+    };
+    vault.join_sync(join_sync("back again"), joined).unwrap();
+    assert_eq!(vault.id(), id);
+    assert_eq!(vault.generation().unwrap().number, 5);
+    assert!(entries(vault.contents()) == entries(&before));
+    assert_secrets_open(&vault);
+}
+
+#[test]
 fn a_vault_with_a_password_does_not_open_by_signing_in() {
     let dir = tempfile::tempdir().unwrap();
     let (vault, code) = create(dir.path());
