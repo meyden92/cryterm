@@ -64,6 +64,11 @@ impl TestSync {
         self.runtime.block_on(device.is_removed());
     }
 
+    /// The server gives this device something else than what opens its Vault.
+    pub fn give_another_unlock_secret(&self, device: &TestDevice) {
+        self.runtime.block_on(device.gets_another_unlock_secret());
+    }
+
     /// A device that has turned the sync on.
     pub fn first_device(&self) -> TestDevice {
         self.runtime.block_on(TestDevice::first(&self.server))

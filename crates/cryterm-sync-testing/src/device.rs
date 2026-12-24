@@ -166,6 +166,16 @@ impl TestDevice {
             .expect("the tables exist");
     }
 
+    /// The server gives out something else than what this device has left there.
+    pub async fn gets_another_unlock_secret(&self) {
+        sqlx::query("UPDATE devices SET unlock_secret = $2 WHERE id = $1")
+            .bind(self.id.0)
+            .bind([1_u8; 32].as_slice())
+            .execute(&self.network.database)
+            .await
+            .expect("the tables exist");
+    }
+
     /// Waits until the sync cannot go on.
     pub async fn stopped(&mut self) -> Stopped {
         let stopped = timeout(PATIENCE, self.synchronizing.join_next()).await;
