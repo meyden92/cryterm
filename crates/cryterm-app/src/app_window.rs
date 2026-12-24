@@ -306,8 +306,9 @@ impl AppWindow {
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
         let was_removed = mem::take(&mut self.was_removed);
+        let locker = self.auto_locker.clone();
         let lock_screen =
-            cx.new(|cx| LockScreen::new(vault, sessions, by_hand, was_removed, window, cx));
+            cx.new(|cx| LockScreen::new(vault, sessions, locker, by_hand, was_removed, window, cx));
         lock_screen.update(cx, |screen, cx| {
             // After the dialogs, which give the keyboard back to where it was.
             screen.focus(window, cx);

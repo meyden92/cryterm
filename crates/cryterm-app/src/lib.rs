@@ -102,7 +102,8 @@ pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
 pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
-    Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
+    Availability, QuickUnlock, QuickUnlockError, QuickUnlockQuestion, QuickUnlocker,
+    SystemQuickUnlock,
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
