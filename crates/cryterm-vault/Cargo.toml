@@ -7,8 +7,10 @@ license.workspace = true
 [dependencies]
 argon2.workspace = true
 chacha20poly1305.workspace = true
+cryterm-sync-protocol = { path = "../cryterm-sync-protocol" }
 getrandom.workspace = true
 hkdf.workspace = true
+hpke.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
