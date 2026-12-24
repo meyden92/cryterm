@@ -150,6 +150,7 @@ impl SyncState {
             };
             self.vault
                 .update(cx, |vault, cx| vault.change(mark, cx).detach());
+            self.try_again(cx);
             return Task::ready(Ok(()));
         }
         let access = self.vault.update(cx, |vault, cx| vault.access(cx));
@@ -170,6 +171,7 @@ impl SyncState {
         let mark = move |contents: &mut Contents| contents.mark_removed(device, RemovalKind::Lost);
         self.vault
             .update(cx, |vault, cx| vault.change(mark, cx).detach());
+        self.try_again(cx);
     }
 
     /// The same without a lost device.
@@ -318,7 +320,8 @@ impl SyncState {
         }
     }
 
-    /// Goes on after the user has done something about the reason why it has stopped.
+    /// Goes on after the user has done something about the reason why it has stopped, or has
+    /// removed a device, which may be that reason.
     pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
         if self.stopped().is_some() {
             self.running = Some(self.run(cx));

@@ -11,6 +11,7 @@ use cryterm_vault::{Contents, RemovalKind, VaultStatus, status};
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
+    session::Window,
     sync::{TestSync, approver, choose, open_settings, wait_for_rows, wait_until_up_to_date},
     vault_host,
 };
@@ -153,6 +154,50 @@ async fn a_removed_device_deletes_its_vault(cx: &mut TestAppContext) {
     assert!(matches!(status(device.dir()), Ok(VaultStatus::Missing)));
     window.sessions(|sessions, _, _| assert!(sessions.tabs().is_empty()));
     window.wait_until("the key is gone", |_| store.key(vault).is_none());
+}
+
+/// The sync has stopped before the user finds out who is in the way.
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn a_removed_device_loses_its_access_although_the_sync_has_stopped(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let mut first = sync.first_device();
+    let (device, store) = sync.another_device(&first);
+    let (mut third, _) = sync.another_device(&first);
+    let mut window = approver(&device, &store, cx).await;
+    open_settings(&mut window);
+    wait_until_up_to_date(&mut window);
+    window.wait_until("it knows all devices", |window| {
+        window.tile_labels("devices").len() == 3
+    });
+
+    let wait_until_stopped = |window: &mut Window| {
+        window.wait_until("the sync has stopped", |window| {
+            let problem = window.label("vault-problem");
+            problem.is_some_and(|it| it.ends_with("Update CryTerm."))
+        });
+    };
+    let starts_again = |device: &mut TestDevice| {
+        sync.run(async {
+            device.start();
+            device.stopped().await
+        })
+    };
+    sync.run(async {
+        first.crash().await;
+        third.crash().await;
+    });
+    sync.block_with_newer_vault();
+    wait_until_stopped(&mut window);
+
+    choose(&mut window, first.id(), 1);
+    window.click("confirm-removal");
+    wait_until_stopped(&mut window);
+    assert_eq!(starts_again(&mut first), PROVED);
+    choose(&mut window, third.id(), 2);
+    window.click("confirm-loss");
+    wait_until_stopped(&mut window);
+    assert_eq!(starts_again(&mut third), PROVED);
 }
 
 /// It would only have to say so to make every device delete its Vault.

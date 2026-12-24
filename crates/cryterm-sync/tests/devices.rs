@@ -103,6 +103,30 @@ async fn a_removal_is_brought_to_its_end() {
 }
 
 /// It would only have to say so to make every device delete its Vault.
+/// Whoever has it can put something on the server that no other device can read.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_lost_device_cannot_keep_its_access_by_blocking_the_sync() {
+    // The version comes first.
+    for (position, stops) in [(0, true), (100, false)] {
+        let (_provider, server) = server().await;
+        let mut first = TestDevice::first(&server).await;
+        let mut lost = TestDevice::another(&first).await;
+        first.wait_until_equal(&lost).await;
+        first.crash().await;
+        server.flip_byte_of_vaults(position).await;
+        first.start();
+        if stops {
+            assert_eq!(first.stopped().await, Stopped::UpdateApp);
+        }
+        first.change(|contents| contents.mark_removed(lost.id(), RemovalKind::Lost));
+        if stops {
+            first.start();
+        }
+        assert_eq!(lost.stopped().await, PROVED);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]
 async fn the_server_alone_cannot_prove_a_removal() {
