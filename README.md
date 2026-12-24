@@ -2,6 +2,19 @@
 
 A desktop SSH client whose hosts and keys belong to one user and follow them across devices through a server they run themselves.
 
+## Small and fast
+
+| | |
+| :-- | :-- |
+| 🚀 **0.17 s** | from the start to the window |
+| ⚡ **47 ms** | from connecting to a host to the prompt in its tab |
+| 📂 **270 MB/s** | up and 280 MB/s down, when copying a file of 500 MB over SFTP |
+| 📦 **59 MB** | for the whole app, 19 MB zipped |
+| 🧠 **185 MB** | of memory with ten new sessions open, 500 to 550 MB once each holds its full history of 10,000 lines |
+| 🔐 **49 KB** | for an encrypted vault with 100 hosts |
+
+<sub>Optimized build of `a7dad5e` on a MacBook Air with M5, 32 GB and macOS 27.3. The host ran in Docker on the same Mac, so a real network adds its own delay. The start is without a vault and takes about 1 s the very first time. Connecting is the median of 30 logins with an Ed25519 key. Copying was measured without the user interface, memory with terminals of 118 columns.</sub>
+
 ## Status
 
 Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password, shows each shell in a tab and copies [files](#files) between your computer and the hosts. [Port forwards](#port-forwarding) reach services behind a host without a tab. Deleted hosts, identities, keys and port forwards move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices.
