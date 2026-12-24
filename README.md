@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is only half done: a first device can turn it on, but no second device can join yet.
 
 ## Download a test build
 
@@ -33,10 +33,10 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
-| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the connection |
+| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the vault the same as on the server |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, a sign-in service that asks for no password, and devices that keep a vault in sync |
 
 ## Hosts
 
@@ -152,7 +152,7 @@ The master password or the recovery code opens the file. If both are lost, nobod
 - **Change the master password** under Settings > Master password. This needs the current one.
 - **Forgot your password?** on the lock screen sets a new master password with the recovery code.
 - **Restore a backup** in the setup and on the lock screen makes a new vault from a [backup](#backup).
-- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged.
+- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged. Of a synced vault, only this copy goes, with what has not been synced yet.
 
 With every new master password there is a new recovery code, and the old one stops working. The app shows it until you have typed a part of it back. If the vault locks before that, it comes back after the next unlocking.
 
@@ -174,6 +174,23 @@ In the setup and on the lock screen, the app lets go of a backup that you have o
 Keep a backup on another device or drive, because beside the vault it is lost together with it. A drive that is pulled out while the app writes may keep a file `cryterm-backup.<letters>.tmp`. It is encrypted as well and can be deleted.
 
 A newer version of CryTerm restores old backups. An older one refuses a backup of a newer version and asks for an update.
+
+## Sync
+
+With a [sync server](docs/sync-server.md), all devices of a user have the same vault. The server stores it encrypted and cannot read it. The app connects to no server unless you turn this on.
+
+- **Turn on sync…** under Settings > Sync asks for the address of the server and opens the browser to sign in there. Then the app shows a new recovery code. Until you have typed the group of it that the app asks for, nothing has changed, and **Cancel** leaves everything as it was.
+- **Sync with a server** in the setup does the same for a new vault, which never gets a master password.
+
+From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
+
+- **Sign in to unlock** on the lock screen opens the browser. You always have to sign in anew there, also if the browser still remembers you, and only as the user the vault belongs to.
+- **Use the recovery code** works without the sync server. The code stays valid, and the vault gets no new password.
+- **[Quick Unlock](#quick-unlock)** works without the sync server as well.
+
+A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+
+The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 
 ## Keyboard shortcuts
 
@@ -203,14 +220,14 @@ With the first two, the vault is locked after every start. For the last one, Cry
 
 If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then. Do the same after "Start over" or restoring a backup if the vault file was already damaged when CryTerm started, because it cannot find the key of such a vault.
 
-If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
+If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password or sign in at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
 
 ## Quick Unlock
 
-On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
+On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, or by signing in if the vault is synced, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
 
-- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open. If the fingerprint is faster than you, the terminal waits for a click, so that the rest of the password reaches no host.
-- **After 14 days** without the master password, CryTerm asks for it once more. It also does if the clock of the computer was set back to before you last entered it.
+- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password or sign in at any time, also while the dialog of macOS is open. If the fingerprint is faster than you, the terminal waits for a click, so that the rest of the password reaches no host.
+- **After 14 days** without the master password, CryTerm asks for it once more, unless the vault is synced and has none. It also does if the clock of the computer was set back to before you last entered it.
 - **A new master password switches it off**, and CryTerm offers to switch it on again. "Start over" and restoring a backup on the lock screen switch it off as well.
 - **If the fingerprints on the Mac change**, Quick Unlock switches itself off and says so on the lock screen.
 - **Together with [Only when I lock it](#locking)**, the key in the keychain comes first and opens the vault without a question. Quick Unlock is for the time after you have locked it yourself.
