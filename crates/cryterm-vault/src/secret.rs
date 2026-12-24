@@ -49,7 +49,7 @@ impl Password {
 pub struct RecoveryCode(Zeroizing<String>);
 
 impl RecoveryCode {
-    pub(crate) fn random() -> Self {
+    pub fn random() -> Self {
         // 256 is a multiple of 32, so every digit is equally likely.
         let bytes = random::<RECOVERY_CODE_LENGTH>();
         let mut digits = Zeroizing::new(String::with_capacity(RECOVERY_CODE_LENGTH));

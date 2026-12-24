@@ -145,11 +145,20 @@ async fn leaves_room_for_every_button_in_the_smallest_window(cx: &mut TestAppCon
         let panel = window.find("side-panel").bounds();
         let forget = window.find("forget-host-key").bounds();
         assert!(forget.bottom() <= panel.bottom(), "{forget:?} in {panel:?}");
+        // The panel scrolls, and nothing covers the space at its bottom.
+        assert!(forget.bottom() <= panel.bottom() - px(16.), "{forget:?}");
         // One key can be read without scrolling.
         let heading = window.find("host-key-heading").bounds();
         let first_button = window.find("connect").bounds();
         let space = first_button.top() - heading.bottom();
         assert!(space > px(60.), "{space:?}");
+    });
+    // Usually there is room for all of them.
+    window.resize(1280., 800.);
+    window.update(|window, _| {
+        let keys = window.find("known-host-keys").bounds();
+        let first_button = window.find("connect").bounds();
+        assert!(keys.bottom() < first_button.top(), "{keys:?}");
     });
 }
 
