@@ -11,11 +11,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{Blob, DeviceId, StateId};
+use cryterm_sync_protocol::{Blob, DeviceId, StateId, StoredVault, UnlockSecret};
 use cryterm_vault::{
     AutoLock, Backup, Contents, Device, EntryId, HostLogin, KdfCost, KnownHost, RecoveryCode,
     Removal, RemovalKind, Settings, Vault, VaultKey,
 };
+use sha2::{Digest, Sha256};
 use support::{
     EXAMPLE_CODE, OTHER_PASSWORD, PAST_PASSWORD, SYNCED_PASSWORD, password,
     passwords_beside_the_entries, time,
@@ -28,6 +29,12 @@ const VERSION_1_RECOVERY_CODE: &str = "YWWT-CZJY-NV1D-A1N1-46ZB-9XA2-GR1F-T83A";
 const VERSION_2: &[u8] = include_bytes!("data/version-2.cryterm");
 const VERSION_2_PASSWORD: &str = "example password of version 2";
 const VERSION_2_RECOVERY_CODE: &str = "0YHN-V341-E8Z1-FWKK-K1QT-Z58B-38B5-QNER";
+
+const SYNCED_VERSION_2: &[u8] = include_bytes!("data/version-2-synced.cryterm");
+const SYNCED_VERSION_2_SECRET: [u8; 32] = [12; 32];
+const SYNCED_VERSION_2_RECOVERY_CODE: &str = "EXAM-P1E0-0F0A-SYNC-ED0V-A01T-FR0M-V002";
+/// The same Vault as the Sync Server has it.
+const SEALED_VERSION_2: &[u8] = include_bytes!("data/version-2-synced.sealed-vault");
 
 const BACKUP_VERSION_2: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -226,6 +233,42 @@ fn opens_a_vault_of_version_2() {
 
     let code = RecoveryCode::parse(VERSION_2_RECOVERY_CODE).unwrap();
     Vault::reset_password(dir.path(), &code, &password("another password")).unwrap();
+}
+
+#[test]
+fn opens_a_synced_vault_of_version_2() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.cryterm"), SYNCED_VERSION_2).unwrap();
+    let secret = UnlockSecret::new(SYNCED_VERSION_2_SECRET);
+    let vault = Vault::unlock_with_secret(dir.path(), &secret).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert_settings_of_version_1(&vault);
+    let contents = vault.contents();
+    let [device] = contents.devices.as_slice() else {
+        panic!("one device");
+    };
+    assert_eq!((device.id, device.pushes), (DeviceId([1; 16]), 0));
+    assert_eq!(device.name, "harbor computer");
+    let sync = contents.sync.as_ref().unwrap();
+    assert_eq!(sync.token.expose(), &[10; 32]);
+    assert_eq!(sync.private_key.public_key(), device.public_key);
+    assert!(sync.unlock_secret == secret);
+
+    let upload = vault.new_upload().unwrap();
+    let stored = StoredVault {
+        state: StateId([1; 16]),
+        vault_id: upload.vault_id,
+        generation: upload.generation,
+        sealed: Blob(SEALED_VERSION_2.to_vec()),
+        wrap: None,
+    };
+    assert!(vault.open_shared(&stored).unwrap() == contents.shared());
+    // The Sync Server compares with what it got when the Vault was new.
+    let code = RecoveryCode::parse(SYNCED_VERSION_2_RECOVERY_CODE).unwrap();
+    let hash: [u8; 32] = Sha256::digest(code.proof(vault.id()).expose()).into();
+    assert_eq!(upload.recovery_proof_hash, hash);
+    drop(vault);
+    Vault::unlock_with_recovery_code(dir.path(), &code).unwrap();
 }
 
 #[test]

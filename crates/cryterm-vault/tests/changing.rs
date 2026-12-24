@@ -4,8 +4,8 @@ mod support;
 
 use std::{fs, io::ErrorKind, path::Path};
 
-use cryterm_vault::{KdfCost, Vault, VaultError, VaultStatus, delete, status};
-use support::{PASSWORD, contents, create, password};
+use cryterm_vault::{KdfCost, RecoveryCode, Vault, VaultError, VaultStatus, delete, status};
+use support::{PASSWORD, contents, create, join_sync, password};
 
 /// Keeps the Vault from being replaced until it is dropped.
 #[cfg(unix)]
@@ -67,6 +67,10 @@ fn a_change_that_cannot_be_written_does_not_happen() {
     assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
     let error = vault
         .change_password(&password("another password"))
+        .unwrap_err();
+    assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
+    let error = vault
+        .enable_sync(join_sync("computer"), &RecoveryCode::random())
         .unwrap_err();
     assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
     assert_eq!(vault.contents(), &before);
