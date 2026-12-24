@@ -1647,6 +1647,7 @@ dependencies = [
  "gpui-kit",
  "keyring",
  "keyring-core",
+ "russh",
  "secmem-proc",
  "sha2",
  "tempfile",
@@ -1678,6 +1679,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 

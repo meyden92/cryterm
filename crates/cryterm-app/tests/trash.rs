@@ -382,8 +382,8 @@ async fn deletes_for_good_only_after_a_question(cx: &mut TestAppContext) {
             details.ends_with(&format!("User: {user}\nKey: None")),
             "{details}"
         );
-        let reason = "This host has no key to log in with.";
-        assert_eq!(window.label("connect-obstacle").as_deref(), Some(reason));
+        // A password may be enough.
+        assert_eq!(window.label("connect-obstacle"), None);
     }
     window.close();
     let file = in_file(dir.path());
