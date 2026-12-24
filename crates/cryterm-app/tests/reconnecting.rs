@@ -241,6 +241,17 @@ async fn asks_nothing_by_itself(cx: &mut TestAppContext) {
     assert_eq!(host.connections(), connections);
     window.click("reconnect");
     answer(&mut window);
+
+    // The user begins an attempt, but it is another one after the Vault was locked.
+    host.set_answers(false);
+    lose(&mut window, &host);
+    window.click("reconnect");
+    assert_eq!(window.state(), SessionState::Connecting);
+    window.press_lock();
+    host.set_answers(true);
+    window.unlock();
+    window.wait_for_state(SessionState::NeedsUser(Need::Answer));
+    assert_eq!(window.form_dialog(), None);
 }
 
 #[gpui_kit::test]

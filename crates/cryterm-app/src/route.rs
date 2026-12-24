@@ -96,6 +96,20 @@ pub(crate) fn route<'a>(
     error.map_or(Ok(hosts), Err)
 }
 
+/// Where a way goes along: the address in lower case, the port and the user.
+pub(crate) type Leg = (String, u16, String);
+
+/// The Host and its Jump Hosts without their IDs, which joining a sync may replace.
+pub(crate) fn way(contents: &Contents, host: &Host) -> Vec<Leg> {
+    let (hosts, _) = follow(contents, host);
+    let legs = hosts.into_iter().map(|host| {
+        let login = contents.login(host);
+        let user = login.map(|login| login.user.clone()).unwrap_or_default();
+        (host.address.to_lowercase(), host.port, user)
+    });
+    legs.collect()
+}
+
 /// Those over which a way to the Host can lead, or `None` for a new Host.
 pub(crate) fn jump_host_choices(contents: &Contents, id: Option<HostId>) -> Vec<&Host> {
     let hosts = contents.hosts.iter();

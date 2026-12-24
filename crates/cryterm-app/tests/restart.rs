@@ -88,9 +88,8 @@ fn files(window: &Window) -> Vec<std::path::PathBuf> {
 async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
     let hosts = start("restart-tabs", ["atlas", "harbor", "delta"]);
     let mut window = with_tabs(&hosts, cx).await;
-    window.click_tab(2);
     split_known(&mut window, SPLIT_RIGHT, "atlas");
-    split_known(&mut window, SPLIT_BELOW, "delta");
+    split_known(&mut window, SPLIT_BELOW, "harbor");
     window.click_pane("atlas 2");
     hosts[0].0.write("\x1b[31mred\x1b[0m");
     write(&mut window, &hosts[0].0, " and plain");
@@ -114,8 +113,8 @@ async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
 
     // Only once: what the user closes after that is gone.
     window.press_keys(FOCUS_MODE);
-    window.click_tab(3);
-    window.close_tab(3);
+    window.click_tab(1);
+    window.close_tab(1);
     window.press_lock();
     window.unlock();
     assert_eq!(window.titles().len(), 3);
@@ -320,6 +319,25 @@ async fn opens_everything_after_the_master_password_has_changed(cx: &mut TestApp
     window.wait_for_state(SessionState::Connected);
 }
 
+/// The tabs only come back when the user has written the new Recovery Code down.
+#[gpui_kit::test]
+async fn keeps_everything_while_the_recovery_code_is_shown(cx: &mut TestAppContext) {
+    let hosts = start("restart-code", ["atlas"]);
+    let mut window = with_tabs(&hosts, cx).await;
+    write(&mut window, &hosts[0].0, "from the last time");
+    window.advance_clock(A_WHILE);
+    let password = || Password::new(MASTER_PASSWORD).unwrap();
+    window.vault(|vault, cx| vault.change_password(password(), password(), cx).detach());
+    window.settle();
+    for _ in 0..2 {
+        window = window.crash_and_restart().await;
+        window.unlock();
+        window.advance_clock(A_WHILE);
+    }
+    confirm_recovery_code(&mut window);
+    assert_eq!(histories(&mut window), ["from the last time"]);
+}
+
 #[gpui_kit::test]
 async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
     let log = support::log::Log::default();
@@ -334,6 +352,8 @@ async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
     let mut window = Window::open_with(targets.collect(), cx).await;
     // No file can take the place of a folder.
     let in_the_way = window.data_dir().join("vault.cryterm.tabs");
+    window.wait_until("they are saved", |_| in_the_way.is_file());
+    fs::remove_file(&in_the_way).unwrap();
     fs::create_dir(&in_the_way).unwrap();
     log_in_once(&mut window, &hosts);
     open(&mut window, &hosts[0].1);
@@ -384,7 +404,7 @@ async fn knows_the_hosts_that_are_deleted_or_were_never_saved(cx: &mut TestAppCo
     let mut window = with_tabs(&hosts, cx).await;
     let elsewhere = LoginHost::new("restart-hosts-quick", PASSWORD);
     window.toggle_palette();
-    window.choose(&format!("bob@127.0.0.1:{}", elsewhere.port()));
+    window.quick_connect(elsewhere.port());
     log_in(&mut window);
     write(&mut window, &hosts[0].0, "from atlas");
     write(&mut window, &elsewhere, "from bob");

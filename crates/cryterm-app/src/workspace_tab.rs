@@ -5,8 +5,9 @@ use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, token
 use cryterm_vault::{Layout, Side, SplitAxis, Workspace, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity,
-    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render,
-    Role, ScrollHandle, SharedString, Size, Subscription, TestSupportExt, Window,
+    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent,
+    OperatingSystem, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
+    TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
@@ -189,8 +190,16 @@ impl WorkspaceTab {
             UserInput::Key(event) => Some(event.keystroke.key.as_str()),
             _ => None,
         };
-        if self.answered_with.is_some() && key == self.answered_with {
-            return;
+        if let UserInput::Key(event) = input
+            && self.answered_with.is_some()
+            && self.answered_with == key
+        {
+            // macOS tells which keys are repeated, but not when one is let go while Cmd is
+            // down. X11 does it the other way round.
+            if event.is_held || cx.platform_info().os != OperatingSystem::Mac {
+                return;
+            }
+            self.answered_with = None;
         }
         let enter_is_down = key == Some("enter");
         let to = self
@@ -605,7 +614,11 @@ impl WorkspaceTab {
             let Layout::Split { parts, .. } = layout else {
                 return;
             };
-            layout = &mut parts[*index].layout;
+            // The terminal may be closed while the user drags the divider.
+            let Some(part) = parts.get_mut(*index) else {
+                return;
+            };
+            layout = &mut part.layout;
         }
         if let Layout::Split { axis, parts } = layout {
             let axis = tiling::axis(*axis);

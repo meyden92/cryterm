@@ -122,7 +122,7 @@ async fn leaves_out_what_the_user_takes_out(cx: &mut TestAppContext) {
 
     // The list of the Focus Mode has the signs as well.
     window.press_keys(FOCUS_MODE);
-    assert_eq!(names(&mut window), ["harbor"]);
+    assert_eq!(names(&mut window), ["atlas"]);
     assert_eq!(window.sign_labels().len(), 4);
     window.press_keys(FOCUS_MODE);
 
