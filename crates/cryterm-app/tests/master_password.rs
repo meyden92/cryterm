@@ -164,6 +164,8 @@ async fn goes_back_to_unlocking(cx: &mut TestAppContext) {
         window.press("enter");
         assert_eq!(window.form_title(), "CryTerm is locked");
     }
+    // The field keeps the keyboard.
+    window.click("vault-form-title");
     window.unlock();
 }
 

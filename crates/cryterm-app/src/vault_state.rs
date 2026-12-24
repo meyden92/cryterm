@@ -946,11 +946,11 @@ fn closed_phase(status: &Result<VaultStatus, VaultError>) -> VaultPhase {
     }
 }
 
-/// Why the Vault does not open or a change was not written, in words for the user.
 /// The Sync Server gives out only what this device has left there.
 pub(crate) const OTHER_SECRET: &str = "You are signed in, but the sync server has sent something \
                                        that does not open this vault.";
 
+/// Why the Vault does not open or a change was not written, in words for the user.
 pub(crate) fn explain(error: VaultError) -> String {
     match error {
         VaultError::Missing => "The vault file is gone.".to_owned(),
