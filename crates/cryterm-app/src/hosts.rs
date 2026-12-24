@@ -66,6 +66,36 @@ impl Hosts {
         self.get(host.id, cx).unwrap_or(host)
     }
 
+    /// The Hosts that contain every word of the text, each in any of their details,
+    /// and that have all of these Tags. The case of letters makes no difference.
+    pub fn matching<'a>(
+        &self,
+        text: &str,
+        tags: &[SharedString],
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Host> + use<'a> {
+        let text = text.to_lowercase();
+        let words: Vec<_> = text.split_whitespace().map(str::to_owned).collect();
+        let tags: Vec<_> = tags.iter().map(|tag| tag.to_lowercase()).collect();
+        let contents = self.contents(cx);
+        self.list(cx).filter(move |host| {
+            let has_tag = |tag: &String| host.tags.iter().any(|other| other.to_lowercase() == *tag);
+            if !tags.iter().all(has_tag) {
+                return false;
+            }
+            if words.is_empty() {
+                return true;
+            }
+            let login = contents.and_then(|contents| contents.login(host));
+            let details = [&host.name, &host.address, &host.notes].into_iter();
+            let details = details.chain(login.map(|login| &login.user));
+            let details = details.chain(&host.group).chain(&host.tags);
+            let details: Vec<_> = details.map(|detail| detail.to_lowercase()).collect();
+            let is_there = |word: &String| details.iter().any(|detail| detail.contains(word));
+            words.iter().all(is_there)
+        })
+    }
+
     /// The confirmed host keys, which belong to addresses instead of Hosts.
     pub fn known_hosts(&self) -> KnownHosts {
         KnownHosts::new(self.vault.clone())

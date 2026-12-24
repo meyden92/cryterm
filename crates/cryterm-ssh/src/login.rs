@@ -239,7 +239,8 @@ impl Attempt<'_> {
                     LoginPrompt::new(LoginQuestion::Password(self.password_reason));
                 // russh goes on reading, so the end shows in its handle.
                 let ended = async { reason_of((&mut self.connection).await) };
-                let event = SessionEvent::LoginQuestion(prompt);
+                let stop = self.owner.stop;
+                let event = SessionEvent::LoginQuestion { stop, prompt };
                 let password = the_password(answers(self.owner.ask(event, answer, ended).await?)?);
                 let owner = self.owner;
                 let checked = owner.check(self.send_password(password)).await;
@@ -359,7 +360,8 @@ impl Attempt<'_> {
             self.transport.hung_up().await;
             EndReason::ConnectionLost
         };
-        let event = SessionEvent::LoginQuestion(prompt);
+        let stop = self.owner.stop;
+        let event = SessionEvent::LoginQuestion { stop, prompt };
         answers(self.owner.ask(event, answer, hung_up).await?)
     }
 

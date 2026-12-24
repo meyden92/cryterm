@@ -2,13 +2,13 @@
 //! eye.
 
 use cryterm_ui::{
-    Assets, Card, DetailList, EmptyState, ListColumn, ListHeader, ListRow, LiveDot, MonitorTile,
-    SectionHeading, TruncatedText,
+    Assets, Card, DetailList, EmptyState, FilterField, ListColumn, ListHeader, ListRow, LiveDot,
+    MonitorTile, SectionHeading, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
-    Context, Div, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode, Render, Role,
-    Window, WindowOptions,
+    App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode,
+    Render, Role, Window, WindowOptions,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, WindowExt,
@@ -112,6 +112,8 @@ const LIST_COLUMNS: [ListColumn; 2] = [
 ];
 
 struct Gallery {
+    /// Empty, with a text and with chips.
+    filters: [Entity<FilterField>; 3],
     card_focus: [FocusHandle; NAMES.len()],
     row_focus: [FocusHandle; NAMES.len()],
 }
@@ -202,7 +204,23 @@ fn monitor_tile(id: &'static str, index: usize) -> MonitorTile {
     MonitorTile::new((id, index), NAMES[index], "Live for 2 h 14 min", picture)
 }
 
-fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
+fn filter(
+    text: &str,
+    chips: &[&'static str],
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<FilterField> {
+    cx.new(|cx| {
+        let mut filter = FilterField::new("Filter hosts", window, cx);
+        filter.set_text(text, window, cx);
+        for chip in chips {
+            filter.add_chip(*chip, cx);
+        }
+        filter
+    })
+}
+
+fn open_dialog(window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, |alert, _, _| {
         alert
             .title("Trust this host?")
@@ -363,6 +381,15 @@ impl Render for Gallery {
                     ),
                 )
                 .child(
+                    section("FilterField").child(
+                        row().children(
+                            self.filters
+                                .clone()
+                                .map(|filter| div().w(px(320.)).child(filter)),
+                        ),
+                    ),
+                )
+                .child(
                     section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),
                 )
                 .child(
@@ -414,8 +441,19 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx| {
             cryterm_ui::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let filters = [
+                    filter("", &[], window, cx),
+                    filter("atlas", &[], window, cx),
+                    filter(
+                        "atlas",
+                        &["prod", "a-tag-with-a-name-that-does-not-fit"],
+                        window,
+                        cx,
+                    ),
+                ];
                 cx.new(|cx| Gallery {
+                    filters,
                     card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                     row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                 })

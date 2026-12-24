@@ -81,6 +81,26 @@ async fn connects_to_a_host_and_goes_back_to_its_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn finds_a_host_by_its_tags_and_notes(cx: &mut TestAppContext) {
+    let mut tagged = host("tagged", 1);
+    tagged.tags = vec!["postgres".to_owned(), "Prod".to_owned()];
+    let mut noted = host("noted", 1);
+    noted.notes = "Stands in München.\nRestart it on Mondays.".to_owned();
+    let hosts = vec![tagged, noted, host("other", 1)];
+    let mut window = Window::open_with(hosts, cx).await;
+    for (text, name) in [
+        ("prod", "tagged"),
+        ("MÜNCHEN", "noted"),
+        ("mondays", "noted"),
+    ] {
+        window.toggle_palette();
+        window.input(text);
+        assert_eq!(window.palette(), Some(vec![name.to_owned()]), "{text}");
+        window.press("escape");
+    }
+}
+
+#[gpui_kit::test]
 async fn offers_only_the_commands_that_are_possible(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = vec![host("possible", port)];
@@ -270,21 +290,6 @@ async fn shows_the_side_panel_with_the_keys_of_the_system(cx: &mut TestAppContex
         window.close();
         cx.update(|cx| cx.clear_key_bindings());
     }
-}
-
-#[gpui_kit::test]
-async fn opens_from_the_field_above_the_hosts(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(vec![host("field", 1)], cx).await;
-    window.resize(880., 540.);
-    window.update(|window, _| {
-        let button = window.find("new-host").bounds();
-        assert!(button.left() > window.find("find-host").bounds().right());
-        assert!(button.right() < window.find("side-panel").bounds().left());
-    });
-    window.click("find-host");
-    assert!(window.offers("field") && window.offers("New session"));
-    window.press("escape");
-    assert_eq!(window.palette(), None);
 }
 
 #[gpui_kit::test]

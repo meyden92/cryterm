@@ -13,7 +13,7 @@ use std::{
 
 use cryterm_ssh::{
     EndReason, HostPrompt, LoginPrompt, LoginQuestion, PasswordReason, SessionEvent, SessionEvents,
-    SessionHandle, load_private_key, open,
+    SessionHandle, Stop, load_private_key, open,
 };
 use russh::{
     Channel, ChannelId,
@@ -250,9 +250,9 @@ impl Setup {
 
         let mut options = options(port, &key);
         if !self.has_key {
-            options.login.key = None;
+            options.target.login.key = None;
         }
-        options.login.password = self.password.map(|it| Zeroizing::new(it.to_owned()));
+        options.target.login.password = self.password.map(|it| Zeroizing::new(it.to_owned()));
         options.timings.connect_timeout = self.connect_timeout;
         let (handle, events) = open(options, &Handle::current());
         Login {
@@ -267,7 +267,10 @@ impl Setup {
     async fn log_in(self) -> Login {
         let mut login = self.connect().await;
         match login.next().await {
-            SessionEvent::HostKey(prompt) => prompt.accept(),
+            SessionEvent::HostKey {
+                stop: Stop::Target,
+                prompt,
+            } => prompt.accept(),
             event => panic!("expected the host key, got {event:?}"),
         }
         login
@@ -292,7 +295,10 @@ impl Login {
 
     async fn asked(&mut self) -> LoginPrompt {
         match self.next().await {
-            SessionEvent::LoginQuestion(prompt) => prompt,
+            SessionEvent::LoginQuestion {
+                stop: Stop::Target,
+                prompt,
+            } => prompt,
             event => panic!("expected a question, got {event:?}"),
         }
     }
@@ -327,7 +333,12 @@ impl Login {
 
     async fn ended(&mut self, reason: EndReason) {
         match self.next().await {
-            SessionEvent::Ended(actual) => assert_eq!(actual, reason),
+            SessionEvent::Ended {
+                stop,
+                reason: actual,
+            } => {
+                assert_eq!((stop, actual), (Stop::Target, reason));
+            }
             event => panic!("expected the end, got {event:?}"),
         }
     }
@@ -694,7 +705,11 @@ async fn does_nothing_before_the_host_key_is_confirmed() {
     let setup = Setup::new("unconfirmed", Vec::new());
     let mut login = setup.with_key().with_password("secret").connect().await;
     let event = login.next().await;
-    let SessionEvent::HostKey(prompt) = event else {
+    let SessionEvent::HostKey {
+        stop: Stop::Target,
+        prompt,
+    } = event
+    else {
         panic!("expected the host key, got {event:?}");
     };
     let too_early = timeout(Duration::from_millis(300), login.events.next()).await;
@@ -933,7 +948,10 @@ async fn shows_no_secrets_and_no_questions_for_debugging() {
     ];
     let mut login = Setup::new("debugging", script).log_in().await;
     let event = login.next().await;
-    assert!(matches!(event, SessionEvent::LoginQuestion(_)), "{event:?}");
+    assert!(
+        matches!(event, SessionEvent::LoginQuestion { .. }),
+        "{event:?}"
+    );
     let shown = format!("{event:?}");
     assert!(!shown.contains("hidden"), "{shown}");
 
