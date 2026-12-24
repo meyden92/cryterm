@@ -428,6 +428,96 @@ fn joining_again_brings_no_earlier_key_back() {
     Vault::unlock_with_recovery_code(&folder, &code.unwrap()).unwrap();
 }
 
+/// The vault was deleted on the server, and both devices put theirs there again.
+#[test]
+fn whoever_uploads_second_takes_the_key_of_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other], _, _) = devices(dir.path());
+    let code = RecoveryCode::random();
+    let upload_again = |device: &mut Device, code: &RecoveryCode| {
+        let join = device
+            .vault
+            .contents()
+            .join_again(&device.vault.protection());
+        device.vault.enable_sync(join.unwrap(), code).unwrap();
+    };
+    upload_again(&mut own, &code);
+    let stored = uploaded(own.vault.prepare_upload().unwrap());
+    assert_eq!(own.take_over(&stored), Ok(None));
+    other.change(|contents| contents.hosts[0].port = 2022);
+    upload_again(&mut other, &RecoveryCode::random());
+    assert_eq!(
+        own.vault.generation().unwrap().number,
+        other.vault.generation().unwrap().number
+    );
+
+    let join = other.vault.contents().join_again(&other.vault.protection());
+    let joined = JoinedKey {
+        vault_id: own.vault.id(),
+        generation: own.vault.generation().unwrap(),
+        key: VaultKey::from_bytes(own.vault.key().as_bytes()),
+    };
+    other.vault.join_sync(join.unwrap(), joined).unwrap();
+    assert_eq!(other.take_over(&stored), Ok(None));
+    assert_eq!(other.vault.generation(), own.vault.generation());
+    assert!(other.new_key().is_none());
+    drop(other);
+    Vault::unlock_with_recovery_code(&dir.path().join("1"), &code).unwrap();
+}
+
+/// This device has not read anything from the server yet.
+#[test]
+fn replaces_another_key_right_after_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([own], _, mut stored) = devices(dir.path());
+    let joined = JoinedKey {
+        vault_id: own.vault.id(),
+        generation: own.vault.generation().unwrap(),
+        key: VaultKey::from_bytes(own.vault.key().as_bytes()),
+    };
+    let vault = Vault::create_joined(&dir.path().join("1"), join_sync("another"), joined);
+    let mut other = Device {
+        vault: vault.unwrap(),
+        secret: UnlockSecret::new([0; 32]),
+    };
+    stored.generation.id = [0; 16];
+    let older = other.take_over(&stored).unwrap();
+    let change = other.vault.prepare_key_change(older).unwrap().unwrap();
+    assert_eq!(change.expected, stored.state);
+}
+
+/// The server has kept to itself that it got it, and gives nothing else afterwards.
+#[test]
+fn the_user_knows_the_code_of_every_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own], old_code, _) = devices(dir.path());
+    own.vault.request_new_key().unwrap();
+    let former = own.new_key().unwrap();
+    let latest = own.new_key().unwrap();
+    let stored = accepted(&former, 9, &own.vault);
+    assert_eq!(own.take_over(&stored), Ok(None));
+    assert_eq!(own.vault.generation(), Some(former.generation));
+    let code = own.vault.contents().unconfirmed_recovery_code.clone();
+    let code = code.unwrap();
+
+    // The number of the latest one is taken, so there is another one with the same code.
+    let next = own.new_key().unwrap();
+    assert!(next.generation.number > latest.generation.number);
+    assert_eq!(next.recovery_proof_hash, former.recovery_proof_hash);
+    drop(own);
+    let folder = dir.path().join("0");
+    let error = Vault::unlock_with_recovery_code(&folder, &old_code).unwrap_err();
+    assert_eq!(error, VaultError::WrongSecret);
+    let vault = Vault::unlock_with_recovery_code(&folder, &code).unwrap();
+    let mut own = Device {
+        vault,
+        secret: UnlockSecret::new([0; 32]),
+    };
+    own.key_changed(&next, 10);
+    assert!(own.vault.contents().unconfirmed_recovery_code == Some(code));
+    assert!(own.new_key().is_none());
+}
+
 /// The server has lost this device before it could get the new key.
 #[test]
 fn a_new_key_is_still_wanted_after_joining_again() {

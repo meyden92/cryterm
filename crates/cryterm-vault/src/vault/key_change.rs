@@ -48,10 +48,13 @@ impl Vault {
         // the latest.
         let last = pending.map_or(own.number, |it| it.generation.number.max(own.number));
         let next = new_key(self.id(), last + 1);
+        // The same as in the attempts before: the Sync Server may still come up with one of
+        // them, and then the user has to know the code.
+        let recovery_code = pending.map(|pending| pending.recovery_code.clone());
         let pending = PendingKey {
             key: next.key.clone(),
             generation: next.generation,
-            recovery_code: RecoveryCode::random(),
+            recovery_code: recovery_code.unwrap_or_else(RecoveryCode::random),
         };
         Ok((next, pending))
     }
@@ -91,8 +94,9 @@ impl Vault {
         let mut contents = self.count_push(needs_new_key)?;
         let mut shared = contents.shared();
         let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
-        let base = sync.base.as_ref().ok_or(VaultError::WrongKind)?;
-        let expected = older.map_or(base.state, |older| older.state);
+        let base = sync.base.as_ref().map(|base| base.state);
+        let expected = older.map(|older| older.state).or(base);
+        let expected = expected.ok_or(VaultError::WrongKind)?;
         let joined = if needs_new_key {
             let (joined, pending) = self.next_key()?;
             shared.recovery = Some(pending.recovery_code.record(&joined));
@@ -211,6 +215,19 @@ impl Vault {
         let has_new_record = has_new_key || contents.recovery.is_none();
         if has_new_record {
             contents.recovery.clone_from(&shared.recovery);
+            // Of a former attempt of this device. The latest one goes on.
+            let pending = contents
+                .sync
+                .as_ref()
+                .and_then(|it| it.pending_key.as_ref());
+            let code = pending.map(|pending| &pending.recovery_code);
+            let is_of = |code: &&RecoveryCode| {
+                let record = shared.recovery.as_ref();
+                record.is_some_and(|record| code.proof_hash(joined.vault_id) == record.proof_hash)
+            };
+            if let Some(code) = code.filter(is_of).cloned() {
+                contents.unconfirmed_recovery_code = Some(code);
+            }
         }
         if self.relation(&shared) == Relation::Ancestor {
             if has_new_record {
