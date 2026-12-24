@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use cryterm_sync_protocol::{
-    ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, OwnDevice, VaultId,
+    ApprovalId, ApprovalMessage, ApprovalMessages, Blob, DeviceId, DeviceState, ErrorCode,
+    OwnDevice, VaultId,
 };
 use cryterm_vault::{
     ApprovalError, Approver, ComparisonNumber, JoinSync, JoinedKey, Newcomer, VaultError,
@@ -78,10 +79,10 @@ pub async fn join(
     let id = device.keys.id;
     let connection = Connection::new(device.server, device.token)?;
     in_time(async {
-        let _: () = connection
+        let approval = connection
             .send(Method::POST, "/approvals", None::<&()>)
             .await?;
-        let mut exchange = Exchange::new(connection, id, id);
+        let mut exchange = Exchange::new(connection, id, id, Some(approval));
         let (newcomer, message) =
             Newcomer::start(id, &device.keys.private_key, &device.device_name);
         exchange.send(message).await?;
@@ -97,7 +98,7 @@ pub async fn join(
         let (message, ()) = try_join!(exchange.receive(), confirmation(answer))?;
         let joined = newcomer.confirm().finish(&message)?;
         exchange.wait_for_access().await?;
-        exchange.is_over = true;
+        exchange.open = None;
         Ok(joined)
     })
     .await
@@ -112,7 +113,7 @@ pub async fn is_open(vault: impl SyncedVault, request: ApprovalRequest) -> bool 
     };
     let path = format!("/approvals/{device}?after=0");
     let messages = connection.send(Method::GET, &path, None::<&()>).await;
-    messages.is_ok_and(|messages: Vec<ApprovalMessage>| messages.len() == 1)
+    messages.is_ok_and(|answer: ApprovalMessages| answer.messages.len() == 1)
 }
 
 /// Gives the new device the key of the open Vault. Everything else is as with [`join`].
@@ -125,7 +126,7 @@ pub async fn approve(
     let ApprovalRequest { device } = request;
     let connect = |vault: &mut _| Ok((connect(vault)?, own_id(vault)?));
     let (connection, own) = vault.run(connect).await?;
-    let mut exchange = Exchange::new(connection?, device, own);
+    let mut exchange = Exchange::new(connection?, device, own, None);
     in_time(async {
         let message = exchange.receive().await?;
         let start = move |vault: &mut _| Ok(Approver::start(vault, device, &message));
@@ -150,7 +151,7 @@ pub async fn approve(
         exchange.send(vault.run(confirm).await??).await?;
         let path = format!("/approvals/{device}/approve");
         let _: () = exchange.request(Method::POST, &path, None).await?;
-        exchange.is_over = true;
+        exchange.open = None;
         Ok(())
     })
     .await
@@ -171,28 +172,35 @@ async fn confirmation(answer: oneshot::Receiver<bool>) -> Result<(), EndOfApprov
     }
 }
 
-/// The messages of one Device Approval. Unless it is over, dropping this ends it on
-/// the other device as well.
+/// The messages of one Device Approval. Dropping this ends it on the other device as
+/// well.
 struct Exchange {
     connection: Connection,
-    /// The Sync Server names the approval after it.
+    /// Whose approval it is.
     new_device: DeviceId,
     own: DeviceId,
     /// The number of the last message that this device has sent or received.
     last: u32,
-    is_over: bool,
+    /// What dropping this ends. `None` once it is over, and on the existing device until
+    /// the first message.
+    open: Option<ApprovalId>,
     /// It may be dropped anywhere.
     runtime: Handle,
 }
 
 impl Exchange {
-    fn new(connection: Connection, new_device: DeviceId, own: DeviceId) -> Self {
+    fn new(
+        connection: Connection,
+        new_device: DeviceId,
+        own: DeviceId,
+        open: Option<ApprovalId>,
+    ) -> Self {
         Self {
             connection,
             new_device,
             own,
             last: 0,
-            is_over: false,
+            open,
             runtime: Handle::current(),
         }
     }
@@ -212,8 +220,9 @@ impl Exchange {
     async fn receive(&mut self) -> Result<Blob, EndOfApproval> {
         let path = format!("/approvals/{}?after={}", self.new_device, self.last);
         loop {
-            let messages: Vec<ApprovalMessage> = self.request(Method::GET, &path, None).await?;
-            if let Some(message) = messages.into_iter().next() {
+            let answer: ApprovalMessages = self.request(Method::GET, &path, None).await?;
+            self.open = Some(answer.approval);
+            if let Some(message) = answer.messages.into_iter().next() {
                 self.last += 1;
                 return Ok(message.body);
             }
@@ -227,7 +236,7 @@ impl Exchange {
         let path = format!("/approvals/{}?after={}", self.new_device, self.last);
         loop {
             // Comes back once the approval is finished.
-            let _: Vec<ApprovalMessage> = self.request(Method::GET, &path, None).await?;
+            let _: ApprovalMessages = self.request(Method::GET, &path, None).await?;
             let own: OwnDevice = self.request(Method::GET, "/device", None).await?;
             if own.state == DeviceState::Approved {
                 return Ok(());
@@ -247,8 +256,7 @@ impl Exchange {
             match self.connection.send(method.clone(), path, body).await {
                 Err(SyncError::Unreachable(_)) => sleep(PAUSE).await,
                 Err(error) => {
-                    // There may be another approval of the same device already.
-                    self.is_over = true;
+                    self.open = None;
                     return Err(error.into());
                 }
                 Ok(answer) => return Ok(answer),
@@ -259,13 +267,12 @@ impl Exchange {
 
 impl Drop for Exchange {
     fn drop(&mut self) {
-        if self.is_over {
+        let Some(approval) = self.open else {
             return;
-        }
+        };
         let connection = self.connection.clone();
-        let path = format!("/approvals/{}", self.new_device);
+        let path = format!("/approvals/{}?approval={approval}", self.new_device);
         self.runtime.spawn(async move {
-            // Not for longer, because it would end the next approval of the device too.
             for _ in 0..3 {
                 match connection.send(Method::DELETE, &path, None::<&()>).await {
                     Err(SyncError::Unreachable(_)) => sleep(PAUSE).await,

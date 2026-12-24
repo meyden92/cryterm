@@ -9,7 +9,8 @@ use axum::{
     http::StatusCode,
 };
 use cryterm_sync_protocol::{
-    ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, Event, VaultId,
+    ApprovalId, ApprovalMessage, ApprovalMessages, Blob, DeviceId, DeviceState, ErrorCode, Event,
+    VaultId,
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -20,7 +21,7 @@ use crate::{
     SyncServer,
     access::{Approved, NotRemoved, PathDevice, UserId},
     body::Body,
-    devices,
+    devices, random,
     refusal::{Refusal, in_time},
 };
 
@@ -31,6 +32,7 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// A Device Approval as one of the devices of its user may see it.
 struct Approval {
+    id: ApprovalId,
     /// Nobody has answered the new device yet.
     is_open: bool,
     /// The approver has approved the device.
@@ -44,8 +46,9 @@ async fn find(
     sender: &NotRemoved,
     device: DeviceId,
 ) -> Result<Approval, Refusal> {
-    let row: Option<(Option<[u8; 16]>, bool, bool)> = sqlx::query_as(
-        "SELECT approver, finished, started_at < now() - interval '10 minutes' FROM approvals
+    type Row = ([u8; 16], Option<[u8; 16]>, bool, bool);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, approver, finished, started_at < now() - interval '10 minutes' FROM approvals
          WHERE device_id = $1 AND user_id = $2 FOR UPDATE",
     )
     .bind(device.0)
@@ -53,7 +56,7 @@ async fn find(
     .fetch_optional(database)
     .await?;
     let is_new_device = sender.device == device;
-    let Some((approver, is_finished, is_expired)) =
+    let Some((id, approver, is_finished, is_expired)) =
         row.filter(|_| is_new_device || sender.state == DeviceState::Approved)
     else {
         return Err(Refusal(ErrorCode::NotFound));
@@ -65,6 +68,7 @@ async fn find(
         return Err(Refusal(ErrorCode::Taken));
     }
     Ok(Approval {
+        id: ApprovalId(id),
         is_open: approver.is_none(),
         is_finished,
     })
@@ -74,8 +78,9 @@ async fn find(
 pub async fn begin(
     State(server): State<SyncServer>,
     sender: NotRemoved,
-) -> Result<StatusCode, Refusal> {
+) -> Result<Json<ApprovalId>, Refusal> {
     let NotRemoved { user, device, .. } = sender;
+    let id = ApprovalId(random());
     in_time(async {
         let (mut transaction, _) = sender.begin(&server).await?;
         // Together with its messages.
@@ -83,9 +88,10 @@ pub async fn begin(
             .bind(device.0)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query("INSERT INTO approvals (device_id, user_id) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO approvals (device_id, user_id, id) VALUES ($1, $2, $3)")
             .bind(device.0)
             .bind(user.0)
+            .bind(id.0)
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
@@ -94,7 +100,7 @@ pub async fn begin(
     .await?;
     let event = Event::Approval { device };
     server.events().publish_to_others(user, device, event);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(id))
 }
 
 /// `POST /approvals/{device}/messages`
@@ -184,7 +190,7 @@ pub async fn receive(
     sender: NotRemoved,
     PathDevice(device): PathDevice,
     after: Result<Query<After>, QueryRejection>,
-) -> Result<Json<Vec<ApprovalMessage>>, Refusal> {
+) -> Result<Json<ApprovalMessages>, Refusal> {
     let Query(After { after }) = after.map_err(|_| Refusal(ErrorCode::InvalidRequest))?;
     let after = i32::try_from(after).map_err(|_| Refusal(ErrorCode::InvalidRequest))?;
     // Before the first look, so that no message slips through.
@@ -192,10 +198,9 @@ pub async fn receive(
     pin!(events);
     let deadline = Instant::now() + POLL_TIMEOUT;
     loop {
-        let (messages, is_finished) =
-            in_time(messages_after(&server, sender, device, after)).await?;
-        if !messages.is_empty() || is_finished {
-            return Ok(Json(messages));
+        let (answer, is_finished) = in_time(messages_after(&server, sender, device, after)).await?;
+        if !answer.messages.is_empty() || is_finished {
+            return Ok(Json(answer));
         }
         // Ends when the device loses its access or the Sync Server stops. If it
         // asks again, it learns the reason.
@@ -208,7 +213,7 @@ pub async fn receive(
             false
         };
         if !timeout_at(deadline, news).await.unwrap_or(false) {
-            return Ok(Json(messages));
+            return Ok(Json(answer));
         }
     }
 }
@@ -219,7 +224,7 @@ async fn messages_after(
     sender: NotRemoved,
     device: DeviceId,
     after: i32,
-) -> Result<(Vec<ApprovalMessage>, bool), Refusal> {
+) -> Result<(ApprovalMessages, bool), Refusal> {
     let mut transaction = server.pool().begin().await?;
     let sender = sender.check_again(&mut transaction).await?;
     let approval = find(&mut transaction, &sender, device).await?;
@@ -243,7 +248,11 @@ async fn messages_after(
             sender: DeviceId(sender),
             body: Blob(body),
         });
-    Ok((messages.collect(), approval.is_finished))
+    let answer = ApprovalMessages {
+        approval: approval.id,
+        messages: messages.collect(),
+    };
+    Ok((answer, approval.is_finished))
 }
 
 /// `POST /approvals/{device}/approve`
@@ -302,6 +311,12 @@ pub async fn open(
     Ok(devices.into_iter().map(DeviceId).collect())
 }
 
+#[derive(Deserialize)]
+pub struct Ended {
+    /// The one that is meant. The device may have begun another one meanwhile.
+    approval: ApprovalId,
+}
+
 /// `DELETE /approvals/{device}`: the new device gives up, or an approved one
 /// declines. A new device that gives up after it has been approved loses the access
 /// again.
@@ -309,10 +324,15 @@ pub async fn end(
     State(server): State<SyncServer>,
     sender: NotRemoved,
     PathDevice(device): PathDevice,
+    ended: Result<Query<Ended>, QueryRejection>,
 ) -> Result<StatusCode, Refusal> {
+    let Query(ended) = ended.map_err(|_| Refusal(ErrorCode::InvalidRequest))?;
     let had_access = in_time(async {
         let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
+        if approval.id != ended.approval {
+            return Err(Refusal(ErrorCode::NotFound));
+        }
         // The new device may not have fetched the last message yet.
         if approval.is_finished && sender.device != device {
             return Err(Refusal(ErrorCode::NotFound));

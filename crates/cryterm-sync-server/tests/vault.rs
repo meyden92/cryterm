@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use cryterm_sync_protocol::{
-    ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange, KeyChanged,
-    KeyGeneration, KeyWrap, MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed,
+    ApprovalId, ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, Event, KeyChange,
+    KeyChanged, KeyGeneration, KeyWrap, MAX_SEALED_VAULT, MAX_VAULT_BODY, NewVault, Push, Pushed,
     RecoveryProof, RemovalNotice, StateId, StoredVault, VaultId,
 };
 use cryterm_sync_testing::{Answer, TestCredentials, TestServer, TestUser, wait_for_blocked_query};
@@ -643,10 +643,11 @@ async fn a_device_changes_nothing_once_it_is_removed() {
     let (user, laptop, state) = with_vault(&server).await;
     let desktop = user.device(DeviceState::Approved).await;
     let new = user.device(DeviceState::Waiting).await;
-    as_device(&server, &new)
+    let approval = as_device(&server, &new)
         .send(Method::POST, "/approvals", None::<&()>)
         .await
         .unwrap();
+    let approval: ApprovalId = serde_json::from_slice(&approval).unwrap();
 
     let push = Push {
         expected: state,
@@ -709,7 +710,7 @@ async fn a_device_changes_nothing_once_it_is_removed() {
         .unwrap();
     assert_eq!(attempts, 0);
     // Nobody has taken the approval over.
-    let path = format!("/approvals/{}", new.id);
+    let path = format!("/approvals/{}?approval={approval}", new.id);
     let ended = laptop.send(Method::DELETE, &path, None::<&()>).await;
     ended.unwrap();
 }
