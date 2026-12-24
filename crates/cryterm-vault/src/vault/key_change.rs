@@ -18,9 +18,10 @@ use crate::{
 const NEW_KEY: &str = "cryterm new vault key";
 
 /// Neither the number of the key nor how often a device has sent can be further ahead of what
-/// this device knows. No Vault gets there in use, however long a device was offline. But with
-/// a changed app, a lost one could otherwise use up all numbers at once.
-const MOST_NEW_KEYS: u32 = 1_000;
+/// this device knows. Otherwise a lost one with a changed app could use up all numbers at
+/// once. Every attempt to change the key takes a number, also one that fails, of which there
+/// can be two in a minute for days.
+const MOST_NEW_KEYS: u32 = 1 << 16;
 const MOST_NEW_PUSHES: u64 = 1 << 32;
 
 /// What the Sync Server has, if this device has already had something later in common
@@ -326,14 +327,15 @@ impl Vault {
         // get the next key as another one.
         let mut ids = HashSet::new();
         let is_listed_twice = shared.devices.iter().any(|it| !ids.insert(it.id));
-        let known_pushes = |id| {
-            let mut devices = self.contents.devices.iter();
-            devices.find(|it| it.id == id).map_or(0, |it| it.pushes)
-        };
         let new_keys = generation.number.saturating_sub(own.generation.number);
-        let mut devices = shared.devices.iter();
-        let is_too_far_ahead = new_keys > MOST_NEW_KEYS
-            || devices.any(|it| it.pushes.saturating_sub(known_pushes(it.id)) > MOST_NEW_PUSHES);
+        // A device that has just joined knows nothing to compare with.
+        let base = sync.and_then(|sync| sync.base.as_ref());
+        let has_too_many_pushes = base.is_some_and(|base| {
+            let new_pushes = |it: &Device| it.pushes.saturating_sub(base.shared.pushes_of(it.id));
+            let mut devices = shared.devices.iter();
+            devices.any(|device| new_pushes(device) > MOST_NEW_PUSHES)
+        });
+        let is_too_far_ahead = new_keys > MOST_NEW_KEYS || has_too_many_pushes;
         if shared.recovery.is_none() || is_listed_twice || is_too_far_ahead {
             return Err(SealedError::Damaged);
         }
