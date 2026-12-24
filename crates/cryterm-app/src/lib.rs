@@ -34,6 +34,7 @@ mod identity_details;
 mod identity_form;
 mod import_change;
 mod import_source;
+mod import_ways;
 mod join_view;
 mod key_details;
 mod key_export;

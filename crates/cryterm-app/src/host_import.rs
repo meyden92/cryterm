@@ -1,15 +1,15 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
-use cryterm_ssh::{ConfiguredHost, Note, SshConfigError};
+use cryterm_ssh::{ConfiguredHost, HostKey, Note, SshConfigError};
 use cryterm_ui::{
     EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, Host, HostLogin, Login, VaultError};
+use cryterm_vault::{Contents, Host, HostId, HostLogin, Login, VaultError};
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Div, Entity, EventEmitter, FocusHandle, Global,
     IntoElement, KeyDownEvent, PathPromptOptions, Pixels, Render, Role, ScrollStrategy,
@@ -31,8 +31,9 @@ use crate::{
     hosts::{address_with_port, blank_host},
     import_change::{ImportChange, ImportedHost, ImportedKey, LeftOut},
     import_source::{FoundHost, ImportSource, KeyFile, read_source},
+    import_ways::{Offered, Way, find_ways},
     key_import::KeyText,
-    known_hosts::{KnownPlace, OfferedKeys, compare_known_keys},
+    known_hosts::{KnownPlace, compare_known_keys},
     passphrase_form::open_key,
     vault_form::{NO_FILE_DIALOG, named_problem, progress},
 };
@@ -114,10 +115,14 @@ struct Preview {
 
 struct Row {
     found: FoundHost,
-    /// Whether the Vault has a Host with the same address, port and user.
-    is_present: bool,
+    /// For the Host in the Vault, if it is imported.
+    id: HostId,
+    /// The Host in the Vault with the same address, port and user.
+    present: Option<HostId>,
+    way: Way,
     /// What the Vault keeps from being taken over of its host keys.
     left_out: Vec<String>,
+    /// By the user, or as a suggestion. See [`Row::is_taken`].
     is_chosen: bool,
     focus: FocusHandle,
 }
@@ -249,7 +254,9 @@ impl HostImport {
         let rows = source.hosts.into_iter().map(|found| {
             let mut row = Row {
                 found,
-                is_present: false,
+                id: HostId::random(),
+                present: None,
+                way: Way::default(),
                 left_out: Vec::new(),
                 is_chosen: false,
                 focus: cx.focus_handle(),
@@ -281,13 +288,15 @@ impl HostImport {
             return;
         }
         let hosts = self.context.hosts.read(cx);
-        let present: HashSet<_> = hosts
-            .list(cx)
-            .map(|host| target(&host.address, host.port, &hosts.user(host, cx)))
-            .collect();
-        for row in &mut preview.rows {
-            row.compare_with_vault(&present, contents);
+        let mut present = HashMap::new();
+        for host in hosts.list(cx) {
+            let target = target(&host.address, host.port, &hosts.user(host, cx));
+            present.entry(target).or_insert(host.id);
         }
+        for row in &mut preview.rows {
+            row.compare_with_vault(&present);
+        }
+        preview.find_ways(contents);
         cx.notify();
     }
 
@@ -337,6 +346,9 @@ impl HostImport {
         if preview.run.is_none() {
             preview.current = index;
             preview.rows[index].is_chosen ^= true;
+            if let Some(contents) = self.context.vault.read(cx).contents() {
+                preview.find_ways(contents);
+            }
             cx.notify();
         }
     }
@@ -510,15 +522,21 @@ impl HostImport {
                 }
             };
             let name = found.host.alias.clone();
-            notes.push((name.clone(), row.unsupported()));
+            let way_note = row.way.note.clone();
+            let row_notes = row.unsupported().into_iter().chain(way_note);
+            notes.push((name.clone(), row_notes.collect()));
             ImportedHost {
-                host: new_host(&found.host, group.clone()),
-                known_keys: found.known_keys.clone(),
+                host: Host {
+                    id: row.id,
+                    jump_host: row.way.jump_host,
+                    ..new_host(&found.host, group.clone())
+                },
+                known_keys: row.known_keys().to_vec(),
                 key: key.map_err(|reason| without_key.push((name, reason))).ok(),
             }
         });
         let hosts: Vec<_> = hosts.collect();
-        let skipped = preview.rows.iter().filter(|row| !row.is_chosen);
+        let skipped = preview.rows.iter().filter(|row| !row.is_taken());
         let summary = Summary {
             imported: hosts.len(),
             without_key,
@@ -665,14 +683,16 @@ impl HostImport {
             let row = &preview.rows[index];
             let focus = row.focus.clone().tab_stop(index == tab_stop);
             let host = &row.found.host;
+            let through = row.way.through.iter();
+            let through: String = through.map(|way| format!(" through {way}")).collect();
             ListRow::new(("found-host", index), host.alias.clone(), &focus, &COLUMNS)
-                .selected(row.is_chosen)
+                .selected(row.is_taken())
                 .child(name(row))
-                .child(TruncatedText::new("target", shown_target(host)))
+                .child(TruncatedText::new("target", shown_target(host) + &through))
                 .child(TruncatedText::new("key-file", row.found.key_file.label()))
                 .child(TruncatedText::new(
                     "host-key",
-                    match (row.found.known_keys.is_empty(), row.left_out.is_empty()) {
+                    match (row.known_keys().is_empty(), row.left_out.is_empty()) {
                         (true, _) => "",
                         (false, true) => "Known",
                         (false, false) => "Left out",
@@ -734,7 +754,28 @@ impl Preview {
     }
 
     fn chosen(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| row.is_chosen)
+        self.rows.iter().filter(|row| row.is_taken())
+    }
+
+    /// Finds the way to every Host and what the Vault says to the host keys on it.
+    fn find_ways(&mut self, contents: &Contents) {
+        let offered = self.rows.iter().map(|row| Offered {
+            id: row.id,
+            name: &row.found.host.alias,
+            jump_hosts: &row.found.host.jump_hosts,
+            present: row.present,
+            is_chosen: row.is_chosen,
+        });
+        let ways = find_ways(contents, &offered.collect::<Vec<_>>());
+        for (row, way) in self.rows.iter_mut().zip(ways) {
+            row.way = way;
+            let place = KnownPlace {
+                address: row.found.host.address.clone(),
+                port: row.found.host.port,
+                jump_host: row.way.jump_host,
+            };
+            row.left_out = compare_known_keys(contents, &place, row.known_keys()).left_out;
+        }
     }
 
     /// Those of the chosen Hosts, as the config names them and as canonical paths.
@@ -791,37 +832,41 @@ impl Row {
     /// Whether it is chosen before the user has decided anything. Nobody can log in
     /// without a user.
     fn is_suggested(&self) -> bool {
-        !self.is_present && !self.found.host.user.is_empty()
+        self.present.is_none() && !self.found.host.user.is_empty()
+    }
+
+    /// Whether it is imported, also if only another one needs it.
+    fn is_taken(&self) -> bool {
+        self.is_chosen || self.way.needed_by.is_some()
+    }
+
+    /// None if it comes without the Jump Host behind which they were found.
+    fn known_keys(&self) -> &[HostKey] {
+        match self.way.is_lost {
+            true => &[],
+            false => &self.found.known_keys,
+        }
     }
 
     /// See [`HostImport::compare_with_vault`].
-    fn compare_with_vault(
-        &mut self,
-        present: &HashSet<(String, u16, String)>,
-        contents: &Contents,
-    ) {
-        let FoundHost {
-            host, known_keys, ..
-        } = &self.found;
-        let was_present = self.is_present;
-        self.is_present = present.contains(&target(&host.address, host.port, &host.user));
-        let place = KnownPlace {
-            address: host.address.clone(),
-            port: host.port,
-            jump_host: None,
-        };
-        let OfferedKeys { left_out, .. } = compare_known_keys(contents, &place, known_keys);
-        self.left_out = left_out;
-        if self.is_present != was_present {
+    fn compare_with_vault(&mut self, present: &HashMap<(String, u16, String), HostId>) {
+        let host = &self.found.host;
+        let was_present = self.present.is_some();
+        let target = target(&host.address, host.port, &host.user);
+        self.present = present.get(&target).copied();
+        if self.present.is_some() != was_present {
             self.is_chosen = self.is_suggested();
         }
     }
 
     fn notes(&self) -> String {
-        let present = self.is_present.then(|| "Already in the vault".to_owned());
-        let left_out = self.left_out.iter().cloned();
-        let notes = present.into_iter().chain(self.unsupported());
-        notes.chain(left_out).collect::<Vec<_>>().join(", ")
+        let present = self.present.map(|_| "Already in the vault".to_owned());
+        let needed_by = self.way.needed_by.iter().filter(|_| !self.is_chosen);
+        let needed = needed_by.map(|name| format!("Needed by {name}"));
+        let notes = present.into_iter().chain(needed).chain(self.unsupported());
+        let notes = notes.chain(self.way.note.clone());
+        let notes = notes.chain(self.left_out.iter().cloned());
+        notes.collect::<Vec<_>>().join(", ")
     }
 
     /// What the config lacks, or says without CryTerm taking it over.
@@ -829,7 +874,7 @@ impl Row {
         let host = &self.found.host;
         let no_user = host.user.is_empty().then_some("No user");
         let notes = host.notes.iter().map(|note| match note {
-            Note::ProxyJump => "ProxyJump is not supported",
+            Note::ProxyJump => "ProxyJump cannot be read and is left out",
             Note::ProxyCommand => "ProxyCommand is not supported",
             Note::HostKeyAlias => "HostKeyAlias is not supported",
             Note::UserKnownHostsFile => "UserKnownHostsFile is not supported",
@@ -951,7 +996,7 @@ fn name(row: &Row) -> impl IntoElement + use<> {
         .rounded(tokens::SPACE_XS)
         .border_1()
         .border_color(tokens::BORDER_STRONG)
-        .when(row.is_chosen, |mark| {
+        .when(row.is_taken(), |mark| {
             mark.child(Icon::new(IconName::Check).size(tokens::FONT_SIZE_S))
         });
     div()

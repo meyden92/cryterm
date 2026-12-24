@@ -19,8 +19,8 @@ pub(crate) struct ImportSource {
 pub(crate) struct FoundHost {
     pub host: ConfiguredHost,
     pub key_file: KeyFile,
-    /// None for a Host that is reached through another one, because the key belongs
-    /// to the way there, which CryTerm does not know. Neither for one with a
+    /// None for a Host that is reached through a proxy, because the key belongs to the
+    /// way there, which CryTerm does not know. Neither for one with a
     /// `HostKeyAlias`, whose key belongs to another name, or with a
     /// `UserKnownHostsFile`, which has the key instead.
     pub known_keys: Vec<HostKey>,

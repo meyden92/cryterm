@@ -75,8 +75,6 @@ A host that this computer cannot reach itself, for example in a private network,
 - If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
 - A changed way counts from the next connection on.
 
-The import from an SSH config does not take over jump hosts yet.
-
 ### Import from an SSH config
 
 "Import" reads `~/.ssh/config`, or another file you choose, and shows the hosts it names with their address, user, port and key file. Includes and defaults from patterns such as `Host *` count, the patterns themselves do not become hosts. Nothing is taken over before you choose "Import … hosts":
@@ -84,7 +82,8 @@ The import from an SSH config does not take over jump hosts yet.
 - Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
 - The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
-- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
+- `ProxyJump` becomes the [jump host](#jump-hosts), also a list of them. A jump host that the vault has already is used as it is. The others come along: they cannot be left out as long as a chosen host needs them. A host has one way in the vault, whichever host is behind it. If the config has another one for it, the preview says so.
+- `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a `ProxyCommand`, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
