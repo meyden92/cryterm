@@ -53,6 +53,7 @@ pub mod logging;
 mod login_dialog;
 mod login_form;
 mod login_owner;
+mod login_way;
 mod lost_secrets;
 mod monitor_tile;
 mod name_form;
