@@ -27,6 +27,8 @@ use crate::{
     delete_key_dialog::{KeyUsers, ask_to_delete},
     deleted_notice::DeletedNotice,
     form_dialog::open_form,
+    host_import::ImportClosed,
+    host_key_import::HostKeyImport,
     host_keys_view::HostKeysView,
     hosts::key_name,
     hosts_area::{FILTER_MIN_WIDTH, label_with_marks, name_with_marks},
@@ -101,6 +103,8 @@ pub struct KeysArea {
     context: AreaContext,
     view: KeysView,
     host_keys: Entity<HostKeysView>,
+    /// Takes the place of the Area.
+    host_key_import: Option<(Entity<HostKeyImport>, Subscription)>,
     rows: RowSelection<KeysSelection>,
     /// What the side panel shows instead of what is selected.
     form: Option<OpenForm>,
@@ -140,6 +144,7 @@ impl KeysArea {
                 cx.subscribe(&context.vault, |area, _, event, cx| {
                     if let VaultEvent::Locked | VaultEvent::Replaced = event {
                         area.importing = None;
+                        area.host_key_import = None;
                         area.notes.clear();
                     }
                     // After restoring, the form is about an Identity as it was before.
@@ -170,6 +175,7 @@ impl KeysArea {
             deleted_notice: cx.new(|cx| DeletedNotice::new(context.vault.clone(), cx)),
             view: KeysView::MyKeys,
             host_keys: cx.new(|cx| HostKeysView::new(context.clone(), window, cx)),
+            host_key_import: None,
             context,
             rows: RowSelection::default(),
             form: None,
@@ -193,6 +199,7 @@ impl KeysArea {
 
     pub(crate) fn show_my_keys(&mut self, cx: &mut Context<Self>) {
         self.view = KeysView::MyKeys;
+        self.host_key_import = None;
         cx.notify();
     }
 
@@ -205,9 +212,24 @@ impl KeysArea {
         cx: &mut Context<Self>,
     ) {
         self.view = KeysView::HostKeys;
+        self.host_key_import = None;
         self.host_keys.update(cx, |host_keys, cx| {
             host_keys.show(address, port, jump_host, window, cx);
         });
+        cx.notify();
+    }
+
+    pub(crate) fn is_importing_host_keys(&self) -> bool {
+        self.view == KeysView::HostKeys && self.host_key_import.is_some()
+    }
+
+    fn import_host_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let import = cx.new(|cx| HostKeyImport::new(self.context.clone(), window, cx));
+        let closed = cx.subscribe(&import, |area, _, _: &ImportClosed, cx| {
+            area.host_key_import = None;
+            cx.notify();
+        });
+        self.host_key_import = Some((import, closed));
         cx.notify();
     }
 
@@ -963,12 +985,24 @@ fn section(
 
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((import, _)) = &self.host_key_import {
+            return import.clone().into_any_element();
+        }
         let shows_my_keys = self.view == KeysView::MyKeys;
         let filter = (self.view == KeysView::HostKeys).then(|| {
             let filter = self
                 .host_keys
                 .update(cx, |host_keys, cx| host_keys.filter(cx));
-            div().flex_1().min_w(FILTER_MIN_WIDTH).child(filter)
+            let import = Button::new("import-host-keys")
+                .label("Import")
+                .on_click(cx.listener(|area, _, window, cx| area.import_host_keys(window, cx)));
+            div()
+                .flex_1()
+                .min_w(FILTER_MIN_WIDTH)
+                .flex()
+                .gap(tokens::SPACE_M)
+                .child(div().flex_1().child(filter))
+                .child(import)
         });
         let head = div()
             .flex()
@@ -999,5 +1033,6 @@ impl Render for KeysArea {
                 area.child(self.deleted_notice.clone())
             })
             .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }

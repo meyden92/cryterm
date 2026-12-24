@@ -906,7 +906,10 @@ impl AppWindow {
                     // The preview needs the room.
                     Ok(hosts) if hosts.read(cx).is_importing() => return None,
                     Ok(hosts) => Subject::Host(hosts),
-                    Err(area) => Subject::Key(area.downcast::<KeysArea>().ok()?),
+                    Err(area) => match area.downcast::<KeysArea>().ok()? {
+                        keys if keys.read(cx).is_importing_host_keys() => return None,
+                        keys => Subject::Key(keys),
+                    },
                 }
             }
         };

@@ -25,6 +25,7 @@ mod form_dialog;
 mod history_section;
 mod host_form;
 mod host_import;
+mod host_key_import;
 mod host_keys_view;
 mod hosts;
 mod hosts_area;
