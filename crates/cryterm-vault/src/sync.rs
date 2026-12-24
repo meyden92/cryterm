@@ -9,7 +9,8 @@ use cryterm_sync_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, SshKey},
+    contents::{Contents, Host, Identity, KnownHost, SshKey, sealed_secrets_mut},
+    crypto::SealedSecret,
     device_key::DevicePrivateKey,
     hex, hide_in_debug,
     history::{Change, Conflict},
@@ -112,6 +113,18 @@ impl SyncRecord {
     pub(crate) fn shared_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
         let base = self.base.as_mut().map(|base| &mut base.shared);
         base.into_iter().chain(&mut self.sent)
+    }
+}
+
+impl Shared {
+    pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {
+        sealed_secrets_mut(
+            &mut self.hosts,
+            &mut self.identities,
+            &mut self.keys,
+            &mut self.conflicts,
+            &mut self.history,
+        )
     }
 }
 

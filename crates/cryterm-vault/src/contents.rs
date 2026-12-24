@@ -7,7 +7,7 @@ use crate::{
     hide_in_debug,
     history::{Change, Conflict},
     secret::{RecoveryCode, VaultKey},
-    sync::{Device, RecoveryRecord, SyncRecord},
+    sync::{Device, RecoveryRecord, Shared, SyncRecord},
     vault::VaultError,
 };
 
@@ -111,15 +111,7 @@ impl Contents {
             &mut self.conflicts,
             &mut self.history,
         )
-        .chain(synced.flat_map(|shared| {
-            sealed_secrets_mut(
-                &mut shared.hosts,
-                &mut shared.identities,
-                &mut shared.keys,
-                &mut shared.conflicts,
-                &mut shared.history,
-            )
-        }))
+        .chain(synced.flat_map(Shared::sealed_secrets_mut))
     }
 
     /// Seals everything with another key. `Damaged` if something was not sealed
@@ -133,7 +125,7 @@ impl Contents {
     }
 }
 
-fn sealed_secrets_mut<'a>(
+pub(crate) fn sealed_secrets_mut<'a>(
     hosts: &'a mut [Host],
     identities: &'a mut [Identity],
     keys: &'a mut [SshKey],

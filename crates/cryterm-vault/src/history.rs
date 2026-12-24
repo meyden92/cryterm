@@ -1,7 +1,7 @@
 //! What the entries of a Vault were before, and the values that two devices
 //! disagree on.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{collections::HashMap, mem::discriminant, time::SystemTime};
 
 use cryterm_sync_protocol::DeviceId;
 use serde::{Deserialize, Serialize};
@@ -124,15 +124,44 @@ impl EntryValue {
         }
     }
 
+    pub(crate) fn is_deletion(&self) -> bool {
+        matches!(
+            self,
+            Self::Host(_, HostValue::DeletedAt(_))
+                | Self::Identity(_, IdentityValue::DeletedAt(_))
+                | Self::Key(_, KeyValue::DeletedAt(_))
+        )
+    }
+
+    /// Whether both are the same detail of the same entry.
+    pub(crate) fn is_same_detail(&self, other: &Self) -> bool {
+        self.entry() == other.entry()
+            && match (self, other) {
+                (Self::Host(_, own), Self::Host(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                (Self::Identity(_, own), Self::Identity(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                (Self::Key(_, own), Self::Key(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                _ => false,
+            }
+    }
+
     /// Whether both mean the same to the user. A password can be sealed
-    /// differently in each.
-    fn means_same(&self, other: &Self, key: &VaultKey) -> bool {
+    /// differently in each, which only the key can tell.
+    pub(crate) fn means_same(&self, other: &Self, key: Option<&VaultKey>) -> bool {
         match (self.login(), other.login()) {
             (Some(own), Some(other)) => {
                 own.user == other.user
                     && own.key == other.key
                     && match (&own.password, &other.password) {
-                        (Some(own), Some(other)) => own.holds_same(other, key),
+                        (Some(own), Some(other)) => match key {
+                            Some(key) => own.holds_same(other, key),
+                            None => own == other,
+                        },
                         (own, other) => own == other,
                     }
             }
@@ -141,15 +170,37 @@ impl EntryValue {
     }
 }
 
-/// An entry of the Vault as the values that the History keeps of it.
-trait Entry: PartialEq {
-    fn id(&self) -> EntryId;
+mod sealed {
+    use super::{Contents, EntryId, EntryValue, SystemTime};
 
-    /// Always in the same order.
-    fn values(&self) -> Vec<EntryValue>;
+    /// An entry as the values that the History keeps of it.
+    pub trait Values: Clone + PartialEq {
+        fn id(&self) -> EntryId;
+
+        /// Always in the same order, the deletion last.
+        fn values(&self) -> Vec<EntryValue>;
+
+        /// A value of another kind of entry changes nothing.
+        fn set(&mut self, value: EntryValue);
+
+        fn deleted_at(&self) -> Option<SystemTime>;
+
+        fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>);
+
+        /// The list of its kind.
+        fn list(contents: &mut Contents) -> &mut Vec<Self>;
+    }
 }
+pub(crate) use sealed::Values;
 
-impl Entry for Host {
+/// A [`Host`], an [`Identity`] or an [`SshKey`].
+pub trait Entry: Values {}
+
+impl Entry for Host {}
+impl Entry for Identity {}
+impl Entry for SshKey {}
+
+impl Values for Host {
     fn id(&self) -> EntryId {
         EntryId::Host(self.id)
     }
@@ -185,9 +236,39 @@ impl Entry for Host {
         .map(|value| EntryValue::Host(*id, value))
         .to_vec()
     }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::Host(_, value) = value else {
+            return;
+        };
+        match value {
+            HostValue::Name(name) => self.name = name,
+            HostValue::Address(address) => self.address = address,
+            HostValue::Port(port) => self.port = port,
+            HostValue::Login(login) => self.login = login,
+            HostValue::ForwardedKeys(keys) => self.forwarded_keys = keys,
+            HostValue::Group(group) => self.group = group,
+            HostValue::Tags(tags) => self.tags = tags,
+            HostValue::Notes(notes) => self.notes = notes,
+            HostValue::JumpHost(jump_host) => self.jump_host = jump_host,
+            HostValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.hosts
+    }
 }
 
-impl Entry for Identity {
+impl Values for Identity {
     fn id(&self) -> EntryId {
         EntryId::Identity(self.id)
     }
@@ -207,9 +288,32 @@ impl Entry for Identity {
         .map(|value| EntryValue::Identity(*id, value))
         .to_vec()
     }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::Identity(_, value) = value else {
+            return;
+        };
+        match value {
+            IdentityValue::Name(name) => self.name = name,
+            IdentityValue::Login(login) => self.login = login,
+            IdentityValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.identities
+    }
 }
 
-impl Entry for SshKey {
+impl Values for SshKey {
     fn id(&self) -> EntryId {
         EntryId::Key(self.id)
     }
@@ -234,19 +338,68 @@ impl Entry for SshKey {
         .map(|value| EntryValue::Key(*id, value))
         .to_vec()
     }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::Key(_, value) = value else {
+            return;
+        };
+        match value {
+            KeyValue::Name(name) => self.name = name,
+            KeyValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.keys
+    }
 }
 
 /// The values before of everything that is different after.
-fn changed<T: Entry>(before: &[T], after: &[T], key: &VaultKey) -> Vec<EntryValue> {
+fn changed<T: Values>(before: &[T], after: &[T], key: &VaultKey) -> Vec<EntryValue> {
     let before: HashMap<EntryId, &T> = before.iter().map(|entry| (entry.id(), entry)).collect();
     after
         .iter()
         .filter_map(|after| Some((*before.get(&after.id())?, after)))
         .filter(|(before, after)| before != after)
         .flat_map(|(before, after)| before.values().into_iter().zip(after.values()))
-        .filter(|(before, after)| !before.means_same(after, key))
+        .filter(|(before, after)| !before.means_same(after, Some(key)))
         .map(|(before, _)| before)
         .collect()
+}
+
+fn set_in<T: Values>(entries: &mut [T], value: EntryValue) {
+    let Some(entry) = entries.iter_mut().find(|e| e.id() == value.entry()) else {
+        return;
+    };
+    let is_deletion = value.is_deletion();
+    entry.set(value);
+    // With its old time, the Trash could purge it at once.
+    if is_deletion && entry.deleted_at().is_some() {
+        entry.set_deleted_at(Some(SystemTime::now()));
+    }
+}
+
+/// Drops the oldest changes that go beyond [`CHANGES_PER_ENTRY`].
+pub(crate) fn drop_oldest(history: &mut Vec<Change>) {
+    let mut left: HashMap<EntryId, usize> = HashMap::new();
+    for change in &*history {
+        *left.entry(change.before.entry()).or_default() += 1;
+    }
+    // The oldest come first.
+    history.retain(|change| {
+        let left = left.entry(change.before.entry()).or_default();
+        let is_kept = *left <= CHANGES_PER_ENTRY;
+        *left -= 1;
+        is_kept
+    });
 }
 
 impl Contents {
@@ -267,47 +420,12 @@ impl Contents {
         }
     }
 
-    fn set(&mut self, value: EntryValue) -> Result<(), MissingReference> {
+    pub(crate) fn set(&mut self, value: EntryValue) -> Result<(), MissingReference> {
         self.check_references(&value)?;
-        // With its old time, the Trash could purge it at once.
-        let deleted_now = |deleted_at: Option<_>| deleted_at.map(|_| SystemTime::now());
-        match value {
-            EntryValue::Host(id, value) => {
-                let Some(host) = self.hosts.iter_mut().find(|host| host.id == id) else {
-                    return Ok(());
-                };
-                match value {
-                    HostValue::Name(name) => host.name = name,
-                    HostValue::Address(address) => host.address = address,
-                    HostValue::Port(port) => host.port = port,
-                    HostValue::Login(login) => host.login = login,
-                    HostValue::ForwardedKeys(keys) => host.forwarded_keys = keys,
-                    HostValue::Group(group) => host.group = group,
-                    HostValue::Tags(tags) => host.tags = tags,
-                    HostValue::Notes(notes) => host.notes = notes,
-                    HostValue::JumpHost(jump_host) => host.jump_host = jump_host,
-                    HostValue::DeletedAt(at) => host.deleted_at = deleted_now(at),
-                }
-            }
-            EntryValue::Identity(id, value) => {
-                let Some(identity) = self.identities.iter_mut().find(|i| i.id == id) else {
-                    return Ok(());
-                };
-                match value {
-                    IdentityValue::Name(name) => identity.name = name,
-                    IdentityValue::Login(login) => identity.login = login,
-                    IdentityValue::DeletedAt(at) => identity.deleted_at = deleted_now(at),
-                }
-            }
-            EntryValue::Key(id, value) => {
-                let Some(key) = self.keys.iter_mut().find(|key| key.id == id) else {
-                    return Ok(());
-                };
-                match value {
-                    KeyValue::Name(name) => key.name = name,
-                    KeyValue::DeletedAt(at) => key.deleted_at = deleted_now(at),
-                }
-            }
+        match value.entry() {
+            EntryId::Host(_) => set_in(&mut self.hosts, value),
+            EntryId::Identity(_) => set_in(&mut self.identities, value),
+            EntryId::Key(_) => set_in(&mut self.keys, value),
         }
         Ok(())
     }
@@ -353,18 +471,7 @@ impl Contents {
             device,
             before,
         }));
-
-        let mut too_many: HashMap<EntryId, usize> = HashMap::new();
-        for change in &self.history {
-            *too_many.entry(change.before.entry()).or_default() += 1;
-        }
-        // The oldest come first.
-        self.history.retain(|change| {
-            let left = too_many.entry(change.before.entry()).or_default();
-            let is_kept = *left <= CHANGES_PER_ENTRY;
-            *left -= 1;
-            is_kept
-        });
+        drop_oldest(&mut self.history);
     }
 
     /// Drops the History and the Conflicts of an entry that no longer exists.
