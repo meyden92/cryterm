@@ -1667,6 +1667,52 @@ fn a_purged_host_that_stays_keeps_its_place_in_workspaces() {
     assert_eq!(merged.workspaces[0].layout, rearranged.workspaces[0].layout);
 }
 
+/// One Host stays for each device, and nobody needs the third one.
+#[test]
+fn only_the_hosts_that_stay_come_back_into_a_workspace() {
+    let (_dir, vault, mut base) = setup();
+    base.hosts.push(a_host("new.example", "bosun"));
+    let [first, both, last] = [0, 1, 2].map(|index| base.hosts[index].id);
+    let only = |id| Layout::Terminal(SavedTerminal::Host(id));
+    let (shell, wall) = (
+        Layout::Terminal(SavedTerminal::LocalShell),
+        split(
+            SplitAxis::Vertical,
+            [
+                (500, only(last)),
+                (500, Layout::Terminal(SavedTerminal::LocalShell)),
+            ],
+        ),
+    );
+    base.workspaces[0].layout = split(
+        SplitAxis::Horizontal,
+        [
+            (250, only(first)),
+            (500, only(both)),
+            (100, shell),
+            (150, wall),
+        ],
+    );
+    let device = |purged: [HostId; 2], needed: HostId| {
+        changed(&base, |contents| {
+            for id in purged {
+                contents.purge_host(id);
+            }
+            let mut hosts = contents.hosts.iter_mut();
+            let needed = hosts.find(|host| host.id == needed).unwrap();
+            needed.notes = "still needed".to_owned();
+        })
+    };
+    let one = device([first, both], last);
+    let other = device([both, last], first);
+    let expected = base.workspaces[0].layout.clone();
+    let expected = expected.without(|terminal| *terminal == SavedTerminal::Host(both));
+    for (own, server) in [(&one, &other), (&other, &one)] {
+        let merged = merge(&vault, &base, own, server);
+        assert_eq!(Some(&merged.workspaces[0].layout), expected.as_ref());
+    }
+}
+
 #[test]
 fn an_edited_layout_loses_the_hosts_that_were_deleted_for_good() {
     let (_dir, _vault, mut shown) = setup();

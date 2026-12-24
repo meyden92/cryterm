@@ -166,6 +166,8 @@ impl Shared {
                 EntryId::Snippet(id) => contents.purge_snippet(id),
             }
         }
+        // Those that both have deleted for good can be back in a Workspace.
+        contents.drop_missing_hosts();
 
         let existing: HashSet<EntryId> = ids(&contents.hosts)
             .chain(ids(&contents.identities))
@@ -612,7 +614,8 @@ impl Merge<'_> {
             let left = before.layout.clone().without(is_gone);
             let after = workspaces.iter_mut().find(|it| it.id == before.id);
             match (after, left) {
-                (Some(after), Some(left)) if after.layout == left => {
+                // Taken out one by one, the Hosts may have left other shares.
+                (Some(after), Some(left)) if after.layout.is_split_like(&left) => {
                     after.layout = before.layout.clone();
                 }
                 (None, None) => {

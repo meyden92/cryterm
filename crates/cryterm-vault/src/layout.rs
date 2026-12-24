@@ -154,6 +154,29 @@ impl<T> Layout<T> {
         }
     }
 
+    /// Whether only the shares differ.
+    pub(crate) fn is_split_like(&self, other: &Self) -> bool
+    where
+        T: PartialEq,
+    {
+        match (self, other) {
+            (Self::Terminal(terminal), Self::Terminal(other)) => terminal == other,
+            (
+                Self::Split { axis, parts },
+                Self::Split {
+                    axis: other_axis,
+                    parts: others,
+                },
+            ) => {
+                let mut pairs = parts.iter().zip(others);
+                axis == other_axis
+                    && parts.len() == others.len()
+                    && pairs.all(|(part, other)| part.layout.is_split_like(&other.layout))
+            }
+            _ => false,
+        }
+    }
+
     /// `None` when nothing is left.
     pub fn without(self, mut is_gone: impl FnMut(&T) -> bool) -> Option<Self> {
         self.without_these(&mut is_gone)
