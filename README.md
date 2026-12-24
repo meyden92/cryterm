@@ -7,13 +7,13 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 | | |
 | :-- | :-- |
 | 🚀 **0.17 s** | from the start to the window |
-| ⚡ **26 ms** | from connecting to the first output of the shell. The `ssh` command takes 41 ms, its own start included |
+| ⚡ **47 ms** | from connecting to a host to the prompt in its tab |
 | 📂 **270 MB/s** | up and 280 MB/s down, when copying a file of 500 MB over SFTP |
 | 📦 **59 MB** | for the whole app, 19 MB zipped |
-| 🧠 **185 MB** | of memory with ten sessions open, about 500 MB once each holds its full history of 10,000 lines |
+| 🧠 **185 MB** | of memory with ten new sessions open, 500 to 550 MB once each holds its full history of 10,000 lines |
 | 🔐 **49 KB** | for an encrypted vault with 100 hosts |
 
-<sub>Release build of 0.1.0 (`a7dad5e`) on a MacBook Air with M5, 32 GB and macOS 27.3. The host ran in Docker on the same Mac, so a real network adds its own delay. Connecting is the median of 100 logins with an Ed25519 key, without the user interface, and of 50 with OpenSSH. The very first start takes about 1 s.</sub>
+<sub>Optimized build of `a7dad5e` on a MacBook Air with M5, 32 GB and macOS 27.3. The host ran in Docker on the same Mac, so a real network adds its own delay. The start is without a vault and takes about 1 s the very first time. Connecting is the median of 30 logins with an Ed25519 key. Copying was measured without the user interface, memory with terminals of 118 columns.</sub>
 
 ## Status
 
