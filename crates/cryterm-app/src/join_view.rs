@@ -197,11 +197,12 @@ impl Render for JoinView {
                 let answer = |is_the_same| {
                     cx.listener(move |view: &mut Self, _: &_, _, cx| view.answer(is_the_same, cx))
                 };
+                let other = hint(
+                    "There is another vault on the server than the one that this device was \
+                     synced with. If you go on, both become one.",
+                );
                 view.when(is_other, |view| {
-                    view.child(hint(
-                        "There is another vault on the server than the one that this device was \
-                         synced with. If you go on, both become one.",
-                    ))
+                    view.child(div().id("another-vault").test_support().child(other))
                 })
                 .child(comparison(question.number, answer(true), answer(false)))
             }

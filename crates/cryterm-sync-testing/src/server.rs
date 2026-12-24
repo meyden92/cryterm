@@ -173,6 +173,18 @@ impl TestServer {
         .expect("the tables exist");
     }
 
+    /// Every user has deleted their Vault, and all their devices wait.
+    pub async fn delete_vaults(&self) {
+        for statement in [
+            "UPDATE devices SET state = 'waiting', vault_id = NULL",
+            "DELETE FROM vaults",
+        ] {
+            let done = sqlx::query(statement).execute(&self.database.pool).await;
+            done.expect("the tables exist");
+        }
+        self.cut_connections();
+    }
+
     /// Device Approvals only last 10 minutes.
     pub async fn let_approvals_expire(&self) {
         sqlx::query("UPDATE approvals SET started_at = now() - interval '601 seconds'")

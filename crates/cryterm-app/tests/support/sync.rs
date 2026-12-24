@@ -61,6 +61,12 @@ impl TestSync {
         self.provider.misbehave(misbehavior);
     }
 
+    /// The user has begun anew with another Vault on this device.
+    pub fn begin_anew(&self) -> TestDevice {
+        self.run(self.server.delete_vaults());
+        self.first_device()
+    }
+
     /// Lets another device remove this one.
     pub fn remove(&self, device: &TestDevice) {
         self.runtime.block_on(device.is_removed());

@@ -216,6 +216,7 @@ async fn a_device_without_access_gets_it_back(cx: &mut TestAppContext) {
     let request = sync.run(first.request());
     let mut other = sync.run(async { first.approve(request) });
     questions(&mut window, &mut other);
+    assert!(!window.is_there("another-vault"));
     window.click("numbers-match");
     other.answer(true);
     wait_until_up_to_date(&mut window);
@@ -223,6 +224,35 @@ async fn a_device_without_access_gets_it_back(cx: &mut TestAppContext) {
     assert_eq!(shown_names(&mut window), both);
     window.wait_until("the other device has it as well", |_| {
         host_names(&first.contents()) == both
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn says_if_the_other_device_has_another_vault(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    add_host(&first, "atlas");
+    let (device, store) = sync.another_device(&first);
+    let mut window = approver(&device, &store, cx).await;
+    open_settings(&mut window);
+    wait_until_up_to_date(&mut window);
+
+    let mut other_first = sync.begin_anew();
+    window.wait_until("it needs an approval", |window| {
+        window.is_there("join-sync")
+    });
+    window.click("ask-another-device");
+    let request = sync.run(other_first.request());
+    let mut other = sync.run(async { other_first.approve(request) });
+    questions(&mut window, &mut other);
+    assert!(window.is_there("another-vault"));
+    window.click("numbers-match");
+    other.answer(true);
+    wait_until_up_to_date(&mut window);
+    assert_eq!(shown_names(&mut window), ["atlas"]);
+    window.wait_until("the other device has it as well", |_| {
+        host_names(&other_first.contents()) == ["atlas"]
     });
 }
 
