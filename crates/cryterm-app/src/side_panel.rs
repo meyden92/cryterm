@@ -313,10 +313,13 @@ impl RenderOnce for SidePanel {
         let scroll = window.use_keyed_state(scroll, cx, |_, _| ScrollHandle::new());
         let scroll = scroll.read(cx).clone();
         let note = note(&current, scroll.clone(), window, cx);
-        // Only where the Host can be changed as well: the panel of a Session shows
-        // it as it was when the Session began.
-        let history = matches!(self.subject, Subject::Host(_))
-            .then(|| history(EntryId::Host(host.id), &self.context.vault, window, cx));
+        // Only where the Host can be changed as well. An empty one would still take
+        // the gap before it.
+        let entry = EntryId::Host(host.id);
+        let contents = self.context.vault.read(cx).contents();
+        let was_changed = contents.is_some_and(|vault| vault.history_of(entry).next().is_some());
+        let history = (was_changed && matches!(self.subject, Subject::Host(_)))
+            .then(|| history(entry, &self.context.vault, window, cx));
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -411,6 +414,8 @@ impl RenderOnce for SidePanel {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .px(tokens::SPACE_L)
+            // For the focus ring of the first and the last button.
+            .py(tokens::SPACE_XS)
             .flex()
             .flex_col()
             .gap(tokens::SPACE_L)
