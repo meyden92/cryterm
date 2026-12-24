@@ -154,7 +154,10 @@ impl Hosts {
     ) -> Task<Result<(), VaultError>> {
         let add = |vault: &mut Vault| {
             own_login.seal(vault).apply_to_own(&mut host);
-            vault.change(|contents| contents.hosts.push(host))
+            vault.change(|contents| {
+                leave_out_missing_keys(&mut host, contents);
+                contents.hosts.push(host);
+            })
         };
         self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
@@ -309,10 +312,27 @@ fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
 
 fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {
     move |contents| {
-        if let Some(host) = contents.hosts.iter_mut().find(|host| host.id == id) {
-            update(host);
+        if let Some(position) = contents.hosts.iter().position(|host| host.id == id) {
+            let mut host = contents.hosts[position].clone();
+            update(&mut host);
+            leave_out_missing_keys(&mut host, contents);
+            contents.hosts[position] = host;
         }
     }
+}
+
+fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
+    if let HostLogin::Own(login) = &mut host.login {
+        leave_out_missing_key(login, contents);
+    }
+    let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+    host.forwarded_keys.retain(is_there);
+}
+
+/// The user may have deleted the key for good after choosing it.
+pub(crate) fn leave_out_missing_key(login: &mut Login, contents: &Contents) {
+    let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+    login.key = login.key.filter(is_there);
 }
 
 /// A new Host about which nothing is known.

@@ -14,8 +14,10 @@ use cryterm_vault::{AutoLock, Backup, KdfCost, Password, Vault};
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
     key_store::{Access, TestKeyStore},
+    network::silent_host,
     quick_unlock::TestQuickUnlock,
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_vault},
+    target,
 };
 use tempfile::TempDir;
 
@@ -432,6 +434,30 @@ async fn ignores_a_late_finger_after_the_password(cx: &mut TestAppContext) {
     assert_eq!(quick_unlock.questions(), asked);
 }
 
+/// The rest of the password must not reach the host.
+#[gpui_kit::test]
+async fn leaves_the_terminal_without_keyboard_if_the_finger_comes_while_typing(
+    cx: &mut TestAppContext,
+) {
+    let (_listener, port) = silent_host();
+    let host = target("typing", port);
+    let (dir, quick_unlock) = switched_on();
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    wait_for_question(&mut window, &quick_unlock);
+    quick_unlock.confirm();
+    wait_until_open(&mut window);
+    window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
+    for (typed, gets_the_keyboard) in [("", true), ("invented pass", false), ("", true)] {
+        lock_by_itself(&mut window);
+        wait_for_question(&mut window, &quick_unlock);
+        window.input(typed);
+        quick_unlock.confirm();
+        wait_until_open(&mut window);
+        window.settle();
+        assert_eq!(window.terminal_focused(), Some(gets_the_keyboard));
+    }
+}
+
 #[gpui_kit::test]
 async fn still_takes_the_finger_after_a_wrong_password(cx: &mut TestAppContext) {
     let (dir, quick_unlock) = switched_on();
@@ -500,6 +526,20 @@ async fn ignores_a_late_finger_after_locking_or_starting_over(cx: &mut TestAppCo
         assert_eq!(file(&dir).exists(), name != "start over");
         window.close();
     }
+}
+
+/// Then nobody knows whose envelope it is, but an older copy of the Vault may exist.
+#[gpui_kit::test]
+async fn leaves_no_envelope_when_a_damaged_vault_goes(cx: &mut TestAppContext) {
+    let (dir, quick_unlock) = switched_on();
+    fs::write(dir.path().join("vault.cryterm"), b"damaged").unwrap();
+    let mut window = Window::start_with_quick_unlock(dir.path(), &quick_unlock, cx).await;
+    window.click("start-over");
+    window.input("delete");
+    window.press("enter");
+    window.settle();
+    window.vault(|vault, _| assert!(matches!(vault.phase(), VaultPhase::Missing)));
+    assert!(!file(&dir).exists());
 }
 
 /// The envelope goes first, so that it cannot outlive the Vault.

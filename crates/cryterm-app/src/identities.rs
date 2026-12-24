@@ -3,7 +3,9 @@ use std::time::SystemTime;
 use cryterm_vault::{Contents, Host, HostId, HostLogin, Identity, IdentityId, Vault, VaultError};
 use gpui_kit::{App, Context, Entity, Subscription, Task, WeakEntity};
 
-use crate::{VaultState, keys_area::KeysArea, login_form::LoginChange};
+use crate::{
+    VaultState, hosts::leave_out_missing_key, keys_area::KeysArea, login_form::LoginChange,
+};
 
 /// All Identities in the open Vault that the user can choose from, which leaves
 /// out those in the Trash. The window tells if a change cannot be written.
@@ -68,7 +70,10 @@ impl Identities {
     ) -> Task<Result<(), VaultError>> {
         let add = |vault: &mut Vault| {
             login.seal(vault).apply(&mut identity.login);
-            vault.change(|contents| contents.identities.push(identity))
+            vault.change(|contents| {
+                leave_out_missing_key(&mut identity.login, contents);
+                contents.identities.push(identity);
+            })
         };
         self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
@@ -117,9 +122,12 @@ fn update_identity(
     update: impl FnOnce(&mut Identity),
 ) -> impl FnOnce(&mut Contents) {
     move |contents| {
-        let mut identities = contents.identities.iter_mut();
-        if let Some(identity) = identities.find(|identity| identity.id == id) {
-            update(identity);
+        let mut identities = contents.identities.iter();
+        if let Some(position) = identities.position(|identity| identity.id == id) {
+            let mut identity = contents.identities[position].clone();
+            update(&mut identity);
+            leave_out_missing_key(&mut identity.login, contents);
+            contents.identities[position] = identity;
         }
     }
 }
