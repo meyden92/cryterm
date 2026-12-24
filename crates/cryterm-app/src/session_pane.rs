@@ -26,9 +26,10 @@ use zeroize::Zeroizing;
 use crate::{
     Command, Hosts, Run, Start,
     app_window::notice,
+    disputed_way::Goal,
     key_requests::KeyRequests,
-    login_way::{HostQuestion, LoginWay, NoStart},
-    open_connections::remember,
+    login_way::{HasPlace, HostQuestion, LoginWay, NoStart},
+    open_connections::{OpenConnection, remember},
     output::FeedTime,
     risky_input::{Risk, Typed},
     route::{ARROW, Leg},
@@ -131,7 +132,7 @@ pub struct SessionPane {
     hosts: Entity<Hosts>,
     /// Whether the Host has not been in the Vault since the terminal was opened.
     is_unsaved: bool,
-    /// How the Vault leads to the Host. `None` if it was never there.
+    /// How the Vault has led to the Host last. `None` if it did not.
     way: Option<Vec<Leg>>,
     timings: SessionTimings,
     state: SessionState,
@@ -154,7 +155,7 @@ pub struct SessionPane {
     backoff: Backoff,
     /// Waits for the next attempt, or gets the private key and the password first.
     session_events: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl SessionPane {
@@ -178,6 +179,15 @@ impl SessionPane {
                 pane.state = SessionState::Connecting;
             }
             cx.notify();
+        });
+        let begins = cx.subscribe(&login_way, |pane, _, _: &HasPlace, cx| {
+            // Coming back by itself is no use of the Host.
+            if !pane.goes_by_itself() {
+                let hosts = &pane.hosts;
+                hosts
+                    .update(cx, |hosts, cx| hosts.mark_used(pane.host.id, cx))
+                    .detach();
+            }
         });
         let ends = cx.subscribe(&login_way, |pane, _, reason: &NoStart, cx| {
             pane.give_up((*reason).into());
@@ -221,6 +231,7 @@ impl SessionPane {
             _subscriptions: [
                 terminal_events,
                 answers,
+                begins,
                 ends,
                 vault_changes,
                 request_changes,
@@ -230,17 +241,19 @@ impl SessionPane {
         pane
     }
 
-    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID.
+    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID. The
+    /// Session of a production Host never becomes that of another one.
     fn follow_host(&mut self, cx: &App) {
         let hosts = self.hosts.read(cx);
         if let Some(host) = hosts.find(self.host.id, cx) {
             self.is_unsaved = false;
             self.host.is_production = host.is_production;
             self.way = hosts.way_to(host.id, cx);
-        } else if let Some(way) = &self.way
-            && let Some(host) = hosts.at_the_end_of(way, cx)
-        {
-            self.host = host.clone();
+        } else if let Some(way) = &self.way {
+            let mut others = hosts.at_the_end_of(way, cx);
+            if let Some(host) = others.find(|it| it.is_production || !self.host.is_production) {
+                self.host = host.clone();
+            }
         }
     }
 
@@ -290,7 +303,10 @@ impl SessionPane {
         if self.is_kept_back(cx) || hosts.obstacle(&self.host, cx).is_some() {
             return true;
         }
-        if hosts.disputed_way(self.host.id, None, cx).is_some() {
+        if hosts
+            .disputed_way(Goal::Host(self.host.id), None, cx)
+            .is_some()
+        {
             self.state = SessionState::NeedsUser(Need::Decision);
             return false;
         }
@@ -544,7 +560,9 @@ impl SessionPane {
     /// nothing asks the user.
     fn connect_by_itself(&mut self, window: &Window, cx: &mut Context<Self>) {
         let hosts = self.hosts.read(cx);
-        let is_disputed = hosts.disputed_way(self.host.id, None, cx).is_some();
+        let is_disputed = hosts
+            .disputed_way(Goal::Host(self.host.id), None, cx)
+            .is_some();
         if is_disputed {
             self.give_up(SessionState::NeedsUser(Need::Decision));
         } else {
@@ -643,7 +661,7 @@ impl SessionPane {
         };
         let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
         let session = Rc::new(session);
-        remember(session.clone(), cx);
+        remember(OpenConnection::Session(Rc::clone(&session)), cx);
         self.session = Some(session);
         Some((events, FeedTime::shared(cx)))
     }
@@ -810,26 +828,6 @@ impl SessionPane {
     }
 }
 
-impl SessionState {
-    /// Why it was over before the login, if it was.
-    fn no_start(self) -> Option<NoStart> {
-        match self {
-            Self::WithoutKey => Some(NoStart::WithoutKey),
-            Self::UnreadablePassword => Some(NoStart::UnreadablePassword),
-            Self::UnreadableHostKey => Some(NoStart::UnreadableHostKey),
-            Self::UnsavedHostKey(error) => Some(NoStart::UnsavedHostKey(error)),
-            Self::NotBegun
-            | Self::Connecting
-            | Self::AwaitingHostKey
-            | Self::AwaitingLogin
-            | Self::Connected
-            | Self::Ended(_)
-            | Self::WaitingToReconnect
-            | Self::NeedsUser(_) => None,
-        }
-    }
-}
-
 impl From<NoStart> for SessionState {
     fn from(reason: NoStart) -> Self {
         match reason {
@@ -861,6 +859,12 @@ impl Render for SessionPane {
         let is_kept_back = self.is_kept_back(cx);
         let is_blocked = obstacle.is_some() || is_kept_back;
         let login_way = self.login_way.read(cx);
+        let no_start = match self.state {
+            SessionState::UnreadablePassword => Some(NoStart::UnreadablePassword),
+            SessionState::UnreadableHostKey => Some(NoStart::UnreadableHostKey),
+            SessionState::UnsavedHostKey(error) => Some(NoStart::UnsavedHostKey(error)),
+            _ => None,
+        };
         let end = match self.state {
             SessionState::Ended(reason) => Some(login_way.explain(reason, true)),
             SessionState::NeedsUser(need) => {
@@ -874,26 +878,29 @@ impl Render for SessionPane {
                     }
                 })
             }
-            _ => {
-                let reason = self.state.no_start();
-                reason.map(|reason| login_way.explain_no_start(reason, true))
-            }
+            _ => no_start.map(|reason| login_way.explain_no_start(reason, true)),
         };
         let is_about_known_keys = matches!(
             self.state,
             SessionState::Ended(EndReason::HostKeyChanged) | SessionState::UnreadableHostKey
         );
-        let show_host_keys =
-            is_about_known_keys.then(|| show_host_keys(login_way.known_host_keys_command()));
+        let show_host_keys = is_about_known_keys.then(|| {
+            let host = login_way.jump_host().unwrap_or(&self.host);
+            show_host_keys(Command::show_host_keys(host))
+        });
         let ended = match (self.state, end, obstacle) {
-            (SessionState::WithoutKey, _, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::NotBegun, ..) if is_kept_back => {
                 Some("This host is in the trash.".to_owned())
             }
             (SessionState::NotBegun, _, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::NotBegun, _, None) => Some("This host is not connected.".to_owned()),
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
-            (_, end, _) => end,
+            (_, Some(end), None) => Some(end),
+            (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
+            (SessionState::WithoutKey, None, None) => {
+                Some(login_way.explain_no_start(NoStart::WithoutKey, true))
+            }
+            _ => None,
         }
         .map(|message| {
             let connect = match self.state {

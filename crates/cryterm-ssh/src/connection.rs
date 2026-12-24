@@ -16,8 +16,7 @@ use tokio::{
 
 use crate::{
     EndReason, Hop, SessionTimings, Stop,
-    agent::Agent,
-    client::{Client, ClientError, config},
+    client::{Client, ClientError, Guest, config},
     login::log_in,
     owner::{AsksOwner, Owner},
     transport::{Lease, Transport},
@@ -59,6 +58,22 @@ pub(crate) fn broken(path: &[Connection]) -> Option<Stop> {
     broken.map(|connection| connection.stop)
 }
 
+/// Leaves it to the Host to renew the keys, as several busy channels need it: russh hangs
+/// up when more than twice the receive window arrives after it has asked for new keys.
+/// OpenSSH renews them after 1 GiB or 64 GiB, depending on the cipher, and never because of
+/// the time.
+///
+/// Every packet needs a number that was not used with the same key, and there are 2^32. For
+/// those of the Host it takes care itself. For those of this side, `write_limit` tells how
+/// many bytes surely fit into fewer packets.
+pub(crate) const fn keys_from_host(write_limit: usize) -> russh::Limits {
+    russh::Limits {
+        rekey_write_limit: write_limit,
+        rekey_read_limit: usize::MAX,
+        rekey_time_limit: Duration::MAX,
+    }
+}
+
 /// Closes all connections, the last one first, because the others carry it. Nobody else
 /// may use them any more. Returns whether the last Host has said goodbye itself.
 pub(crate) async fn leave(mut path: Vec<Connection>) -> bool {
@@ -91,7 +106,7 @@ pub(crate) async fn log_in_along<T>(
     path: &mut Vec<Connection>,
     limits: Limits,
     asks: Arc<dyn AsksOwner>,
-    agent: Option<Agent>,
+    guest: Option<Guest>,
     start: impl AsyncFnOnce(&Handle<Client>) -> Result<T, EndReason>,
 ) -> Result<T, (Stop, EndReason)> {
     let connect_timeout = limits.timings.connect_timeout;
@@ -112,7 +127,7 @@ pub(crate) async fn log_in_along<T>(
 
     let stop = Stop::Target;
     let connecting = async {
-        let connection = log_in_to(target, path, &limits, owner(stop), agent).await?;
+        let connection = log_in_to(target, path, &limits, owner(stop), guest).await?;
         // Before anything starts, so that the goodbye is not left out if it never does.
         path.push(connection);
         let target = &path.last().expect("has just been added").handle;
@@ -128,7 +143,7 @@ async fn log_in_to(
     path: &[Connection],
     limits: &Limits,
     owner: Owner,
-    agent: Option<Agent>,
+    guest: Option<Guest>,
 ) -> Result<Connection, (Stop, EndReason)> {
     let stop = owner.stop;
     let mut timings = limits.timings;
@@ -180,7 +195,7 @@ async fn log_in_to(
         known_host_keys: hop.known_host_keys,
         owner: owner.clone(),
         connection: transport.connection(),
-        agent,
+        guest,
     };
     let shared = transport.connection();
     let handle = client::connect_stream(Arc::new(config), transport, client).await;

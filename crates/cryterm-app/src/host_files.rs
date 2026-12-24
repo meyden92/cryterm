@@ -19,9 +19,9 @@ use tokio::sync::mpsc;
 
 use crate::{
     Command, Hosts, Sessions, Start,
-    disputed_way::{WayWords, ask_about},
-    login_way::{HostQuestion, LoginWay, NoStart},
-    open_connections::remember,
+    disputed_way::{Goal, WayWords, ask_about},
+    login_way::{HasPlace, HostQuestion, LoginWay, NoStart},
+    open_connections::{OpenConnection, remember},
     runtime::{self, RUNTIME},
 };
 
@@ -115,7 +115,7 @@ struct Connection {
     renewal: Task<()>,
     /// Gets the private key and the password first.
     events: Task<()>,
-    _login_way: [Subscription; 2],
+    _login_way: [Subscription; 3],
 }
 
 impl HostFiles {
@@ -171,7 +171,7 @@ impl HostFiles {
             return;
         }
         let hosts = self.hosts.read(cx);
-        let way = hosts.disputed_way(host.id, accepted.as_deref(), cx);
+        let way = hosts.disputed_way(Goal::Host(host.id), accepted.as_deref(), cx);
         if way.is_some() {
             self.undecided.push(Undecided {
                 host,
@@ -205,7 +205,7 @@ impl HostFiles {
         }
         let id = host.id;
         let hosts = self.hosts.read(cx);
-        let Some(way) = hosts.disputed_way(id, accepted.as_deref(), cx) else {
+        let Some(way) = hosts.disputed_way(Goal::Host(id), accepted.as_deref(), cx) else {
             // Another device has decided it meanwhile.
             let Undecided { host, accepted, .. } = self.undecided.remove(0);
             return self.begin(host, accepted, window, cx);
@@ -266,6 +266,12 @@ impl HostFiles {
                     connection.state = FilesState::Connecting;
                 }
                 cx.notify();
+            }),
+            cx.subscribe(&login_way, move |files, _, _: &HasPlace, cx| {
+                let hosts = &files.hosts;
+                hosts
+                    .update(cx, |hosts, cx| hosts.mark_used(id, cx))
+                    .detach();
             }),
             cx.subscribe(&login_way, move |files, _, reason: &NoStart, cx| {
                 files.did_not_start(id, *reason, cx);
@@ -333,7 +339,7 @@ impl HostFiles {
             timings: self.timings,
         };
         let (handle, events) = cryterm_ssh::open_files(options, RUNTIME.handle());
-        remember(Rc::new(handle.clone()), cx);
+        remember(OpenConnection::Files(handle.clone()), cx);
         connection.handle = Some(handle);
         Some(events)
     }

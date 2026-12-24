@@ -1,18 +1,20 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    HostFiles, Hosts, Identities, Sessions, Snippets, SyncState, VaultState, Workspaces,
-    files_area::FilesArea, hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea,
-    transfers::Transfers, trash_area::TrashArea, working_copies::WorkingCopies,
+    HostFiles, Hosts, Identities, PortForwards, Sessions, Snippets, SyncState, VaultState,
+    Workspaces, files_area::FilesArea, forwarding_area::ForwardingArea, hosts_area::HostsArea,
+    keys_area::KeysArea, settings_area::SettingsArea, transfers::Transfers, trash_area::TrashArea,
+    working_copies::WorkingCopies,
 };
 
-/// The Hosts, the Identities, the Snippets, the Workspaces, the Sessions, the connections for
-/// files, the transfers, the Working Copies, the Vault and its sync, for the views of the
-/// Areas of the window and for the side panel.
+/// The Hosts, the Identities, the Port Forwards, the Snippets, the Workspaces, the Sessions,
+/// the connections for files, the transfers, the Working Copies, the Vault and its sync, for
+/// the views of the Areas of the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub identities: Entity<Identities>,
+    pub port_forwards: Entity<PortForwards>,
     #[expect(dead_code, reason = "the Area for them is still to come")]
     pub snippets: Entity<Snippets>,
     pub workspaces: Entity<Workspaces>,
@@ -32,7 +34,13 @@ impl AreaContext {
         let hosts = hosts.and_then(|area| area.read(cx).unsaved_input(cx));
         let identities = self.identities.read(cx).area();
         let identities = identities.and_then(|area| area.read(cx).unsaved_input(cx));
-        hosts.into_iter().chain(identities).collect()
+        let forwards = self.port_forwards.read(cx).area();
+        let forwards = forwards.and_then(|area| area.read(cx).unsaved_input(cx));
+        hosts
+            .into_iter()
+            .chain(identities)
+            .chain(forwards)
+            .collect()
     }
 }
 
@@ -83,7 +91,7 @@ pub const AREAS: &[Area] = &[
         name: "Forwarding",
         icon: IconName::ArrowLeftRight,
         purpose: "Here you will forward ports to reach services behind a host.",
-        view: None,
+        view: Some(|context, _, cx| cx.new(|cx| ForwardingArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {

@@ -62,6 +62,8 @@ pub struct VaultHost {
     pub key: VaultKey,
     /// Does not belong to the Vault, but some tests need shorter ones.
     pub timings: SessionTimings,
+    /// Of its own login, which it has sealed in the Vault.
+    password: Option<&'static str>,
 }
 
 impl VaultHost {
@@ -91,6 +93,7 @@ impl VaultHost {
             host,
             key,
             timings: SessionTimings::default(),
+            password: None,
         }
     }
 
@@ -107,6 +110,11 @@ impl VaultHost {
     pub fn with_key(mut self, key: VaultKey) -> Self {
         self.login_mut().key = Some(key.id);
         self.key = key;
+        self
+    }
+
+    pub fn with_password(mut self, password: &'static str) -> Self {
+        self.password = Some(password);
         self
     }
 
@@ -141,11 +149,14 @@ impl DerefMut for VaultHost {
 
 /// What puts the Hosts into a Vault that seals with `seal`, each key once.
 pub fn add(
-    hosts: Vec<VaultHost>,
+    mut hosts: Vec<VaultHost>,
     seal: impl Fn(&SecretText) -> SealedSecret,
 ) -> impl FnOnce(&mut Contents) + Send + 'static {
     let mut keys: Vec<SshKey> = Vec::new();
-    for host in &hosts {
+    for host in &mut hosts {
+        if let Some(password) = host.password {
+            host.login_mut().password = Some(seal(&SecretText::new(password.to_owned())));
+        }
         if keys.iter().all(|key| key.id != host.key.id) {
             keys.push(host.key.sealed(&seal));
         }

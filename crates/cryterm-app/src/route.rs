@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use cryterm_vault::{Contents, Host, HostId, Login};
+use cryterm_vault::{Contents, Host, HostId, Login, PortForward};
 
 use crate::hosts::NoAccess;
 
@@ -20,6 +20,11 @@ pub enum RouteError {
 /// Why nobody can connect to a Host.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Obstacle {
+    /// The Host is gone.
+    MissingHost,
+    HostInTrash {
+        name: String,
+    },
     Route(RouteError),
     /// `jump_host` is the name of the one on the way, or `None` for the Host itself.
     Login {
@@ -37,6 +42,8 @@ pub(crate) struct Waypoint {
 impl fmt::Display for Obstacle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingHost => f.write_str("The host is no longer in the vault."),
+            Self::HostInTrash { name } => write!(f, "The host {name} is in the trash."),
             Self::Route(RouteError::Missing) => {
                 f.write_str("A jump host on the way to this host is no longer in the vault.")
             }
@@ -99,15 +106,18 @@ pub(crate) fn route<'a>(
 /// Where a way goes along: the address in lower case, the port and the user.
 pub(crate) type Leg = (String, u16, String);
 
-/// The Host and its Jump Hosts without their IDs, which joining a sync may replace.
-pub(crate) fn way(contents: &Contents, host: &Host) -> Vec<Leg> {
-    let (hosts, _) = follow(contents, host);
+/// The Host and its Jump Hosts without their IDs, which joining a sync may replace. `None`
+/// if one of them is missing: the rest may lead to another machine.
+pub(crate) fn way(contents: &Contents, host: &Host) -> Option<Vec<Leg>> {
+    let (hosts, None) = follow(contents, host) else {
+        return None;
+    };
     let legs = hosts.into_iter().map(|host| {
         let login = contents.login(host);
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
         (host.address.to_lowercase(), host.port, user)
     });
-    legs.collect()
+    Some(legs.collect())
 }
 
 /// Those over which a way to the Host can lead, or `None` for a new Host.
@@ -147,9 +157,43 @@ pub(crate) fn dependents(contents: &Contents, id: HostId) -> Vec<Host> {
     dependents.cloned().collect()
 }
 
-/// What helps those whose Jump Host is in the Trash, for [`cut_off`].
-pub(crate) fn remedy_after_deletion(jump_host: &str) -> String {
-    format!("{jump_host} is restored or you choose another way")
+/// The Port Forwards that lead over this Host, without those in the Trash.
+pub(crate) fn port_forwards_through(contents: &Contents, host: HostId) -> Vec<PortForward> {
+    let forwards = contents.port_forwards.iter();
+    let forwards = forwards.filter(|forward| forward.deleted_at.is_none());
+    forwards
+        .filter(|forward| forward.host == host)
+        .cloned()
+        .collect()
+}
+
+/// Tells before a Host moves to the Trash what does not work without it. `None` if
+/// nothing depends on it.
+pub(crate) fn needed_by(contents: &Contents, host: HostId, name: &str) -> Option<String> {
+    let remedy = format!("{name} is restored or you choose another way");
+    let hosts = cut_off(&dependents(contents, host), name, &remedy);
+    let remedy = format!("{name} is restored or you choose another host");
+    let forwards = port_forwards_through(contents, host);
+    sentences([hosts, cannot_start(&forwards, "it", &remedy)])
+}
+
+pub(crate) fn sentences(sentences: [Option<String>; 2]) -> Option<String> {
+    let sentences: Vec<_> = sentences.into_iter().flatten().collect();
+    (!sentences.is_empty()).then(|| sentences.join(" "))
+}
+
+/// Tells before a Host is deleted which Port Forwards need it. `remedy` is what helps
+/// then. `None` if there are none.
+pub(crate) fn cannot_start(forwards: &[PortForward], host: &str, remedy: &str) -> Option<String> {
+    let names: Vec<_> = forwards.iter().map(|it| it.name.as_str()).collect();
+    let names = name_list(&names)?;
+    let (forwards, need) = match forwards.len() {
+        1 => ("forward", "needs"),
+        _ => ("forwards", "need"),
+    };
+    Some(format!(
+        "The port {forwards} {names} {need} {host} and cannot start until {remedy}."
+    ))
 }
 
 /// Tells before a Host is deleted who cannot connect without it. `remedy` is what

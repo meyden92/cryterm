@@ -153,15 +153,28 @@ impl Render for RiskBar {
                     cx.notify();
                 }
             }))
-            .on_action(move |_: &ConfirmRisky, window, cx| {
-                if !enter_is_down {
-                    confirm_by_key(window, cx);
+            .on_action({
+                let confirm = confirm_by_key.clone();
+                move |_: &ConfirmRisky, window, cx| match enter_is_down {
+                    true => cx.propagate(),
+                    false => confirm(window, cx),
                 }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() {
                     cx.stop_propagation();
                     escape(window, cx);
+                }
+                // What the action has left. macOS does not tell that Enter is let go while
+                // Cmd is down, but which keys are repeated.
+                if key.key == "enter"
+                    && key.modifiers.platform
+                    && !event.is_held
+                    && cx.platform_info().os == OperatingSystem::Mac
+                {
+                    cx.stop_propagation();
+                    confirm_by_key(window, cx);
                 }
             })
             .occlude()

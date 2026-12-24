@@ -10,7 +10,7 @@ use cryterm_terminal::TerminalSettings;
 
 use crate::{
     KnownHosts, QuickTarget, VaultState,
-    disputed_way::{DisputedWay, disputed_way},
+    disputed_way::{DisputedWay, Goal, disputed_way},
     hosts_area::HostsArea,
     identities::hosts_with_identity,
     login_dialog::SavePlace,
@@ -142,16 +142,23 @@ impl Hosts {
         same.map(|host| host.id)
     }
 
-    /// The Host that leads there, for one that has got another ID.
-    pub(crate) fn at_the_end_of<'a>(&self, way: &[Leg], cx: &'a App) -> Option<&'a Host> {
-        let contents = self.contents(cx)?;
-        self.list(cx).find(|host| route::way(contents, host) == way)
+    /// The Hosts that lead there, for one that has got another ID.
+    pub(crate) fn at_the_end_of<'a>(
+        &self,
+        way: &[Leg],
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Host> {
+        self.contents(cx).into_iter().flat_map(move |contents| {
+            let hosts = self.list(cx);
+            hosts.filter(move |host| route::way(contents, host).is_some_and(|it| it == way))
+        })
     }
 
-    /// See [`route::way`]. `None` for a Host that is not in the Vault.
+    /// See [`route::way`]. `None` also for a Host that is not in the Vault.
     pub(crate) fn way_to(&self, id: HostId, cx: &App) -> Option<Vec<Leg>> {
         let contents = self.contents(cx)?;
-        self.find(id, cx).map(|host| route::way(contents, host))
+        self.find(id, cx)
+            .and_then(|host| route::way(contents, host))
     }
 
     /// Whether both lead to the same address for the same user.
@@ -161,12 +168,6 @@ impl Hosts {
             host.jump_host == other.jump_host
                 && is_reached_at(contents, host, &other.address, other.port, &user)
         })
-    }
-
-    /// The Hosts that have this one as their Jump Host.
-    pub fn dependents(&self, id: HostId, cx: &App) -> Vec<Host> {
-        let contents = self.contents(cx);
-        contents.map_or(Vec::new(), |contents| route::dependents(contents, id))
     }
 
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
@@ -320,6 +321,18 @@ impl Hosts {
         self.way(host, cx).err()
     }
 
+    /// The same for whoever knows only the ID.
+    pub(crate) fn obstacle_to(&self, id: HostId, cx: &App) -> Option<Obstacle> {
+        let contents = self.contents(cx)?;
+        match contents.hosts.iter().find(|host| host.id == id) {
+            None => Some(Obstacle::MissingHost),
+            Some(host) if host.deleted_at.is_some() => Some(Obstacle::HostInTrash {
+                name: host.name.clone(),
+            }),
+            Some(host) => self.obstacle(host, cx),
+        }
+    }
+
     /// How to log in to the Host.
     fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
         let login = self.login(host, cx).ok_or(NoAccess::IdentityInTrash)?;
@@ -373,11 +386,11 @@ impl Hosts {
     /// See [`disputed_way`].
     pub(crate) fn disputed_way(
         &self,
-        host: HostId,
+        goal: Goal,
         accepted: Option<&[EntryValue]>,
         cx: &App,
     ) -> Option<DisputedWay> {
-        disputed_way(host, accepted, self.contents(cx)?)
+        disputed_way(goal, accepted, self.contents(cx)?)
     }
 
     /// Ends these Conflicts with the values that do not apply yet.

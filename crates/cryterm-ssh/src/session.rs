@@ -13,7 +13,7 @@ use tokio::{
 use crate::{
     HostKey, HostKeyPrompt, Login, LoginPrompt, SignaturePrompt,
     agent::Agent,
-    client::Client,
+    client::{Client, Guest},
     connection::{Connection, Limits, broken, leave, log_in_along},
     owner::Question,
 };
@@ -380,7 +380,7 @@ async fn connect(
         path,
         limits,
         Arc::new(events.clone()),
-        agent,
+        agent.map(Guest::Agent),
         shell,
     )
     .await

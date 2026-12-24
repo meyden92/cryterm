@@ -17,8 +17,8 @@ use gpui_kit::{
 use crate::{
     Hosts, PaneTarget, SessionPane, SessionState, ShellPane, Start, TerminalPane, WorkspaceTab,
     Workspaces,
-    disputed_way::{WayWords, ask_about},
-    question::{self, Question},
+    disputed_way::{Goal, WayWords, ask_about},
+    question::{self, Ending, Question},
     route::Obstacle,
     session_pane::ReconnectRequested,
     workspace_tab::TabDropped,
@@ -282,7 +282,8 @@ impl Sessions {
                 _ => return,
             },
         };
-        if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
+        let hosts = self.hosts.read(cx);
+        if let Some(way) = hosts.disputed_way(Goal::Host(host), accepted, cx) {
             let words = WayWords::to_connect();
             let sessions = cx.entity();
             let on_decided = {
@@ -504,9 +505,12 @@ impl Sessions {
         let live = live.iter().flat_map(|tab| tab.read(cx).terminals());
         let live: Vec<_> = live.filter(|terminal| terminal.is_live(cx)).collect();
         let shells = live.iter().filter(|it| it.shell().is_some()).count();
-        let running = [(live.len() - shells, "session"), (shells, "local shell")];
+        let running = [
+            Ending::sessions(live.len() - shells),
+            Ending::local_shells(shells),
+        ];
         let names: Vec<_> = live.iter().map(|terminal| terminal.title(cx)).collect();
-        let question = question::to_close(&running, &[]).filter(|_| names.len() > 1);
+        let question = question::to_end(&running).filter(|_| names.len() > 1);
         let Some((title, answer)) = question else {
             return self.close(tab, window, cx);
         };
@@ -515,7 +519,7 @@ impl Sessions {
             description: format!("This ends {}.", names.join(", ")).into(),
             is_production: false,
             details: None,
-            yes: move || question::answer(answer.clone()),
+            yes: move || question::answer(answer),
         };
         let sessions = cx.entity();
         let on_yes = {

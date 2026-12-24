@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::{Sessions, file_texts::count, first_click::first_click};
+use crate::{Sessions, first_click::first_click};
 
 pub(crate) struct Question<Yes = fn() -> Button> {
     pub title: SharedString,
@@ -31,45 +31,58 @@ pub(crate) fn answer(label: impl Into<SharedString>) -> Button {
     Button::new("answer-yes").primary().label(label)
 }
 
-/// The title of the question before this ends, and what the main button says. Takes how
-/// many of everything go on, with the name of a single one: what is closed and what is
-/// stopped.
-pub(crate) fn to_close(
-    closed: &[(usize, &str)],
-    stopped: &[(usize, &str)],
-) -> Option<(String, String)> {
-    let [closed, stopped] = [closed, stopped].map(|running| {
-        let running = running.iter().filter(|(count, _)| *count > 0);
-        running.collect::<Vec<_>>()
-    });
-    let answer = match (closed.as_slice(), stopped.as_slice()) {
-        ([(_, name)], []) => format!("Close {name}s"),
-        ([], [(_, name)]) => format!("Stop {name}s"),
-        ([], _) => "Stop all".to_owned(),
-        (_, []) => "Close all".to_owned(),
-        _ => "Close and stop all".to_owned(),
-    };
-    let title = match (list(&closed), list(&stopped)) {
-        (None, None) => return None,
-        (Some(closed), None) => format!("Close {closed}?"),
-        (None, Some(stopped)) => format!("Stop {stopped}?"),
-        (Some(names), Some(stopped)) => {
-            let comma = if closed.len() > 1 { "," } else { "" };
-            format!("Close {names}{comma} and stop {stopped}?")
-        }
-    };
-    Some((title, answer))
+/// What goes on until the user closes it.
+pub(crate) struct Ending {
+    pub verb: &'static str,
+    pub count: usize,
+    /// One of them.
+    pub what: &'static str,
+    /// The button if nothing else ends.
+    pub answer: &'static str,
 }
 
-/// Such as "1 session and 2 local shells".
-fn list(running: &[&(usize, &str)]) -> Option<String> {
-    let names = running.iter().map(|(number, name)| count(*number, name));
-    let names: Vec<_> = names.collect();
-    let (last, others) = names.split_last()?;
-    Some(match others {
-        [] => last.clone(),
-        _ => format!("{} and {last}", others.join(", ")),
-    })
+impl Ending {
+    pub fn sessions(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "session",
+            answer: "Close sessions",
+        }
+    }
+
+    pub fn local_shells(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "local shell",
+            answer: "Close local shells",
+        }
+    }
+}
+
+/// The title and the main button of the question before all of this ends. `None` if
+/// nothing does.
+pub(crate) fn to_end(endings: &[Ending]) -> Option<(String, &'static str)> {
+    let endings: Vec<_> = endings.iter().filter(|ending| ending.count > 0).collect();
+    let answer = match endings.as_slice() {
+        [] => return None,
+        [ending] => ending.answer,
+        _ => "Close all",
+    };
+    // What ends in the same way follows the same verb.
+    let same_way = endings.chunk_by(|one, next| one.verb == next.verb);
+    let parts = same_way.map(|endings| {
+        let named = endings.iter().map(|Ending { count, what, .. }| {
+            let plural = if *count == 1 { "" } else { "s" };
+            format!("{count} {what}{plural}")
+        });
+        let named: Vec<_> = named.collect();
+        format!("{} {}", endings[0].verb, named.join(" and "))
+    });
+    let title = parts.collect::<Vec<_>>().join(" and ");
+    let (first, rest) = title.split_at(1);
+    Some((format!("{}{rest}?", first.to_uppercase()), answer))
 }
 
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;

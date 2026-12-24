@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod files;
+pub mod forwards;
 pub mod key_store;
 pub mod log;
 pub mod login_host;

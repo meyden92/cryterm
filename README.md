@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password, shows each shell in a tab and copies [files](#files) between your computer and the hosts. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password, shows each shell in a tab and copies [files](#files) between your computer and the hosts. [Port forwards](#port-forwarding) reach services behind a host without a tab. Deleted hosts, identities, keys and port forwards move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
 
 ## Download a test build
 
@@ -29,7 +29,7 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
 | `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
-| `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell. Also connects for the files of a host, and shows, reads and changes them over SFTP, and reads and writes the files of OpenSSH |
+| `crates/cryterm-ssh` | The SSH session: connects, also over jump hosts, checks the host key, logs in with a key and carries the bytes of a shell or of a port forward. Also connects for the files of a host, and shows, reads and changes them over SFTP, and reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-files` | Files of this device and of a host in one way: shows, creates, renames, moves and deletes them, changes their rights and copies them between any two of these. Also the copies of files that another program edits |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
@@ -71,7 +71,7 @@ At most four connections are set up at the same time, because servers turn some 
 
 ### Production hosts
 
-Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. In ["Files"](#files) it stands above the files of the host, and in every question and dialog before something on the host is deleted, replaced or changed. A host that is not saved cannot be marked.
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions, beside its [port forwards](#port-forwarding) and in the command palette. In ["Files"](#files) it stands above the files of the host, and in every question and dialog before something on the host is deleted, replaced or changed. A host that is not saved cannot be marked.
 
 On such a host, the app holds back what is easily sent by mistake, and a bar above the terminal asks for it. `⌘Enter` on macOS and `Ctrl+Enter` elsewhere send it, Escape discards it, and Enter alone does nothing. A typed command then still stands in its line, so you can change it. The app asks about:
 
@@ -109,7 +109,7 @@ A host that this computer cannot reach itself, for example in a private network,
 - Every host on the way is confirmed and logged in to like any other, with its own user, key and password. Dialogs and messages name the host they are about. The jump hosts see only encrypted data.
 - The address of a host counts as its jump host knows it. The same address behind two jump hosts is two machines, so each has a host key of its own.
 - Each session has its own connection to the jump hosts, and closing one leaves the others alone.
-- Before you delete a jump host, the app names the hosts behind it. Restoring it brings their way back.
+- Before you delete a jump host, the app names the hosts behind it and the [port forwards](#port-forwarding) that need it. Restoring it brings their way back.
 - If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
 - A changed way counts from the next connection on.
 
@@ -130,6 +130,7 @@ When a connected session loses its connection, such as after another network or 
 - Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
 - `ProxyJump` becomes the [jump host](#jump-hosts), also a list of them. A jump host that the vault has already is used as it is. The others come along: they cannot be left out as long as a chosen host needs them. A host has one way in the vault, whichever host is behind it. If the config has another one for it, the preview says so.
 - `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a `ProxyCommand`, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
+- `LocalForward`, `RemoteForward` and `DynamicForward` are left out. The preview and the summary say so for the hosts they concern. Make them yourself in the area ["Forwarding"](#port-forwarding).
 
 Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
 
@@ -173,12 +174,40 @@ Programs on a host, such as `git` or `ssh`, can use keys from the vault without 
 
 If the host does not allow agent forwarding, the tab says so.
 
+## Port forwarding
+
+A port forward carries the connections of other programs through a host, without a tab. The area "Forwarding" holds them. There are three kinds:
+
+| Kind | Listens on | Leads to |
+| :-- | :-- | :-- |
+| Local | This device | One destination that the host can reach, such as a database in its network |
+| Remote | The host | One destination that this device can reach, such as a web server you are working on |
+| Dynamic | This device | Whatever the program asks for, as a SOCKS5 proxy without a password. The host looks up the names |
+
+- **New port forward**, **Edit** and **Duplicate** open a form in the side panel. Without a name, it is called by its ports. The address of a destination counts as the side that connects to it knows it, so `127.0.0.1` in a local port forward is the host itself.
+- A port listens on `127.0.0.1` unless you choose another address, so only programs on the same computer can use it. The form warns about any other address: a port has no password.
+- **Start** and **Stop** are in the list and in the side panel. A double click, Enter and the [command palette](#keyboard-shortcuts) do the same. Any number can run at once, each with a connection of its own.
+- If the host asks something, a dialog does so as [for a session](#passwords), and says which port forward it is for. If it cannot start, the list says why.
+- A change counts from the next start on. The side panel says so while the port forward goes on with the former values.
+- **Delete** stops it and moves it to the [trash](#trash). If another device deletes it, it stops here as well. It goes on if only its host is deleted, but cannot start again without it.
+- **Locking** leaves running port forwards alone: every program and every user of this computer can still use their ports. Those that are still connecting stop.
+
+With "Reconnect automatically", a port forward that was running connects again when the connection is lost: after 1 second at first, and later about once a minute. Until then, programs are refused at once. This has limits:
+
+- Nobody is asked anything meanwhile. If the host wants a password that is not saved or a one-time code, the port forward ends, and "Start" asks. It ends as well if the host rejects the login or [shows another host key](#hosts) than the one you trust.
+- While the vault is locked, it waits, and tries at once after unlocking.
+- A port forward that has ended by itself is marked at "Forwarding" in the sidebar until you start it again or choose "Dismiss" in the side panel.
+
+A running port forward only says that the host is there. Whether the destination answers shows when a program uses it: the side panel tells how many connections are open, how much has gone through since the start, and what went wrong last. The list shows a warning until another connection gets through. None of this is saved.
+
+If more than 4 MB wait for a program that reads nothing for 10 seconds, it loses its connection, because it holds up the others of the same port forward. It may stay if it is the only one, except in a remote port forward, where CryTerm cannot see whether others are waiting.
+
 ## Trash
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds deleted hosts, identities, keys, workspaces, port forwards and snippets for 30 days:
 
-- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. With a workspace, it asks the same about its hosts. The app does not connect to a host whose key or identity is in the trash.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and the question names them. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. The question names both. A port forward stays, but needs another host.
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, or the host of a port forward, the app asks whether that comes back too. With a workspace, it asks the same about its hosts. The app does not connect to a host whose key or identity is in the trash.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and [port forwards](#port-forwarding) cannot start without theirs. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. A port forward stays, but needs another host. The question names all of these hosts, workspaces and port forwards.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -214,9 +243,9 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, workspaces, port forwards, snippets, trusted host keys, the [terminal settings](#terminal-settings), your [keyboard shortcuts](#keyboard-shortcuts) and the trash. What applies to one device alone is not in it: when the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on. The terminal settings and the keyboard shortcuts stay as well if the backup comes from a version of the app that did not back them up yet.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host, an identity or a port forward that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on. So do port forwards that are the same in the backup; all others stop. The terminal settings and the keyboard shortcuts stay as well if the backup comes from a version of the app that did not back them up yet.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
-- **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
+- **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions and port forwards. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 
 In the setup and on the lock screen, the app lets go of a backup that you have opened when you lock, when the computer goes to sleep and after 10 minutes without input. Begin again then.
 
@@ -260,7 +289,7 @@ From then on, signing in takes the place of the master password, and the old rec
 - **Use the recovery code** works without the sync server. The code stays valid, and the vault gets no new password.
 - **[Quick Unlock](#quick-unlock)** works without the sync server as well.
 
-A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one. Before it connects to a host or starts a port forward, it asks if that concerns where and how.
 
 **Turn off sync…** under Settings > Sync ends the sync on this device alone. It sends the last changes and keeps the vault. Your other devices list it as no longer syncing. You choose a master password for it and get a new recovery code. Signing in and the former code do not open it any more. Without a connection it works too, but then the last changes stay on this device, and your other devices list it as before until you remove it there. If you have just reported a device as lost, do that again on another one.
 
@@ -382,13 +411,13 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 
 A shortcut is a function key or a key together with `Cmd` or `Ctrl`, on Windows and Linux also with `Alt`. If the keys belong to another command, the app asks before it takes them away from there. Your shortcuts are in the vault and apply on all your devices, but those for macOS are separate from those for Windows and Linux. While the vault is locked, the default ones apply.
 
-The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+The command palette finds hosts, workspaces, open sessions, port forwards, areas and commands. It starts or stops a port forward, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, local shells run, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written, uploads of open files are done, half copied files are removed and the local shells have ended.
+Quitting and closing the window ask first if sessions are connected, local shells run, port forwards are running or connecting again, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host, an identity or a port forward has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written, uploads of open files are done, half copied files are removed and the local shells have ended.
 
 ## Locking
 
-Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end. Settings > Lock the vault chooses when the vault locks by itself:
+Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions and running [port forwards](#port-forwarding) go on, those still connecting end. Settings > Lock the vault chooses when the vault locks by itself:
 
 - **After inactivity**, the default: after 10 minutes without a key press or a movement of the mouse in CryTerm, or another time from 1 to 60 minutes, and when the computer goes to sleep. What a host writes does not count.
 - **When CryTerm quits**: it stays open until then, also while the computer sleeps.

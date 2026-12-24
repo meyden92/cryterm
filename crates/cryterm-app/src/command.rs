@@ -1,4 +1,4 @@
-use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side, WorkspaceId};
+use cryterm_vault::{Host, HostId, IdentityId, KeyId, PortForwardId, Shortcuts, Side, WorkspaceId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
@@ -56,6 +56,8 @@ pub enum Command {
     ShowIdentity(IdentityId),
     /// Opens the form for a new Identity there.
     NewIdentity,
+    /// Opens the form for a new Port Forward.
+    NewPortForward,
     /// Shows the confirmed host keys of this address there.
     ShowHostKeys {
         address: String,
@@ -75,14 +77,25 @@ pub enum Command {
     BrowseFiles(HostId),
     /// Shows this terminal and its tab.
     ShowTerminal(EntityId),
+    /// Starts or stops the Port Forward. Shows it instead if it cannot start.
+    TogglePortForward(PortForwardId),
     /// Closes the Vault and leaves nothing but the lock screen.
     Lock,
-    /// Ends the app, but asks before that if a Session is connected or if something
-    /// would be lost.
+    /// Ends the app, but asks before that if a Session is connected, if a Port Forward
+    /// is running or if something would be lost.
     Quit,
 }
 
 impl Command {
+    /// Shows the confirmed keys of the Host.
+    pub(crate) fn show_host_keys(host: &Host) -> Self {
+        Self::ShowHostKeys {
+            address: host.address.clone(),
+            port: host.port,
+            jump_host: host.jump_host,
+        }
+    }
+
     /// The keys that are bound to it on this system.
     pub(crate) fn keys(&self, cx: &App) -> Option<Keystroke> {
         let entry = COMMANDS.iter().find(|entry| entry.command == *self)?;
@@ -180,6 +193,14 @@ pub const COMMANDS: &[CommandEntry] = &[
         command: Command::ImportHosts,
         title: "Import hosts",
         icon: IconName::Import,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        id: "new-port-forward",
+        command: Command::NewPortForward,
+        title: "New port forward",
+        icon: IconName::ArrowLeftRight,
         shortcut: None,
         is_offered: |_, _| true,
     },

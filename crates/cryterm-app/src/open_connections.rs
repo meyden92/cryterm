@@ -1,53 +1,49 @@
-use std::{mem, pin::Pin, rc::Rc};
+use std::{mem, rc::Rc};
 
-use cryterm_ssh::{FilesHandle, SessionHandle};
+use cryterm_ssh::{FilesHandle, ForwardHandle, SessionHandle};
 use gpui_kit::{App, Global};
 
-/// Every connection to a Host that is not over yet, no matter what for. The app quits
-/// after its window and with it the owners are gone, but still has to say goodbye to
-/// the Hosts.
+/// Every connection to a Host that is not over yet. The app quits after its window and
+/// with it their owners are gone, but still has to say goodbye to the Hosts.
 #[derive(Default)]
-struct OpenConnections(Vec<Rc<dyn Connection>>);
+struct OpenConnections(Vec<OpenConnection>);
 
 impl Global for OpenConnections {}
 
-pub(crate) trait Connection {
-    fn close(&self);
-    fn is_ended(&self) -> bool;
-    /// Resolves once the Host has been told.
-    fn ended(&self) -> Pin<Box<dyn Future<Output = ()>>>;
+pub(crate) enum OpenConnection {
+    Session(Rc<SessionHandle>),
+    PortForward(Rc<ForwardHandle>),
+    Files(FilesHandle),
 }
 
-impl Connection for SessionHandle {
-    fn close(&self) {
-        self.close();
-    }
-
+impl OpenConnection {
     fn is_ended(&self) -> bool {
-        self.is_ended()
+        match self {
+            Self::Session(session) => session.is_ended(),
+            Self::PortForward(forward) => forward.is_ended(),
+            Self::Files(files) => files.is_ended(),
+        }
     }
 
-    fn ended(&self) -> Pin<Box<dyn Future<Output = ()>>> {
-        Box::pin(self.ended())
-    }
-}
-
-impl Connection for FilesHandle {
     fn close(&self) {
-        self.close();
+        match self {
+            Self::Session(session) => session.close(),
+            Self::PortForward(forward) => forward.stop(),
+            Self::Files(files) => files.close(),
+        }
     }
 
-    fn is_ended(&self) -> bool {
-        self.is_ended()
-    }
-
-    fn ended(&self) -> Pin<Box<dyn Future<Output = ()>>> {
-        Box::pin(self.ended())
+    async fn ended(&self) {
+        match self {
+            Self::Session(session) => session.ended().await,
+            Self::PortForward(forward) => forward.ended().await,
+            Self::Files(files) => files.ended().await,
+        }
     }
 }
 
-/// Lets [`end_all`] know of the connection. Its owner still has to close it.
-pub(crate) fn remember(connection: Rc<dyn Connection>, cx: &mut App) {
+/// Lets [`end_all`] end the connection.
+pub(crate) fn remember(connection: OpenConnection, cx: &mut App) {
     let open = &mut cx.default_global::<OpenConnections>().0;
     open.retain(|connection| !connection.is_ended());
     open.push(connection);

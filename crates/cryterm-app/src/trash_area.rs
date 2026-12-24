@@ -24,7 +24,7 @@ use crate::{
     AreaContext, VaultState,
     hosts::name_in_use,
     question::{Alternative, Question, answer, ask, ask_with_alternative},
-    route::{cut_off, name_list},
+    route::{cannot_start, cut_off, dependents, name_list, port_forwards_through, sentences},
     row_selection::RowSelection,
 };
 
@@ -95,8 +95,8 @@ fn purge(ids: &[EntryId], contents: &mut Contents) {
     }
 }
 
-/// What the entry needs and is in the Trash as well: its Identity and its keys,
-/// those of its Identity included, or its Hosts with all that these need.
+/// What the entry needs and is in the Trash as well: its Hosts, its Identity and its
+/// keys, and what those need.
 fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
     let key = |login: &Login| login.key.map(EntryId::Key);
     let identity = |id: IdentityId| {
@@ -116,17 +116,21 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
             used
         })
     };
+    let with_host = |id| [EntryId::Host(id)].into_iter().chain(host(id));
     let used: Vec<_> = match id {
-        // Without its Host, a Port Forward still tells which one is missing.
-        EntryId::Key(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => Vec::new(),
+        EntryId::Key(_) | EntryId::Snippet(_) => Vec::new(),
         EntryId::Identity(id) => identity(id),
         EntryId::Host(id) => host(id),
         EntryId::Workspace(id) => {
             let workspaces = contents.workspaces.iter();
             let workspace = workspaces.filter(|workspace| workspace.id == id);
-            let hosts = workspace.flat_map(hosts_in);
-            hosts
-                .flat_map(|id| [EntryId::Host(id)].into_iter().chain(host(id)))
+            workspace.flat_map(hosts_in).flat_map(with_host).collect()
+        }
+        EntryId::PortForward(id) => {
+            let forwards = contents.port_forwards.iter();
+            let forward = forwards.filter(|forward| forward.id == id);
+            forward
+                .flat_map(|forward| with_host(forward.host))
                 .collect()
         }
     };
@@ -374,27 +378,39 @@ impl TrashArea {
         ask(question, purge, self.context.sessions.clone(), window, cx);
     }
 
-    /// Tells who cannot connect without the Hosts among the entries.
+    /// Tells what does not work without the Hosts among the entries.
     fn cut_off(&self, ids: &[EntryId], cx: &App) -> Option<String> {
-        let hosts = self.context.hosts.read(cx);
-        let mut dependents = Vec::new();
+        let contents = self.context.vault.read(cx).contents()?;
+        let mut cut_off_hosts = Vec::new();
         let mut jump_hosts = Vec::new();
+        let mut forwards = Vec::new();
+        let mut hosts_of_forwards = Vec::new();
         for entry in self.entries(cx) {
             if let EntryId::Host(id) = entry.id
                 && ids.contains(&entry.id)
             {
-                let behind = hosts.dependents(id, cx);
+                let behind = dependents(contents, id);
                 if !behind.is_empty() {
-                    jump_hosts.push(entry.name);
-                    dependents.extend(behind);
+                    jump_hosts.push(entry.name.clone());
+                    cut_off_hosts.extend(behind);
+                }
+                let through = port_forwards_through(contents, id);
+                if !through.is_empty() {
+                    hosts_of_forwards.push(entry.name);
+                    forwards.extend(through);
                 }
             }
         }
-        let jump_host = match jump_hosts.as_slice() {
-            [name] => name,
-            _ => "hosts in the trash",
+        let one_or_several = |names: Vec<String>| match <[_; 1]>::try_from(names) {
+            Ok([name]) => name,
+            Err(_) => "hosts in the trash".to_owned(),
         };
-        cut_off(&dependents, jump_host, "you choose another way")
+        let jump_host = one_or_several(jump_hosts);
+        let host = one_or_several(hosts_of_forwards);
+        sentences([
+            cut_off(&cut_off_hosts, &jump_host, "you choose another way"),
+            cannot_start(&forwards, &host, "you choose another host"),
+        ])
     }
 
     fn row(&mut self, entry: Entry, is_tab_stop: bool, cx: &Context<Self>) -> ListRow {

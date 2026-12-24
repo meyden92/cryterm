@@ -8,6 +8,7 @@ use crate::{
     HostKey, HostKeyPrompt, SessionTimings,
     agent::Agent,
     owner::{Owner, Question},
+    port_forward::{RemoteChannel, RemotePort},
     transport::SharedConnection,
 };
 
@@ -66,15 +67,22 @@ pub(crate) fn config(
 }
 
 /// Answers russh's question about the host key and keeps the Host from opening
-/// channels other than those for its agent.
+/// channels other than those for its guest.
 pub(crate) struct Client {
     /// The keys to insist on. Without any, the owner is asked.
     pub(crate) known_host_keys: Vec<HostKey>,
     pub(crate) owner: Owner,
     /// russh reads nothing while it waits for the answer.
     pub(crate) connection: SharedConnection,
-    /// For a Host with agent forwarding.
-    pub(crate) agent: Option<Agent>,
+    pub(crate) guest: Option<Guest>,
+}
+
+/// What the Host may open channels to.
+pub(crate) enum Guest {
+    /// With agent forwarding.
+    Agent(Agent),
+    /// For a port that the Host has opened for CryTerm.
+    RemotePort(RemotePort),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,7 +131,7 @@ impl client::Handler for Client {
         Ok(true)
     }
 
-    // CryTerm asks a Host for no channels but those for its agent. Dropping the
+    // CryTerm asks a Host for no channels but those for its guest. Dropping the
     // reply rejects it, while russh accepts by default and keeps it until the Host closes it.
     // Only channels of an unknown type are rejected by russh itself.
 
@@ -142,7 +150,7 @@ impl client::Handler for Client {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), ClientError> {
-        if let Some(agent) = &self.agent
+        if let Some(Guest::Agent(agent)) = &self.guest
             && agent.serve(channel)
         {
             reply.accept().await;
@@ -186,14 +194,17 @@ impl client::Handler for Client {
 
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         _address: &str,
-        _port: u32,
+        port: u32,
         _originator_address: &str,
         _originator_port: u32,
-        _reply: ChannelOpenHandle,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), ClientError> {
+        if let Some(Guest::RemotePort(remote_port)) = &self.guest {
+            remote_port.offer(port, RemoteChannel { channel, reply });
+        }
         Ok(())
     }
 
