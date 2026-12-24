@@ -12,12 +12,11 @@ use crate::{
     vault_form::{named_problem, problem},
 };
 
-/// Asks for the name of a key or, with [`Self::for_group`], of a Group.
+/// Asks for the name of a key or, with another [`Self::check`], of something else.
 pub(crate) struct NameForm {
     name: Entity<InputState>,
-    is_empty: bool,
-    /// What the form says if there is no name.
-    missing: &'static str,
+    check: fn(&str) -> Option<&'static str>,
+    problem: Option<&'static str>,
     on_name: OnResult<String>,
     /// Whether what has the name now was deleted since the form opened.
     is_gone: Box<dyn Fn(&App) -> bool>,
@@ -33,11 +32,17 @@ impl NameForm {
         let name = name.into();
         Self {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
-            is_empty: false,
-            missing: "The key needs a name.",
+            check: |name| name.is_empty().then_some("The key needs a name."),
+            problem: None,
             on_name: Box::new(on_name),
             is_gone: Box::new(|_| false),
         }
+    }
+
+    /// Tells what is wrong with a name.
+    pub fn check(mut self, check: fn(&str) -> Option<&'static str>) -> Self {
+        self.check = check;
+        self
     }
 
     /// Offers to add the key again once it is gone.
@@ -45,18 +50,13 @@ impl NameForm {
         self.is_gone = Box::new(is_gone);
         self
     }
-
-    pub fn for_group(mut self) -> Self {
-        self.missing = "The group needs a name.";
-        self
-    }
 }
 
 impl DialogForm for NameForm {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        self.is_empty = name.is_empty();
-        if self.is_empty {
+        self.problem = (self.check)(&name);
+        if self.problem.is_some() {
             self.name.update(cx, |name, cx| name.focus(window, cx));
             cx.notify();
             return;
@@ -83,6 +83,6 @@ impl Render for NameForm {
                 form.child(named_problem("entry-gone", text))
             })
             .child(Input::new(&self.name).aria_label("Name"))
-            .when(self.is_empty, |form| form.child(problem(self.missing)))
+            .children(self.problem.map(problem))
     }
 }

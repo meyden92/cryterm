@@ -265,11 +265,27 @@ impl<'a> Window<'a> {
 
     /// Presses the mouse button where the pointer is.
     pub fn press_mouse(&mut self) {
+        self.press_mouse_for(1);
+    }
+
+    /// Clicks there once more, for the system the second half of a double click.
+    pub fn click_again(&mut self) {
+        self.press_mouse_for(2);
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+    }
+
+    fn press_mouse_for(&mut self, click_count: usize) {
         let position = self.update(|window, _| window.mouse_position());
         self.dispatch(MouseDownEvent {
             button: MouseButton::Left,
             position,
-            click_count: 1,
+            click_count,
             ..Default::default()
         });
     }

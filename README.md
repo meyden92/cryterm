@@ -42,9 +42,11 @@ The builds are not signed, so macOS and Windows warn before the first start:
 
 The area "Hosts" holds the hosts in the vault:
 
-- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user with one of the [SSH keys](#ssh-keys) in the vault, a [password](#passwords), both or neither, or an [identity](#identities). Without a name it is called by its address. Enter saves, Escape gives up.
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a way to log in: either a login of its own, which is a user with one of the [SSH keys](#ssh-keys) in the vault, a [password](#passwords), both or neither, or an [identity](#identities). Without a name it is called by its address. Enter saves, except in the note, and Escape gives up.
 - **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
+- **Note** is free text about a host. The side panel shows it, also beside a session.
 - **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 

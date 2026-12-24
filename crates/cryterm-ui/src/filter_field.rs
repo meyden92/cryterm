@@ -1,6 +1,6 @@
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, Pixels, Render,
-    Role, SharedString, Subscription, TestSupportExt, Window,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Render, Role,
+    SharedString, Subscription, TestSupportExt, Window,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, ThemeStyled,
@@ -12,12 +12,11 @@ use gpui_kit::{
     px,
 };
 
-use crate::{TruncatedText, tokens};
+use crate::{TagChip, tokens};
 
 /// What is left for the text beside the chips. Without it, the text gets a line of
 /// its own.
 const TEXT_MIN_WIDTH: Pixels = px(80.);
-const CHIP_MAX_WIDTH: Pixels = px(160.);
 
 /// Narrows down what a view shows, by a text and by chips in front of it. Escape
 /// clears both, and Backspace takes away the last chip once there is no text.
@@ -77,6 +76,11 @@ impl FilterField {
         self.changed(cx);
     }
 
+    pub fn set_chips(&mut self, chips: Vec<SharedString>, cx: &mut Context<Self>) {
+        self.chips = chips;
+        self.changed(cx);
+    }
+
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Emits nothing itself.
         self.text
@@ -103,34 +107,17 @@ impl FilterField {
     }
 
     fn chip(&self, index: usize, chip: &SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        // As high as the text, also in a line of its own.
         div()
-            .id(("chip", index))
-            .test_support()
-            .role(Role::Label)
-            .aria_label(chip.clone())
-            .max_w(CHIP_MAX_WIDTH)
-            // As high as the text, also in a line of its own.
             .my(tokens::SPACE_XS)
-            .flex()
-            .items_center()
-            .gap(tokens::SPACE_XS)
-            .px(tokens::SPACE_XS)
-            .rounded(tokens::RADIUS_S)
-            .bg(Hsla::from(tokens::RAISED))
-            .text_size(tokens::FONT_SIZE_S)
-            .text_color(tokens::TEXT_MUTED)
-            .child(TruncatedText::new("text", chip.clone()))
             .child(
-                Button::new("remove")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Close)
-                    .accessibility_label(format!("Remove {chip}"))
-                    .on_click(cx.listener(move |field, _, window, cx| {
+                TagChip::new(("chip", index), chip.clone()).on_remove(cx.listener(
+                    move |field, _, window, cx| {
                         field.chips.remove(index);
                         field.text.focus_handle(cx).focus(window, cx);
                         field.changed(cx);
-                    })),
+                    },
+                )),
             )
     }
 }
