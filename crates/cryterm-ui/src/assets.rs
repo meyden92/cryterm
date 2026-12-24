@@ -10,6 +10,7 @@ assets::icon_assets!(
         CloudCheck,
         CloudOff,
         CodeXml,
+        Columns2,
         Ellipsis,
         GitMerge,
         Import,
@@ -19,6 +20,7 @@ assets::icon_assets!(
         Lock,
         Power,
         RefreshCw,
+        Rows2,
         Server,
         Trash
     ]

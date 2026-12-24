@@ -1,15 +1,15 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
-use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
-use cryterm_vault::{Host, HostLogin, KeyId, Login, RecoveryCode, VaultError};
+use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
+use cryterm_vault::{Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError};
 use gpui_kit::{
-    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Entity,
-    EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
+    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, DragMoveEvent,
+    Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
     Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable, TitleBar, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         dialog::{DialogEntrance, DialogFooter, DialogId},
         kbd::Kbd,
@@ -18,6 +18,7 @@ use gpui_kit::{
     },
     deferred, div,
     prelude::*,
+    px,
 };
 
 use crate::{
@@ -28,7 +29,7 @@ use crate::{
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
-    command_palette,
+    command_palette::{self, QuickConnect},
     hosts::blank_host,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
@@ -40,6 +41,7 @@ use crate::{
     shortcuts,
     side_panel::{SidePanel, Subject},
     sync_indicator::SyncIndicator,
+    tab_drag::{TabDrag, TabDragPreview},
     vault_state::{KeyProblem, explain},
 };
 
@@ -108,6 +110,8 @@ pub struct AppWindow {
     is_still_typing: bool,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
+    /// Whether a dragged tab goes behind the one below the pointer instead of before it.
+    drops_after: bool,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
@@ -158,6 +162,7 @@ impl AppWindow {
             is_locked_by_hand: false,
             is_still_typing: false,
             revealed: None,
+            drops_after: false,
             side_panel_open: true,
             _subscriptions: [
                 cx.on_focus_lost(window, Self::restore_focus),
@@ -479,27 +484,41 @@ impl AppWindow {
                     ],
                     placeholder: command_palette::PLACEHOLDER,
                     nothing_found: "Nothing found".into(),
-                    quick_connect: Some(self.hosts.clone()),
+                    quick_connect: Some(QuickConnect {
+                        hosts: self.hosts.clone(),
+                        side: None,
+                    }),
                 };
                 self.open_palette(offer, window, cx);
             }
-            Command::NewSession => {
-                let hosts = self.hosts.read(cx);
-                let offer = command_palette::Offer {
-                    groups: command_palette::targets(
-                        self,
-                        |PaneTarget::Host(host)| Command::Connect(host.id),
-                        cx,
-                    ),
-                    placeholder: "Find a host",
-                    nothing_found: match hosts.list(cx).next() {
-                        None => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
-                        Some(_) => "No host found".into(),
-                    },
-                    quick_connect: Some(self.hosts.clone()),
-                };
-                self.open_palette(offer, window, cx);
+            Command::NewSession => self.offer_targets(None, window, cx),
+            Command::SplitRight => self.offer_split(Side::Right, window, cx),
+            Command::SplitBelow => self.offer_split(Side::Below, window, cx),
+            Command::Split(side, target) => {
+                let PaneTarget::Host(host) = &target;
+                if self.hosts.read(cx).obstacle(host, cx).is_some() {
+                    return self.show_obstacle(host.id, window, cx);
+                }
+                self.sessions.update(cx, |sessions, cx| {
+                    sessions.split(side, target, window, cx);
+                });
             }
+            Command::MoveToNewTab => self.sessions.update(cx, |sessions, cx| {
+                if let Some(id) = sessions.active_terminal(cx).map(TerminalPane::id) {
+                    sessions.move_to_new_tab(id, window, cx);
+                }
+            }),
+            Command::GoToTerminal(side) => self.sessions.update(cx, |sessions, cx| {
+                let tab = sessions.active().map(|tab| tab.read(cx));
+                if let Some(id) = tab.and_then(|tab| tab.neighbour(side, cx)) {
+                    sessions.show_terminal(id, window, cx);
+                }
+            }),
+            Command::CloseTerminal => self.sessions.update(cx, |sessions, cx| {
+                if let Some(id) = sessions.active_terminal(cx).map(TerminalPane::id) {
+                    sessions.close_terminal(id, window, cx);
+                }
+            }),
             Command::OpenAnotherSession => {
                 if let Some(host) = self.host_with_session(cx) {
                     self.sessions
@@ -523,7 +542,7 @@ impl AppWindow {
             }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
                 if let Some(tab) = sessions.active().map(Entity::entity_id) {
-                    sessions.close(tab, window, cx);
+                    sessions.ask_to_close(tab, window, cx);
                 }
             }),
             Command::ToggleSidePanel => {
@@ -560,25 +579,23 @@ impl AppWindow {
                     return;
                 };
                 if self.sessions.read(cx).obstacle(&host, cx).is_some() {
-                    // The side panel tells why.
-                    let area = self.show_with_side_panel::<HostsArea>(window, cx);
-                    area.update(cx, |area, cx| area.select(id, window, cx));
+                    self.show_obstacle(id, window, cx);
                 } else {
                     self.sessions
                         .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                 }
             }
-            Command::QuickConnect(target) => {
+            Command::QuickConnect(target, side) => {
                 let hosts = self.hosts.read(cx);
                 if let Some(host) = hosts.for_target(&target, cx) {
-                    return self.run(Command::Connect(host.id), window, cx);
+                    return self.run(open_host(host, side), window, cx);
                 }
                 match hosts.keys_by_use(cx).as_slice() {
-                    [] => self.connect_with(target, None, window, cx),
-                    [key] => self.connect_with(target, Some(key.id), window, cx),
+                    [] => self.connect_with(target, None, side, window, cx),
+                    [key] => self.connect_with(target, Some(key.id), side, window, cx),
                     keys => {
                         let offer = command_palette::Offer {
-                            groups: vec![command_palette::keys(&target, keys)],
+                            groups: vec![command_palette::keys(&target, side, keys)],
                             placeholder: "Find a key",
                             nothing_found: "No key found".into(),
                             quick_connect: None,
@@ -587,7 +604,9 @@ impl AppWindow {
                     }
                 }
             }
-            Command::ConnectWith(target, key) => self.connect_with(target, key, window, cx),
+            Command::ConnectWith(target, key, side) => {
+                self.connect_with(target, key, side, window, cx);
+            }
             Command::ShowTerminal(id) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show_terminal(id, window, cx)),
@@ -597,11 +616,45 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Every time in a new tab.
+    /// Opens the Command Palette with all that a new terminal can be for. With a side, it
+    /// comes there beside the active one, or else into a new tab.
+    fn offer_targets(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_hosts = self.hosts.read(cx).list(cx).next().is_some();
+        let then = |PaneTarget::Host(host)| open_host(&host, side);
+        let offer = command_palette::Offer {
+            groups: command_palette::targets(self, then, cx),
+            placeholder: "Find a host",
+            nothing_found: match has_hosts {
+                false => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
+                true => "No host found".into(),
+            },
+            quick_connect: Some(QuickConnect {
+                hosts: self.hosts.clone(),
+                side,
+            }),
+        };
+        self.open_palette(offer, window, cx);
+    }
+
+    fn offer_split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.sessions.read(cx).active();
+        if tab.is_some_and(|tab| tab.read(cx).can_split(side)) {
+            self.offer_targets(Some(side), window, cx);
+        }
+    }
+
+    /// Shows the Host, because nobody can log in to it. The side panel tells why.
+    fn show_obstacle(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        let area = self.show_with_side_panel::<HostsArea>(window, cx);
+        area.update(cx, |area, cx| area.select(host, window, cx));
+    }
+
+    /// Every time in a new terminal.
     fn connect_with(
         &self,
         target: QuickTarget,
         key: Option<KeyId>,
+        side: Option<Side>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -617,8 +670,13 @@ impl AppWindow {
             last_used: Some(SystemTime::now()),
             ..blank_host()
         };
-        self.sessions
-            .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
+        self.sessions.update(cx, |sessions, cx| {
+            let target = PaneTarget::Host(Box::new(host));
+            match side {
+                Some(side) => sessions.split(side, target, window, cx),
+                None => sessions.open(target, window, cx),
+            }
+        });
     }
 
     /// Closes the window, with which the app ends. Waits for what
@@ -829,23 +887,68 @@ impl AppWindow {
             .prefix(Icon::new(IconName::Lock).size(tokens::FONT_SIZE_L))
             .on_click(self.show_on_click(None))
             .capture_any_mouse_down(leave_keyboard);
-        let tabs = sessions.tabs().iter().map(|tab| {
+        let insert_after = self.drops_after;
+        let drop_color = cx.theme().drop_target;
+        let tabs = sessions.tabs().iter().enumerate().map(|(index, tab)| {
             let id = tab.entity_id();
+            let drag = TabDrag(tab.clone());
+            let group = SharedString::from(format!("tab-{index}"));
             let tab = tab.read(cx);
             let title = tab.title(cx);
             Tab::new()
                 .label(title.clone())
                 .prefix(state_mark(tab, cx))
                 .suffix(
-                    Button::new("close")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Close)
-                        .accessibility_label(format!("Close {title}"))
-                        .on_click(self.close_on_click(id)),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(tokens::SPACE_XS)
+                        .when(tab.is_production(cx), |suffix| {
+                            suffix.child(ProductionMark::new("production").short())
+                        })
+                        .child(
+                            Button::new("close")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .accessibility_label(format!("Close {title}"))
+                                .on_click(self.close_on_click(id)),
+                        ),
                 )
-                .tooltip(TruncatedText::tooltip("tab-title", title))
+                .tooltip(TruncatedText::tooltip("tab-title", title.clone()))
                 .on_click(self.show_on_click(Some(id)))
+                .on_drag(drag, move |_, _, _, cx| {
+                    let title = title.clone();
+                    cx.new(|_| TabDragPreview(title))
+                })
+                // Every tab hears of every move.
+                .on_drag_move(
+                    cx.listener(|app_window, event: &DragMoveEvent<TabDrag>, _, cx| {
+                        let position = event.event.position;
+                        let after = position.x > event.bounds.center().x;
+                        if event.bounds.contains(&position) && app_window.drops_after != after {
+                            app_window.drops_after = after;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_drop(cx.listener(move |app_window, drag, _, cx| {
+                    app_window.drop_tab(drag, index, cx);
+                }))
+                .group(group.clone())
+                // Shows where a dragged tab would go.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .map(|line| match insert_after {
+                            true => line.right_0(),
+                            false => line.left_0(),
+                        })
+                        .group_drag_over::<TabDrag>(group, move |line| line.bg(drop_color)),
+                )
                 .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
                     let close = self.close_on_click(id);
@@ -870,7 +973,6 @@ impl AppWindow {
             })
             .disabled(!has_side_panel)
             .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
-        let sessions = self.sessions.clone();
         // In a bar of its own the Vault stays when the others scroll.
         let vault = TabBar::new("vault-tab")
             .folder()
@@ -881,10 +983,7 @@ impl AppWindow {
             .track_scroll(&self.tabs_scroll)
             .max_width(tokens::TAB_MAX_WIDTH)
             .when_some(shown_position, TabBar::selected_index)
-            .children(tabs.map(|tab| tab.text_size(tokens::FONT_SIZE_M)))
-            .on_reorder(move |from, to, _, cx| {
-                sessions.update(cx, |sessions, cx| sessions.reorder(from + 1, to + 1, cx));
-            });
+            .children(tabs.map(|tab| tab.text_size(tokens::FONT_SIZE_M)));
         let new_session = Button::new("new-session")
             .small()
             .ghost()
@@ -924,6 +1023,19 @@ impl AppWindow {
             )
     }
 
+    /// Moves the dragged tab to the side of the one at `index` where the pointer is.
+    fn drop_tab(&self, TabDrag(dragged): &TabDrag, index: usize, cx: &mut Context<Self>) {
+        let target = index + usize::from(self.drops_after);
+        self.sessions.update(cx, |sessions, cx| {
+            let from = sessions.tabs().iter().position(|tab| tab == dragged);
+            if let Some(from) = from {
+                // Its old place closes first.
+                let to = target - usize::from(target > from);
+                sessions.reorder(from + 1, to + 1, cx);
+            }
+        });
+    }
+
     fn show_on_click(
         &self,
         tab: Option<EntityId>,
@@ -937,7 +1049,7 @@ impl AppWindow {
         move |_, window, cx| {
             // The click is not for the tab, which would show it.
             cx.stop_propagation();
-            sessions.update(cx, |sessions, cx| sessions.close(tab, window, cx));
+            sessions.update(cx, |sessions, cx| sessions.ask_to_close(tab, window, cx));
         }
     }
 
@@ -1258,6 +1370,14 @@ impl AppWindow {
                        settings.";
         let notice = notice("quick-unlock-notice", message, dismiss);
         Some(notice.child(show_settings.small().label("Show settings")))
+    }
+}
+
+/// Shows the terminal of the Host, or always opens another one beside the active one.
+fn open_host(host: &Host, side: Option<Side>) -> Command {
+    match side {
+        Some(side) => Command::Split(side, PaneTarget::Host(Box::new(host.clone()))),
+        None => Command::Connect(host.id),
     }
 }
 

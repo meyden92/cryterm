@@ -41,6 +41,7 @@ pub struct LoginHost {
     key: VaultKey,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    size: Arc<Mutex<(u32, u32)>>,
     /// Every new value ends the connections of the moment.
     hang_up: watch::Sender<()>,
     /// The Host lives in it.
@@ -56,6 +57,7 @@ struct Handler {
     neighbours: Option<Neighbours>,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    size: Arc<Mutex<(u32, u32)>>,
 }
 
 impl LoginHost {
@@ -101,12 +103,14 @@ impl LoginHost {
         });
         let received = Arc::default();
         let typed = Arc::default();
+        let size = Arc::default();
         let handler = Handler {
             password,
             second,
             neighbours,
             received: Arc::clone(&received),
             typed: Arc::clone(&typed),
+            size: Arc::clone(&size),
         };
         let hang_up = watch::Sender::new(());
         let sender = hang_up.clone();
@@ -130,6 +134,7 @@ impl LoginHost {
             key: VaultKey::generate(&format!("{name}-key")),
             received,
             typed,
+            size,
             hang_up,
             _runtime: runtime,
         }
@@ -159,6 +164,11 @@ impl LoginHost {
     /// What has come from the terminals.
     pub fn typed(&self) -> String {
         String::from_utf8(self.typed.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The columns and rows that a terminal has reported last.
+    pub fn size(&self) -> (u32, u32) {
+        *self.size.lock().unwrap()
     }
 
     /// Ends every connection.
@@ -275,14 +285,28 @@ impl server::Handler for Handler {
         &mut self,
         channel: ChannelId,
         _term: &str,
-        _columns: u32,
-        _rows: u32,
+        columns: u32,
+        rows: u32,
         _pixel_width: u32,
         _pixel_height: u32,
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        *self.size.lock().unwrap() = (columns, rows);
         session.channel_success(channel)
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        columns: u32,
+        rows: u32,
+        _pixel_width: u32,
+        _pixel_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.size.lock().unwrap() = (columns, rows);
+        Ok(())
     }
 
     async fn data(

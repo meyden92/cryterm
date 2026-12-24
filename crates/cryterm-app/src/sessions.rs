@@ -1,23 +1,30 @@
 use std::rc::Rc;
 
 use cryterm_ssh::SessionTimings;
-use cryterm_vault::{Conflict, EntryValue, Host, HostId};
-use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, SharedString, Window, component::button::Button,
-};
+use cryterm_vault::{EntryValue, Host, HostId, Layout, Side};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
 use crate::{
     Hosts, PaneTarget, SessionPane, SessionState, TerminalPane, WorkspaceTab,
-    disputed_way::DisputedWay,
-    question::{Alternative, ask_with_alternative},
+    disputed_way::{WayWords, ask_about},
+    question::{self, Question},
     route::Obstacle,
     session_pane::ReconnectRequested,
+    workspace_tab::TabDropped,
 };
+
+/// Where a new terminal goes.
+#[derive(Clone, Copy)]
+enum Place {
+    NewTab,
+    /// On this side of a terminal, or into a new tab if that is gone.
+    Beside(EntityId, Side),
+}
 
 /// The Session that the user wants to begin.
 #[derive(Clone)]
 enum Beginning {
-    InNewTab(Box<Host>),
+    New(Box<Host>, Place),
     /// In a terminal that has had one.
     Again(EntityId),
 }
@@ -80,10 +87,35 @@ impl Sessions {
 
     /// Starts this in a new tab.
     pub fn open(&mut self, target: PaneTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(Place::NewTab, target, window, cx);
+    }
+
+    /// Starts this on that side of the active terminal, if it has room for it.
+    pub fn split(
+        &mut self,
+        side: Side,
+        target: PaneTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active().map(|tab| tab.read(cx)) else {
+            return;
+        };
+        if tab.can_split(side) {
+            let beside = tab.active().id();
+            self.open_at(Place::Beside(beside, side), target, window, cx);
+        }
+    }
+
+    fn open_at(
+        &mut self,
+        place: Place,
+        target: PaneTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match target {
-            PaneTarget::Host(host) => {
-                self.begin(Beginning::InNewTab(host), None, window, cx);
-            }
+            PaneTarget::Host(host) => self.begin(Beginning::New(host, place), None, window, cx),
         }
     }
 
@@ -98,17 +130,33 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let host = match &beginning {
-            Beginning::InNewTab(host) => host.id,
+            Beginning::New(host, _) => host.id,
             Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
                 Some(pane) if pane.has_ended() => pane.host().id,
                 _ => return,
             },
         };
         if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
-            return self.ask_about(way, beginning, window, cx);
+            let words = WayWords {
+                title: "Connect with the current values?",
+                use_current: "Connect with current",
+                use_others: "Use this and connect",
+            };
+            let sessions = cx.entity();
+            let on_decided = {
+                let sessions = sessions.clone();
+                move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+                    let beginning = beginning.clone();
+                    sessions.update(cx, |sessions, cx| {
+                        sessions.begin(beginning, Some(&accepted), window, cx);
+                    });
+                }
+            };
+            let hosts = self.hosts.clone();
+            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
         }
         match beginning {
-            Beginning::InNewTab(host) => self.open_tab(&host, window, cx),
+            Beginning::New(host, place) => self.connect_new(&host, place, window, cx),
             Beginning::Again(id) => {
                 if let Some(pane) = self.session(id, cx).cloned() {
                     pane.update(cx, |pane, cx| pane.reconnect(window, cx));
@@ -117,73 +165,13 @@ impl Sessions {
         }
     }
 
-    fn ask_about(
-        &self,
-        way: DisputedWay,
-        beginning: Beginning,
+    fn connect_new(
+        &mut self,
+        host: &Host,
+        place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let sessions = cx.entity();
-        let current: Rc<[_]> = way.current.clone().into();
-        let alternative = way.others.clone().map(|others| {
-            let (sessions, beginning) = (sessions.clone(), beginning.clone());
-            let current = current.clone();
-            Alternative {
-                button: || Button::new("use-others").label("Use this and connect"),
-                on_click: Rc::new(move |window, cx| {
-                    let (others, beginning) = (others.clone(), beginning.clone());
-                    sessions.update(cx, |sessions, cx| {
-                        sessions.use_others(others, &current, beginning, window, cx);
-                    });
-                }),
-            }
-        });
-        let question = way.question();
-        let on_yes = {
-            let sessions = sessions.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let beginning = beginning.clone();
-                sessions.update(cx, |sessions, cx| {
-                    sessions.begin(beginning, Some(&current), window, cx);
-                });
-            }
-        };
-        ask_with_alternative(question, alternative, on_yes, sessions, window, cx);
-    }
-
-    /// Begins once the values are in the Vault. If they cannot be written, the window
-    /// tells. `current` are all values that the user has read as those that apply.
-    fn use_others(
-        &self,
-        others: Vec<Conflict>,
-        current: &[EntryValue],
-        beginning: Beginning,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let hosts = self.hosts.clone();
-        let values = others.iter().map(|conflict| &conflict.other);
-        let decided = current.iter();
-        let decided = decided.filter(|it| values.clone().all(|other| !other.is_same_detail(it)));
-        let values: Vec<_> = values.clone().chain(decided).cloned().collect();
-        let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
-        cx.spawn_in(window, async move |sessions, cx| {
-            if written.await.is_err() {
-                return;
-            }
-            // Fails when the window is gone.
-            let _ = sessions.update_in(cx, |sessions, window, cx| {
-                // The Vault may have locked since.
-                if hosts.read(cx).is_open(cx) {
-                    sessions.begin(beginning, Some(&values), window, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn open_tab(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.hosts.clone();
         let host = hosts.read(cx).current(host, cx).clone();
         let title = self.free_title(&host, cx);
@@ -198,10 +186,95 @@ impl Sessions {
             },
         )
         .detach();
-        let tab = cx.new(|cx| WorkspaceTab::new(TerminalPane::Session(pane), cx));
-        let id = tab.entity_id();
-        self.tabs.push(tab);
-        self.show(Some(id), window, cx);
+        self.add(TerminalPane::Session(pane), place, window, cx);
+    }
+
+    /// Shows a terminal that has no tab yet.
+    fn add(
+        &mut self,
+        terminal: TerminalPane,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = terminal.id();
+        let beside = match place {
+            Place::NewTab => None,
+            Place::Beside(beside, side) => self
+                .tab_with(beside, cx)
+                .cloned()
+                .map(|tab| (tab, beside, side)),
+        };
+        match beside {
+            Some((tab, beside, side)) => tab.update(cx, |tab, cx| {
+                tab.insert(Layout::Terminal(terminal), beside, side, window, cx);
+            }),
+            None => {
+                let tab = cx.new(|cx| WorkspaceTab::new(terminal, window, cx));
+                cx.subscribe_in(&tab, window, Self::join_tabs).detach();
+                self.tabs.push(tab);
+            }
+        }
+        self.show_terminal(id, window, cx);
+    }
+
+    /// Moves all terminals of the dropped tab into the one it was dropped on.
+    fn join_tabs(
+        &mut self,
+        onto: &Entity<WorkspaceTab>,
+        dropped: &TabDropped,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let TabDropped { tab, beside, side } = dropped;
+        let Some(index) = self.tabs.iter().position(|other| other == tab) else {
+            return;
+        };
+        self.tabs.remove(index);
+        self.history.retain(|other| *other != tab.entity_id());
+        let layout = tab.read(cx).layout().clone();
+        let active = tab.read(cx).active().id();
+        onto.update(cx, |onto, cx| {
+            onto.insert(layout, *beside, *side, window, cx);
+        });
+        self.show_terminal(active, window, cx);
+    }
+
+    /// Gives a terminal a tab of its own, unless it has one.
+    pub fn move_to_new_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.take_out(id, window, cx) {
+            self.add(terminal, Place::NewTab, window, cx);
+        }
+    }
+
+    /// Ends what runs in a terminal without asking and removes it. With the last one,
+    /// the tab goes.
+    pub fn close_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.take_out(id, window, cx) {
+            Some(terminal) => terminal.cancel(cx),
+            None => {
+                if let Some(tab) = self.tab_with(id, cx).map(Entity::entity_id) {
+                    self.close(tab, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Removes a terminal from its tab, unless it is the only one there.
+    fn take_out(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalPane> {
+        let tab = self.tab_with(id, cx)?.clone();
+        let terminal = tab.update(cx, |tab, cx| tab.remove(id, cx))?;
+        terminal.set_shown(false, window, cx);
+        if self.active == Some(tab.entity_id()) {
+            // The keyboard was in the terminal that is gone.
+            tab.update(cx, |tab, cx| tab.focus(window, cx));
+        }
+        Some(terminal)
     }
 
     /// The name of the Host, with the smallest number that none of its terminals has.
@@ -240,13 +313,37 @@ impl Sessions {
     /// Shows the tab with this terminal and gives it the keyboard. One that is gone
     /// changes nothing.
     pub fn show_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let mut tabs = self.tabs.iter();
-        let Some(tab) = tabs.find(|tab| tab.read(cx).terminal(id).is_some()) else {
+        let Some(tab) = self.tab_with(id, cx).cloned() else {
             return;
         };
-        let tab = tab.clone();
         tab.update(cx, |tab, cx| tab.activate(id, cx));
         self.show(Some(tab.entity_id()), window, cx);
+    }
+
+    /// Closes the tab as [`Self::close`] does, but asks before that if several of its
+    /// Sessions are connected.
+    pub fn ask_to_close(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let live: Vec<_> = self.tab(tab).into_iter().collect();
+        let live = live.iter().flat_map(|tab| tab.read(cx).terminals());
+        let live = live.filter(|terminal| terminal.is_live(cx));
+        let names: Vec<_> = live.map(|terminal| terminal.title(cx)).collect();
+        if names.len() < 2 {
+            return self.close(tab, window, cx);
+        }
+        let question = Question {
+            title: format!("Close {} sessions?", names.len()).into(),
+            description: format!("This ends {}.", names.join(", ")).into(),
+            details: None,
+            yes: || question::answer("Close sessions"),
+        };
+        let sessions = cx.entity();
+        let on_yes = {
+            let sessions = sessions.clone();
+            move |window: &mut Window, cx: &mut App| {
+                sessions.update(cx, |sessions, cx| sessions.close(tab, window, cx));
+            }
+        };
+        question::ask(question, on_yes, sessions, window, cx);
     }
 
     /// Ends what runs in a tab without asking and removes it. If that was shown, its
@@ -377,6 +474,11 @@ impl Sessions {
 
     fn session<'a>(&'a self, id: EntityId, cx: &'a App) -> Option<&'a Entity<SessionPane>> {
         self.sessions(cx).find(|pane| pane.entity_id() == id)
+    }
+
+    fn tab_with(&self, terminal: EntityId, cx: &App) -> Option<&Entity<WorkspaceTab>> {
+        let mut tabs = self.tabs.iter();
+        tabs.find(|tab| tab.read(cx).terminal(terminal).is_some())
     }
 
     fn tab(&self, id: EntityId) -> Option<&Entity<WorkspaceTab>> {

@@ -1,4 +1,4 @@
-//! The dialogs in which a tab asks for what the login needs.
+//! The dialogs in which a connection asks for what the login needs.
 
 use cryterm_ssh::{HostPrompt, LoginQuestion, PasswordReason};
 use cryterm_ui::tokens;

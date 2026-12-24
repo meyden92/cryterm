@@ -17,10 +17,10 @@ use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use cryterm_vault::{Contents, Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
-    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
+    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInfo, PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
+    PlatformInfo, PlatformTarget, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
     VisualTestContext, WindowHandle,
     base::Root,
     component::WindowExt,
@@ -44,6 +44,9 @@ pub const PASSWORD: &str = "invented password of the tests";
 const PATIENCE: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// A shortcut on macOS, and the one on the other systems.
+pub type Keys<'a> = (&'a str, &'a str);
 
 /// The main window with a session, unless it was opened without one.
 pub struct Window<'a> {
@@ -600,6 +603,88 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Moves the pointer with the dragged tab to this place.
+    pub fn move_dragged(&mut self, position: Point<Pixels>) {
+        self.dispatch(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        });
+    }
+
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.draw();
+        self.update(|window, cx| window.drag(from, to, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn bounds(&mut self, id: &'static str) -> Bounds<Pixels> {
+        self.draw();
+        self.update(|window, _| window.find(id).bounds())
+    }
+
+    /// The terminals of the shown tab with their names and places.
+    pub fn panes(&mut self) -> Vec<(String, Bounds<Pixels>)> {
+        let panes = self.pane_elements().into_iter();
+        panes
+            .map(|pane| (pane.label().unwrap().to_owned(), pane.bounds()))
+            .collect()
+    }
+
+    fn pane_elements(&mut self) -> Vec<ElementSnapshot> {
+        let mut groups = self.elements(Role::Group);
+        groups.retain(|group| {
+            let id = group.path().last().unwrap().to_string();
+            id.starts_with("terminal-pane")
+        });
+        groups
+    }
+
+    fn pane_id(&mut self, name: &str) -> ElementId {
+        let panes = self.pane_elements();
+        let mut panes = panes.iter();
+        let pane = panes.find(|pane| pane.label() == Some(name));
+        let pane = pane.unwrap_or_else(|| panic!("no terminal of {name}"));
+        pane.path().last().unwrap().clone()
+    }
+
+    pub fn active_pane(&mut self) -> String {
+        self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.title(cx).to_string()
+        })
+    }
+
+    pub fn click_pane(&mut self, name: &str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| window.within(id).click("terminal", cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks an element of this terminal.
+    pub fn click_in_pane(&mut self, name: &str, element: &'static str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| window.within(id).click(element, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn choose_in_menu(&mut self, title: &str) {
+        let items = self.elements(Role::MenuItem);
+        let item = items.iter().find(|item| item.label() == Some(title));
+        let item = item.unwrap_or_else(|| panic!("no {title} in {items:?}"));
+        let id = item.path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Makes the driver look at this terminal of the shown tab.
+    pub fn look_at_pane(&mut self, index: usize) {
+        self.session = self.sessions(|sessions, _, cx| {
+            let tab = sessions.active()?.read(cx);
+            tab.terminals().nth(index)?.session().cloned()
+        });
+    }
+
     /// Scrolls sideways over the tab at this position.
     pub fn scroll_tabs(&mut self, position: usize, distance: f32) {
         let (bar, tab) = tab_ids(position);
@@ -826,7 +911,16 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
-    fn press_shortcut(&mut self, letter: &str) {
+    /// Presses a shortcut that has nothing in common on the systems.
+    pub fn press_keys(&mut self, (mac, other): Keys) {
+        let keys = match self.update(|_, cx| cx.platform_info().os) {
+            OperatingSystem::Mac => mac,
+            _ => other,
+        };
+        self.press(keys);
+    }
+
+    pub fn press_shortcut(&mut self, letter: &str) {
         let keys = self.shortcut(letter);
         self.press(&keys);
     }
@@ -951,10 +1045,14 @@ impl<'a> Window<'a> {
         })
     }
 
-    /// Whether the terminal has the keyboard, or `None` when none is shown.
+    /// Whether a terminal has the keyboard, or `None` when none is shown.
     pub fn terminal_focused(&mut self) -> Option<bool> {
         self.draw();
-        self.update(|window, _| window.try_find("terminal")?.focused())
+        self.update(|window, _| {
+            let terminals = window.find_all("terminal");
+            let focused = terminals.iter().any(|it| it.focused() == Some(true));
+            (!terminals.is_empty()).then_some(focused)
+        })
     }
 
     pub fn navigation_focused(&mut self) -> bool {

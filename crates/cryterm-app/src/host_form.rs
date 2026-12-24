@@ -62,6 +62,7 @@ pub(crate) struct HostForm {
     group: Entity<InputState>,
     tags: Entity<TagsField>,
     note: Entity<TextareaState>,
+    is_production: bool,
     terminal: OwnTerminalSettings,
     /// What is chosen on the other side stays until the Host is saved.
     uses_identity: bool,
@@ -113,6 +114,7 @@ struct Fields {
     group: String,
     tags: Vec<String>,
     note: String,
+    is_production: bool,
     terminal: OwnTerminalSettings,
     uses_identity: bool,
     identity: Option<IdentityId>,
@@ -217,6 +219,7 @@ impl HostForm {
             _vault_changes: cx.observe(&context.vault, |_, _, cx| cx.notify()),
             context,
             shown: host.cloned(),
+            is_production: original.is_production,
             uses_identity: original.uses_identity,
             identity: original.identity,
             _submitted: cx.subscribe_in(&own_login, window, |form, _, _, window, cx| {
@@ -287,6 +290,7 @@ impl HostForm {
             group: text(&self.group),
             tags: self.tags.read(cx).tags(cx),
             note: self.note.read(cx).value().trim_end().to_owned(),
+            is_production: self.is_production,
             terminal: self.terminal.clone(),
             uses_identity: self.uses_identity,
             identity: self.identity,
@@ -536,12 +540,6 @@ impl HostForm {
     }
 
     fn forwarding(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let hint = |text: &'static str| {
-            div()
-                .text_size(tokens::FONT_SIZE_S)
-                .text_color(tokens::TEXT_MUTED)
-                .child(text)
-        };
         let contents = self.context.vault.read(cx).contents();
         let keys = contents.into_iter().flat_map(|contents| {
             // One in the Trash can only be taken away.
@@ -597,6 +595,32 @@ impl HostForm {
         ))
         .children(choice)
     }
+
+    fn production_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_XS)
+            .child(
+                Checkbox::new("production-host")
+                    .label("Production host")
+                    .checked(self.is_production)
+                    .disabled(self.is_saving())
+                    .on_change(cx.listener(|form, is_production, _, cx| {
+                        form.is_production = *is_production;
+                        cx.notify();
+                    })),
+            )
+            .child(hint("Shows “Production” wherever this host appears."))
+    }
+}
+
+/// Explains a field below it.
+fn hint(text: &'static str) -> impl IntoElement {
+    div()
+        .text_size(tokens::FONT_SIZE_S)
+        .text_color(tokens::TEXT_MUTED)
+        .child(text)
 }
 
 /// A Host that is `chosen` but cannot be, for example because it is in the Trash, comes
@@ -654,6 +678,7 @@ impl Fields {
             group: host.group.clone().unwrap_or_default(),
             tags: host.tags.clone(),
             note: host.notes.trim_end().to_owned(),
+            is_production: host.is_production,
             terminal: host.terminal.clone(),
             uses_identity: identity.is_some(),
             identity,
@@ -694,6 +719,9 @@ impl Fields {
         }
         if self.note != original.note {
             host.notes = self.note;
+        }
+        if self.is_production != original.is_production {
+            host.is_production = self.is_production;
         }
         apply_terminal(self.terminal, &original.terminal, &mut host.terminal);
         if self.forwarded_keys != original.forwarded_keys {
@@ -766,7 +794,7 @@ impl Render for HostForm {
                 .into_any_element(),
             false => self.own_login.clone().into_any_element(),
         };
-        let fields: [AnyElement; 11] = [
+        let fields: [AnyElement; 12] = [
             labelled("Name", input("Name", &self.name).id("host-name")).into_any_element(),
             labelled(
                 "Address",
@@ -797,6 +825,7 @@ impl Render for HostForm {
             )
             .into_any_element(),
             labelled("Tags", self.tags.clone()).into_any_element(),
+            self.production_switch(cx).into_any_element(),
             self.terminal_row(cx).into_any_element(),
             labelled(
                 "Note",

@@ -48,7 +48,7 @@ The area "Hosts" holds the hosts in the vault:
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
 - **Note** is free text about a host. The side panel shows it, also beside a session.
-- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
+- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. "production" finds the [production hosts](#production-hosts). Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
@@ -64,6 +64,10 @@ If a host shows another key, the app does not log in and offers no way around it
 - Hashed lines and patterns count for the hosts in the vault only. Revoked keys, certificate authorities and lines that cannot be read are left out.
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
+
+### Production hosts
+
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. A host that is not saved cannot be marked.
 
 ### Quick connect
 

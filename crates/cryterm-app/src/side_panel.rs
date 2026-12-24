@@ -24,7 +24,7 @@ use crate::{
     history_section::history,
     host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
-    hosts_area::HostsArea,
+    hosts_area::{HostsArea, production_mark},
     identity_details::identity_details,
     key_details::key_details,
     keys_area::KeysArea,
@@ -417,6 +417,7 @@ impl RenderOnce for SidePanel {
                     .min_w_0()
                     .child(TruncatedText::new("forwarded-keys", keys)),
             );
+        let production = production_mark(host.id, hosts, cx);
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {
             Button::new("show-identity")
@@ -431,7 +432,18 @@ impl RenderOnce for SidePanel {
                 .flex_shrink_0()
                 .flex_col()
                 .gap(tokens::SPACE_XS)
-                .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(tokens::SPACE_S)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(SectionHeading::new("side-panel-host", host.name.clone())),
+                        )
+                        .children(production),
+                )
                 .children(status),
         );
         // The buttons come before what can be long.
