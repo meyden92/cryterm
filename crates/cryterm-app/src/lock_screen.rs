@@ -474,8 +474,8 @@ impl Render for LockScreen {
             Form::StartOver(form) => vault_form("Start over")
                 .child(hint(match self.is_synced(cx) {
                     true => {
-                        "This deletes the vault on this computer and ends all sessions. The sync \
-                         server and your other devices keep it."
+                        "This deletes the vault on this device and ends all sessions. What has \
+                         not been synced yet is lost for good."
                     }
                     false => {
                         "This deletes the vault with all hosts, keys and passwords in it for \

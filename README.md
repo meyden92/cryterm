@@ -135,7 +135,7 @@ The master password or the recovery code opens the file. If both are lost, nobod
 - **Change the master password** under Settings > Master password. This needs the current one.
 - **Forgot your password?** on the lock screen sets a new master password with the recovery code.
 - **Restore a backup** in the setup and on the lock screen makes a new vault from a [backup](#backup).
-- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged. The sync server and your other devices keep a synced vault.
+- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged. Of a synced vault, only this copy goes, with what has not been synced yet.
 
 With every new master password there is a new recovery code, and the old one stops working. The app shows it until you have typed a part of it back. If the vault locks before that, it comes back after the next unlocking.
 
