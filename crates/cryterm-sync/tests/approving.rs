@@ -3,86 +3,15 @@
 
 use std::time::{Duration, Instant};
 
-use cryterm_sync::{
-    ApprovalQuestion, ApprovalRequest, EndOfApproval, JoinQuestion, approve, is_open, join,
-};
+use cryterm_sync::{EndOfApproval, is_open};
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer};
-use cryterm_vault::JoinedKey;
-use tokio::{
-    sync::oneshot,
-    task::JoinHandle,
-    time::{sleep, timeout},
-};
-
-/// How long the other device may need to learn something.
-const SOON: Duration = Duration::from_secs(5);
-
-/// One side of an approval that is under way.
-struct Side<Q, T> {
-    question: oneshot::Receiver<Q>,
-    answer: Option<oneshot::Sender<bool>>,
-    result: JoinHandle<Result<T, EndOfApproval>>,
-}
-
-impl<Q, T> Side<Q, T> {
-    async fn question(&mut self) -> Q {
-        let question = timeout(SOON, &mut self.question).await;
-        question.expect("it comes soon").expect("it comes")
-    }
-
-    fn answer(&mut self, is_the_same: bool) {
-        let answer = self.answer.take().expect("it is the first");
-        answer.send(is_the_same).expect("somebody waits for it");
-    }
-
-    async fn result(self) -> Result<T, EndOfApproval> {
-        let result = timeout(SOON, self.result).await;
-        result.expect("it ends soon").unwrap()
-    }
-}
-
-fn joining(device: &NewTestDevice) -> Side<JoinQuestion, JoinedKey> {
-    let (question, asked) = oneshot::channel();
-    let (answer, answered) = oneshot::channel();
-    Side {
-        question: asked,
-        answer: Some(answer),
-        result: tokio::spawn(join(device.join.clone(), question, answered)),
-    }
-}
-
-fn approving(device: &TestDevice, new: &NewTestDevice) -> Side<ApprovalQuestion, ()> {
-    let (question, asked) = oneshot::channel();
-    let (answer, answered) = oneshot::channel();
-    let request = ApprovalRequest {
-        device: new.join.keys.id,
-    };
-    Side {
-        question: asked,
-        answer: Some(answer),
-        result: tokio::spawn(approve(device.access(), request, question, answered)),
-    }
-}
+use tokio::time::sleep;
 
 async fn server() -> (TestProvider, TestServer) {
     let provider = TestProvider::start().await;
     provider.sign_in_as("alice");
     let server = TestServer::start_with(&provider).await;
     (provider, server)
-}
-
-/// Waits until the device knows of the new one, and that nobody has answered it.
-async fn learns_of(device: &mut TestDevice, new: &NewTestDevice) {
-    let open = async {
-        loop {
-            let request = device.requests.recv().await.expect("the sync runs");
-            if is_open(device.access(), request).await {
-                break request;
-            }
-        }
-    };
-    let request = timeout(SOON, open).await.expect("it learns of it");
-    assert_eq!(request.device, new.join.keys.id);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -93,11 +22,12 @@ async fn a_new_device_gets_the_vault_once_both_have_confirmed() {
     let id = first.with_vault(|vault| vault.id());
     for new_device_confirms_first in [true, false] {
         let new = NewTestDevice::sign_in(&server).await;
-        let mut joining = joining(&new);
-        learns_of(&mut first, &new).await;
-        let mut approving = approving(&first, &new);
-        let question = joining.question().await;
-        let asked = approving.question().await;
+        let mut joining = new.join();
+        let request = first.request().await;
+        assert_eq!(request.device, new.join.keys.id);
+        let mut approving = first.approve(request);
+        let question = joining.question().await.unwrap();
+        let asked = approving.question().await.unwrap();
         assert_eq!(asked.number, question.number);
         assert_eq!(asked.device_name, new.join.device_name);
         assert_eq!(question.vault, id);
@@ -133,17 +63,17 @@ async fn a_new_device_gets_the_vault_once_both_have_confirmed() {
 #[ignore = "needs Docker"]
 async fn an_approval_that_ends_gives_no_access() {
     let (_provider, server) = server().await;
-    let first = TestDevice::first(&server).await;
+    let mut first = TestDevice::first(&server).await;
     let new = NewTestDevice::sign_in(&server).await;
     let there = Some(EndOfApproval::DeclinedThere);
     let here = Some(EndOfApproval::Declined);
 
-    let begin = async || {
-        let mut joining = joining(&new);
-        sleep(Duration::from_millis(200)).await;
-        let mut approving = approving(&first, &new);
-        joining.question().await;
-        approving.question().await;
+    let mut begin = async || {
+        let mut joining = new.join();
+        let request = first.request().await;
+        let mut approving = first.approve(request);
+        joining.question().await.unwrap();
+        approving.question().await.unwrap();
         (joining, approving)
     };
     let (mut joining, approving) = begin().await;
@@ -167,7 +97,7 @@ async fn an_approval_that_ends_gives_no_access() {
     assert_eq!(joining.result().await.err(), here);
     let ended = Instant::now();
     while new.has_access().await {
-        assert!(ended.elapsed() < SOON);
+        assert!(ended.elapsed() < Duration::from_secs(5));
         sleep(Duration::from_millis(20)).await;
     }
 
@@ -197,28 +127,29 @@ async fn exactly_one_of_two_devices_answers() {
     let mut first = TestDevice::first(&server).await;
     let mut second = TestDevice::another(&first).await;
     let new = NewTestDevice::sign_in(&server).await;
-    let mut joining = joining(&new);
-    learns_of(&mut first, &new).await;
-    learns_of(&mut second, &new).await;
+    let mut joining = new.join();
+    let request = first.request().await;
+    assert_eq!(second.request().await, request);
 
-    let sides = [approving(&first, &new), approving(&second, &new)];
-    let number = joining.question().await.number;
+    let sides = [first.approve(request), second.approve(request)];
+    let number = joining.question().await.unwrap().number;
     let mut answered = 0;
+    let mut answering = None;
     for mut side in sides {
-        match timeout(SOON, &mut side.question).await.unwrap() {
-            Ok(question) => {
+        match side.question().await {
+            Some(question) => {
                 assert_eq!(question.number, number);
                 answered += 1;
+                // Otherwise the approval ends with this side.
+                answering = Some(side);
             }
-            Err(_) => assert_eq!(side.result().await, Err(EndOfApproval::Taken)),
+            None => assert_eq!(side.result().await, Err(EndOfApproval::Taken)),
         }
     }
     assert_eq!(answered, 1);
-    let request = ApprovalRequest {
-        device: new.join.keys.id,
-    };
     assert!(!is_open(first.access(), request).await);
     assert!(!is_open(second.access(), request).await);
+    drop(answering);
 }
 
 /// The server is between the devices with a Vault and a new device of its own.
@@ -227,21 +158,22 @@ async fn exactly_one_of_two_devices_answers() {
 async fn a_malicious_server_makes_the_numbers_differ() {
     let (_provider, server) = server().await;
     let (_evil_provider, evil_server) = self::server().await;
-    let first = TestDevice::first(&server).await;
-    let evil_first = TestDevice::first(&evil_server).await;
+    let mut first = TestDevice::first(&server).await;
+    let mut evil_first = TestDevice::first(&evil_server).await;
     let new = NewTestDevice::sign_in(&evil_server).await;
     let evil_new = NewTestDevice::sign_in(&server).await;
 
-    let (mut victim, mut evil_joining) = (joining(&new), joining(&evil_new));
-    sleep(Duration::from_millis(200)).await;
-    let mut evil_approving = approving(&evil_first, &new);
-    let mut approving = approving(&first, &evil_new);
-    let shown_there = approving.question().await.number;
-    assert_ne!(victim.question().await.number, shown_there);
+    let (mut victim, mut evil_joining) = (new.join(), evil_new.join());
+    let request = evil_first.request().await;
+    let mut evil_approving = evil_first.approve(request);
+    let request = first.request().await;
+    let mut approving = first.approve(request);
+    let shown_there = approving.question().await.unwrap().number;
+    assert_ne!(victim.question().await.unwrap().number, shown_there);
 
-    evil_approving.question().await;
+    evil_approving.question().await.unwrap();
     evil_approving.answer(true);
-    evil_joining.question().await;
+    evil_joining.question().await.unwrap();
     evil_joining.answer(true);
     victim.answer(false);
     approving.answer(false);

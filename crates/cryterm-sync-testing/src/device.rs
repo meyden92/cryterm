@@ -38,7 +38,7 @@ pub struct TestDevice {
     changed: watch::Sender<()>,
     pub status: watch::Receiver<SyncStatus>,
     /// New devices that wait for their Device Approval.
-    pub requests: mpsc::Receiver<ApprovalRequest>,
+    pub(crate) requests: mpsc::Receiver<ApprovalRequest>,
     /// Empty while it is stopped.
     synchronizing: JoinSet<Stopped>,
     network: Network,
@@ -198,6 +198,15 @@ impl TestDevice {
         sqlx::query("UPDATE devices SET unlock_secret = $2 WHERE id = $1")
             .bind(self.id.0)
             .bind([1_u8; 32].as_slice())
+            .execute(&self.network.database)
+            .await
+            .expect("the tables exist");
+    }
+
+    /// The server takes it for a new device again.
+    pub async fn needs_approval_again(&self) {
+        sqlx::query("UPDATE devices SET state = 'waiting', vault_id = NULL WHERE id = $1")
+            .bind(self.id.0)
             .execute(&self.network.database)
             .await
             .expect("the tables exist");
