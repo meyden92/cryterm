@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arboard.workspace = true
+cryterm-files = { path = "../cryterm-files" }
 cryterm-quick-unlock = { path = "../cryterm-quick-unlock" }
 cryterm-ssh = { path = "../cryterm-ssh" }
 cryterm-sync = { path = "../cryterm-sync" }
@@ -34,6 +35,7 @@ tracing-subscriber.workspace = true
 keyring-core.workspace = true
 
 [dev-dependencies]
+cryterm-files-testing = { path = "../cryterm-files-testing" }
 cryterm-sync-testing = { path = "../cryterm-sync-testing" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 russh.workspace = true

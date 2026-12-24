@@ -8,6 +8,7 @@ use crate::{
     AreaContext, VaultState,
     backup_settings::BackupSettings,
     devices_section::DevicesSection,
+    files_settings::FilesSettings,
     global_terminal_settings::GlobalTerminalSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
@@ -94,8 +95,9 @@ const SECTIONS: &[Section] = &[
     Section {
         title: "Backup",
         hint: "A backup is one encrypted file with everything in the vault, also the trash, but \
-               not the settings. Keep it on another device: it brings all of it back if this one \
-               is lost or the vault is damaged.",
+               without what applies to this device alone, such as when it locks. Keep it on \
+               another device: it brings all of it back if this one is lost or the vault is \
+               damaged.",
         is_there: |_| true,
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
     },
@@ -123,6 +125,16 @@ const SECTIONS: &[Section] = &[
         view: |context, _, cx| {
             let context = context.clone();
             cx.new(|cx| RecoveryCodeSettings::new(context, cx)).into()
+        },
+    },
+    Section {
+        title: "Files",
+        hint: "The programs that you have chosen for files of a type. They apply to this device \
+               alone.",
+        is_there: |_| true,
+        view: |context, _, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| FilesSettings::new(vault, cx)).into()
         },
     },
 ];

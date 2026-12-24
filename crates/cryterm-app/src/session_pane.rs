@@ -25,7 +25,7 @@ use gpui_kit::{
 use tokio::{sync::Mutex, time::sleep};
 
 use crate::{
-    Command, Hosts, Run,
+    Command, Hosts, Run, Start,
     app_window::notice,
     key_requests::KeyRequests,
     login_way::{HostQuestion, LoginWay, NoStart},
@@ -422,9 +422,9 @@ impl SessionPane {
     fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
         self.forwarding_refused = false;
-        let hops = self
-            .login_way
-            .update(cx, |way, cx| way.begin(self.host.clone(), cx));
+        let hops = self.login_way.update(cx, |way, cx| {
+            way.begin(self.host.clone(), Start::ByHand, cx)
+        });
         if self.login_way.read(cx).way().is_empty() {
             self.state = SessionState::WithoutKey;
             return;
