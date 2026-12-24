@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is only half done: a first device can turn it on, but no second device can join yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices. The other areas say what they will be for.
 
 ## Download a test build
 
@@ -200,6 +200,27 @@ With a [sync server](docs/sync-server.md), all devices of a user have the same v
 - **Turn on sync…** under Settings > Sync asks for the address of the server and opens the browser to sign in there. Then the app shows a new recovery code. Until you have typed the group of it that the app asks for, nothing has changed, and **Cancel** leaves everything as it was.
 - **Sync with a server** in the setup does the same for a new vault, which never gets a master password.
 
+If your vault is on the server already, the new device needs an approval from one that has the vault:
+
+1. On the new device, sign in as above and choose **Approve on another device**.
+2. On a device that has the vault, open CryTerm and unlock it. A bar at the top of the window tells about the new device. **Compare…** opens the approval.
+3. Both devices show the same number of six digits. Confirm it on both, in any order. If the numbers differ, say so: somebody may be between your devices and the server.
+
+The server cannot read the vault, nor let a device in by itself. An approval ends after 10 minutes, when you cancel it, and when the vault locks on one of the devices. It never begins again by itself. A vault that the new device has already becomes one with that of the others: hosts that look the same become one, and nothing gets lost.
+
+If you have no other device any more, the new one offers two other ways:
+
+- **Use the recovery code** gets the vault without another device. The code never leaves the device and stays valid. After ten wrong ones you have to wait up to an hour.
+- **I have neither** deletes the vault on the server for good, once you have typed `delete`. A vault on this device takes its place, otherwise you begin with an empty one, with a new recovery code. If you signed in more than ten minutes ago, you have to sign in again first. Your other devices keep what they have and tell why they need access again.
+
+If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet. If there is no vault on the server any more either, **Upload this vault** puts it there again.
+
+Settings > Devices lists the devices that have the vault, with the time of their last contact, and renames them. The server does not get to know the names. **Remove…** takes the vault from a device, such as before you give it away: the server gives it nothing any more, and it deletes its vault as soon as it is unlocked and connected. What was changed on it since its last contact is lost. A device deletes its vault only if another device of yours proves the removal. If only the server says so, the sync stops there and you decide.
+
+**Report as lost…** is for a device that somebody else may have, also after it was removed. The vault gets a new key, which the other devices take over by themselves, and a new recovery code. Whoever has the lost device can read nothing that changes from then on. They may know what was in the vault before, so the app lists every SSH key and every saved password with the hosts that use them, for you to replace there. **What to replace** in the menu of the device shows the list again.
+
+**New recovery code…** under Settings > Recovery code changes the key as well, such as when somebody has seen the old code. It takes effect once the server has it, and until then the old code works. If the app ends before you have confirmed the new code, it comes back after the next unlocking. After every new key, [Quick Unlock](#quick-unlock) has to be switched on again on all devices.
+
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 
 - **Sign in to unlock** on the lock screen opens the browser. You always have to sign in anew there, also if the browser still remembers you, and only as the user the vault belongs to.
@@ -207,6 +228,10 @@ From then on, signing in takes the place of the master password, and the old rec
 - **[Quick Unlock](#quick-unlock)** works without the sync server as well.
 
 A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. The sidebar shows how it is going, and a click there leads to Settings > Sync with the reason and what you can do. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+
+**Turn off sync…** under Settings > Sync ends the sync on this device alone. It sends the last changes and keeps the vault. Your other devices list it as no longer syncing. You choose a master password for it and get a new recovery code. Signing in and the former code do not open it any more. Without a connection it works too, but then the last changes stay on this device, and your other devices list it as before until you remove it there. If you have just reported a device as lost, do that again on another one.
+
+**Delete vault from server…** deletes the vault there for good, once you have typed `delete`. Every device keeps its own, which still opens as before, and offers to upload it again or to turn off the sync. If two devices upload theirs, the second one has to join the first.
 
 The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 

@@ -3,9 +3,9 @@ use std::mem;
 use cryterm_sync::SignInFor;
 use cryterm_sync_protocol::{ServerAddress, SignedIn};
 use cryterm_ui::tokens;
-use cryterm_vault::{DeviceKeys, JoinSync, RecoveryCode};
+use cryterm_vault::{DeviceKeys, JoinSync};
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, Render, Subscription, Window,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, Subscription, Window,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
@@ -16,17 +16,12 @@ use gpui_kit::{
 
 use crate::{
     VaultEvent, VaultState,
-    join_view::join_view,
-    recovery_code_view::{Confirmed, RecoveryCodeView},
+    join_view::{JoinView, Joined},
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{TURNED_DOWN, why_no_address, why_not_signed_in},
-    vault_form::{problem, progress},
-    vault_state::explain,
+    upload_view::{UploadEnded, UploadView},
+    vault_form::problem,
 };
-
-const CODE_HINT: &str = "It opens the vault when you cannot sign in, and brings it to a new \
-     device when you have no other one left. CryTerm shows it only now. If you lose it and all \
-     your devices, nobody can open the vault.";
 
 /// Turns the sync on for the open Vault, or for a new one if there is none. Until the
 /// user has written the Recovery Code down, nothing has changed.
@@ -48,15 +43,15 @@ enum Step {
         keys: DeviceKeys,
         _ended: Subscription,
     },
-    WritingDown {
-        view: Entity<RecoveryCodeView>,
-        code: RecoveryCode,
-        join: Box<JoinSync>,
-        _confirmed: Subscription,
+    Uploading {
+        view: Entity<UploadView>,
+        _ended: Subscription,
     },
-    Saving,
     /// The user has a Vault on the server already.
-    Joining,
+    Joining {
+        view: Entity<JoinView>,
+        _joined: Subscription,
+    },
 }
 
 impl TurnOnSync {
@@ -85,8 +80,12 @@ impl TurnOnSync {
     }
 
     /// Whether it shows the Recovery Code, which has a title of its own.
-    pub fn shows_code(&self) -> bool {
-        matches!(self.step, Step::WritingDown { .. })
+    pub fn shows_code(&self, cx: &App) -> bool {
+        match &self.step {
+            Step::Uploading { view, .. } => view.read(cx).shows_code(),
+            Step::Joining { view, .. } => view.read(cx).shows_code(cx),
+            Step::Address | Step::SigningIn { .. } => false,
+        }
     }
 
     /// Whether there is nothing to cancel.
@@ -117,11 +116,7 @@ impl TurnOnSync {
             Err(error) => return self.fail(why_no_address(error), cx),
         };
         let keys = DeviceKeys::random();
-        let device = SignInFor::NewDevice {
-            id: keys.id,
-            public_key: keys.private_key.public_key(),
-            unlock_secret: keys.unlock_secret.clone(),
-        };
+        let device = SignInFor::new_device(&keys);
         let view = cx.new(|cx| SignInView::new(server.clone(), device, cx));
         let ended =
             cx.subscribe_in(
@@ -147,55 +142,49 @@ impl TurnOnSync {
         else {
             return;
         };
-        let token = match signed_in {
-            SignedIn::Waiting { token, vault: None } => token,
-            SignedIn::Waiting { .. } => return self.show(Step::Joining, cx),
+        let (token, vault) = match signed_in {
+            SignedIn::Waiting { token, vault } => (token, vault),
             // Only a device that the server knows gets these.
             SignedIn::Unlock { .. } | SignedIn::Removed => {
                 return self.fail(TURNED_DOWN, cx);
             }
         };
-        let join = Box::new(JoinSync {
+        let join = JoinSync {
             server,
             device_name: gethostname::gethostname().to_string_lossy().into_owned(),
             keys,
             token,
-        });
-        let code = RecoveryCode::random();
-        let view = cx.new(|cx| RecoveryCodeView::new(code.clone(), CODE_HINT, window, cx));
+        };
+        if vault.is_some() {
+            return self.join(join, cx);
+        }
+        let vault = self.vault.clone();
+        let view = cx.new(|cx| UploadView::new(vault, Some(join), false, window, cx));
         if self.focus_handle.contains_focused(window, cx) {
             view.update(cx, |view, cx| view.focus(window, cx));
         }
-        let confirmed = cx.subscribe(&view, |form, _, _: &Confirmed, cx| form.save(cx));
-        let step = Step::WritingDown {
+        let ended = cx.subscribe(&view, |form, _, ended: &UploadEnded, cx| match &ended.0 {
+            Ok(()) => form.show(Step::Address, cx),
+            Err(problem) => form.fail(problem, cx),
+        });
+        let step = Step::Uploading {
             view,
-            code,
-            join,
-            _confirmed: confirmed,
+            _ended: ended,
         };
         self.show(step, cx);
     }
 
-    /// From here on, the sync goes on by itself.
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Step::WritingDown { code, join, .. } = mem::replace(&mut self.step, Step::Saving)
-        else {
-            return;
-        };
-        cx.notify();
-        let saved = self.vault.update(cx, |vault, cx| match vault.contents() {
-            Some(_) => vault.enable_sync(*join, code, cx),
-            None => vault.create_synced(*join, code, cx),
+    fn join(&mut self, device: JoinSync, cx: &mut Context<Self>) {
+        let vault = self.vault.clone();
+        let view = cx.new(|cx| JoinView::new(vault, Some(device), cx));
+        let joined = cx.subscribe(&view, |form, _, _: &Joined, cx| {
+            form.show(Step::Address, cx);
         });
-        cx.spawn(async move |form, cx| {
-            let result = saved.await;
-            // Fails when the window shows the new Vault.
-            let _ = form.update(cx, |form, cx| match result {
-                Ok(()) => form.show(Step::Address, cx),
-                Err(error) => form.fail(explain(error), cx),
-            });
-        })
-        .detach();
+        let step = Step::Joining {
+            view,
+            _joined: joined,
+        };
+        self.show(step, cx);
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -229,11 +218,14 @@ impl Render for TurnOnSync {
                     ),
                 ),
             Step::SigningIn { view, .. } => form.child(view.clone()).child(self.cancel_button(cx)),
-            Step::WritingDown { view, .. } => {
-                form.child(view.clone()).child(self.cancel_button(cx))
-            }
-            Step::Saving => form.child(progress("Turning the sync on…")),
-            Step::Joining => form.child(join_view()).child(self.cancel_button(cx)),
+            Step::Uploading { view, .. } => form.child(view.clone()).children(
+                view.read(cx)
+                    .can_be_cancelled()
+                    .then(|| self.cancel_button(cx)),
+            ),
+            Step::Joining { view, .. } => form
+                .child(view.clone())
+                .children(view.read(cx).can_be_left().then(|| self.cancel_button(cx))),
         };
         form.children(self.problem.clone().map(problem))
     }

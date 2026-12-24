@@ -1,4 +1,4 @@
-use cryterm_vault::{Password, VaultError};
+use cryterm_vault::{Password, RecoveryCode, VaultError};
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, IntoElement, Render, Subscription, TestSupportExt,
     Window,
@@ -18,7 +18,7 @@ use crate::{
     restore_form::RestoreForm,
     sign_in_view::{SignInEnded, SignInView},
     start_over_form::StartOverForm,
-    sync_texts::unlock_secret,
+    sync_texts::{WRONG_RECOVERY_CODE, unlock_secret},
     vault_form::{
         hint, named_problem, password_field, problem, progress, typed_secret, vault_form,
     },
@@ -207,7 +207,24 @@ impl LockScreen {
 
     fn show_recovery_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vault = self.vault.clone();
-        let form = cx.new(|cx| RecoveryCodeForm::new(vault, window, cx));
+        let unlock = move |code: RecoveryCode, cx: &mut App| {
+            // The key in the credential store may be opening the Vault just now.
+            if matches!(vault.read(cx).phase(), VaultPhase::Busy) {
+                return None;
+            }
+            let unlock = |vault: &mut VaultState, cx: &mut Context<_>| {
+                vault.unlock_with_recovery_code(code, cx)
+            };
+            let unlocked = vault.update(cx, unlock);
+            Some(cx.spawn(async move |_| {
+                unlocked.await.map_err(|error| match error {
+                    VaultError::WrongSecret => WRONG_RECOVERY_CODE.to_owned(),
+                    _ => explain(error),
+                })
+            }))
+        };
+        let labels = ["Unlock", "Unlocking…"];
+        let form = cx.new(|cx| RecoveryCodeForm::new(labels, unlock, window, cx));
         self.show(Form::RecoveryCode(form), window, cx);
     }
 

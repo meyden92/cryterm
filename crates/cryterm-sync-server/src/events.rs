@@ -16,6 +16,7 @@ use tokio::{
 use crate::{
     SyncServer,
     access::{Approved, UserId},
+    approvals,
     refusal::{Refusal, in_time},
 };
 
@@ -23,7 +24,8 @@ use crate::{
 const BACKLOG: usize = 256;
 
 /// Passes events on to the open connections of this process. Nothing is kept
-/// for a device that is not connected: it fetches everything after connecting.
+/// for a device that is not connected: it fetches everything after connecting, and
+/// [`events`] begins with the open Device Approvals.
 pub struct Events {
     messages: broadcast::Sender<Message>,
     closed: watch::Sender<bool>,
@@ -143,7 +145,10 @@ pub async fn events(
     // Once more, because the device can have been removed just before it was
     // subscribed, and would then never be disconnected.
     Approved::from_request_parts(&mut parts, &server).await?;
+    let waiting = in_time(approvals::open(&server, user, device)).await?;
+    let waiting = waiting.into_iter().map(|device| Event::Approval { device });
 
+    let events = stream::iter(waiting).chain(events);
     let events = stream::unfold((server, Box::pin(events)), move |(server, mut events)| {
         async move {
             loop {
