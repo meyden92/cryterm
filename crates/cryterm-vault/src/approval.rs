@@ -392,8 +392,8 @@ fn sealed_message(
     plaintext: &[u8],
 ) -> Result<Blob, ApprovalError> {
     let sealed = from.seal_to(to, purpose, plaintext);
-    // Without a secret in the exchange, nothing random would be in the message,
-    // and the server could work out the number in advance.
+    // Without a secret in the exchange, everybody could read the message, and the
+    // third one would add nothing random to the number.
     let sealed = sealed.ok_or(ApprovalError::Tampered)?;
     Ok(message(number, &[&sealed.0]))
 }
