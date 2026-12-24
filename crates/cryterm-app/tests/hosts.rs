@@ -378,7 +378,7 @@ async fn shows_the_side_panel_only_beside_hosts_and_keys(cx: &mut TestAppContext
         window.update(|window, _| window.find("toggle-side-panel").disabled() == Some(true))
     };
     assert!(!toggle_disabled(&mut window));
-    window.click_area("Snippets");
+    window.click_area("Files");
     assert_eq!(window.label("side-panel"), None);
     assert!(toggle_disabled(&mut window));
     window.click_area("Keys");

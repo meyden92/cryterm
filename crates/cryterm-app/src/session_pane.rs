@@ -1,4 +1,5 @@
 use std::{
+    mem,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -114,12 +115,31 @@ struct Return {
 /// [`SessionPane::reconnect`].
 pub(crate) struct ReconnectRequested;
 
+const SNIPPET_HAS_NOT_RUN: &str = "The snippet has not run.";
+
 /// What a terminal has only while its session is connected.
 struct Running {
     since: Instant,
     monitor: Entity<Monitor>,
     /// Announces every minute.
     _minutes: Task<()>,
+}
+
+/// The command that runs in the terminal as soon as it is connected.
+enum SnippetToRun {
+    /// There was none, or it has run.
+    None,
+    Waits(CommandToRun),
+    /// The first attempt has ended without a connection, or the user has not confirmed it
+    /// for a production Host. No other attempt runs it.
+    HasNotRun,
+}
+
+#[derive(Clone)]
+pub(crate) struct CommandToRun {
+    pub text: String,
+    /// Whether the user has confirmed it for a production Host.
+    pub on_production: bool,
 }
 
 /// A terminal that is connected to a Host.
@@ -153,18 +173,21 @@ pub struct SessionPane {
     /// Set from a lost connection on until the session is connected again or gives up.
     coming_back: Option<Return>,
     backoff: Backoff,
+    snippet: SnippetToRun,
     /// Waits for the next attempt, or gets the private key and the password first.
     session_events: Task<()>,
     _subscriptions: [Subscription; 6],
 }
 
 impl SessionPane {
-    /// Connects only with [`Self::connect`].
+    /// Connects only with [`Self::connect`]. The command runs once if the first attempt
+    /// succeeds.
     pub(crate) fn new(
         host: Host,
         title: SharedString,
         hosts: Entity<Hosts>,
         timings: SessionTimings,
+        command: Option<CommandToRun>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -227,6 +250,7 @@ impl SessionPane {
             running: None,
             coming_back: None,
             backoff: Backoff::new(),
+            snippet: command.map_or(SnippetToRun::None, SnippetToRun::Waits),
             session_events: Task::ready(()),
             _subscriptions: [
                 terminal_events,
@@ -432,9 +456,24 @@ impl SessionPane {
         }
     }
 
+    /// Its command found a question open, past which nothing gets.
+    pub(crate) fn snippet_held_up(&mut self, cx: &mut Context<Self>) {
+        self.snippet = SnippetToRun::HasNotRun;
+        cx.notify();
+    }
+
+    /// It must not run any more unless it has already.
+    fn forget_snippet(&mut self) {
+        if let SnippetToRun::Waits(_) = self.snippet {
+            self.snippet = SnippetToRun::HasNotRun;
+        }
+    }
+
     /// Ends the session, also if it still waits for the private key, the password or the
     /// next attempt.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        // The session may be connected before it hears of this.
+        self.forget_snippet();
         let has_no_session = match self.state {
             SessionState::Connecting => self.session.is_none(),
             SessionState::WaitingToReconnect => true,
@@ -466,6 +505,7 @@ impl SessionPane {
     fn give_up(&mut self, state: SessionState) {
         self.coming_back = None;
         self.state = state;
+        self.forget_snippet();
     }
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
@@ -547,6 +587,7 @@ impl SessionPane {
             coming_back.due = None;
             coming_back.is_by_hand = true;
         }
+        self.snippet = SnippetToRun::None;
         self.connect(Start::ByHand, window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
         // use elsewhere, as it is now if there is another question.
@@ -713,6 +754,19 @@ impl SessionPane {
                     monitor: cx.new(|cx| Monitor::new(&self.terminal, cx)),
                     _minutes: cx.spawn(announce_minutes(since)),
                 });
+                if let SnippetToRun::Waits(command) =
+                    mem::replace(&mut self.snippet, SnippetToRun::None)
+                {
+                    // While the Vault is locked, nobody knows whether the Host is marked.
+                    let is_marked_since = self.is_production(cx) && !command.on_production;
+                    if self.locked || is_marked_since {
+                        self.snippet = SnippetToRun::HasNotRun;
+                    } else {
+                        self.terminal.update(cx, |terminal, cx| {
+                            terminal.enter(UserInput::Run(command.text), cx);
+                        });
+                    }
+                }
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             // The terminal has given the reason for the end itself.
@@ -844,6 +898,7 @@ impl EventEmitter<ReconnectRequested> for SessionPane {}
 
 impl Render for SessionPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_not_run = matches!(self.snippet, SnippetToRun::HasNotRun);
         let row = || {
             div()
                 .flex()
@@ -907,12 +962,27 @@ impl Render for SessionPane {
                 SessionState::NeedsUser(_) => "Connect",
                 _ => "Reconnect",
             };
+            let has_not_run = has_not_run.then(|| {
+                let text = SNIPPET_HAS_NOT_RUN;
+                div()
+                    .id("snippet-not-run")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .child(text)
+            });
             row()
                 .id("session-notice")
                 .test_support()
                 .role(Role::Alert)
                 .aria_label(message.clone())
-                .child(div().flex_1().min_w_0().child(message))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(message)
+                        .children(has_not_run),
+                )
                 .children(show_host_keys)
                 .child(
                     Button::new("reconnect")
@@ -964,6 +1034,16 @@ impl Render for SessionPane {
             let message = "The host does not allow agent forwarding.";
             notice("forwarding-refused", message, dismiss)
         });
+        // The notice about an end says so itself.
+        let has_not_run = has_not_run && self.state == SessionState::Connected;
+        let has_not_run = has_not_run.then(|| {
+            let dismiss =
+                Button::new("dismiss-snippet-not-run").on_click(cx.listener(|pane, _, _, cx| {
+                    pane.snippet = SnippetToRun::None;
+                    cx.notify();
+                }));
+            notice("snippet-not-run", SNIPPET_HAS_NOT_RUN, dismiss)
+        });
         div()
             .size_full()
             .flex()
@@ -971,6 +1051,7 @@ impl Render for SessionPane {
             .children(ended)
             .children(coming_back)
             .children(forwarding_refused)
+            .children(has_not_run)
             .child(
                 div()
                     .relative()

@@ -19,8 +19,13 @@ pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
     /// Where the usual one is too narrow. A small window makes it narrower.
     const WIDTH: Option<Pixels> = None;
 
-    /// Runs for Enter and for the main button.
+    /// Runs for Enter, and for the main button by default.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    /// Runs for the main button instead, where Enter alone is not enough.
+    fn press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(window, cx);
+    }
 
     /// Runs for Escape and for the other button.
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -33,7 +38,7 @@ pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
     }
 
     /// Another name for the main button, depending on what has been typed.
-    fn main_button(&self, _cx: &App) -> Option<&'static str> {
+    fn main_button(&self, _cx: &App) -> Option<SharedString> {
         None
     }
 }
@@ -70,19 +75,13 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
 ) -> DialogId {
     let title = title.into();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let main = form.read(cx).main_button(cx).unwrap_or(main);
+        let main = form.read(cx).main_button(cx).unwrap_or(main.into());
         let is_ready = form.read(cx).is_ready();
-        let submit = || {
-            let form = form.clone();
-            move |window: &mut Window, cx: &mut App| {
-                form.update(cx, |form, cx| form.submit(window, cx));
-            }
-        };
+        let (enter, click) = (form.clone(), form.clone());
         let cancel = || {
             let form = form.clone();
             move |cx: &mut App| form.update(cx, |form, cx| form.cancel(cx))
         };
-        let (enter, click) = (submit(), submit());
         let (escape, other_click) = (cancel(), cancel());
         dialog
             .title(title.clone())
@@ -95,7 +94,7 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
             .child(form.clone())
             // The event closes the dialog.
             .on_ok(move |_, window, cx| {
-                enter(window, cx);
+                enter.update(cx, |form, cx| form.submit(window, cx));
                 false
             })
             .on_cancel(move |_, _, cx| {
@@ -114,7 +113,9 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
                             .primary()
                             .label(main)
                             .disabled(!is_ready)
-                            .on_click(move |_, window, cx| click(window, cx)),
+                            .on_click(move |_, window, cx| {
+                                click.update(cx, |form, cx| form.press_main(window, cx));
+                            }),
                     ),
             )
     })

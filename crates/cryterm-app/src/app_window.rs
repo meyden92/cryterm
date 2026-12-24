@@ -1,7 +1,7 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
-use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
+use cryterm_ui::{LiveDot, ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{
     Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError, WorkspaceView,
 };
@@ -50,6 +50,9 @@ use crate::{
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
+    snippet_dialog::insert_or_offer_to_run,
+    snippets_area::SnippetsArea,
+    snippets_panel::SnippetsPanel,
     sync_indicator::SyncIndicator,
     tab_drag::{DragPreview, TabDrag},
     transfers::Transfers,
@@ -121,8 +124,8 @@ pub struct AppWindow {
     has_ended_approval: bool,
     /// The index of the shown Area in [`AREAS`].
     area: usize,
-    /// The view of every Area in [`AREAS`], if it has one.
-    area_views: Vec<Option<AnyView>>,
+    /// The view of every Area in [`AREAS`].
+    area_views: Vec<AnyView>,
     tabs_scroll: ScrollHandle,
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
@@ -142,6 +145,8 @@ pub struct AppWindow {
     drops_after: bool,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
+    /// Its other half beside every terminal. It also keeps which one is shown.
+    snippets_panel: Entity<SnippetsPanel>,
     sync_indicator: Entity<SyncIndicator>,
     _subscriptions: [Subscription; 12],
 }
@@ -190,25 +195,26 @@ impl AppWindow {
                 .detach_and_log_err(cx);
             false
         });
-        let area_views = AREAS.iter().map(|area| {
-            let context = AreaContext {
-                hosts: hosts.clone(),
-                identities: identities.clone(),
-                port_forwards: port_forwards.clone(),
-                snippets: snippets.clone(),
-                workspaces: workspaces.clone(),
-                sessions: sessions.clone(),
-                files: files.clone(),
-                transfers: transfers.clone(),
-                working_copies: working_copies.clone(),
-                vault: vault.clone(),
-                sync: sync.clone(),
-            };
-            area.view.map(|view| view(context, window, cx))
-        });
+        let context = AreaContext {
+            hosts: hosts.clone(),
+            identities: identities.clone(),
+            port_forwards: port_forwards.clone(),
+            snippets: snippets.clone(),
+            workspaces: workspaces.clone(),
+            sessions: sessions.clone(),
+            files: files.clone(),
+            transfers: transfers.clone(),
+            working_copies: working_copies.clone(),
+            vault: vault.clone(),
+            sync: sync.clone(),
+        };
+        let area_views = AREAS
+            .iter()
+            .map(|area| (area.view)(context.clone(), window, cx));
         Self {
             area: 0,
             area_views: area_views.collect(),
+            snippets_panel: cx.new(|cx| SnippetsPanel::new(context, window, cx)),
             tabs_scroll: ScrollHandle::new(),
             palette: None,
             close_question: None,
@@ -580,6 +586,17 @@ impl AppWindow {
         &self.hosts
     }
 
+    pub(crate) fn snippets(&self) -> &Entity<Snippets> {
+        &self.snippets
+    }
+
+    /// The active terminal if it takes a Snippet.
+    pub(crate) fn terminal_for_snippet<'a>(&'a self, cx: &'a App) -> Option<&'a TerminalPane> {
+        let sessions = self.sessions.read(cx);
+        let terminal = sessions.active_terminal(cx);
+        terminal.filter(|it| sessions.snippet_obstacle(it, cx).is_none())
+    }
+
     pub fn port_forwards(&self) -> &Entity<PortForwards> {
         &self.port_forwards
     }
@@ -638,6 +655,7 @@ impl AppWindow {
                             cx,
                         ),
                         command_palette::files_of_hosts(self.hosts.read(cx), cx),
+                        command_palette::snippets(self, cx),
                         command_palette::port_forwards(
                             self.port_forwards.read(cx),
                             self.hosts.read(cx),
@@ -726,6 +744,24 @@ impl AppWindow {
                 let (index, area) = self.find_area::<HostsArea>();
                 self.show_area(index, window, cx);
                 area.update(cx, |area, cx| area.import_hosts(window, cx));
+            }
+            Command::InsertSnippet(id) => {
+                let Some(snippet) = self.snippets.read(cx).get(id, cx).cloned() else {
+                    return;
+                };
+                match self.terminal_for_snippet(cx).cloned() {
+                    Some(terminal) => {
+                        insert_or_offer_to_run(&snippet, terminal, &self.context(), window, cx);
+                    }
+                    None => {
+                        let area = self.show_with_side_panel::<SnippetsArea>(window, cx);
+                        area.update(cx, |area, cx| area.select(id, window, cx));
+                    }
+                }
+            }
+            Command::NewSnippet => {
+                let area = self.show_with_side_panel::<SnippetsArea>(window, cx);
+                area.update(cx, |area, cx| area.edit_new(window, cx));
             }
             Command::AnswerKeyRequest => {
                 let terminal = self.sessions.read(cx).active_terminal(cx);
@@ -974,6 +1010,11 @@ impl AppWindow {
         let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
+        let (_, snippets_area) = self.find_area::<SnippetsArea>();
+        let snippets_changes =
+            cx.observe_in(&snippets_area, window, |app_window, _, window, cx| {
+                app_window.review_close_question(window, cx);
+            });
         let (_, forwarding_area) = self.find_area::<ForwardingArea>();
         let forwarding_changes =
             cx.observe_in(&forwarding_area, window, |app_window, _, window, cx| {
@@ -994,6 +1035,7 @@ impl AppWindow {
                 .chain([
                     hosts_changes,
                     keys_changes,
+                    snippets_changes,
                     forwarding_changes,
                     running_changes,
                 ])
@@ -1089,7 +1131,7 @@ impl AppWindow {
     fn find_area<V: Render>(&self) -> (usize, Entity<V>) {
         let mut views = self.area_views.iter().enumerate();
         let area = views.find_map(|(index, view)| {
-            let area = view.clone()?.downcast::<V>().ok()?;
+            let area = view.clone().downcast::<V>().ok()?;
             Some((index, area))
         });
         area.expect("there is an Area with this view")
@@ -1103,6 +1145,8 @@ impl AppWindow {
             hosts_area.update(cx, HostsArea::forget_deleted);
             let (_, keys_area) = self.find_area::<KeysArea>();
             keys_area.update(cx, KeysArea::forget_deleted);
+            let (_, snippets_area) = self.find_area::<SnippetsArea>();
+            snippets_area.update(cx, SnippetsArea::forget_deleted);
             let (_, forwarding_area) = self.find_area::<ForwardingArea>();
             forwarding_area.update(cx, ForwardingArea::forget_deleted);
             // One of the areas shows them.
@@ -1390,13 +1434,7 @@ impl AppWindow {
     }
 
     fn areas(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let area = &AREAS[self.area];
-        let content = match &self.area_views[self.area] {
-            Some(view) => view.clone().into_any_element(),
-            None => EmptyState::new("upcoming", format!("Upcoming: {}", area.name), area.purpose)
-                .icon(area.icon)
-                .into_any_element(),
-        };
+        let content = self.area_views[self.area].clone();
         div()
             .size_full()
             .flex()
@@ -1407,11 +1445,18 @@ impl AppWindow {
 
     /// The panel for what is shown now, unless it is an Area without one.
     pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
+        let beside_terminal = |subject| {
+            SidePanel::new(self.context(), subject).with_snippets(self.snippets_panel.clone())
+        };
         let subject = match self.sessions.read(cx).active_terminal(cx) {
-            Some(TerminalPane::Session(pane)) => Subject::Session(pane.clone()),
-            Some(TerminalPane::LocalShell(pane)) => Subject::Shell(pane.clone()),
+            Some(TerminalPane::Session(pane)) => {
+                return Some(beside_terminal(Subject::Session(pane.clone())));
+            }
+            Some(TerminalPane::LocalShell(pane)) => {
+                return Some(beside_terminal(Subject::Shell(pane.clone())));
+            }
             None => {
-                let area = self.area_views[self.area].clone()?;
+                let area = self.area_views[self.area].clone();
                 match area.downcast::<HostsArea>() {
                     // The preview needs the room.
                     Ok(hosts) if hosts.read(cx).is_importing() => return None,
@@ -1419,7 +1464,10 @@ impl AppWindow {
                     Err(area) => match area.downcast::<KeysArea>() {
                         Ok(keys) if keys.read(cx).is_importing_host_keys() => return None,
                         Ok(keys) => Subject::Key(keys),
-                        Err(area) => Subject::PortForward(area.downcast().ok()?),
+                        Err(area) => match area.downcast::<SnippetsArea>() {
+                            Ok(snippets) => Subject::Snippet(snippets),
+                            Err(area) => Subject::PortForward(area.downcast().ok()?),
+                        },
                     },
                 }
             }

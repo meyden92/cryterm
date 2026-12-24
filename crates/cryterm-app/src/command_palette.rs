@@ -334,6 +334,25 @@ pub(crate) fn files_of_hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
     group("Files", entries)
 }
 
+/// Sorted by name. The hint is there as long as choosing one inserts it.
+pub(crate) fn snippets(app_window: &AppWindow, cx: &App) -> CommandGroup {
+    let takes_input = app_window.terminal_for_snippet(cx).is_some();
+    let mut snippets: Vec<_> = app_window.snippets().read(cx).list(cx).collect();
+    snippets.sort_by_cached_key(|snippet| snippet.name.to_lowercase());
+    let entries = snippets.into_iter().map(|snippet| {
+        let details = [&snippet.command].into_iter().chain(&snippet.group);
+        Entry {
+            command: Command::InsertSnippet(snippet.id),
+            title: SharedString::from(&snippet.name),
+            keywords: details.map(SharedString::from).collect(),
+            is_production: false,
+            mark: Mark::Icon(IconName::CodeXml),
+            hint: takes_input.then(|| Hint::Text("Insert".into())),
+        }
+    });
+    group("Snippets", entries)
+}
+
 pub(crate) fn port_forwards(forwards: &PortForwards, hosts: &Hosts, cx: &App) -> CommandGroup {
     let entries = forwards.list(cx).map(|forward| Entry {
         command: Command::TogglePortForward(forward.id),

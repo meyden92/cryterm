@@ -20,7 +20,7 @@ use crate::{
     disputed_way::{Goal, WayWords, ask_about},
     question::{self, Ending, Question},
     route::Obstacle,
-    session_pane::ReconnectRequested,
+    session_pane::{CommandToRun, ReconnectRequested},
     workspace_tab::TabDropped,
 };
 
@@ -28,6 +28,8 @@ use crate::{
 #[derive(Clone, Copy)]
 enum Place {
     NewTab,
+    /// The same without showing the tab.
+    HiddenTab,
     /// On this side of a terminal, or into a new tab if that is gone.
     Beside(EntityId, Side),
 }
@@ -36,8 +38,16 @@ enum Place {
 #[derive(Clone)]
 enum Beginning {
     New(Box<Host>, Place),
+    /// In a new tab that is not shown. Runs this command once it is connected.
+    Run(Box<Host>, CommandToRun),
     /// In a terminal that has had one.
     Again(EntityId),
+}
+
+pub(crate) enum SnippetObstacle {
+    NotRunning,
+    /// Nothing gets past the question about a risky input.
+    OpenQuestion,
 }
 
 /// Owns all tabs with their terminals, their order and which of them is shown.
@@ -111,6 +121,26 @@ impl Sessions {
         self.open(PaneTarget::Host(Box::new(host.clone())), window, cx);
     }
 
+    /// Runs the command once on each of the Hosts, in a new tab that is not shown. Also
+    /// if a Host has a Session already. The user has confirmed it for those of them that
+    /// are marked as production.
+    pub(crate) fn run_on(
+        &mut self,
+        hosts: Vec<Host>,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for host in hosts {
+            let command = CommandToRun {
+                text: command.clone(),
+                on_production: host.is_production,
+            };
+            let beginning = Beginning::Run(Box::new(host), command);
+            self.begin(beginning, None, window, cx);
+        }
+    }
+
     /// Starts a Local Shell in a new tab.
     pub fn open_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open(PaneTarget::LocalShell, window, cx);
@@ -178,7 +208,7 @@ impl Sessions {
                 SavedTerminal::Host(host) => {
                     let host = self.hosts.read(cx).find(host, cx).cloned();
                     let host = host.expect("a workspace has only hosts that are in the vault");
-                    TerminalPane::Session(self.new_session(host, &opened, window, cx))
+                    TerminalPane::Session(self.new_session(host, &opened, None, window, cx))
                 }
             };
             opened.push(terminal.clone());
@@ -224,12 +254,12 @@ impl Sessions {
                 let terminal = match saved.target {
                     OpenTarget::LocalShell => self.new_shell(&in_tab, window, cx),
                     OpenTarget::Unsaved(host) => {
-                        TerminalPane::Session(self.new_session(*host, &in_tab, window, cx))
+                        TerminalPane::Session(self.new_session(*host, &in_tab, None, window, cx))
                     }
                     OpenTarget::Host(id) => {
                         let host = self.hosts.read(cx).find(id, cx).cloned();
                         let host = host.expect("the others are left out");
-                        TerminalPane::Session(self.new_session(host, &in_tab, window, cx))
+                        TerminalPane::Session(self.new_session(host, &in_tab, None, window, cx))
                     }
                 };
                 terminal
@@ -276,7 +306,7 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let host = match &beginning {
-            Beginning::New(host, _) => host.id,
+            Beginning::New(host, _) | Beginning::Run(host, _) => host.id,
             Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
                 Some(pane) if pane.can_connect(cx) => pane.host().id,
                 _ => return,
@@ -303,11 +333,9 @@ impl Sessions {
             return;
         }
         match beginning {
-            Beginning::New(host, place) => {
-                let host = self.hosts.read(cx).current(&host, cx).clone();
-                let pane = self.new_session(host, &[], window, cx);
-                pane.update(cx, |pane, cx| pane.connect(Start::ByHand, window, cx));
-                self.add(TerminalPane::Session(pane), place, window, cx);
+            Beginning::New(host, place) => self.connect_new(&host, place, None, window, cx),
+            Beginning::Run(host, command) => {
+                self.connect_new(&host, Place::HiddenTab, Some(command), window, cx);
             }
             Beginning::Again(id) => {
                 // The user may have been asked about one that is not the active one.
@@ -319,6 +347,20 @@ impl Sessions {
                 }
             }
         }
+    }
+
+    fn connect_new(
+        &mut self,
+        host: &Host,
+        place: Place,
+        command: Option<CommandToRun>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.hosts.read(cx).current(host, cx).clone();
+        let pane = self.new_session(host, &[], command, window, cx);
+        pane.update(cx, |pane, cx| pane.connect(Start::ByHand, window, cx));
+        self.add(TerminalPane::Session(pane), place, window, cx);
     }
 
     /// `others` are terminals that have no tab yet, but count for the title.
@@ -341,6 +383,7 @@ impl Sessions {
         &self,
         host: Host,
         others: &[TerminalPane],
+        command: Option<CommandToRun>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SessionPane> {
@@ -350,7 +393,7 @@ impl Sessions {
         let taken = panes.filter(|pane| pane.host().id == host.id);
         let title = free_title(&host.name, taken.map(SessionPane::title).collect());
         let (hosts, timings) = (self.hosts.clone(), self.timings);
-        let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, window, cx));
+        let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, command, window, cx));
         let pane_id = pane.entity_id();
         cx.subscribe_in(
             &pane,
@@ -373,11 +416,13 @@ impl Sessions {
         let tab = cx.new(|cx| WorkspaceTab::new(layout, workspaces, window, cx));
         cx.subscribe_in(&tab, window, Self::join_tabs).detach();
         self.tabs.push(tab.clone());
-        self.history.push(tab.entity_id());
+        // It has not been shown yet.
+        self.history.insert(0, tab.entity_id());
         tab
     }
 
-    /// Shows a terminal that has no tab yet.
+    /// Gives a place to a terminal that has no tab yet, and shows it unless the place is
+    /// hidden.
     fn add(
         &mut self,
         terminal: TerminalPane,
@@ -387,7 +432,7 @@ impl Sessions {
     ) {
         let id = terminal.id();
         let beside = match place {
-            Place::NewTab => None,
+            Place::NewTab | Place::HiddenTab => None,
             Place::Beside(beside, side) => self
                 .tab_with(beside, cx)
                 .cloned()
@@ -401,7 +446,10 @@ impl Sessions {
                 self.add_tab(Layout::Terminal(terminal), window, cx);
             }
         }
-        self.show_terminal(id, window, cx);
+        match place {
+            Place::HiddenTab => cx.notify(),
+            Place::NewTab | Place::Beside(..) => self.show_terminal(id, window, cx),
+        }
     }
 
     /// Moves all terminals of the dropped tab into the one it was dropped on.
@@ -667,6 +715,21 @@ impl Sessions {
 
     fn session<'a>(&'a self, id: EntityId, cx: &'a App) -> Option<&'a Entity<SessionPane>> {
         self.sessions(cx).find(|pane| pane.entity_id() == id)
+    }
+
+    /// Why this terminal takes no Snippet now.
+    pub(crate) fn snippet_obstacle(
+        &self,
+        terminal: &TerminalPane,
+        cx: &App,
+    ) -> Option<SnippetObstacle> {
+        if !terminal.terminal(cx).read(cx).is_input_enabled() {
+            return Some(SnippetObstacle::NotRunning);
+        }
+        let tab = self.tab_with(terminal.id(), cx)?;
+        tab.read(cx)
+            .holds_back()
+            .then_some(SnippetObstacle::OpenQuestion)
     }
 
     fn tab_with(&self, terminal: EntityId, cx: &App) -> Option<&Entity<WorkspaceTab>> {

@@ -25,6 +25,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Hosts, Run, VaultEvent,
     deleted_notice::DeletedNotice,
+    group_menu::group_menu,
     groups::by_group,
     host_form::{HostForm, HostFormEvent},
     host_import::{HostImport, ImportClosed},
@@ -32,7 +33,7 @@ use crate::{
     last_used::last_used,
     monitor_tile::monitor_tile,
     question::{Question, answer, ask},
-    renaming::Renaming,
+    renaming::{Renaming, rename_group},
     route::needed_by,
     tag_chip::tag_chip,
     workspaces::{name_problem, workspace_element_id},
@@ -553,7 +554,7 @@ impl HostsArea {
             from: shown.name.clone(),
             check: name_problem,
             // Several may have the same name.
-            find_other: |_, _, _, _| None,
+            find_other: |_: &str, _: &str, _: &App| None,
             merge_hint: "",
             rename: move |to, cx: &mut App| {
                 let shown = shown.clone();
@@ -562,7 +563,7 @@ impl HostsArea {
                 });
             },
         };
-        renaming.ask(&self.context, window, cx);
+        renaming.ask(self.context.sessions.clone(), window, cx);
     }
 
     /// Moves the Workspace to the Trash and tells about it.
@@ -713,21 +714,6 @@ impl HostsArea {
         }
     }
 
-    fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {
-        let hosts = self.context.hosts.clone();
-        let renaming = Renaming {
-            from: group.clone(),
-            check: |name| name.is_empty().then_some("The group needs a name."),
-            find_other: |hosts, _, to, cx| hosts.groups(cx).take(to),
-            merge_hint: "There is a group with this name already. This cannot be undone.",
-            rename: move |to, cx: &mut App| {
-                let from = group.clone();
-                hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
-            },
-        };
-        renaming.ask(&self.context, window, cx);
-    }
-
     pub(crate) fn ask_for_tag_name(
         &self,
         tag: String,
@@ -735,17 +721,20 @@ impl HostsArea {
         cx: &mut Context<Self>,
     ) {
         let area = cx.weak_entity();
+        let hosts = self.context.hosts.clone();
         let renaming = Renaming {
             from: tag.clone(),
             check: tag_problem,
-            find_other: Hosts::other_tag,
+            find_other: move |from: &str, to: &str, cx: &App| {
+                hosts.read(cx).other_tag(from, to, cx)
+            },
             merge_hint: "There is a tag with this name already. This cannot be undone.",
             rename: move |to, cx: &mut App| {
                 // The Area lives as long as the window.
                 let _ = area.update(cx, |area, cx| area.change_tag(&tag, Some(to), cx));
             },
         };
-        renaming.ask(&self.context, window, cx);
+        renaming.ask(self.context.sessions.clone(), window, cx);
     }
 
     /// Shows only Hosts that have the Tag, in addition to what filters them already.
@@ -795,58 +784,49 @@ impl HostsArea {
         group: &str,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let area = cx.weak_entity();
         let hosts = self.context.hosts.clone();
         let marks = hosts
             .read(cx)
             .list(cx)
             .filter(|host| host.group.as_deref() == Some(group));
         let marks: Vec<_> = marks.map(|host| host.is_production).collect();
-        let group = group.to_owned();
-        Button::new(("group-menu", index))
-            .ghost()
-            .xsmall()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(format!("Group {group}"))
-            .dropdown_menu(move |menu, _, _| {
-                let rename = {
-                    let (area, group) = (area.clone(), group.clone());
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let (area, group) = (area.clone(), group.clone());
-                        // The menu closes first and gives the keyboard back.
-                        window.defer(cx, move |window, cx| {
-                            // The Area lives as long as the window.
-                            let _ = area.update(cx, |area, cx| {
-                                area.ask_for_group_name(group, window, cx);
-                            });
-                        });
-                    }
+        let rename = {
+            let (hosts, sessions) = (hosts.clone(), self.context.sessions.clone());
+            move |group: String, window: &mut Window, cx: &mut App| {
+                let from = group.clone();
+                let all = hosts.clone();
+                let hosts = hosts.clone();
+                let rename = move |to, cx: &mut App| {
+                    let from = from.clone();
+                    hosts.update(cx, |hosts, cx| hosts.rename_group(from, to, cx).detach());
                 };
-                let dissolve = {
-                    let (hosts, group) = (hosts.clone(), group.clone());
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let group = group.clone();
-                        hosts.update(cx, |hosts, cx| hosts.dissolve_group(group, cx).detach());
-                    }
-                };
-                let mark_all = |title, is_production| {
-                    let (hosts, group) = (hosts.clone(), group.clone());
-                    PopupMenuItem::new(title).on_click(move |_, _, cx| {
-                        let group = group.clone();
-                        hosts.update(cx, |hosts, cx| {
-                            hosts.mark_group(group, is_production, cx).detach();
-                        });
-                    })
-                };
-                menu.item(PopupMenuItem::new("Rename").on_click(rename))
-                    .when(marks.contains(&false), |menu| {
-                        menu.item(mark_all("Mark all as production", true))
-                    })
-                    .when(marks.contains(&true), |menu| {
-                        menu.item(mark_all("Unmark all", false))
-                    })
-                    .item(PopupMenuItem::new("Dissolve").on_click(dissolve))
-            })
+                let groups = move |cx: &App| all.read(cx).groups(cx);
+                rename_group(group, groups, rename, sessions.clone(), window, cx);
+            }
+        };
+        let mark_all = {
+            let (hosts, group) = (hosts.clone(), group.to_owned());
+            move |title, is_production| {
+                let (hosts, group) = (hosts.clone(), group.clone());
+                PopupMenuItem::new(title).on_click(move |_, _, cx| {
+                    let group = group.clone();
+                    hosts.update(cx, |hosts, cx| {
+                        hosts.mark_group(group, is_production, cx).detach();
+                    });
+                })
+            }
+        };
+        let own = move || {
+            let mark = marks
+                .contains(&false)
+                .then(|| mark_all("Mark all as production", true));
+            let unmark = marks.contains(&true).then(|| mark_all("Unmark all", false));
+            mark.into_iter().chain(unmark).collect()
+        };
+        let dissolve = move |group, cx: &mut App| {
+            hosts.update(cx, |hosts, cx| hosts.dissolve_group(group, cx).detach());
+        };
+        group_menu(index, group.to_owned(), rename, own, dissolve)
     }
 
     fn cards_in_row(&self) -> usize {
@@ -1121,28 +1101,8 @@ impl HostsArea {
         if self.matching(cx).any(|host| host.id == id) {
             return None;
         }
-        let text = format!("“{}” is hidden by the filter", host.name);
-        let notice = div()
-            .id("hidden-notice")
-            .test_support()
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(tokens::SPACE_M)
-            .px(tokens::SPACE_XL)
-            .py(tokens::SPACE_M)
-            .border_b_1()
-            .border_color(tokens::BORDER)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(TruncatedText::new("text", text)),
-            )
-            .child(clear_filter_button("show-hidden", cx).small());
-        Some(notice)
+        let clear = clear_filter_button("show-hidden", cx);
+        Some(hidden_notice(&host.name, clear))
     }
 
     /// The connected Sessions in the order of their tabs, if there are any.
@@ -1218,8 +1178,33 @@ fn first(sections: &[Section]) -> Option<HostId> {
     sections.first().map(|section| section.hosts[0].id)
 }
 
-/// Tells what the Hosts are filtered by, such as "Filtered by “web” and the tag prod".
-fn filter_in_words(text: &str, tags: &[SharedString]) -> String {
+/// Tells that the filter hides the entry with this name.
+pub(crate) fn hidden_notice(name: &str, clear_filter: Button) -> impl IntoElement + use<> {
+    let text = format!("“{name}” is hidden by the filter");
+    div()
+        .id("hidden-notice")
+        .test_support()
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(tokens::SPACE_M)
+        .px(tokens::SPACE_XL)
+        .py(tokens::SPACE_M)
+        .border_b_1()
+        .border_color(tokens::BORDER)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(TruncatedText::new("text", text)),
+        )
+        .child(clear_filter.small())
+}
+
+/// Tells what the entries are filtered by, such as "Filtered by “web” and the tag prod".
+pub(crate) fn filter_in_words(text: &str, tags: &[SharedString]) -> String {
     let text = text.trim();
     let tag_list = tags.join(", ");
     let tags = match tags.len() {

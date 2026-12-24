@@ -1,13 +1,12 @@
 use std::collections::HashSet;
 
-use cryterm_terminal::{TerminalViewEvent, UserInput};
+use cryterm_terminal::{HeldKey, TerminalViewEvent, UserInput};
 use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, Workspace, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity,
-    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent,
-    OperatingSystem, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
-    TestSupportExt, Window,
+    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render,
+    Role, ScrollHandle, SharedString, Size, Subscription, TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
@@ -22,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Command, Run, TerminalPane, Workspaces,
+    Command, Run, SessionPane, TerminalPane, Workspaces,
     risk_bar::{Answer, RiskBar, RiskQuestion},
     risky_input::Risk,
     row_selection::RowSelection,
@@ -97,7 +96,7 @@ pub struct WorkspaceTab {
     held: Option<(Held, Entity<RiskBar>)>,
     /// The key of the last answer while it is still down. Repeated, it would go to the
     /// terminal.
-    answered_with: Option<&'static str>,
+    answered_with: HeldKey,
     /// The terminals that get what the user enters in one of them. None while Broadcast
     /// is off, and otherwise at least two.
     participants: HashSet<EntityId>,
@@ -134,7 +133,7 @@ impl WorkspaceTab {
             workspaces,
             area: Bounds::default(),
             held: None,
-            answered_with: None,
+            answered_with: HeldKey::default(),
             participants: HashSet::new(),
             drop_place: None,
             rows: RowSelection::default(),
@@ -184,31 +183,32 @@ impl WorkspaceTab {
         cx: &mut Context<Self>,
     ) {
         if self.held.is_some() {
+            // Only that of a Session that has just connected gets here.
+            if let UserInput::Run(_) = input
+                && let Some(pane) = self.terminal(from).and_then(TerminalPane::session)
+            {
+                pane.clone().update(cx, SessionPane::snippet_held_up);
+                return;
+            }
             return self.focus(window, cx);
         }
         let key = match input {
             UserInput::Key(event) => Some(event.keystroke.key.as_str()),
             _ => None,
         };
-        if let UserInput::Key(event) = input
-            && self.answered_with.is_some()
-            && self.answered_with == key
-        {
-            // macOS tells which keys are repeated, but not when one is let go while Cmd is
-            // down. X11 does it the other way round.
-            if event.is_held || cx.platform_info().os != OperatingSystem::Mac {
-                return;
-            }
+        match input {
+            UserInput::Key(event) if self.answered_with.repeats(event, cx) => return,
+            UserInput::Key(_) => {}
+            _ => self.answered_with = HeldKey::default(),
         }
-        // Only the last key is repeated. GPUI on X11 can lose that a key was let go when
-        // Ctrl goes at the same moment.
-        self.answered_with = None;
         let enter_is_down = key == Some("enter");
+        // The user has chosen the terminal for it.
+        let is_snippet = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
         let to = self
             .terminals()
-            .filter(|terminal| match self.takes_part(from) {
-                true => self.takes_part(terminal.id()),
-                false => terminal.id() == from,
+            .filter(|terminal| match is_snippet || !self.takes_part(from) {
+                true => terminal.id() == from,
+                false => self.takes_part(terminal.id()),
             });
         let to: Vec<_> = to.cloned().collect();
         let risks = to.iter().filter_map(|terminal| {
@@ -250,7 +250,7 @@ impl WorkspaceTab {
 
     fn answer(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.discard_held(window, cx);
-        self.answered_with = answer.key;
+        self.answered_with = answer.key.map(HeldKey::new).unwrap_or_default();
         match held.filter(|_| answer.is_yes) {
             Some(Held::Input(terminals, input)) => {
                 for terminal in terminals {
@@ -432,6 +432,11 @@ impl WorkspaceTab {
 
     pub(crate) fn needs_answer(&self, cx: &App) -> bool {
         self.terminals().any(|terminal| terminal.needs_answer(cx))
+    }
+
+    /// Whether a question above the terminals waits, which nothing gets past.
+    pub(crate) fn holds_back(&self) -> bool {
+        self.held.is_some()
     }
 
     pub(crate) fn is_live(&self, cx: &App) -> bool {
@@ -1047,9 +1052,7 @@ impl Render for WorkspaceTab {
                 tab.active_before_press = tab.active;
             }))
             .capture_key_up(cx.listener(|tab, event: &KeyUpEvent, _, _| {
-                if tab.answered_with == Some(event.keystroke.key.as_str()) {
-                    tab.answered_with = None;
-                }
+                tab.answered_with.release(event);
             }))
             .flex()
             .flex_col()

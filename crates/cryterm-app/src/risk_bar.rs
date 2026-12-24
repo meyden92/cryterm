@@ -22,14 +22,20 @@ actions!(
     ]
 );
 
-const KEY_CONTEXT: &str = "RiskBar";
+/// For whatever [`ConfirmRisky`] answers.
+pub(crate) const KEY_CONTEXT: &str = "RiskyInput";
 
 pub(crate) fn init(cx: &mut App) {
     let keys = match cx.platform_info().os {
         OperatingSystem::Mac => "cmd-enter",
         _ => "ctrl-enter",
     };
-    cx.bind_keys([KeyBinding::new(keys, ConfirmRisky, Some(KEY_CONTEXT))]);
+    // A text field in there has the same keys for something else.
+    let in_field = format!("{KEY_CONTEXT} > Input");
+    cx.bind_keys([
+        KeyBinding::new(keys, ConfirmRisky, Some(KEY_CONTEXT)),
+        KeyBinding::new(keys, ConfirmRisky, Some(&in_field)),
+    ]);
 }
 
 /// What the user has decided.

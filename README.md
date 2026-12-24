@@ -80,6 +80,8 @@ On such a host, the app holds back what is easily sent by mistake, and a bar abo
 
 Settings > Production hosts lists all patterns that come with the app, and there you add your own. The words of a pattern have to be in the command in this order, in upper or lower case. `*` stands for any characters within a word, and alone for any number of words: `git push * --force` matches `git push origin main --force`.
 
+A [snippet](#snippets) needs the same confirmation there, whether you insert it or run it and whatever it does. On several hosts, you confirm it once for all of them. If a host is marked only while it is still connecting, the snippet does not run there, and its terminal says so.
+
 This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice:
 
 - what an alias, a script or a shortcut of the shell such as `!!` does
@@ -387,6 +389,21 @@ A double click on a file of a host opens a copy of it on this computer, in the d
 
 **These copies are not encrypted.** They are in the cache folder of your user, which other users cannot read, and every program of yours can read them, also while the vault is locked. CryTerm deletes them when it quits and asks before if that loses changes. What a program saves after your answer stays. After a crash they stay as well, because they may hold the only version of a change. The next time you unlock the vault, CryTerm says so, and you can look at them or delete them.
 
+## Snippets
+
+A snippet is a saved command with a name. The area "Snippets" holds them, "New snippet" and "Edit" open the form in the side panel. **Groups** come from the snippets, as they do for [hosts](#hosts). **Filter** by typing above the list: every word has to be in the name, command or group.
+
+**Variables** stand in double square brackets, such as `tail -n [[lines]] /var/log/[[file]]`. The app asks for their values each time and shows what comes out. A default value in the form is filled in already. Values go into the command exactly as you type them, without quoting. **They are no place for passwords, and neither is the command:** the app shows both openly, and the host may keep them in its shell history.
+
+Beside a session or a local shell, the side panel switches between the terminal and "Snippets":
+
+- **Insert**, or Enter in the filter, writes the command into the line and leaves the rest to you. It never runs anything. If a command has several lines and the shell would run them right away, only "Run" is possible.
+- **Run** also presses Enter.
+
+The [command palette](#keyboard-shortcuts) finds snippets by name, command and group, and inserts them into the active terminal. If the shell would run the lines right away, it asks first. Without a terminal that takes input, it shows the snippet instead.
+
+"Run on hosts" in the area runs a snippet on several hosts at once, each in a new tab of its own. Up to 4 sessions are set up at a time, the others wait. Filter the hosts in the dialog, for example by a tag for those that you often need together, and tick them one by one or all that are shown in a group. The command runs once, after the first login: a later reconnect does not repeat it. **CryTerm does not know whether it has worked.** Look at the output in the tabs. If a session ends before the command was sent, the tab says so.
+
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
@@ -411,9 +428,9 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 
 A shortcut is a function key or a key together with `Cmd` or `Ctrl`, on Windows and Linux also with `Alt`. If the keys belong to another command, the app asks before it takes them away from there. Your shortcuts are in the vault and apply on all your devices, but those for macOS are separate from those for Windows and Linux. While the vault is locked, the default ones apply.
 
-The command palette finds hosts, workspaces, open sessions, port forwards, areas and commands. It starts or stops a port forward, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+The command palette finds hosts, workspaces, [snippets](#snippets), open sessions, port forwards, areas and commands. It starts or stops a port forward, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, local shells run, port forwards are running or connecting again, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host, an identity or a port forward has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written, uploads of open files are done, half copied files are removed and the local shells have ended.
+Quitting and closing the window ask first if sessions are connected, local shells run, port forwards are running or connecting again, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host, an identity, a snippet or a port forward has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written, uploads of open files are done, half copied files are removed and the local shells have ended.
 
 ## Locking
 
