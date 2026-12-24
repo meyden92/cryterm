@@ -275,8 +275,10 @@ async fn two_devices_report_different_ones_at_once() {
     }
     // The key of the first change was made for one of them.
     let stored = on_server(&first).await;
-    let opened = two.with_vault(|vault| vault.take_over(&stored).unwrap());
-    assert_eq!(opened, Err(SealedError::OtherKey));
+    for removed in [&one, &two] {
+        let opened = removed.with_vault(|vault| vault.take_over(&stored).unwrap());
+        assert_eq!(opened, Err(SealedError::OtherKey));
+    }
     assert!(is_valid(&code, &server).await);
 }
 
