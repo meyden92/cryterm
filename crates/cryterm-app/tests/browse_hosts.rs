@@ -127,9 +127,8 @@ async fn shows_the_folder_chosen_last_of_a_slow_host(cx: &mut TestAppContext) {
     let mut window = show(&atlas, cx).await;
     host.delay(Duration::from_millis(300));
     window.open_file(RIGHT, "srv");
-    window.wait_until("it takes a while", |window| {
-        window.is_there("loading-files")
-    });
+    window.advance_clock(Duration::from_millis(300));
+    assert!(window.is_there("loading-files"));
     window.click_button_in(RIGHT, "/");
     window.wait_for_files(RIGHT, &AT_HOME);
     window.watch(Duration::from_millis(500));

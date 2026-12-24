@@ -1644,7 +1644,7 @@ async fn shows_the_monitors_of_live_sessions_in_the_palette(cx: &mut TestAppCont
     window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(filled(&mut window, 0x010203), []);
-    assert_eq!(window.palette().map(|entries| entries.len()), Some(3));
+    assert_eq!(window.palette().map(|entries| entries.len()), Some(4));
 }
 
 /// All of them are shown as monitors, and two print as fast as they can.

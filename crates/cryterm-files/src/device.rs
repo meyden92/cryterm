@@ -110,20 +110,20 @@ pub(crate) fn own_name(user: u32) -> Option<String> {
 
 /// The rights come last, because they may forbid the rest.
 pub(crate) fn change(path: &Path, change: Change) -> Result<(), FileError> {
-    if let Some((user, group)) = change.owner {
-        #[cfg(unix)]
-        std::os::unix::fs::chown(path, Some(user), Some(group))?;
-        #[cfg(not(unix))]
+    #[cfg(not(unix))]
+    if change.owner.is_some() || change.mode.is_some() {
         return Err(FileError::Unsupported);
+    }
+    #[cfg(unix)]
+    if let Some((user, group)) = change.owner {
+        std::os::unix::fs::chown(path, Some(user), Some(group))?;
     }
     if let Some(time) = change.modified {
         to_change_time(path)?.set_modified(time)?;
     }
+    #[cfg(unix)]
     if let Some(mode) = change.mode {
-        #[cfg(unix)]
         fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
-        #[cfg(not(unix))]
-        return Err(FileError::Unsupported);
     }
     Ok(())
 }
@@ -158,10 +158,11 @@ pub(crate) fn make_link(path: &Path, to: Vec<u8>, to_folder: bool) -> Result<(),
     use std::os::windows::fs::{symlink_dir, symlink_file};
 
     let to = String::from_utf8(to).map_err(|_| FileError::InvalidName)?;
-    Ok(match to_folder {
+    match to_folder {
         true => symlink_dir(to, path)?,
         false => symlink_file(to, path)?,
-    })
+    }
+    Ok(())
 }
 
 /// Into the trash of the system. If there is none, the file stays.

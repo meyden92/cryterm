@@ -105,8 +105,8 @@ check:
     cargo deny check
 
 # Run the tests that need no Docker
-test:
-    cargo nextest run --workspace
+test *options:
+    cargo nextest run --workspace {{ options }}
 
 # Start the local services and run the tests that need them
 test-e2e: services

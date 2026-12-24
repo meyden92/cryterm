@@ -26,6 +26,12 @@ fn folder() -> TempDir {
 
 const FILES: [&str; 3] = ["docs", "apple.txt", "berry.txt"];
 
+const DELETE: &str = if cfg!(target_os = "macos") {
+    "cmd-backspace"
+} else {
+    "delete"
+};
+
 /// Replaces the name in the field.
 fn type_name(window: &mut Window, name: &str) {
     window.wait_until("a name is asked for", |window| window.is_there("new-name"));
@@ -165,7 +171,7 @@ async fn deletes_on_a_host_for_good_after_a_question(cx: &mut TestAppContext) {
     let mut window = show_with_host(other.path(), &host, PASSWORD, cx).await;
     window.wait_for_files(RIGHT, &FILES);
     window.click_file(RIGHT, "apple.txt");
-    window.press("delete");
+    window.press(DELETE);
     assert_eq!(window.dialogs(), ["Delete “apple.txt” from atlas?"]);
     window.press("escape");
     window.settle();
@@ -199,7 +205,7 @@ async fn deletes_nothing_when_the_vault_locks_meanwhile(cx: &mut TestAppContext)
     let mut window = show_with_host(other.path(), &host, PASSWORD, cx).await;
     window.wait_for_files(RIGHT, &FILES);
     window.click_file(RIGHT, "docs");
-    window.press("delete");
+    window.press(DELETE);
     assert_eq!(window.dialogs(), ["Delete the folder “docs” from atlas?"]);
     window.press_lock();
     window.unlock();
@@ -221,7 +227,7 @@ async fn moves_the_files_of_this_device_to_its_trash(cx: &mut TestAppContext) {
     fs::create_dir(folder.path().join("trash")).unwrap();
     let mut window = show_folders(folder.path(), folder.path(), cx).await;
     window.click_file(LEFT, "docs");
-    window.press("delete");
+    window.press(DELETE);
     let dialog = window.elements(Role::AlertDialog).remove(0);
     let title = "Move the folder “docs” to the trash of this computer?";
     assert_eq!(dialog.label(), Some(title));

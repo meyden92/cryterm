@@ -217,8 +217,9 @@ fn takes_a_path_apart_into_folders() {
 #[cfg(windows)]
 #[tokio::test]
 async fn shows_the_drives_above_the_folders() {
-    let drives = cryterm_files::Files::Device.list(&FilePath::Device(PathBuf::new()));
-    let drives = drives.await.unwrap().entries;
+    let all_drives = FilePath::Device(PathBuf::new());
+    let drives = cryterm_files::Files::Device.list(&all_drives).await;
+    let drives = drives.unwrap().entries;
     assert!(
         drives.iter().any(|drive| drive.name == r"C:\"),
         "{drives:?}"
