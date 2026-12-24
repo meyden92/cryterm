@@ -5,7 +5,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts**, **Identities**, SSH keys and **Port Forwards**. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
+The user's encrypted collection of **Hosts**, **Identities**, SSH keys, **Port Forwards** and **Snippets**. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
 _Avoid_: Account, keychain, store
 
 **Host**:
@@ -21,7 +21,7 @@ Letting a **Host** ask for signatures with chosen SSH keys of the user during a 
 _Avoid_: Forwarding, key forwarding
 
 **Group**:
-A name under which the user gathers **Hosts** that belong together. A **Host** is in one Group or in none, and Groups do not contain each other.
+A name under which the user gathers **Hosts**, or **Snippets**, that belong together. Each of them is in one Group or in none. Groups do not contain each other, and those of Hosts have nothing to do with those of Snippets.
 _Avoid_: Folder, tag, category
 
 **Tag**:
@@ -56,6 +56,14 @@ _Avoid_: Color scheme, palette, skin
 Opening a **Session** by typing user and address instead of choosing a **Host** from the **Vault**. The Host is not added to the Vault unless the user saves it.
 _Avoid_: Ad-hoc connection, temporary host
 
+**Snippet**:
+One or more shell commands that the user keeps in the **Vault** under a name, to use them in a **Session** or on several **Hosts** without typing them again.
+_Avoid_: Command, script, macro
+
+**Variable**:
+A named gap in a **Snippet** that the user fills in each time they use it. The Snippet can suggest a value for it.
+_Avoid_: Placeholder, parameter, argument
+
 **Master Password**:
 The secret only the user knows that opens a **Vault** without sync. It never leaves the device.
 _Avoid_: Login password, passphrase
@@ -73,7 +81,7 @@ The encrypted copy of the **Vault** kept on a device, so that it can be opened w
 _Avoid_: Cache, offline mode
 
 **Trash**:
-The part of the **Vault** that keeps deleted **Hosts**, **Identities**, SSH keys and **Port Forwards** for 30 days, so that the user can restore them.
+The part of the **Vault** that keeps deleted **Hosts**, **Identities**, SSH keys, **Port Forwards** and **Snippets** for 30 days, so that the user can restore them.
 _Avoid_: Bin, archive, deleted items
 
 **Backup**:
@@ -109,5 +117,5 @@ A small live picture of the terminal of a **Session**, shown outside its tab. It
 _Avoid_: Preview, thumbnail, miniature
 
 **Command Palette**:
-The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards** and commands and runs what is chosen.
+The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards**, **Snippets** and commands and runs what is chosen.
 _Avoid_: Search, launcher, quick open
