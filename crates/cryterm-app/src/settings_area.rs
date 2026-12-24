@@ -1,6 +1,6 @@
 use cryterm_ui::{SectionHeading, tokens};
 use gpui_kit::{
-    AnyView, App, Context, Entity, IntoElement, Render, Window,
+    AnyView, App, Context, Entity, IntoElement, Render, ScrollHandle, Window,
     component::scroll::ScrollableElement, div, prelude::*,
 };
 
@@ -11,6 +11,7 @@ use crate::{
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
+    sync_settings::SyncSettings,
     vault_form::{WIDTH, hint},
 };
 
@@ -19,11 +20,13 @@ struct Section {
     title: &'static str,
     /// What the user should know before changing it.
     hint: &'static str,
-    /// Whether this system has it at all.
+    /// Whether this system and this Vault have it at all.
     is_there: fn(&VaultState) -> bool,
     /// Creates its view, once for every window.
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
 }
+
+const SYNC: &str = "Sync";
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
@@ -39,9 +42,10 @@ const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Quick Unlock",
-        hint: "Opens the vault with your fingerprint, also after a restart. After 14 days, CryTerm \
-               asks for the master password again. Other programs of your user account can ask for \
-               your fingerprint as well, so cancel every request that you have not caused.",
+        hint: "Opens the vault with your fingerprint, also after a restart. If the vault has a \
+               master password, CryTerm asks for it again after 14 days. Other programs of your \
+               user account can ask for your fingerprint as well, so cancel every request that you \
+               have not caused.",
         is_there: |vault| {
             let availability = vault.quick_unlock_availability();
             availability.is_some_and(|it| it != Availability::Unsupported)
@@ -56,7 +60,7 @@ const SECTIONS: &[Section] = &[
         title: "Master password",
         hint: "With a new master password you also get a new recovery code, and the old one stops \
                working. Backups keep the password they were made with.",
-        is_there: |_| true,
+        is_there: |vault| vault.sync_server().is_none(),
         view: |context, window, cx| {
             let vault = context.vault.clone();
             cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))
@@ -71,6 +75,14 @@ const SECTIONS: &[Section] = &[
         is_there: |_| true,
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
     },
+    Section {
+        title: SYNC,
+        hint: "Keeps the vault the same on all your devices, with a sync server that you or \
+               somebody you know runs. The server cannot read the vault. Instead of the master \
+               password, you sign in to open it.",
+        is_there: |_| true,
+        view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
+    },
 ];
 
 /// The Area with the settings of the app.
@@ -78,6 +90,7 @@ pub struct SettingsArea {
     /// The view of every section in [`SECTIONS`].
     views: Vec<AnyView>,
     vault: Entity<VaultState>,
+    scroll: ScrollHandle,
 }
 
 impl SettingsArea {
@@ -86,7 +99,17 @@ impl SettingsArea {
         Self {
             views: views.collect(),
             vault: context.vault.clone(),
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Scrolls to the section about the sync.
+    pub fn show_sync(&self, cx: &App) {
+        let vault = self.vault.read(cx);
+        let mut sections = SECTIONS.iter().filter(|section| (section.is_there)(vault));
+        let position = sections.position(|section| section.title == SYNC);
+        self.scroll
+            .scroll_to_top_of_item(position.expect("every Vault has this section"));
     }
 }
 
@@ -106,13 +129,21 @@ impl Render for SettingsArea {
                 .child(hint(section.hint))
                 .child(view.clone())
         });
-        div()
+        let sections = div()
+            .id("settings")
             .size_full()
             .p(tokens::SPACE_XL)
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
             .children(sections)
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        // Outside of what scrolls, or it would scroll as well.
+        div()
+            .relative()
+            .size_full()
+            .child(sections)
+            .vertical_scrollbar(&self.scroll)
     }
 }

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{Availability, QuickUnlock, QuickUnlockError, StoredKeys, VaultPhase};
+use cryterm_app::{Availability, QuickUnlockError, StoredKeys, VaultPhase};
 use cryterm_vault::{AutoLock, Backup, KdfCost, Password, Vault};
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
@@ -49,20 +49,10 @@ fn file(dir: &TempDir) -> PathBuf {
     dir.path().join("quick-unlock")
 }
 
-/// Puts the key of the Vault beside it, as switching on does.
-fn seal(vault: &Vault, quick_unlock: &TestQuickUnlock) {
-    let mut file = vault.id().to_string().into_bytes();
-    file.extend(quick_unlock.seal(vault.key()).unwrap());
-    vault.write_beside("quick-unlock", &file).unwrap();
-}
-
 /// A Vault for which Quick Unlock is on.
 fn switched_on() -> (TempDir, TestQuickUnlock) {
     let (dir, quick_unlock) = (data_dir_with_vault(), TestQuickUnlock::default());
-    seal(
-        &Vault::unlock(dir.path(), &password()).unwrap(),
-        &quick_unlock,
-    );
+    quick_unlock.switch_on(&Vault::unlock(dir.path(), &password()).unwrap());
     (dir, quick_unlock)
 }
 
