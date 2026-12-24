@@ -53,8 +53,8 @@ pub(crate) fn config(
         HOST_KEY_ALGORITHMS.iter().partition(is_known);
     host_key_algorithms.extend(others);
     Config {
-        window_size: receive_window,
         limits: key_limits,
+        window_size: receive_window,
         channel_buffer_size: CHANNEL_BUFFER,
         keepalive_interval: Some(timings.keepalive_interval),
         keepalive_max: timings.keepalive_max,

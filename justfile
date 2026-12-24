@@ -105,9 +105,9 @@ check:
     cargo deny check
 
 # Run the tests that need no Docker
-test:
-    cargo nextest run --workspace
+test *options:
+    cargo nextest run --workspace {{ options }}
 
 # Start the local services and run the tests that need them
 test-e2e: services
-    CRYTERM_TEST_DATABASE_URL={{ database_url }} cargo nextest run --package cryterm-sync --package cryterm-sync-server --package cryterm-app --run-ignored only
+    CRYTERM_TEST_DATABASE_URL={{ database_url }} cargo nextest run --package cryterm-sync --package cryterm-sync-server --package cryterm-ssh --package cryterm-app --run-ignored only

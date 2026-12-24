@@ -16,7 +16,11 @@ pub(crate) fn apply(cx: &mut App) {
     // Loads the dark colors of GPUI Kit for source code, which the config leaves
     // out. Once the config is applied, this would load that one instead.
     Theme::change(ThemeMode::Dark, None, cx);
-    Theme::update(cx, |theme| theme.apply_config(&config));
+    Theme::update(cx, |theme| {
+        theme.apply_config(&config);
+        // Otherwise selected rows get a color that is hard to tell from the background.
+        theme.list.active_highlight = false;
+    });
 }
 
 /// GPUI Kit derives every color that is left out from these.

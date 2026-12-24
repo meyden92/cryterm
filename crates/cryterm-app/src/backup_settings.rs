@@ -182,6 +182,7 @@ impl BackupSettings {
         let question = Question {
             title: "Replace everything in the vault?".into(),
             description: description.into(),
+            is_production: false,
             details: None,
             yes: || answer("Restore"),
         };

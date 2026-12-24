@@ -224,7 +224,11 @@ async fn takes_the_first_row_even_if_the_search_finds_a_host(cx: &mut TestAppCon
     let mut window = Window::open_with(vec![longer.clone().named("longer")], cx).await;
     window.toggle_palette();
     window.input("dev@127.0.0.1");
-    let expected = ["Connect to dev@127.0.0.1", "longer"];
+    let expected = [
+        "Connect to dev@127.0.0.1",
+        "longer",
+        "Browse files on longer",
+    ];
     assert_eq!(window.palette().unwrap(), expected);
     // The user can still choose the other one.
     window.press("down");

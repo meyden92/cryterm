@@ -5,6 +5,7 @@ use gpui_kit::{AssetSource, Result, SharedString, assets};
 assets::icon_assets!(
     ExtraIcons,
     [
+        ArrowDownUp,
         ArrowLeftRight,
         CloudAlert,
         CloudCheck,
@@ -12,6 +13,8 @@ assets::icon_assets!(
         CodeXml,
         Columns2,
         Ellipsis,
+        FileSymlink,
+        FolderSymlink,
         GitMerge,
         Import,
         KeyRound,

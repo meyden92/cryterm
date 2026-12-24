@@ -112,6 +112,7 @@ impl RestoreForm {
                 describe(&backup)
             )
             .into(),
+            is_production: false,
             details: None,
             yes: || answer("Continue"),
         };

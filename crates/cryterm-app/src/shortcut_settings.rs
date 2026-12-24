@@ -432,6 +432,7 @@ fn ask_to_reset(
             _ => "All commands get their usual keys back on Windows and Linux.",
         }
         .into(),
+        is_production: false,
         details: None,
         yes: || answer("Reset all"),
     };

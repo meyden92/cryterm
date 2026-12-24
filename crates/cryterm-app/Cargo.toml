@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arboard.workspace = true
+cryterm-files = { path = "../cryterm-files" }
 cryterm-quick-unlock = { path = "../cryterm-quick-unlock" }
 cryterm-ssh = { path = "../cryterm-ssh" }
 cryterm-sync = { path = "../cryterm-sync" }
@@ -27,7 +28,7 @@ portable-pty.workspace = true
 secmem-proc.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
@@ -36,6 +37,7 @@ zeroize.workspace = true
 keyring-core.workspace = true
 
 [dev-dependencies]
+cryterm-files-testing = { path = "../cryterm-files-testing" }
 cryterm-sync-testing = { path = "../cryterm-sync-testing" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 russh.workspace = true

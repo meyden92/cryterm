@@ -428,7 +428,7 @@ async fn start_shell(
 }
 
 /// What the Host answers to the next request that was sent.
-async fn is_granted(channel: &mut Channel<Msg>) -> Result<bool, russh::Error> {
+pub(crate) async fn is_granted(channel: &mut Channel<Msg>) -> Result<bool, russh::Error> {
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => return Ok(true),

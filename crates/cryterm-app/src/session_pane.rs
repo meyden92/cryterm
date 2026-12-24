@@ -940,13 +940,8 @@ impl Render for SessionPane {
             SessionState::Ended(EndReason::HostKeyChanged) | SessionState::UnreadableHostKey
         );
         let show_host_keys = is_about_known_keys.then(|| {
-            let command = Command::show_host_keys(login_way.jump_host().unwrap_or(&self.host));
-            Button::new("show-host-keys")
-                .small()
-                .label("Show host keys")
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(Run(command.clone())), cx);
-                })
+            let host = login_way.jump_host().unwrap_or(&self.host);
+            show_host_keys(Command::show_host_keys(host))
         });
         let ended = match (self.state, end, obstacle) {
             (SessionState::NotBegun, ..) if is_kept_back => {
@@ -954,8 +949,8 @@ impl Render for SessionPane {
             }
             (SessionState::NotBegun, _, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::NotBegun, _, None) => Some("This host is not connected.".to_owned()),
-            (_, Some(end), None) => Some(end),
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
+            (_, Some(end), None) => Some(end),
             (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::WithoutKey, None, None) => {
                 Some(login_way.explain_no_start(NoStart::WithoutKey, true))
@@ -1066,6 +1061,16 @@ impl Render for SessionPane {
                     .child(self.key_requests.clone()),
             )
     }
+}
+
+/// Leads to the confirmed keys of a Host with [`Command::ShowHostKeys`].
+pub(crate) fn show_host_keys(command: Command) -> Button {
+    Button::new("show-host-keys")
+        .small()
+        .label("Show host keys")
+        .on_click(move |_, window, cx| {
+            window.dispatch_action(Box::new(Run(command.clone())), cx);
+        })
 }
 
 /// As a clock that counts down shows it: the last second counts to its end.

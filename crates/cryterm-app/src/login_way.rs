@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    ConnectionQueue, Hosts, Place, Start,
+    Command, ConnectionQueue, Hosts, Place, Start,
     closed_dialogs::closed_dialogs,
     form_dialog::open_form_dialog,
     login_dialog::{LoginAnswers, LoginDialog},
@@ -35,7 +35,8 @@ use crate::{
 /// connect and [`NoStart`] if the connection ends with it.
 pub(crate) struct LoginWay {
     hosts: Entity<Hosts>,
-    /// A sentence for the questions that tells what the connection is for.
+    /// A sentence for the questions that tells what the connection is for. `None` for a
+    /// Session.
     purpose: Option<SharedString>,
     /// As it was when the connection got its place in the queue, with the Host itself at
     /// the end. The Vault may have changed it since. Empty if there was none.
@@ -617,6 +618,11 @@ impl LoginWay {
         on_the_way.into_iter().chain(purpose).collect()
     }
 
+    /// Leads to the confirmed keys of the Host that the end is about.
+    pub fn known_host_keys_command(&self) -> Command {
+        Command::show_host_keys(&self.way[self.stop].host)
+    }
+
     /// Why the connection has ended, in words for the user. `in_side_panel` tells
     /// whether the side panel offers “Forget host key” for the Host at the end of the way.
     pub fn explain(&self, reason: EndReason, in_side_panel: bool) -> String {
@@ -632,14 +638,18 @@ impl LoginWay {
             true => (name.as_str(), name.as_str()),
             false => ("the host", "The host"),
         };
+        let connection = match self.purpose {
+            Some(_) => "connection",
+            None => "session",
+        };
         match reason {
-            EndReason::ClosedByUser => "You closed the session.".to_owned(),
+            EndReason::ClosedByUser => format!("You closed the {connection}."),
             EndReason::ClosedByHost {
                 exit_status: None | Some(0),
-            } => format!("{at_start} closed the session."),
+            } => format!("{at_start} closed the {connection}."),
             EndReason::ClosedByHost {
                 exit_status: Some(status),
-            } => format!("{at_start} closed the session with exit status {status}."),
+            } => format!("{at_start} closed the {connection} with exit status {status}."),
             EndReason::Unreachable => {
                 let server = match self.is_at_jump_host() {
                     true => name,

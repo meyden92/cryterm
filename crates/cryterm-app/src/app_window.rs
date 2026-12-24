@@ -1,14 +1,14 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
-use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
+use cryterm_ui::{LiveDot, ProductionMark, TruncatedText, tokens};
 use cryterm_vault::{
     Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError, WorkspaceView,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, DragMoveEvent,
-    Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
-    Subscription, Task, TestSupportExt, Window,
+    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Div,
+    DragMoveEvent, ElementId, Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role,
+    ScrollHandle, SharedString, Stateful, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -22,24 +22,28 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use tokio::time::timeout;
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PaneTarget, PortForwards,
-    QuickTarget, Run, SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane,
-    VaultEvent, VaultPhase, VaultState, WorkspaceTab, Workspaces,
+    AREAS, AreaContext, AutoLocker, Command, FilesState, HostFiles, Hosts, Identities, PaneTarget,
+    PortForwards, QuickTarget, Run, SecretClipboard, Sessions, Snippets, SyncEvent, SyncState,
+    TerminalPane, VaultEvent, VaultPhase, VaultState, WorkspaceTab, Workspaces,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette::{self, QuickConnect},
+    file_texts,
+    files_area::FilesArea,
     forwarding_area::ForwardingArea,
     hosts::blank_host,
-    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
+    hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT, production_mark},
     keys_area::KeysArea,
     lock_screen::LockScreen,
     open_tabs_keeper::OpenTabsKeeper,
     question::{self, Ending},
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
+    runtime,
     save_workspace::save_workspace,
     secret_clipboard::ClipboardProblem,
     settings_area::{self, SettingsArea},
@@ -50,13 +54,18 @@ use crate::{
     snippets_area::SnippetsArea,
     snippets_panel::SnippetsPanel,
     sync_indicator::SyncIndicator,
-    tab_drag::{TabDrag, TabDragPreview},
+    tab_drag::{DragPreview, TabDrag},
+    transfers::Transfers,
     vault_state::{KeyProblem, explain},
+    working_copies::{CopyProblem, WorkingCopies},
 };
 
 /// Draws an element above the dialogs, of which at most two are open at a time.
 /// The priorities of GPUI Kit rise by a thousand from dialog to dialog.
 const ABOVE_DIALOGS: usize = 2500;
+
+/// How many changed files get a bar of their own.
+const MOST_CHANGED_FILES: usize = 3;
 
 /// The question whether to close the window.
 struct CloseQuestion {
@@ -96,6 +105,13 @@ pub struct AppWindow {
     snippets: Entity<Snippets>,
     workspaces: Entity<Workspaces>,
     sessions: Entity<Sessions>,
+    files: Entity<HostFiles>,
+    transfers: Entity<Transfers>,
+    working_copies: Entity<WorkingCopies>,
+    /// Files that are left from an earlier run could not be deleted.
+    leftovers_stay: bool,
+    /// How many go on and have stopped, and whether one asks, as the window shows it.
+    shown_transfers: (usize, usize, bool),
     open_tabs: Entity<OpenTabsKeeper>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
@@ -108,14 +124,16 @@ pub struct AppWindow {
     has_ended_approval: bool,
     /// The index of the shown Area in [`AREAS`].
     area: usize,
-    /// The view of every Area in [`AREAS`], if it has one.
-    area_views: Vec<Option<AnyView>>,
+    /// The view of every Area in [`AREAS`].
+    area_views: Vec<AnyView>,
     tabs_scroll: ScrollHandle,
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
     close_question: Option<CloseQuestion>,
     /// The user wants to quit while [`Self::has_to_wait`] or the sync. Ends the wait.
     closing: Option<Task<()>>,
+    /// The window is about to close. Only [`Self::quit`] still waits.
+    quitting: Option<Task<()>>,
     /// The user has just locked the open Vault with [`Command::Lock`].
     is_locked_by_hand: bool,
     /// The Vault was opened with a finger while the user was typing the Master
@@ -130,13 +148,19 @@ pub struct AppWindow {
     /// Its other half beside every terminal. It also keeps which one is shown.
     snippets_panel: Entity<SnippetsPanel>,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 8],
+    _subscriptions: [Subscription; 12],
 }
 
 impl AppWindow {
     /// Shows what is needed to open the Vault in `data_dir`, and after that the
-    /// Hosts in it.
-    pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Hosts in it. Files of Hosts that other programs edit are in the folder
+    /// `working_copies`.
+    pub fn new(
+        data_dir: PathBuf,
+        working_copies: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
@@ -147,6 +171,13 @@ impl AppWindow {
         let port_forwards = cx.new(|cx| {
             let (hosts, sessions) = (hosts.clone(), sessions.clone());
             PortForwards::new(hosts, sessions, vault.clone(), window, cx)
+        });
+        let files = cx.new(|cx| HostFiles::new(hosts.clone(), sessions.clone(), cx));
+        let transfers =
+            cx.new(|cx| Transfers::new(files.clone(), hosts.clone(), sessions.clone(), window, cx));
+        let working_copies = cx.new(|cx| {
+            let (files, hosts, sessions) = (files.clone(), hosts.clone(), sessions.clone());
+            WorkingCopies::new(working_copies, files, hosts, sessions, window, cx)
         });
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
@@ -171,12 +202,15 @@ impl AppWindow {
             snippets: snippets.clone(),
             workspaces: workspaces.clone(),
             sessions: sessions.clone(),
+            files: files.clone(),
+            transfers: transfers.clone(),
+            working_copies: working_copies.clone(),
             vault: vault.clone(),
             sync: sync.clone(),
         };
         let area_views = AREAS
             .iter()
-            .map(|area| area.view.map(|view| view(context.clone(), window, cx)));
+            .map(|area| (area.view)(context.clone(), window, cx));
         Self {
             area: 0,
             area_views: area_views.collect(),
@@ -185,6 +219,7 @@ impl AppWindow {
             palette: None,
             close_question: None,
             closing: None,
+            quitting: None,
             is_locked_by_hand: false,
             is_still_typing: false,
             revealed: None,
@@ -213,6 +248,19 @@ impl AppWindow {
                         app_window.end_connections(window, cx);
                     }
                 }),
+                cx.observe_in(&sessions, window, |app_window, _, window, cx| {
+                    app_window.let_files_ask(window, cx);
+                }),
+                cx.observe(&files, |_, _, cx| cx.notify()),
+                cx.observe_in(&transfers, window, |app_window, _, window, cx| {
+                    app_window.follow_transfers(window, cx);
+                }),
+                cx.observe_in(&working_copies, window, |app_window, _, window, cx| {
+                    if app_window.close_question.is_some() {
+                        app_window.review_close_question(window, cx);
+                    }
+                    cx.notify();
+                }),
             ],
             sync_indicator,
             hosts,
@@ -221,6 +269,11 @@ impl AppWindow {
             snippets,
             workspaces,
             sessions,
+            files,
+            transfers,
+            working_copies,
+            leftovers_stay: false,
+            shown_transfers: (0, 0, false),
             open_tabs,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
@@ -234,12 +287,16 @@ impl AppWindow {
         }
     }
 
-    /// Ends all Sessions and Port Forwards without asking.
+    /// Ends all connections and what goes over them, without asking.
     fn end_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.sessions
             .update(cx, |sessions, cx| sessions.close_all(window, cx));
         self.port_forwards
             .update(cx, |forwards, cx| forwards.stop_all(window, cx));
+        self.transfers
+            .update(cx, |transfers, cx| transfers.remove_all(window, cx));
+        self.files
+            .update(cx, |files, cx| files.close_all(window, cx));
     }
 
     /// Changes to the screen that belongs to the state of the Vault.
@@ -335,6 +392,7 @@ impl AppWindow {
             view,
             _confirmed: confirmed,
         };
+        self.let_files_ask(window, cx);
         cx.notify();
     }
 
@@ -346,6 +404,10 @@ impl AppWindow {
         let approval = self.approval.take();
         self.has_ended_approval |= approval.is_some_and(|it| it.read(cx).is_under_way());
         window.close_all_dialogs(cx);
+        self.transfers
+            .update(cx, |transfers, _| transfers.forget_dialog());
+        self.working_copies
+            .update(cx, |copies, _| copies.forget_dialog());
         // Hangs on the pointer above everything else, such as a tab with its name.
         cx.stop_active_drag(window);
     }
@@ -356,6 +418,11 @@ impl AppWindow {
             .update(cx, |sessions, cx| sessions.lock(window, cx));
         self.port_forwards
             .update(cx, |forwards, cx| forwards.lock(window, cx));
+        self.files.update(cx, |files, cx| files.lock(window, cx));
+        self.transfers
+            .update(cx, |transfers, _| transfers.set_may_ask(false));
+        self.working_copies
+            .update(cx, |copies, _| copies.set_may_ask(false));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
         let was_removed = mem::take(&mut self.was_removed);
@@ -390,10 +457,45 @@ impl AppWindow {
         });
         self.port_forwards
             .update(cx, |forwards, cx| forwards.unlock(window, cx));
+        self.let_files_ask(window, cx);
         if self.is_still_typing {
             window.blur(cx);
         }
         cx.notify();
+    }
+
+    /// The connections for files may ask while the user sees what they are for.
+    fn let_files_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (index, area) = self.find_area::<FilesArea>();
+        let is_open = matches!(self.screen, Screen::Open);
+        let is_visible = is_open && self.sessions.read(cx).active().is_none() && self.area == index;
+        if is_visible {
+            area.update(cx, |area, cx| area.start(window, cx));
+        }
+        self.files
+            .update(cx, |files, cx| files.set_may_ask(is_visible, window, cx));
+        self.transfers
+            .update(cx, |transfers, _| transfers.set_may_ask(is_visible));
+        // The user has just asked for the upload, in whatever tab.
+        self.working_copies
+            .update(cx, |copies, _| copies.set_may_ask(is_open));
+    }
+
+    /// The progress alone does not concern the window.
+    fn follow_transfers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let transfers = self.transfers.read(cx);
+        let shown = (
+            transfers.active(),
+            transfers.stopped(),
+            transfers.needs_user(),
+        );
+        if self.shown_transfers != shown || transfers.has_waiting_question() {
+            self.shown_transfers = shown;
+            cx.notify();
+        }
+        if self.close_question.is_some() {
+            self.review_close_question(window, cx);
+        }
     }
 
     fn handle_vault_event(
@@ -503,6 +605,10 @@ impl AppWindow {
         &self.sessions
     }
 
+    pub fn files(&self) -> &Entity<HostFiles> {
+        &self.files
+    }
+
     pub fn vault(&self) -> &Entity<VaultState> {
         &self.vault
     }
@@ -548,6 +654,7 @@ impl AppWindow {
                             |host| Command::Connect(host.id),
                             cx,
                         ),
+                        command_palette::files_of_hosts(self.hosts.read(cx), cx),
                         command_palette::snippets(self, cx),
                         command_palette::port_forwards(
                             self.port_forwards.read(cx),
@@ -744,6 +851,7 @@ impl AppWindow {
             Command::ConnectWith(target, key, side) => {
                 self.connect_with(target, key, side, window, cx);
             }
+            Command::BrowseFiles(id) => self.browse_files(id, window, cx),
             Command::ShowTerminal(id) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show_terminal(id, window, cx)),
@@ -790,6 +898,26 @@ impl AppWindow {
         area.update(cx, |area, cx| area.select(host, window, cx));
     }
 
+    fn browse_files(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        let sessions = self.sessions.read(cx);
+        let of_session = || {
+            let mut panes = sessions.sessions(cx).map(|pane| pane.read(cx).host());
+            panes.find(|host| host.id == id)
+        };
+        // One from Quick Connect is only there.
+        let Some(host) = hosts.get(id, cx).or_else(of_session).cloned() else {
+            return;
+        };
+        let is_connected = self.files.read(cx).state(id) == FilesState::Connected;
+        if !is_connected && hosts.get(id, cx).is_some() && hosts.obstacle(&host, cx).is_some() {
+            return self.show_obstacle(id, window, cx);
+        }
+        let (index, area) = self.find_area::<FilesArea>();
+        self.show_area(index, window, cx);
+        area.update(cx, |area, cx| area.browse(&host, window, cx));
+    }
+
     /// Every time in a new terminal.
     fn connect_with(
         &self,
@@ -823,7 +951,7 @@ impl AppWindow {
     /// Closes the window, with which the app ends. Waits for what
     /// [`Self::has_to_wait`] names and for the sync, but not forever.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_question.is_some() || self.closing.is_some() {
+        if self.close_question.is_some() || self.closing.is_some() || self.quitting.is_some() {
             return;
         }
         self.close_palette(window, cx);
@@ -850,21 +978,24 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected, a Local Shell or a Port Forward runs, or a Recovery
-    /// Code, a half filled form, an unfinished import or an unfinished Backup would be lost.
+    /// Whether a Session is connected, a Local Shell or a Port Forward runs, or an
+    /// unfinished transfer, a change of an open file, a Recovery Code, a half filled form,
+    /// an unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         let mut terminals = self.sessions.read(cx).terminals(cx);
         terminals.any(|terminal| terminal.is_live(cx))
             || self.port_forwards.read(cx).active() > 0
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
+            || self.transfers.read(cx).unfinished() > 0
+            || self.working_copies.read(cx).with_changes() > 0
             || !self.context().unsaved_input(cx).is_empty()
     }
 
     /// Asks before closing if there is a reason to.
     fn close_or_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_reason_to_ask(cx) {
-            return close(window, cx);
+            return self.quit(window, cx);
         }
         // It may be minimized. On Windows this simulates a press of Alt, which an
         // active window would take for a part of a shortcut.
@@ -914,6 +1045,32 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Removes what transfers have half done, finishes the uploads of open files and closes
+    /// the window. A Host that does not answer holds that up only for a while.
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open(window, cx);
+        self.working_copies.update(cx, |copies, _| copies.give_up());
+        self.transfers
+            .update(cx, |transfers, cx| transfers.remove_all(window, cx));
+        let (transfers, copies) = (self.transfers.read(cx), self.working_copies.read(cx));
+        if !transfers.is_cleaning() && !copies.is_uploading() {
+            return self.close(window, cx);
+        }
+        let (cleaned, uploaded) = (transfers.cleaned(), copies.uploaded());
+        let ended = async { tokio::join!(cleaned, uploaded) };
+        let ended = runtime::spawn(async { timeout(QUIT_LIMIT, ended).await.is_ok() });
+        self.quitting = Some(cx.spawn_in(window, async move |app_window, cx| {
+            ended.await;
+            // Fails when the window is gone.
+            let _ = app_window.update_in(cx, Self::close);
+        }));
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.working_copies.update(cx, WorkingCopies::delete_all);
+        close(window, cx);
+    }
+
     /// Takes the question back when there is nothing left to ask. But the question
     /// of a Host would get the keys meant for this one.
     fn review_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -922,7 +1079,9 @@ impl AppWindow {
             .read(cx)
             .active()
             .is_some_and(|tab| tab.read(cx).waits(cx));
-        let host_waits = tab_waits || self.port_forwards.read(cx).needs_answer();
+        let host_waits = tab_waits
+            || self.port_forwards.read(cx).needs_answer()
+            || self.files.read(cx).has_waiting_question(cx);
         if !host_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
@@ -972,7 +1131,7 @@ impl AppWindow {
     fn find_area<V: Render>(&self) -> (usize, Entity<V>) {
         let mut views = self.area_views.iter().enumerate();
         let area = views.find_map(|(index, view)| {
-            let area = view.clone()?.downcast::<V>().ok()?;
+            let area = view.clone().downcast::<V>().ok()?;
             Some((index, area))
         });
         area.expect("there is an Area with this view")
@@ -980,7 +1139,7 @@ impl AppWindow {
 
     /// Changes the Area behind the tab "Vault". What the last one tells about a
     /// deletion goes.
-    fn choose_area(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn choose_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.area {
             let (_, hosts_area) = self.find_area::<HostsArea>();
             hosts_area.update(cx, HostsArea::forget_deleted);
@@ -994,11 +1153,12 @@ impl AppWindow {
             self.sync.update(cx, SyncState::refresh_devices);
         }
         self.area = index;
+        self.let_files_ask(window, cx);
         cx.notify();
     }
 
     fn show_area(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_area(index, cx);
+        self.choose_area(index, window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
     }
@@ -1089,7 +1249,7 @@ impl AppWindow {
                 .on_click(self.show_on_click(Some(id)))
                 .on_drag(drag, move |_, _, _, cx| {
                     let title = title.clone();
-                    cx.new(|_| TabDragPreview(title))
+                    cx.new(|_| DragPreview(title))
                 })
                 // Every tab hears of every move.
                 .on_drag_move(
@@ -1185,9 +1345,62 @@ impl AppWindow {
                 div()
                     .flex_shrink_0()
                     .px(tokens::SPACE_S)
+                    .flex()
+                    .items_center()
+                    .gap(tokens::SPACE_XS)
                     .occlude()
+                    .children(self.transfers_button(cx))
                     .child(toggle),
             )
+    }
+
+    /// Tells in every tab that something is copied or waits for the user.
+    fn transfers_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (active, stopped, needs_user) = self.shown_transfers;
+        let host_asks = self.files.read(cx).needs_user();
+        let forwards = self.port_forwards.read(cx).stopped();
+        let texts = [
+            (active, "transfer is running", "transfers are running"),
+            (stopped, "transfer has stopped", "transfers have stopped"),
+            (
+                forwards,
+                "port forward has stopped",
+                "port forwards have stopped",
+            ),
+        ];
+        let texts = texts.into_iter().filter(|(count, ..)| *count > 0);
+        let texts = texts.map(|(count, one, several)| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {several}"),
+        });
+        let question = host_asks.then(|| "A host asks you something".to_owned());
+        let texts: Vec<_> = texts.chain(question).collect();
+        if texts.is_empty() {
+            return None;
+        }
+        let text = SharedString::from(texts.join(", "));
+        let count = active + stopped + forwards;
+        let is_about_files = active + stopped > 0 || host_asks;
+        let button = Button::new("show-transfers")
+            .small()
+            .ghost()
+            .icon(IconName::ArrowDownUp)
+            .when(count > 0, |button| button.label(count.to_string()))
+            .accessibility_label(text.clone())
+            .tooltip(text)
+            .when(needs_user || host_asks || forwards > 0, |button| {
+                button.child(needs_answer_mark("needs-user"))
+            })
+            .on_click(cx.listener(move |app_window, _, window, cx| {
+                if !is_about_files {
+                    let (index, _) = app_window.find_area::<ForwardingArea>();
+                    return app_window.show_area(index, window, cx);
+                }
+                let (index, area) = app_window.find_area::<FilesArea>();
+                area.update(cx, FilesArea::show_transfers);
+                app_window.show_area(index, window, cx);
+            }));
+        Some(button)
     }
 
     /// Moves the dragged tab to the side of the one at `index` where the pointer is.
@@ -1221,13 +1434,7 @@ impl AppWindow {
     }
 
     fn areas(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let area = &AREAS[self.area];
-        let content = match &self.area_views[self.area] {
-            Some(view) => view.clone().into_any_element(),
-            None => EmptyState::new("upcoming", format!("Upcoming: {}", area.name), area.purpose)
-                .icon(area.icon)
-                .into_any_element(),
-        };
+        let content = self.area_views[self.area].clone();
         div()
             .size_full()
             .flex()
@@ -1249,7 +1456,7 @@ impl AppWindow {
                 return Some(beside_terminal(Subject::Shell(pane.clone())));
             }
             None => {
-                let area = self.area_views[self.area].clone()?;
+                let area = self.area_views[self.area].clone();
                 match area.downcast::<HostsArea>() {
                     // The preview needs the room.
                     Ok(hosts) if hosts.read(cx).is_importing() => return None,
@@ -1276,6 +1483,9 @@ impl AppWindow {
             snippets: self.snippets.clone(),
             workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
+            files: self.files.clone(),
+            transfers: self.transfers.clone(),
+            working_copies: self.working_copies.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
         }
@@ -1301,8 +1511,8 @@ impl AppWindow {
                                 .text_color(Hsla::from(tokens::DANGER))
                         })
                     })
-                    .on_click(cx.listener(move |app_window, _, _, cx| {
-                        app_window.choose_area(index, cx);
+                    .on_click(cx.listener(move |app_window, _, window, cx| {
+                        app_window.choose_area(index, window, cx);
                     }))
             })
         };
@@ -1346,6 +1556,32 @@ impl Render for AppWindow {
 impl AppWindow {
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         look_for_dialogs(window, cx);
+        // One that has waited for a dialog, which is gone now.
+        if self.files.read(cx).has_waiting_question(cx) && !window.has_active_dialog(cx) {
+            let files = self.files.downgrade();
+            window.defer(cx, move |window, cx| {
+                // Fails when the window is gone.
+                let _ = files.update(cx, |files, cx| files.review_questions(window, cx));
+            });
+        } else if self.transfers.read(cx).has_waiting_question() && !window.has_active_dialog(cx) {
+            let transfers = self.transfers.downgrade();
+            window.defer(cx, move |window, cx| {
+                if !window.has_active_dialog(cx) {
+                    // The same.
+                    let _ = transfers.update(cx, |transfers, cx| transfers.ask(window, cx));
+                }
+            });
+        } else if self.working_copies.read(cx).has_waiting_question()
+            && !window.has_active_dialog(cx)
+        {
+            let copies = self.working_copies.downgrade();
+            window.defer(cx, move |window, cx| {
+                if !window.has_active_dialog(cx) {
+                    // The same.
+                    let _ = copies.update(cx, |copies, cx| copies.ask(window, cx));
+                }
+            });
+        }
         let screen = match &self.screen {
             Screen::Open => return self.app(window, cx),
             Screen::Starting => None,
@@ -1412,6 +1648,8 @@ impl AppWindow {
             .children(self.quick_unlock_notice(cx))
             .children(self.ended_approval_notice(cx))
             .children(self.new_device_notice(cx))
+            .children(self.leftovers_notice(cx))
+            .children(self.changed_files(cx))
             .child(
                 div()
                     .flex_1()
@@ -1562,6 +1800,97 @@ impl AppWindow {
         let notice = notice("quick-unlock-notice", message, dismiss);
         Some(notice.child(show_settings.small().label("Show settings")))
     }
+
+    /// Tells that files of Hosts are left from a run that has not ended as it should.
+    fn leftovers_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let count = self.working_copies.read(cx).leftovers();
+        let are = match count {
+            0 => return None,
+            1 => "is",
+            _ => "are",
+        };
+        let files = file_texts::count(count, "file");
+        let message = match self.leftovers_stay {
+            true => format!(
+                "{files} from last time could not be deleted. Another program may still use them."
+            ),
+            false => format!(
+                "{files} from last time {are} still on this device and may hold changes that were \
+                 not uploaded."
+            ),
+        };
+        let show = Button::new("show-leftovers").on_click(cx.listener(|app_window, _, _, cx| {
+            app_window.working_copies.read(cx).show_leftovers(cx);
+        }));
+        let delete =
+            Button::new("delete-leftovers").on_click(cx.listener(|app_window, _, _, cx| {
+                let deleted = app_window
+                    .working_copies
+                    .update(cx, WorkingCopies::delete_leftovers);
+                app_window.leftovers_stay = deleted.is_err();
+            }));
+        let dismiss =
+            Button::new("dismiss-leftovers").on_click(cx.listener(|app_window, _, _, cx| {
+                app_window
+                    .working_copies
+                    .update(cx, WorkingCopies::ignore_leftovers);
+            }));
+        let notice = notice("leftovers", message, dismiss)
+            .child(show.small().label("Show files"))
+            .child(delete.small().label("Delete"));
+        Some(notice)
+    }
+
+    /// Offers to upload what other programs have saved. In every tab, because the user
+    /// looks at the other program and not at the Area.
+    fn changed_files(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let entries = self.working_copies.read(cx).list().iter();
+        let entries: Vec<_> = entries.filter(|entry| entry.asks()).collect();
+        if entries.len() > MOST_CHANGED_FILES {
+            let message = format!("{} open files have changed.", entries.len());
+            let show = Button::new("show-changed-files")
+                .small()
+                .label("Show in Files");
+            let show = show.on_click(cx.listener(|app_window, _, window, cx| {
+                let (index, _) = app_window.find_area::<FilesArea>();
+                app_window.show_area(index, window, cx);
+            }));
+            let bar = bar("changed-files", message, tokens::TEXT).child(show);
+            return vec![bar.into_any_element()];
+        }
+        let hosts = self.hosts.read(cx);
+        let bars = entries.into_iter().map(|entry| {
+            let (id, name) = (entry.id, entry.name());
+            let host = &hosts.current(&entry.host, cx).name;
+            let (message, color) = match entry.problem() {
+                Some(CopyProblem::Upload(reason)) => (
+                    format!("{name} was not uploaded to {host}. {reason}"),
+                    tokens::DANGER,
+                ),
+                _ => (format!("{name} on {host} has changed."), tokens::TEXT),
+            };
+            let upload = Button::new("upload-changes")
+                .small()
+                .primary()
+                .label("Upload");
+            let upload = upload.on_click(cx.listener(move |app_window, _, window, cx| {
+                let copies = app_window.working_copies.clone();
+                copies.update(cx, |copies, cx| copies.upload(id, window, cx));
+            }));
+            let later = Button::new("upload-later").small().label("Not now");
+            let later = later.on_click(cx.listener(move |app_window, _, _, cx| {
+                let copies = app_window.working_copies.clone();
+                copies.update(cx, |copies, cx| copies.put_off(id, cx));
+            }));
+            let mark = production_mark(entry.host.id, hosts, cx).map(ProductionMark::short);
+            bar(("changed-file", id.0), message, color)
+                .children(mark)
+                .child(upload)
+                .child(later)
+                .into_any_element()
+        });
+        bars.collect()
+    }
 }
 
 /// Shows the terminal of the Host, or always opens another one beside the active one.
@@ -1611,12 +1940,20 @@ fn clipboard_notice(cx: &App) -> Option<impl IntoElement> {
     Some(notice("clipboard-notice", message, dismiss))
 }
 
-/// A bar above the content of the window or of a tab. It takes the keyboard from nobody, because the
-/// reason for it may lie in the background.
+/// Tells above the content of the window or of a tab that something has gone wrong.
 pub(crate) fn notice(
     id: &'static str,
     message: impl Into<SharedString>,
     dismiss: Button,
+) -> impl IntoElement + ParentElement {
+    bar(id, message, tokens::DANGER).child(dismiss.small().label("Dismiss"))
+}
+
+/// It takes the keyboard from nobody, because the reason for it may lie in the background.
+fn bar(
+    id: impl Into<ElementId>,
+    message: impl Into<SharedString>,
+    color: tokens::Color,
 ) -> impl IntoElement + ParentElement {
     let message = message.into();
     div()
@@ -1631,14 +1968,7 @@ pub(crate) fn notice(
         .py(tokens::SPACE_XS)
         .border_b_1()
         .border_color(tokens::BORDER)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(tokens::DANGER)
-                .child(message),
-        )
-        .child(dismiss.small().label("Dismiss"))
+        .child(div().flex_1().min_w_0().text_color(color).child(message))
 }
 
 /// Draws a title bar above the dialogs. Nothing below it gets a press, or else
@@ -1658,6 +1988,8 @@ fn ask_to_close(
     let port_forwards = app_window.port_forwards.clone();
     let vault = app_window.vault.clone();
     let context = app_window.context();
+    let transfers = app_window.transfers.clone();
+    let working_copies = app_window.working_copies.clone();
     let app_window = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let cancel = || {
@@ -1669,9 +2001,18 @@ fn ask_to_close(
             }
         };
         let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
+        let quit = {
+            let app_window = app_window.clone();
+            move |window: &mut Window, cx: &mut App| {
+                app_window
+                    .update(cx, |app_window, cx| app_window.quit(window, cx))
+                    .ok();
+            }
+        };
         let live = sessions.read(cx).terminals(cx);
         let live = live.filter(|terminal| terminal.is_live(cx));
         let (sessions, shells): (Vec<_>, Vec<_>) = live.partition(|it| it.shell().is_none());
+        let transfers = transfers.read(cx).unfinished();
         let (title, answer) = question::to_end(&[
             Ending::sessions(sessions.len()),
             Ending::local_shells(shells.len()),
@@ -1681,18 +2022,41 @@ fn ask_to_close(
                 what: "port forward",
                 answer: "Stop and quit",
             },
+            Ending {
+                verb: "stop",
+                count: transfers,
+                what: "transfer",
+                answer: "Stop and quit",
+            },
         ])
         .unwrap_or_else(|| ("Quit CryTerm?".to_owned(), "Quit"));
         let code = vault.read(cx).has_unconfirmed_code().then_some(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",
         );
+        let transfers =
+            (transfers > 0).then_some("What is not copied yet cannot be resumed after quitting.");
+        let files = match working_copies.read(cx).with_changes() {
+            0 => None,
+            1 => {
+                Some("1 file has changes that were not uploaded. Quitting deletes them.".to_owned())
+            }
+            count => Some(format!(
+                "{count} files have changes that were not uploaded. Quitting deletes them."
+            )),
+        };
         let input = context.unsaved_input(cx);
         let backup = vault
             .read(cx)
             .is_saving_backup()
             .then_some("Your backup is not finished yet. If you quit now, you may not have it.");
-        let losses: Vec<_> = code.into_iter().chain(input).chain(backup).collect();
+        let losses: Vec<_> = code
+            .into_iter()
+            .chain(transfers)
+            .chain(files.as_deref())
+            .chain(input)
+            .chain(backup)
+            .collect();
         alert
             .title(title)
             .when(!losses.is_empty(), |alert| {
@@ -1722,7 +2086,7 @@ fn ask_to_close(
                         Button::new("close-sessions")
                             .primary()
                             .label(answer)
-                            .on_click(|_, window, cx| close(window, cx)),
+                            .on_click(move |_, window, cx| quit(window, cx)),
                     ),
             )
     })
@@ -1734,6 +2098,21 @@ fn ask_to_close(
 /// happens in the capture phase.
 pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
+}
+
+fn mark(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Image)
+        .size(tokens::SPACE_S)
+        .rounded_full()
+}
+
+fn needs_answer_mark(id: &'static str) -> impl IntoElement {
+    mark(id)
+        .test_support()
+        .aria_label("Needs an answer")
+        .bg(Hsla::from(tokens::TEXT))
 }
 
 /// Tells that the Workspace of a tab is in the Vault in another way.
@@ -1752,21 +2131,13 @@ fn changed_mark() -> impl IntoElement {
 /// Shows the state of the terminals beside the name of their tab, but first of all
 /// whether one needs the user.
 fn state_mark(tab: &WorkspaceTab, cx: &App) -> AnyElement {
-    let mark = div()
-        .id("state")
-        .test_support()
-        .role(Role::Image)
-        .size(tokens::SPACE_S)
-        .rounded_full();
     if tab.needs_answer(cx) {
-        return mark
-            .aria_label("Needs an answer")
-            .bg(Hsla::from(tokens::TEXT))
-            .into_any_element();
+        return needs_answer_mark("state").into_any_element();
     }
     match tab.is_live(cx) {
         true => LiveDot::new("state").into_any_element(),
-        false => mark
+        false => mark("state")
+            .test_support()
             .aria_label(tab.state_label(cx))
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))

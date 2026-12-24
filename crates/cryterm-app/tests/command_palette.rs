@@ -60,7 +60,8 @@ async fn connects_to_a_host_and_goes_back_to_its_tab(cx: &mut TestAppContext) {
 
     window.toggle_palette();
     window.input("harbor-user@127");
-    assert_eq!(window.palette(), Some(vec!["found-harbor".to_owned()]));
+    let harbor = ["found-harbor", "Browse files on found-harbor"];
+    assert_eq!(window.palette(), Some(harbor.map(str::to_owned).to_vec()));
     window.press("enter");
     assert_eq!(window.shown_tab(), "found-harbor");
 
@@ -355,7 +356,9 @@ async fn starts_and_stops_port_forwards(cx: &mut TestAppContext) {
     }
     window.toggle_palette();
     window.input("atlas");
-    assert_eq!(window.palette().unwrap()[..2], ["atlas", "invoices"]);
+    let entries = ["atlas", "Browse files on atlas", "invoices"];
+    assert_eq!(window.palette().unwrap()[..3], entries);
+    window.press("down");
     window.press("down");
     window.press("enter");
     assert_eq!(window.shown_area(), "Hosts");

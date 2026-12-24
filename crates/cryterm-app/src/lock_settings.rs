@@ -130,6 +130,7 @@ fn ask_to_keep_open(settings: &LockSettings, window: &mut Window, cx: &mut Conte
                       the disk encryption of this device. Whoever gets into your account, or reads \
                       a disk that is not encrypted, may get all your hosts, keys and passwords."
             .into(),
+        is_production: false,
         details: None,
         yes: || answer("Keep it open"),
     };

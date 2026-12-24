@@ -117,7 +117,7 @@ impl Unfinished {
         Self::counted(unfinished_jobs(cx))
     }
 
-    fn counted(count: watch::Sender<usize>) -> Self {
+    pub fn counted(count: watch::Sender<usize>) -> Self {
         count.send_modify(|count| *count += 1);
         Self(count)
     }

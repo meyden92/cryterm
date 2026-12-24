@@ -44,6 +44,7 @@ pub(crate) fn save_workspace(
         let question = Question {
             title: "Save the hosts as well?".into(),
             description: UNSAVED_HOSTS.into(),
+            is_production: false,
             details,
             yes: || answer(SAVE_BOTH),
         };

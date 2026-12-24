@@ -509,6 +509,29 @@ async fn ends_for_good_without_the_setting(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn tells_in_the_title_bar_while_a_terminal_is_shown(cx: &mut TestAppContext) {
+    let (host, mut window) = open_one("title-bar", free_port(), echo(), cx).await;
+    change_first(&mut window, |forward| forward.reconnects = false);
+    toggle(&mut window, "db");
+    wait_for(&mut window, "db", RUNNING);
+    window.click_area("Hosts");
+    window.sessions(|sessions, window, cx| sessions.open_shell(window, cx));
+    assert_eq!(window.transfers_in_title(), None);
+    host.hang_up();
+    window.wait_until("the title bar says it", |window| {
+        window.is_there("needs-user")
+    });
+    let text = "1 port forward has stopped";
+    assert_eq!(window.transfers_in_title().as_deref(), Some(text));
+    window.click("show-transfers");
+    assert_eq!(window.shown_tab(), "Vault");
+    assert_eq!(
+        window.shown_area(),
+        "Forwarding, a port forward has stopped by itself"
+    );
+}
+
+#[gpui_kit::test]
 async fn never_asks_when_it_connects_again(cx: &mut TestAppContext) {
     let (host, mut window) = open_one("silent", free_port(), echo(), cx).await;
     toggle(&mut window, "db");
@@ -741,7 +764,9 @@ async fn counts_what_goes_through(cx: &mut TestAppContext) {
     assert_eq!(activity(&mut window), nothing);
     let log = log.text();
     assert!(log.contains("port forward ended"), "{log}");
-    assert!(!log.contains("5432"), "{log}");
+    // The time at the beginning can have these digits as well.
+    let mut entries = log.lines().filter_map(|line| line.split_once(' '));
+    assert!(!entries.any(|(_, entry)| entry.contains("5432")), "{log}");
 }
 
 #[gpui_kit::test]

@@ -321,6 +321,19 @@ pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) ->
     group("Hosts", entries)
 }
 
+/// Leads to the files of the Hosts.
+pub(crate) fn files_of_hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
+    let entries = hosts.list(cx).map(|host| Entry {
+        command: Command::BrowseFiles(host.id),
+        title: format!("Browse files on {}", host.name).into(),
+        keywords: vec![hosts.user_at_host(host, cx).into()],
+        is_production: host.is_production,
+        mark: Mark::Icon(IconName::Folder),
+        hint: None,
+    });
+    group("Files", entries)
+}
+
 /// Sorted by name. The hint is there as long as choosing one inserts it.
 pub(crate) fn snippets(app_window: &AppWindow, cx: &App) -> CommandGroup {
     let takes_input = app_window.terminal_for_snippet(cx).is_some();

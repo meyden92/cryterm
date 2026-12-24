@@ -2,8 +2,6 @@
 
 mod support;
 
-use std::collections::HashSet;
-
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::session::Window;
 
@@ -27,23 +25,11 @@ async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 async fn leads_to_every_area(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    let upcoming = ["Files"];
-    let mut hints = HashSet::new();
-    for area in upcoming {
-        window.click_area(area);
-        assert_eq!(window.shown_area(), area);
-        assert_eq!(window.label("no-hosts"), None);
-        window.update(|window, _| {
-            let view = window.find("upcoming");
-            assert_eq!(view.label(), Some(format!("Upcoming: {area}").as_str()));
-            hints.insert(view.description().unwrap().to_owned());
-        });
-    }
-    assert_eq!(hints.len(), upcoming.len());
-
     window.click_area("Snippets");
     assert_eq!(window.label("no-snippets").unwrap(), "No snippets yet");
+    window.click_area("Files");
+    assert_eq!(window.shown_area(), "Files");
+    assert_eq!(window.label("no-hosts"), None);
     window.click_area("Hosts");
-    assert_eq!(window.label("upcoming"), None);
     assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
 }

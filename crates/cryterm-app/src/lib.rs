@@ -22,6 +22,13 @@ mod devices_section;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
+mod exists_dialog;
+mod file_drag;
+mod file_list;
+mod file_pane;
+mod file_place;
+mod file_texts;
+mod files_area;
 mod files_settings;
 mod first_click;
 mod form_dialog;
@@ -32,6 +39,7 @@ mod group_menu;
 mod groups;
 mod history_section;
 mod host_choice;
+mod host_files;
 mod host_form;
 mod host_import;
 mod host_key_import;
@@ -69,10 +77,12 @@ mod name_form;
 mod new_password_form;
 mod open_backup_form;
 mod open_connections;
+mod open_files;
 mod open_tabs_keeper;
 mod output;
 mod panel_form;
 mod passphrase_form;
+mod permissions_form;
 mod port_forward_details;
 mod port_forward_form;
 mod port_forwards;
@@ -126,12 +136,15 @@ mod terminal_pane;
 mod terminal_settings;
 mod terminal_settings_form;
 mod tiling;
+mod transfer_list;
+mod transfers;
 mod trash_area;
 mod turn_on_sync;
 mod upload_view;
 mod variables;
 mod vault_form;
 mod vault_state;
+mod working_copies;
 mod workspace_details;
 mod workspace_tab;
 mod workspaces;
@@ -139,6 +152,8 @@ mod workspaces;
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
 pub use connection_queue::{ConnectionQueue, Place, Start};
+pub use file_pane::TrashForTests;
+pub use host_files::{FilesState, Hold, HostFiles};
 pub use host_import::SuggestedSshConfig;
 pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
@@ -184,6 +199,7 @@ use crate::{
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
     command::init(cx);
+    file_pane::init(cx);
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
@@ -200,12 +216,14 @@ pub fn init(cx: &mut App) {
 const SMALLEST_WINDOW: Size<Pixels> = size(px(880.), px(540.));
 
 /// Opens the main window with [`AppWindow`] as its content. Once the Vault in
-/// `data_dir` is open, it offers the Hosts in it.
+/// `data_dir` is open, it offers the Hosts in it. Files of Hosts that other programs edit are
+/// in the folder `working_copies`.
 ///
 /// GPUI opens windows on a later turn of the event loop, so the result is a
 /// task. Dropping it while it is pending cancels the request.
 pub fn open_main_window(
     data_dir: PathBuf,
+    working_copies: PathBuf,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
@@ -221,7 +239,7 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
-        let app_window = cx.new(|cx| AppWindow::new(data_dir, window, cx));
+        let app_window = cx.new(|cx| AppWindow::new(data_dir, working_copies, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
 }

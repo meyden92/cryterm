@@ -7,6 +7,7 @@ UsePAM no
 PrintMotd no
 PrintLastLog no
 SetEnv LANG=C.UTF-8
+Subsystem sftp internal-sftp
 # The tests look for logins in the log.
 LogLevel VERBOSE
 # The tests get refused on purpose, which must not lock out the next one.
