@@ -62,6 +62,14 @@ impl Shared {
                 Self::merge_changes(&nothing, &own.with_ids_of(server), server, key, device)
             }
         };
+        // Never changes. Whoever put another one there could get the keys for that device, or
+        // make some in its name.
+        for device in &mut shared.devices {
+            let known = own.devices.iter().find(|known| known.id == device.id);
+            if let Some(known) = known {
+                device.public_key = known.public_key;
+            }
+        }
         // What does not open could never be sealed with another key again.
         if shared
             .sealed_secrets_mut()

@@ -23,6 +23,15 @@ pub struct OlderState {
     pub has_older_key: bool,
 }
 
+/// What the Sync Server has.
+struct Opened {
+    joined: JoinedKey,
+    shared: Shared,
+    /// The lost devices that do not know the key. `None` if this device cannot tell, because
+    /// it has got the key by joining and has read nothing with it yet.
+    shut_out: Option<Vec<DeviceId>>,
+}
+
 impl Vault {
     /// Asks for a new key, with a new Recovery Code. Both apply once the Sync Server has
     /// accepted them, see [`Self::prepare_key_change`]. A device that is marked as lost
@@ -65,28 +74,9 @@ impl Vault {
         let Some(sync) = &self.contents.sync else {
             return false;
         };
-        sync.pending_key.is_some() || self.has_new_loss(&self.contents.devices)
-    }
-
-    /// Whether one of these devices counts as lost that did not in the last common state.
-    fn has_new_loss(&self, devices: &[Device]) -> bool {
-        let sync = self.contents.sync.as_ref();
-        let base = sync.and_then(|sync| sync.base.as_ref());
-        base.is_some_and(|base| {
-            let known = lost(&base.shared.devices);
-            lost(devices).iter().any(|id| !known.contains(id))
-        })
-    }
-
-    /// Whether whoever has a lost device may know the key of this state. The app never brings
-    /// that about: it gives the Vault a new key together with the loss. But a changed one could
-    /// mark its own device as lost, so that no other device sees a need for a new key.
-    fn is_open_to_a_lost_device(&self, stored: &StoredVault, shared: &Shared) -> bool {
-        if self.generation() == Some(stored.generation) {
-            return self.has_new_loss(&shared.devices);
-        }
-        let maker = stored.wrap.as_ref().map(|wrap| wrap.sender);
-        maker.is_some_and(|maker| lost(&shared.devices).contains(&maker))
+        let base = sync.base.as_ref().map(|base| lost(&base.shared.devices));
+        sync.pending_key.is_some()
+            || base.is_some_and(|known| has_other_loss(&self.contents.devices, &known))
     }
 
     /// What is here now, encrypted with another key than what the Sync Server has. `None`
@@ -125,13 +115,14 @@ impl Vault {
         let devices = || contents.devices.iter();
         let kept = devices().filter(|device| device.removed.is_none());
         let removed = devices().filter(|device| device.removed.is_some());
+        let lost = lost(&contents.devices);
         let change = KeyChange {
             expected,
             generation: joined.generation,
             sealed: file::seal_shared(&shared, &joined.key, joined.vault_id, joined.generation)?,
             // One with an unusable key cannot get anything, and has to be approved again.
             wraps: kept
-                .filter_map(|device| Some((device.id, self.wrap(&joined, device)?)))
+                .filter_map(|device| Some((device.id, self.wrap(&joined, device, &lost)?)))
                 .collect(),
             recovery_envelope: recovery.envelope,
             recovery_proof_hash: recovery.proof_hash,
@@ -172,10 +163,12 @@ impl Vault {
         })
     }
 
-    fn wrap(&self, joined: &JoinedKey, device: &Device) -> Option<KeyWrap> {
+    /// Tells which devices are `lost` as well, see [`Self::unwrap`].
+    fn wrap(&self, joined: &JoinedKey, device: &Device, lost: &[DeviceId]) -> Option<KeyWrap> {
         let (sender, private_key) = self.own_device()?;
         let context = file::key_context(joined.vault_id, joined.generation);
-        let plaintext = Zeroizing::new([&*context, joined.key.as_bytes()].concat());
+        let lost: Vec<u8> = lost.iter().flat_map(|device| device.0).collect();
+        let plaintext = Zeroizing::new([&*context, joined.key.as_bytes(), &lost].concat());
         Some(KeyWrap {
             sender,
             sealed: private_key.seal_to(&device.public_key, NEW_KEY, &plaintext)?,
@@ -184,13 +177,26 @@ impl Vault {
 
     /// The key that another device has made. Only from one that this device knows and that
     /// has not been removed, because the Sync Server could send one of its own.
-    fn unwrap(&self, wrap: &KeyWrap, generation: KeyGeneration) -> Option<VaultKey> {
+    ///
+    /// Also returns the lost devices that do not know the key.
+    fn unwrap(
+        &self,
+        wrap: &KeyWrap,
+        generation: KeyGeneration,
+    ) -> Option<(VaultKey, Vec<DeviceId>)> {
         let (_, private_key) = self.own_device()?;
         let mut devices = self.contents.devices.iter();
         let sender = devices.find(|device| device.id == wrap.sender && device.removed.is_none())?;
         let plaintext = private_key.open_from(&sender.public_key, NEW_KEY, &wrap.sealed)?;
-        let key = plaintext.strip_prefix(&*file::key_context(self.id(), generation))?;
-        Some(VaultKey::from_bytes(key.try_into().ok()?))
+        let plaintext = plaintext.strip_prefix(&*file::key_context(self.id(), generation))?;
+        let (key, lost) = plaintext.split_first_chunk()?;
+        let (lost, []) = lost.as_chunks() else {
+            return None;
+        };
+        // Whoever has made the key knows it, whatever it says of itself.
+        let lost = lost.iter().map(|&id| DeviceId(id));
+        let lost = lost.filter(|&device| device != wrap.sender).collect();
+        Some((VaultKey::from_bytes(key), lost))
     }
 
     /// Merges what the Sync Server has into the Vault, unless that is an older state.
@@ -206,7 +212,11 @@ impl Vault {
             state: stored.state,
             has_older_key,
         };
-        let (joined, shared) = match self.open_stored(stored) {
+        let Opened {
+            joined,
+            shared,
+            shut_out,
+        } = match self.open_stored(stored) {
             Ok(Some(opened)) => opened,
             Ok(None) => return Ok(Ok(Some(older(true)))),
             Err(error) => return Ok(Err(error)),
@@ -223,7 +233,9 @@ impl Vault {
             true => self.with_key(&joined)?,
             false => (self.header.clone(), self.contents.clone()),
         };
-        if self.is_open_to_a_lost_device(stored, &shared)
+        // The app gives the Vault a new key together with a loss. But whoever has the lost
+        // device could mark it with a changed app, so that nobody else sees a need for that.
+        if shut_out.is_some_and(|shut_out| has_other_loss(&shared.devices, &shut_out))
             && let Some(sync) = &mut contents.sync
         {
             sync.pending_key = Some(self.next_key()?.1);
@@ -262,10 +274,7 @@ impl Vault {
 
     /// `None` if it has an earlier key than this Vault, or one as late while this device is
     /// about to make the next. Whoever got only that one could have written it.
-    fn open_stored(
-        &self,
-        stored: &StoredVault,
-    ) -> Result<Option<(JoinedKey, Shared)>, SealedError> {
+    fn open_stored(&self, stored: &StoredVault) -> Result<Option<Opened>, SealedError> {
         file::check_version(stored)?;
         let own = self.joined().map_err(|_| SealedError::OtherKey)?;
         if stored.vault_id != own.vault_id {
@@ -277,22 +286,31 @@ impl Vault {
         let is_next_coming = sync.is_some_and(|sync| sync.pending_key.is_some());
         let is_earlier = generation.number < own.generation.number
             || generation.number == own.generation.number && is_next_coming;
-        let key = if generation == own.generation {
-            Some(own.key)
+        let (key, shut_out) = if generation == own.generation {
+            // Without a Recovery Code, the base still belongs to the former key.
+            let base = sync.and_then(|sync| sync.base.as_ref());
+            let base = base.filter(|_| self.contents.recovery.is_some());
+            (own.key, base.map(|base| lost(&base.shared.devices)))
         } else if is_earlier {
             return Ok(None);
         } else {
             // Also one that this device has made, if the answer was lost.
             let wrap = stored.wrap.as_ref();
-            wrap.and_then(|wrap| self.unwrap(wrap, generation))
+            let unwrapped = wrap.and_then(|wrap| self.unwrap(wrap, generation));
+            let (key, shut_out) = unwrapped.ok_or(SealedError::OtherKey)?;
+            (key, Some(shut_out))
         };
         let joined = JoinedKey {
             vault_id: own.vault_id,
             generation,
-            key: key.ok_or(SealedError::OtherKey)?,
+            key,
         };
         let shared = file::open_shared(stored, &joined.key, joined.vault_id, generation)?;
-        Ok(Some((joined, shared)))
+        Ok(Some(Opened {
+            joined,
+            shared,
+            shut_out,
+        }))
     }
 
     /// What is here, sealed with another key of the same Vault. If this device has made it,
@@ -319,4 +337,9 @@ fn lost(devices: &[Device]) -> Vec<DeviceId> {
         kind == Some(RemovalKind::Lost)
     });
     lost.map(|device| device.id).collect()
+}
+
+/// Whether one of these devices is lost, but not among the `known` ones.
+fn has_other_loss(devices: &[Device], known: &[DeviceId]) -> bool {
+    lost(devices).iter().any(|device| !known.contains(device))
 }

@@ -236,6 +236,85 @@ fn a_device_that_reports_itself_as_lost_costs_a_new_key_too() {
     }
 }
 
+/// It got the key that somebody else has made, and whoever takes that over only later finds it
+/// among the lost ones already.
+#[test]
+fn a_loss_after_the_new_key_costs_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other, mut thief], _, _) = devices(dir.path());
+    own.vault.request_new_key().unwrap();
+    // The answer to this gets lost.
+    let change = own.new_key().unwrap();
+    let stored = accepted(&change, 8, &thief.vault);
+    assert_eq!(thief.take_over(&stored), Ok(None));
+    thief.reports_lost(thief.id());
+    let sealed = thief.vault.prepare_push(None).unwrap().unwrap().sealed;
+    for device in [&mut own, &mut other] {
+        let forged = StoredVault {
+            sealed: sealed.clone(),
+            ..accepted(&change, 9, &device.vault)
+        };
+        assert_eq!(device.take_over(&forged), Ok(None));
+        let next = device.new_key().unwrap();
+        assert!(next.generation.number > change.generation.number);
+    }
+}
+
+#[test]
+fn a_device_cannot_take_the_place_of_another_one() {
+    for has_changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ([mut own, mut other, mut thief], _, stored) = devices(dir.path());
+        let (own_id, thief_id) = (own.id(), thief.id());
+        thief.change(|contents| {
+            let mut devices = contents.devices.iter();
+            let its_key = devices.find(|it| it.id == thief_id).unwrap().public_key;
+            for device in &mut contents.devices {
+                device.public_key = its_key;
+            }
+        });
+        let forged = StoredVault {
+            state: StateId([8; 16]),
+            sealed: thief.vault.prepare_push(None).unwrap().unwrap().sealed,
+            ..stored
+        };
+        thief.vault.pushed(forged.state).unwrap();
+        if has_changed {
+            own.change(|contents| contents.hosts[0].port = 2022);
+        }
+        assert_eq!(own.take_over(&forged), Ok(None));
+
+        // Neither as the one who has made a key.
+        thief.vault.request_new_key().unwrap();
+        let mut made_by_thief = accepted(&thief.new_key().unwrap(), 9, &own.vault);
+        made_by_thief.wrap.as_mut().unwrap().sender = own_id;
+        assert_eq!(own.take_over(&made_by_thief), Err(SealedError::OtherKey));
+
+        // Nor as one who gets it.
+        own.reports_lost(thief_id);
+        let change = own.new_key().unwrap();
+        let stored = accepted(&change, 9, &other.vault);
+        assert_eq!(other.take_over(&stored), Ok(None));
+    }
+}
+
+/// The Recovery Code that the user has just written down would be of no use any more.
+#[test]
+fn whoever_joins_again_after_a_loss_makes_no_other_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut away, thief], _, _) = devices(dir.path());
+    own.reports_lost(thief.id());
+    let change = own.new_key().unwrap();
+    own.key_changed(&change, 9);
+    joins_again(&mut away, change.generation, own.vault.key());
+    let mut stored = accepted(&change, 9, &away.vault);
+    // The server does not know of that one any more.
+    stored.wrap = None;
+    assert_eq!(away.take_over(&stored), Ok(None));
+    assert!(lost(&away.vault).contains(&thief.id()));
+    assert!(away.new_key().is_none());
+}
+
 #[test]
 fn the_new_key_applies_only_once_the_server_has_it() {
     let dir = tempfile::tempdir().unwrap();
