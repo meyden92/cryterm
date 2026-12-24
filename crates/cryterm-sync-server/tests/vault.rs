@@ -676,7 +676,7 @@ async fn a_device_changes_nothing_once_it_is_removed() {
             serde_json::to_vec(&RecoveryProof::new([9; 32])).unwrap(),
         ),
         (
-            format!("POST /approvals/{}/messages", new.id),
+            format!("POST /approvals/{}/messages?approval={approval}", new.id),
             serde_json::to_vec(&answer).unwrap(),
         ),
     ];

@@ -5,7 +5,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts**, **Identities** and SSH keys. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
+The user's encrypted collection of **Hosts**, **Identities**, SSH keys and **Port Forwards**. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
 _Avoid_: Account, keychain, store
 
 **Host**:
@@ -36,9 +36,21 @@ _Avoid_: Bastion, proxy, gateway
 The key a **Host** proves its identity with. The user confirms it once, and CryTerm then insists on it for that address and the way there.
 _Avoid_: Fingerprint, known host, server key
 
+**Port Forward**:
+A saved rule that carries connections to a port through a **Host**, over a connection of its own that is not a **Session**. It is Local when the port opens on the user's device, Remote when it opens on the **Host**, and Dynamic when it opens on the user's device and each program names the destination itself.
+_Avoid_: Tunnel, forwarding, proxy
+
 **Session**:
 One live SSH connection to a **Host**, shown in one terminal tab. It ends when either side closes it.
 _Avoid_: Connection, terminal
+
+**Terminal Settings**:
+How a terminal looks and behaves: its **Theme**, font, font size and cursor, and what Backspace sends. They apply on all devices of the user, to every **Local Shell** and to every **Host** that has no value of its own.
+_Avoid_: Profile, preferences, appearance
+
+**Theme**:
+A named set of colors for the terminal that comes with CryTerm. The user chooses one, but does not change its colors. The rest of the app always looks the same.
+_Avoid_: Color scheme, palette, skin
 
 **Quick Connect**:
 Opening a **Session** by typing user and address instead of choosing a **Host** from the **Vault**. The Host is not added to the Vault unless the user saves it.
@@ -61,7 +73,7 @@ The encrypted copy of the **Vault** kept on a device, so that it can be opened w
 _Avoid_: Cache, offline mode
 
 **Trash**:
-The part of the **Vault** that keeps deleted **Hosts**, **Identities** and SSH keys for 30 days, so that the user can restore them.
+The part of the **Vault** that keeps deleted **Hosts**, **Identities**, SSH keys and **Port Forwards** for 30 days, so that the user can restore them.
 _Avoid_: Bin, archive, deleted items
 
 **Backup**:
@@ -97,5 +109,5 @@ A small live picture of the terminal of a **Session**, shown outside its tab. It
 _Avoid_: Preview, thumbnail, miniature
 
 **Command Palette**:
-The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions** and commands and runs what is chosen.
+The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards** and commands and runs what is chosen.
 _Avoid_: Search, launcher, quick open
