@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::{
     TransferEvent,
-    exists::{ExistsAnswer, ExistsPrompt, numbered},
+    exists::{ExistsAnswer, ExistsPrompt},
     file::{Copy, Places, Track},
     is_the_end,
     measure::Measure,
@@ -222,6 +222,17 @@ impl Job {
             if folder.is_listed || folder.state != State::Open {
                 continue;
             }
+            if self.is_resumed {
+                // It could not be read before, and that may have been because of its rights.
+                let details = from.stat(&folder.node.path).await;
+                let folder = &mut self.folders[index];
+                let examined = details.map(|details| folder.node.details = details);
+                if let State::Failed(error) = State::after(examined)? {
+                    folder.state = State::Failed(error);
+                    continue;
+                }
+            }
+            let folder = &self.folders[index];
             let mut tree = Tree::read(from, folder.node.clone()).await;
             if let Some(end) = tree.problems.iter().find(|it| is_the_end(&it.error)) {
                 return Err(end.error.clone());
@@ -494,12 +505,7 @@ impl Job {
                 copy.replace(&target).await?;
             }
             Some(ExistsAnswer::KeepBoth) => {
-                for number in 2.. {
-                    let target = folder.child(&numbered(&name, number))?;
-                    if to.exists(&target).await?.is_none() && copy.create(&target).await? {
-                        break;
-                    }
-                }
+                copy.create_numbered(folder, &name).await?;
             }
             Some(ExistsAnswer::Skip) | None => return Ok(Outcome::Skipped),
         }

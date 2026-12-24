@@ -5,8 +5,8 @@ mod support;
 use std::{fs, path::Path, time::Duration};
 
 use cryterm_files::{
-    EntryKind, ExistsAnswer, FileError, FilePath, Order, Problem, TransferEvent, replace_file,
-    start,
+    EntryKind, ExistsAnswer, FileError, FilePath, Order, Problem, TransferEvent, WorkingCopyFolder,
+    put_file_beside, replace_file, start,
 };
 use support::{Side, content};
 use tokio::{runtime::Handle, time::timeout};
@@ -357,7 +357,7 @@ async fn puts_a_working_copy_back() {
     let cryterm_files::Files::Host(files) = &host.files else {
         unreachable!();
     };
-    let there = replace_file(&source, files, &"/etc/config".into())
+    let there = replace_file(&source, files, &"/etc/config".into(), Some(0o640))
         .await
         .unwrap();
     assert_eq!(
@@ -371,14 +371,44 @@ async fn puts_a_working_copy_back() {
 
     // Somebody has deleted it meanwhile.
     fs::remove_file(host.disk.join("etc/config")).unwrap();
-    replace_file(&source, files, &"/etc/config".into())
+    replace_file(&source, files, &"/etc/config".into(), Some(0o640))
         .await
         .unwrap();
     assert_eq!(host.read("etc/config"), b"new content");
+    assert_eq!(host.the_host().mode("/etc/config"), 0o640);
 
-    let missing = replace_file(&source, files, &"/missing/config".into()).await;
+    let missing = replace_file(&source, files, &"/missing/config".into(), None).await;
     assert_eq!(missing.err(), Some(FileError::NotFound));
-    let folder = replace_file(&source, files, &"/etc".into()).await;
+    let folder = replace_file(&source, files, &"/etc".into(), None).await;
     assert_eq!(folder.err(), Some(FileError::AlreadyExists));
     assert_eq!(host.all(), ["etc/", "etc/config"]);
+
+    host.write("etc/config", "changed");
+    let beside = put_file_beside(&source, files, &"/etc/config".into(), Some(0o604))
+        .await
+        .unwrap();
+    assert_eq!(beside.path, host.at("etc/config (2)"));
+    assert_eq!((beside.size, beside.mode), (11, Some(0o604)));
+    assert_eq!(host.read("etc/config"), b"changed");
+}
+
+#[tokio::test]
+async fn fetches_a_working_copy() {
+    let (device, host) = (Side::device(), Side::host().await);
+    let cryterm_files::Files::Host(files) = &host.files else {
+        unreachable!();
+    };
+    host.write("etc/config", "content");
+    host.the_host().set_mode("/etc/config", 0o604);
+    let folder = WorkingCopyFolder::open(device.disk.join("copies")).unwrap();
+    let mut copy = folder.create(&"/etc/config".into()).unwrap();
+    let there = copy.fetch(files, &"/etc/config".into()).await.unwrap();
+    assert_eq!((there.size, there.mode), (7, Some(0o604)));
+    assert_eq!(fs::read(copy.path()).unwrap(), b"content");
+    assert!(!copy.has_changes().unwrap());
+    fs::write(copy.path(), "longer content").unwrap();
+    assert!(copy.has_changes().unwrap());
+
+    let folder = copy.fetch(files, &"/etc".into()).await;
+    assert_eq!(folder.err(), Some(FileError::Unsupported));
 }

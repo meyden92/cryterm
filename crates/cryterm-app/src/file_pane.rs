@@ -1,5 +1,6 @@
 mod changes;
 mod drops;
+mod opening;
 
 use std::{
     collections::HashMap,
@@ -30,7 +31,7 @@ pub(crate) use changes::{Named, Naming, details_button, problem_list};
 use crate::{
     AreaContext, FilesState, Hold,
     file_drag::drop_target,
-    file_list::{Contents, FileList, is_folder},
+    file_list::{Contents, FileList},
     file_place::{Place, PlaceChosen, PlaceMenu},
     file_texts::count,
     first_click::first_click,
@@ -594,15 +595,6 @@ impl FilePane {
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.table.read(cx).delegate().entry(row).cloned() {
             self.open(&entry, window, cx);
-        }
-    }
-
-    fn open(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if is_folder(entry) {
-            return self.go_to(entry.path.clone(), window, cx);
-        }
-        if let FilePath::Device(path) = &entry.path {
-            cx.open_with_system(path);
         }
     }
 

@@ -71,6 +71,7 @@ mod name_form;
 mod new_password_form;
 mod open_backup_form;
 mod open_connections;
+mod open_files;
 mod output;
 mod panel_form;
 mod passphrase_form;
@@ -121,6 +122,7 @@ mod turn_on_sync;
 mod upload_view;
 mod vault_form;
 mod vault_state;
+mod working_copies;
 mod workspace_tab;
 
 pub use app_window::AppWindow;
@@ -184,12 +186,14 @@ pub fn init(cx: &mut App) {
 const SMALLEST_WINDOW: Size<Pixels> = size(px(880.), px(540.));
 
 /// Opens the main window with [`AppWindow`] as its content. Once the Vault in
-/// `data_dir` is open, it offers the Hosts in it.
+/// `data_dir` is open, it offers the Hosts in it. Files of Hosts that other programs edit are
+/// in the folder `working_copies`.
 ///
 /// GPUI opens windows on a later turn of the event loop, so the result is a
 /// task. Dropping it while it is pending cancels the request.
 pub fn open_main_window(
     data_dir: PathBuf,
+    working_copies: PathBuf,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
@@ -205,7 +209,7 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
-        let app_window = cx.new(|cx| AppWindow::new(data_dir, window, cx));
+        let app_window = cx.new(|cx| AppWindow::new(data_dir, working_copies, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
 }

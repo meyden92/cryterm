@@ -39,11 +39,7 @@ pub async fn show_with_host<'a>(
     let mut window = Window::open_with(vec![target(host, "atlas")], cx).await;
     window.click_area("Files");
     window.show_folder(LEFT, folder);
-    window.show_place(RIGHT, "atlas");
-    window.log_in_for_files(password);
-    window.wait_until("the files of the host are shown", |window| {
-        !window.file_names(RIGHT).is_empty() || window.is_there_in(RIGHT, "empty-folder")
-    });
+    window.show_atlas(password);
     window
 }
 
@@ -57,6 +53,16 @@ pub fn names(folder: &Path) -> Vec<String> {
 }
 
 impl Window<'_> {
+    /// Shows the files of a Host with this name on the right for the first time.
+    #[track_caller]
+    pub fn show_atlas(&mut self, password: &str) {
+        self.show_place(RIGHT, "atlas");
+        self.log_in_for_files(password);
+        self.wait_until("the files of the host are shown", |window| {
+            !window.file_names(RIGHT).is_empty() || window.is_there_in(RIGHT, "empty-folder")
+        });
+    }
+
     /// The rows in view, without the head.
     pub fn file_rows(&mut self, half: &'static str) -> Vec<ElementSnapshot> {
         let mut rows = self.elements(Role::Row);
@@ -262,17 +268,18 @@ impl Window<'_> {
 
     /// What the list says about each transfer: its name, its places and how far it is.
     pub fn transfers(&mut self) -> Vec<String> {
-        let rows = self.transfer_rows().into_iter();
+        let rows = self.numbered(Role::ListItem, "transfer").into_iter();
         rows.map(|row| row.label().unwrap().to_owned()).collect()
     }
 
-    fn transfer_rows(&mut self) -> Vec<ElementSnapshot> {
-        let mut rows = self.elements(Role::ListItem);
-        rows.retain(|row| {
-            let id = row.path().last().unwrap();
-            matches!(id, ElementId::NamedInteger(name, _) if name == "transfer")
+    /// Everything with this name and some number.
+    fn numbered(&mut self, role: Role, name: &str) -> Vec<ElementSnapshot> {
+        let mut elements = self.elements(role);
+        elements.retain(|element| {
+            let id = element.path().last().unwrap();
+            matches!(id, ElementId::NamedInteger(it, _) if it == name)
         });
-        rows
+        elements
     }
 
     /// Waits until the transfers end like this in the list.
@@ -287,14 +294,20 @@ impl Window<'_> {
 
     #[track_caller]
     pub fn click_in_transfer(&mut self, index: usize, label: &str) {
-        let row = self.transfer_rows()[index].path().last().unwrap().clone();
+        let row = self.numbered(Role::ListItem, "transfer").swap_remove(index);
+        self.click_within(&row, label);
+    }
+
+    #[track_caller]
+    fn click_within(&mut self, outer: &ElementSnapshot, label: &str) {
+        let outer = outer.path().last().unwrap().clone();
         let buttons = self.elements(Role::Button);
         let button = buttons
             .iter()
-            .find(|it| it.path().contains(&row) && it.label() == Some(label));
+            .find(|it| it.path().contains(&outer) && it.label() == Some(label));
         let button = button.unwrap_or_else(|| panic!("no {label} in {buttons:?}"));
         let id = button.path().last().unwrap().clone();
-        self.update(|window, cx| window.within(row).click(id, cx));
+        self.update(|window, cx| window.within(outer).click(id, cx));
         self.advance_clock(Default::default());
     }
 
@@ -327,5 +340,43 @@ impl Window<'_> {
         });
         self.input(password);
         self.press("enter");
+    }
+}
+
+/// Files of Hosts that other programs edit.
+impl Window<'_> {
+    /// What the list says about each: its name, its Host and how far it is.
+    pub fn open_files(&mut self) -> Vec<String> {
+        let rows = self.numbered(Role::ListItem, "working-copy").into_iter();
+        rows.map(|row| row.label().unwrap().to_owned()).collect()
+    }
+
+    #[track_caller]
+    pub fn click_in_open_file(&mut self, index: usize, label: &str) {
+        let row = self
+            .numbered(Role::ListItem, "working-copy")
+            .swap_remove(index);
+        self.click_within(&row, label);
+    }
+
+    /// What the bars above the content of the window say about changed files.
+    pub fn changed_files(&mut self) -> Vec<String> {
+        let bars = self.numbered(Role::Alert, "changed-file").into_iter();
+        bars.map(|bar| bar.label().unwrap().to_owned()).collect()
+    }
+
+    #[track_caller]
+    pub fn click_in_changed_file(&mut self, index: usize, label: &str) {
+        let bar = self
+            .numbered(Role::Alert, "changed-file")
+            .swap_remove(index);
+        self.click_within(&bar, label);
+    }
+
+    #[track_caller]
+    pub fn wait_for_changed_files(&mut self, expected: &[&str]) {
+        self.wait_until(&format!("the bars say {expected:?}"), |window| {
+            window.changed_files() == expected
+        });
     }
 }

@@ -3,11 +3,12 @@ use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 use crate::{
     HostFiles, Hosts, Identities, Sessions, Snippets, SyncState, VaultState, files_area::FilesArea,
     hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea, transfers::Transfers,
-    trash_area::TrashArea,
+    trash_area::TrashArea, working_copies::WorkingCopies,
 };
 
 /// The Hosts, the Identities, the Snippets, the Sessions, the connections for
-/// files, the transfers, the Vault and its sync, for the views of the Areas of the window and for the side panel.
+/// files, the transfers, the Working Copies, the Vault and its sync, for the views of the Areas of
+/// the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
@@ -17,6 +18,7 @@ pub struct AreaContext {
     pub sessions: Entity<Sessions>,
     pub files: Entity<HostFiles>,
     pub(crate) transfers: Entity<Transfers>,
+    pub(crate) working_copies: Entity<WorkingCopies>,
     pub vault: Entity<VaultState>,
     pub sync: Entity<SyncState>,
 }

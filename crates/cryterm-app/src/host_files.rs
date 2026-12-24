@@ -71,6 +71,20 @@ impl Drop for Held {
     }
 }
 
+/// What somebody does next who needs connections.
+pub(crate) enum NextStep {
+    /// They are there.
+    Begin,
+    Wait,
+    /// Nobody has tried yet.
+    Connect,
+    /// The user has decided against it.
+    Declined,
+    Stop {
+        reason: String,
+    },
+}
+
 /// All connections are over, because the Vault is gone in which the Hosts were.
 pub(crate) struct ClosedAll;
 
@@ -339,6 +353,32 @@ impl HostFiles {
     pub fn needs_user(&self) -> bool {
         let mut connections = self.connections.values();
         connections.any(|connection| connection.state == FilesState::AwaitingAnswer)
+    }
+
+    /// For somebody who needs these Hosts. `has_connected` tells whether it has asked for
+    /// the connections since it has begun to wait.
+    pub(crate) fn next_step(
+        &self,
+        mut hosts: impl Iterator<Item = HostId>,
+        has_connected: &mut bool,
+        cx: &App,
+    ) -> NextStep {
+        let mut missing = hosts.by_ref().map(|host| self.state(host));
+        let Some(state) = missing.find(|state| *state != FilesState::Connected) else {
+            return NextStep::Begin;
+        };
+        // Nobody can log in before the Vault opens.
+        if !self.hosts.read(cx).is_open(cx) {
+            *has_connected = false;
+            return NextStep::Wait;
+        }
+        let had_connected = mem::replace(has_connected, true);
+        match state {
+            FilesState::Connecting | FilesState::AwaitingAnswer => NextStep::Wait,
+            _ if !had_connected => NextStep::Connect,
+            FilesState::Ended { reason, .. } => NextStep::Stop { reason },
+            _ => NextStep::Declined,
+        }
     }
 
     /// For channels of one's own. Fails to open some once the connection is over.

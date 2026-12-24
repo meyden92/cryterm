@@ -16,7 +16,7 @@ use tokio::{
 pub use exists::{ExistsAnswer, ExistsPrompt};
 pub use measure::Progress;
 
-use crate::{Entry, FileError, FilePath, Files, Problem, details::Node};
+use crate::{Entry, FileError, FilePath, Files, Problem, details::Details};
 use file::{Copy, Places, Track};
 use job::Job;
 use measure::Measure;
@@ -148,38 +148,62 @@ impl TransferEvents {
     }
 }
 
-/// Puts one file in the place of another, which keeps its rights and its owner. Creates it
-/// if there is none. Returns what is there now.
+/// Puts one file in the place of another, which keeps its rights and its owner. If there is
+/// none, it creates one with the rights in `mode`. Returns what is there now.
 pub async fn replace_file(
     source: &Path,
     to: &RemoteFiles,
     path: &RemotePath,
+    mode: Option<u32>,
 ) -> Result<Entry, FileError> {
-    let (source, target) = (
-        FilePath::Device(source.to_owned()),
-        FilePath::Host(path.clone()),
-    );
+    let target = FilePath::Host(path.clone());
+    put_file(source, to, mode, async |copy| {
+        copy.replace(&target).await?;
+        Ok(target)
+    })
+    .await
+}
+
+/// Puts one file beside another, whose rights are in `mode`. It gets the same name with a
+/// number. Returns what is there now.
+pub async fn put_file_beside(
+    source: &Path,
+    to: &RemoteFiles,
+    path: &RemotePath,
+    mode: Option<u32>,
+) -> Result<Entry, FileError> {
+    let folder = FilePath::Host(path.parent().ok_or(FileError::Unsupported)?);
+    put_file(source, to, mode, async |copy| {
+        copy.create_numbered(&folder, path.name()).await
+    })
+    .await
+}
+
+async fn put_file(
+    source: &Path,
+    to: &RemoteFiles,
+    mode: Option<u32>,
+    put: impl AsyncFnOnce(&Copy) -> Result<FilePath, FileError>,
+) -> Result<Entry, FileError> {
+    let source = FilePath::Device(source.to_owned());
     let to = Files::Host(to.clone());
     let details = Files::Device.stat_behind(&source).await?;
     let copy = Copy {
         from: &Files::Device,
         source: &source,
         to: &to,
-        track: &Track::new(details),
+        track: &Track::new(Details { mode, ..details }),
         places: &Places::default(),
         measure: &Measure::default(),
     };
-    if let Err(error) = copy.replace(&target).await {
-        // What matters is why it did not work.
-        let _ = copy.discard().await;
-        return Err(error);
+    match put(&copy).await {
+        Ok(target) => to.details_behind(&target).await,
+        Err(error) => {
+            // What matters is why it did not work.
+            let _ = copy.discard().await;
+            Err(error)
+        }
     }
-    let details = to.stat_behind(&target).await?;
-    let node = Node {
-        path: target,
-        details,
-    };
-    Ok(to.entry(node, &to.names().await).await)
 }
 
 /// Whether nothing more can be copied after this error. All others belong to one file.

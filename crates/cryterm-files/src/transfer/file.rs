@@ -10,7 +10,7 @@ use std::{
 use cryterm_ssh::{Change, EntryKind, WriteStart};
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::{is_the_end, measure::Measure};
+use super::{exists::numbered, is_the_end, measure::Measure};
 use crate::{
     FileError, FilePath, Files,
     content::{Writer, copied, pour},
@@ -146,6 +146,22 @@ impl Copy<'_> {
             .make_like(&part, copied(source.mode, source.modified))
             .await?;
         self.settle(&part, target).await
+    }
+
+    /// Under the first name with a number that is free. Returns where it is.
+    pub(super) async fn create_numbered(
+        &self,
+        folder: &FilePath,
+        name: &[u8],
+    ) -> Result<FilePath, FileError> {
+        let mut number = 2;
+        loop {
+            let target = folder.child(&numbered(name, number))?;
+            if self.to.exists(&target).await?.is_none() && self.create(&target).await? {
+                return Ok(target);
+            }
+            number += 1;
+        }
     }
 
     /// Whether the name was free.

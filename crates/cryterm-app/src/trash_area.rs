@@ -243,6 +243,7 @@ impl TrashArea {
         let question = Question {
             title: format!("Restore “{}”?", entry.name).into(),
             description: "What it uses is in the trash as well:".into(),
+            is_production: false,
             details: Some(details),
             yes: || answer("Restore all"),
         };
@@ -288,6 +289,7 @@ impl TrashArea {
         let question = Question {
             title: title.into(),
             description: description.into(),
+            is_production: false,
             details: None,
             yes: || {
                 let button = Button::new("confirm-delete-for-good");

@@ -13,8 +13,9 @@ use crate::{
     AreaContext,
     file_pane::{Browsing, FilePane, FilePaneEvent, Half},
     file_place::Place,
+    open_files::OpenFiles,
     transfer_list::TransferList,
-    transfers::{FolderChanged, Transfers},
+    transfers::FolderChanged,
 };
 
 /// So that the name, the size and the date stay in view.
@@ -25,8 +26,9 @@ pub(crate) struct FilesArea {
     left: Entity<FilePane>,
     right: Entity<FilePane>,
     transfers: Entity<TransferList>,
+    open_files: Entity<OpenFiles>,
     _pane_events: [Subscription; 2],
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl FilesArea {
@@ -36,21 +38,29 @@ impl FilesArea {
             cx.new(|cx| FilePane::new(half, context.clone(), browsing.clone(), window, cx))
         });
         let transfers = cx.new(|cx| TransferList::new(context.clone(), cx));
-        let changes = |area: &mut Self,
-                       _: &Entity<Transfers>,
-                       FolderChanged { place, folder }: &FolderChanged,
-                       window: &mut Window,
-                       cx: &mut Context<Self>| {
-            area.reload_showing(place, folder, window, cx);
-        };
+        let open_files = cx.new(|cx| OpenFiles::new(context.clone(), cx));
         Self {
-            _changes: cx.subscribe_in(&context.transfers, window, changes),
+            _changes: [
+                cx.subscribe_in(&context.transfers, window, Self::follow_change),
+                cx.subscribe_in(&context.working_copies, window, Self::follow_change),
+            ],
             _pane_events: [&left, &right]
                 .map(|pane| cx.subscribe_in(pane, window, Self::handle_pane_event)),
             left,
             right,
             transfers,
+            open_files,
         }
+    }
+
+    fn follow_change<Source>(
+        &mut self,
+        _: &Entity<Source>,
+        FolderChanged { place, folder }: &FolderChanged,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_showing(place, folder, window, cx);
     }
 
     fn handle_pane_event(
@@ -151,6 +161,7 @@ impl Render for FilesArea {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(panes))
+            .child(self.open_files.clone())
             .child(self.transfers.clone())
     }
 }

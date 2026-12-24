@@ -129,7 +129,11 @@ impl FilePane {
                     });
                 })
             };
+        let is_file_of_host = matches!(entry.path, FilePath::Host(_)) && !is_folder(entry);
         menu.item(single("Open", Self::open))
+            .when(is_file_of_host, |menu| {
+                menu.item(single("Open with…", Self::choose_program))
+            })
             .item(item("Copy to other side", |pane, entries, _, cx| {
                 pane.copy_to_other_side(&entries, cx);
             }))
@@ -349,9 +353,14 @@ impl FilePane {
         let forever = matches!(place, Place::Host(_)).then(|| "This cannot be undone.".to_owned());
         let description: Vec<_> = folders.into_iter().chain(forever).collect();
         let is_device = matches!(place, Place::Device);
+        let hosts = self.context.hosts.read(cx);
+        let is_production = place
+            .host()
+            .is_some_and(|host| hosts.is_production(host, cx));
         let question = Question {
             title: title.into(),
             description: description.join(" ").into(),
+            is_production,
             details: None,
             yes: move || {
                 let button = Button::new("confirm-delete-files");

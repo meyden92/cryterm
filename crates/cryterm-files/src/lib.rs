@@ -20,6 +20,6 @@ pub use files::{Entry, Files, FolderContents, ModeChange};
 pub use path::FilePath;
 pub use transfer::{
     ExistsAnswer, ExistsPrompt, Order, Progress, Rest, TransferEvent, TransferEvents,
-    TransferHandle, replace_file, resume, start,
+    TransferHandle, put_file_beside, replace_file, resume, start,
 };
 pub use working_copy::{CopyState, WorkingCopy, WorkingCopyFolder, is_run_when_opened};

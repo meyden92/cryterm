@@ -247,6 +247,7 @@ impl LoginForm {
             description: "Anyone who has it can log in as you. CryTerm clears the clipboard after \
                           30 seconds."
                 .into(),
+            is_production: false,
             details: None,
             yes: || {
                 Button::new("confirm-copy-password")

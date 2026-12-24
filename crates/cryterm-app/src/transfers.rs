@@ -16,6 +16,7 @@ use crate::{
     FilesState, Hold, HostFiles, Hosts, Sessions,
     exists_dialog::ask_about_existing,
     file_place::Place,
+    host_files::NextStep,
     runtime::{self, RUNTIME},
 };
 
@@ -366,22 +367,16 @@ impl Transfers {
             if !matches!(entry.state, TransferState::Waiting) || entry.copying.is_some() {
                 continue;
             }
-            match missing_connection(entry, &self.files, cx) {
-                None => self.begin(index, window, cx),
-                // Nobody can log in before the Vault opens.
-                Some(_) if !self.hosts.read(cx).is_open(cx) => entry.has_connected = false,
-                Some((_, FilesState::Connecting | FilesState::AwaitingAnswer)) => {
-                    entry.has_connected = true;
-                }
-                Some((_, FilesState::Ended { reason, .. })) if entry.has_connected => {
+            let hosts = entry.hosts();
+            let files = self.files.read(cx);
+            match files.next_step(hosts, &mut entry.has_connected, cx) {
+                NextStep::Begin => self.begin(index, window, cx),
+                NextStep::Wait | NextStep::Declined => {}
+                NextStep::Connect => self.connect(index, window, cx),
+                NextStep::Stop { reason } => {
                     let rest = entry.rest.take();
                     entry.end(TransferState::Stopped { reason }, rest);
                     cx.notify();
-                }
-                Some((_, FilesState::Closed)) if entry.has_connected => {}
-                Some(_) => {
-                    entry.has_connected = true;
-                    self.connect(index, window, cx);
                 }
             }
         }

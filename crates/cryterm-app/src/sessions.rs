@@ -342,6 +342,7 @@ impl Sessions {
         let question = Question {
             title: title.into(),
             description: format!("This ends {}.", names.join(", ")).into(),
+            is_production: false,
             details: None,
             yes: move || question::answer(answer.clone()),
         };

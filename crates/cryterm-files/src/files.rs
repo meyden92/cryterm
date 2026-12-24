@@ -94,6 +94,15 @@ impl Files {
         Ok(self.entry(node, &self.names().await).await)
     }
 
+    /// Of what a link leads to.
+    pub async fn details_behind(&self, path: &FilePath) -> Result<Entry, FileError> {
+        let node = Node {
+            path: path.clone(),
+            details: self.stat_behind(path).await?,
+        };
+        Ok(self.entry(node, &self.names().await).await)
+    }
+
     pub(crate) async fn names(&self) -> Names {
         match self {
             Self::Device => device::NAMES.clone(),

@@ -126,7 +126,10 @@ impl<'a> Window<'a> {
             cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
         });
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(data_dir.to_owned(), cx))
+            .update(|cx| {
+                let working_copies = data_dir.join("working-copies");
+                cryterm_app::open_main_window(data_dir.to_owned(), working_copies, cx)
+            })
             .await
             .expect("open the main window");
         let mut window = Self {

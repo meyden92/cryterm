@@ -56,6 +56,7 @@ impl DisputedWay {
         Question {
             title: words.title.into(),
             description: self.description.clone().into(),
+            is_production: false,
             details: Some(details),
             yes: move || answer(use_current),
         }

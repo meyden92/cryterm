@@ -101,6 +101,7 @@ impl KeyExport {
             description: "Anyone who has this text can log in as you. CryTerm clears the \
                           clipboard after 30 seconds."
                 .into(),
+            is_production: false,
             details: None,
             yes: || {
                 Button::new("confirm-copy-private-key")

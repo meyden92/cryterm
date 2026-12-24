@@ -129,7 +129,7 @@ fn keeps_files_of_the_same_name_apart() {
     let path = two.path().to_owned();
     // What an editor has left beside it goes as well.
     fs::write(path.with_extension("bak"), "2").unwrap();
-    two.delete().unwrap();
+    folder.delete(&path).unwrap();
     assert!(!path.parent().unwrap().exists());
     assert!(one.path().exists());
 }

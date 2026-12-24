@@ -7,9 +7,10 @@ use std::{
     time::SystemTime,
 };
 
-use cryterm_ssh::RemotePath;
+use cryterm_ssh::{EntryKind, RemoteFiles, RemotePath};
+use tokio::io::AsyncWriteExt as _;
 
-use crate::name::is_name;
+use crate::{Entry, FileError, FilePath, Files, name::is_name};
 
 /// The folder of the Working Copies of every CryTerm on this device, which other users
 /// cannot look into.
@@ -81,6 +82,18 @@ impl WorkingCopyFolder {
         result
     }
 
+    /// Leaves it to the user what becomes of the Working Copy with this path, as with those
+    /// that were there before.
+    pub fn leave(&mut self, copy: &Path) {
+        self.leftovers.push(copy.to_owned());
+    }
+
+    /// Deletes the Working Copy with this path and everything that a program has put beside
+    /// it.
+    pub fn delete(&self, copy: &Path) -> io::Result<()> {
+        delete_with_folder(copy)
+    }
+
     /// An empty file with the last part of `name`, as far as this system can have it.
     pub fn create(&self, name: &RemotePath) -> io::Result<WorkingCopy> {
         let folder = tempfile::Builder::new()
@@ -135,6 +148,37 @@ impl WorkingCopy {
         &self.path
     }
 
+    /// Fills the file that was just created. Returns what the Host has said about its file
+    /// before.
+    pub async fn fetch(
+        &mut self,
+        from: &RemoteFiles,
+        file: &RemotePath,
+    ) -> Result<Entry, FileError> {
+        let path = FilePath::Host(file.clone());
+        let from = Files::Host(from.clone());
+        let there = from.details_behind(&path).await?;
+        // Others, such as a device, may never end.
+        if there.kind != EntryKind::File {
+            return Err(FileError::Unsupported);
+        }
+        let mut reader = from.read(&path, 0).await?;
+        // Keeps the mark for Windows, which a new file would not have.
+        let mut options = tokio::fs::File::options();
+        let mut writer = options.write(true).truncate(true).open(&self.path).await?;
+        tokio::io::copy(&mut reader, &mut writer).await?;
+        writer.flush().await?;
+        self.sent = self.state()?;
+        self.polled = self.sent;
+        Ok(there)
+    }
+
+    /// Whether something of it is not on the Host.
+    pub fn has_changes(&self) -> io::Result<bool> {
+        let now = self.state()?;
+        Ok(now.0.is_some() && now != self.sent)
+    }
+
     pub fn state(&self) -> io::Result<CopyState> {
         CopyState::of(&self.path)
     }
@@ -152,11 +196,6 @@ impl WorkingCopy {
     /// lost that is saved during it.
     pub fn mark_sent(&mut self, state: CopyState) {
         self.sent = state;
-    }
-
-    /// With everything that a program has put beside it.
-    pub fn delete(self) -> io::Result<()> {
-        delete_with_folder(&self.path)
     }
 }
 
