@@ -4,7 +4,7 @@ use cryterm_sync::{
 };
 use cryterm_sync_protocol::{DeviceId, DeviceInfo};
 use cryterm_vault::{Contents, Password, RemovalKind, Vault, VaultError};
-use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
+use gpui_kit::{App, Context, Entity, EventEmitter, Subscription, Task};
 use tokio::{
     select,
     sync::{mpsc, oneshot, watch},
@@ -241,31 +241,17 @@ impl SyncState {
         is_done
     }
 
-    /// Deletes the Vault on the Sync Server. All devices keep theirs, and their sync stops.
+    /// Deletes the Vault on the Sync Server. All devices keep theirs, and their sync stops as
+    /// soon as they hear of it, also here.
     pub(crate) fn delete_from_server(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), SyncError>> {
-        // Without it, the Vault has just locked, and nobody waits any more.
-        let Some(device) = self.vault.read(cx).join_again() else {
-            return Task::ready(Ok(()));
-        };
-        let deleted = runtime::spawn(async move {
+        &self,
+        cx: &App,
+    ) -> impl Future<Output = Result<(), SyncError>> + use<> {
+        let device = self.vault.read(cx).join_again();
+        runtime::spawn(async move {
+            // The Vault has just locked, and nobody waits any more.
+            let Some(device) = device else { return Ok(()) };
             start_over(&Connection::new(device.server, device.token)?).await
-        });
-        cx.spawn(async move |sync, cx| {
-            deleted.await?;
-            // It would find out by itself, but only after a while. Fails when the state is
-            // gone.
-            let _ = sync.update(cx, |sync, cx| {
-                let reason = Stopped::VaultDeleted;
-                let stop = |running: &mut Running| {
-                    running.stopped = Some(reason);
-                    running._tasks = [Task::ready(()), Task::ready(()), Task::ready(())];
-                };
-                sync.tell(stop, SyncEvent::Stopped(reason), cx);
-            });
-            Ok(())
         })
     }
 

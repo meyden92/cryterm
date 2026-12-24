@@ -84,7 +84,7 @@ impl LeaveSync {
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
-        let deleted = self.sync.update(cx, SyncState::delete_from_server);
+        let deleted = self.sync.read(cx).delete_from_server(cx);
         let deleting = cx.spawn(async move |view, cx| {
             let result = deleted.await;
             // Fails when the view is gone.

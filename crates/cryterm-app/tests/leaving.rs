@@ -19,11 +19,19 @@ use support::{
 };
 
 fn turn_off(window: &mut Window) {
+    type_new_password(window);
+    confirm_turning_off(window);
+}
+
+fn type_new_password(window: &mut Window) {
     window.click("turn-off-sync");
-    for _ in 0..2 {
-        window.input(PASSWORD);
-        window.press("enter");
-    }
+    window.input(PASSWORD);
+    window.press("enter");
+    window.input(PASSWORD);
+}
+
+fn confirm_turning_off(window: &mut Window) {
+    window.press("enter");
     window.wait_until("there is a new recovery code", |window| {
         window.is_there("recovery-code")
     });
@@ -63,6 +71,7 @@ async fn a_device_leaves_and_the_others_go_on(cx: &mut TestAppContext) {
     window.click("cancel-leaving");
     assert_eq!(window.label("sync-status").as_deref(), Some("Up to date"));
 
+    type_new_password(&mut window);
     let host = target("last_change", 22).named("atlas").host;
     window.vault(|vault, cx| {
         let add = |contents: &mut Contents| contents.hosts.push(host);
@@ -71,7 +80,7 @@ async fn a_device_leaves_and_the_others_go_on(cx: &mut TestAppContext) {
     window.wait_until("it is about to send", |window| {
         window.label("sync-status").as_deref() == Some("Syncing…")
     });
-    turn_off(&mut window);
+    confirm_turning_off(&mut window);
     assert!(window.is_there("password-proof"));
     sync.run(first.wait_for_devices(is_unknown(device.id())));
     window.wait_until("the credential store has the new key", |_| {
