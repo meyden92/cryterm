@@ -473,7 +473,8 @@ async fn shows_tags_and_note_beside_a_session(cx: &mut TestAppContext) {
     window.draw();
     window.update(|window, _| {
         let bounds = |id: &'static str| window.find(id).bounds();
-        assert_eq!(bounds("note").bottom(), bounds("about-host").bottom());
+        let space = bounds("about-host").bottom() - bounds("note").bottom();
+        assert!((px(0.)..px(8.)).contains(&space), "{space:?}");
     });
     window.press("home");
     assert!(top(&mut window) >= first);

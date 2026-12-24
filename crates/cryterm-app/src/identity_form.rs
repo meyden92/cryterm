@@ -15,7 +15,7 @@ use crate::{
     AreaContext,
     login_form::LoginForm,
     login_owner::LoginOwner,
-    panel_form::{labelled, panel_form},
+    panel_form::{labelled, panel_form, save_label},
     vault_form::named_problem,
 };
 
@@ -30,8 +30,8 @@ pub(crate) enum IdentityFormEvent {
 /// Makes an Identity or changes one.
 pub(crate) struct IdentityForm {
     context: AreaContext,
-    /// `None` for a new one.
-    identity: Option<IdentityId>,
+    /// The Identity as it was when the form opened. `None` for a new one.
+    shown: Option<Identity>,
     original_name: String,
     name: Entity<InputState>,
     login: Entity<LoginForm>,
@@ -39,6 +39,7 @@ pub(crate) struct IdentityForm {
     saving: Option<Task<()>>,
     focus: FocusHandle,
     _enter: [Subscription; 2],
+    _vault_changes: Subscription,
 }
 
 impl IdentityForm {
@@ -73,8 +74,9 @@ impl IdentityForm {
                     form.save(window, cx);
                 }),
             ],
+            _vault_changes: cx.observe(&context.vault, |_, _, cx| cx.notify()),
             context,
-            identity: identity.map(|identity| identity.id),
+            shown: identity.cloned(),
             original_name,
             name,
             login,
@@ -95,7 +97,13 @@ impl IdentityForm {
 
     /// The Identity it changes, unless it makes a new one.
     pub fn identity(&self) -> Option<IdentityId> {
-        self.identity
+        self.shown.as_ref().map(|identity| identity.id)
+    }
+
+    /// Whether the Identity was deleted since the form opened.
+    fn is_gone(&self, cx: &App) -> bool {
+        let is_there = |id| self.context.identities.read(cx).get(id, cx).is_some();
+        self.identity().is_some_and(|id| !is_there(id))
     }
 
     fn typed_name(&self, cx: &App) -> String {
@@ -135,14 +143,20 @@ impl IdentityForm {
         let login = self.login.read(cx).changes(cx);
         let has_other_name = name != self.original_name;
         let identities = self.context.identities.clone();
-        let (id, saved) = identities.update(cx, |identities, cx| match self.identity {
-            Some(id) => {
+        let is_gone = self.is_gone(cx);
+        let shown = self.shown.clone();
+        let (id, saved) = identities.update(cx, |identities, cx| match shown {
+            Some(shown) => {
                 let update = move |identity: &mut Identity| {
                     if has_other_name {
                         identity.name = name;
                     }
                 };
-                (id, identities.update(id, update, login, cx))
+                if is_gone {
+                    let id = IdentityId::random();
+                    return (id, identities.add_again(shown, id, update, login, cx));
+                }
+                (shown.id, identities.update(shown, update, login, cx))
             }
             None => {
                 let id = IdentityId::random();
@@ -201,13 +215,14 @@ impl Render for IdentityForm {
                 .into_any_element(),
             self.login.clone().into_any_element(),
         ];
-        let title = match self.identity {
+        let is_gone = self.is_gone(cx);
+        let title = match self.shown {
             Some(_) => "Edit identity",
             None => "New identity",
         };
         let save = Button::new("save-identity")
             .primary()
-            .label("Save")
+            .label(save_label(is_gone))
             .disabled(is_saving)
             .on_click(cx.listener(|form, _, window, cx| form.save(window, cx)));
         let cancel = Button::new("cancel-identity")
@@ -215,7 +230,8 @@ impl Render for IdentityForm {
             .disabled(is_saving)
             .on_click(cx.listener(|form, _, _, cx| form.cancel(cx)));
         let title = SectionHeading::new("identity-form-title", title);
-        panel_form(title, fields, save, cancel)
+        let gone = is_gone.then_some("This identity was deleted meanwhile.");
+        panel_form(title, gone, fields, save, cancel)
             .id("identity-form")
             .track_focus(&self.focus)
             // The fields leave Escape to the elements around them.
