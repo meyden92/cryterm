@@ -2,14 +2,15 @@ use std::{fmt, ops::Range, time::Duration};
 
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
-    Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt, TouchPhase,
-    UTF16Selection, Window, div, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt,
+    TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
     Terminal, TerminalEvent, TerminalSettings, TerminalSize,
+    blink::Blink,
     element::{TerminalElement, cell_size},
     keys::{
         Copy, INPUT_KEY_CONTEXT, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll,
@@ -79,6 +80,7 @@ pub struct TerminalView {
     scroll_remainder: f32,
     reported_size: TerminalSize,
     pending_report: Option<Task<()>>,
+    blink: Entity<Blink>,
     /// The text of a preview.
     preview: Option<String>,
     _subscriptions: [Subscription; 3],
@@ -124,6 +126,7 @@ impl TerminalView {
             scroll_remainder: 0.,
             reported_size: size,
             pending_report: None,
+            blink: cx.new(|_| Blink::default()),
             preview: None,
             _subscriptions: subscriptions,
         }
@@ -159,6 +162,7 @@ impl TerminalView {
                 TerminalEvent::Bell => {}
             }
         }
+        self.restart_blinking(cx);
         cx.notify();
     }
 
@@ -230,6 +234,10 @@ impl TerminalView {
 
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    pub(crate) fn blink(&self) -> &Entity<Blink> {
+        &self.blink
     }
 
     pub(crate) fn is_preview(&self) -> bool {
@@ -463,7 +471,13 @@ impl TerminalView {
     fn prepare_for_input(&mut self, cx: &mut Context<Self>) {
         self.terminal.clear_selection();
         self.terminal.scroll_to_end();
+        self.restart_blinking(cx);
         cx.notify();
+    }
+
+    /// Keeps the cursor in sight while something happens.
+    fn restart_blinking(&self, cx: &mut Context<Self>) {
+        self.blink.update(cx, |blink, _| blink.restart());
     }
 }
 

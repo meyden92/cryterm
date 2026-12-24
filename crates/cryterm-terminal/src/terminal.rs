@@ -441,9 +441,11 @@ impl Terminal {
         if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
+        let style = self.term.cursor_style();
         Some(Cursor {
             position: self.cursor_position()?,
-            shape: self.term.cursor_style().shape,
+            shape: style.shape,
+            blinks: style.blinking,
             color: self.color(NamedColor::Cursor as usize),
         })
     }
@@ -577,6 +579,7 @@ pub(crate) struct CursorPosition {
 pub(crate) struct Cursor {
     pub(crate) position: CursorPosition,
     pub(crate) shape: CursorShape,
+    pub(crate) blinks: bool,
     pub(crate) color: Rgb,
 }
 

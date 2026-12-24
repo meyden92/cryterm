@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
     OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
-    Size, TestAppContext, Window, WindowBounds, WindowOptions, div, point,
+    Size, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
     prelude::*,
     px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
@@ -1877,4 +1877,178 @@ async fn preview_looks_like_a_terminal_with_the_keyboard_but_takes_nothing(
     preview.drag(left_of(0, 0), right_of(3, 0), cx);
     assert_eq!(selection(cx), [[8., 19., 24., 38.]]);
     assert_eq!(*preview.events.borrow(), []);
+}
+
+fn blinking(shape: CursorShape) -> TerminalSettings {
+    TerminalSettings {
+        cursor: CursorStyle {
+            shape,
+            blinks: true,
+        },
+        ..Default::default()
+    }
+}
+
+fn wait(milliseconds: u64, cx: &mut TestAppContext) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+}
+
+fn shows_cursor(terminal: &Fixture, cx: &mut TestAppContext) -> bool {
+    !filled(terminal, FOREGROUND, cx).is_empty()
+}
+
+#[gpui_kit::test]
+async fn blinks_in_every_shape(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    for shape in [CursorShape::Block, CursorShape::Bar, CursorShape::Underline] {
+        terminal.set(blinking(shape), cx);
+        terminal.feed("\r", cx);
+        for _ in 0..3 {
+            assert!(shows_cursor(&terminal, cx));
+            wait(499, cx);
+            assert!(shows_cursor(&terminal, cx));
+            wait(1, cx);
+            assert!(!shows_cursor(&terminal, cx));
+            wait(499, cx);
+            assert!(!shows_cursor(&terminal, cx));
+            wait(1, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn shows_the_cursor_while_something_happens(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.set(blinking(CursorShape::Block), cx);
+    let hide = |cx: &mut TestAppContext| {
+        assert!(shows_cursor(&terminal, cx));
+        wait(500, cx);
+        assert!(!shows_cursor(&terminal, cx));
+    };
+    hide(cx);
+    terminal.press("up", cx);
+    assert!(shows_cursor(&terminal, cx));
+    // For a whole turn after the last output, however often that comes.
+    for _ in 0..5 {
+        wait(400, cx);
+        terminal.feed("\r", cx);
+        assert!(shows_cursor(&terminal, cx));
+    }
+    wait(499, cx);
+    hide(cx);
+}
+
+#[gpui_kit::test]
+async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let blinks = |output: &str, cx: &mut TestAppContext| {
+        terminal.feed(output, cx);
+        assert!(shows_cursor(&terminal, cx));
+        wait(500, cx);
+        !shows_cursor(&terminal, cx)
+    };
+    for (output, expected) in [("", false), ("\x1b[5 q", true), ("\x1b[0 q", false)] {
+        assert_eq!(blinks(output, cx), expected, "{output:?}");
+    }
+    assert!(blinks("\x1b[?12h", cx));
+    assert!(!blinks("\x1b[?12l", cx));
+
+    terminal.set(blinking(CursorShape::Block), cx);
+    assert!(!blinks("\x1b[2 q", cx));
+    assert!(blinks("\x1b[0 q", cx));
+    // What `endwin` of ncurses sends, so that every program ends with it.
+    assert!(blinks("\x1b[?12l\x1b[?25h", cx));
+    terminal.set(blinking(CursorShape::Bar), cx);
+    assert!(blinks("", cx));
+    // The shape is not that mode's business.
+    terminal.feed("\x1b[4 q\x1b[?12l", cx);
+    assert_eq!(filled(&terminal, FOREGROUND, cx), [[0., 17., 8., 19.]]);
+
+    terminal.feed("\x1b[?25l", cx);
+    assert!(!shows_cursor(&terminal, cx));
+    wait(500, cx);
+    assert!(!shows_cursor(&terminal, cx));
+}
+
+/// Shows a terminal and counts how often it is drawn.
+struct CountingTerminal {
+    terminal: Entity<TerminalView>,
+    draws: Rc<Cell<usize>>,
+}
+
+impl Render for CountingTerminal {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.draws.set(self.draws.get() + 1);
+        self.terminal.clone()
+    }
+}
+
+#[gpui_kit::test]
+async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let draws = Rc::new(Cell::new(0));
+    let (window, root) = cx
+        .update(|cx| {
+            let draws = draws.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let terminal = cx.new(|cx| TerminalView::new(window, cx));
+                cx.new(|_| CountingTerminal { terminal, draws })
+            })
+        })
+        .await
+        .expect("open a window");
+    let view = root.read_with(cx, |root, _| root.terminal.clone());
+    let terminal = Fixture::focused(window, view, cx);
+    let changes = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        let changes = changes.clone();
+        cx.observe(&terminal.view, move |_, _| changes.set(changes.get() + 1))
+            .detach();
+    });
+    let draws_in_three_seconds = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        draws.set(0);
+        changes.set(0);
+        for _ in 0..30 {
+            wait(100, cx);
+        }
+        // Whoever observes the terminal, such as a monitor, has nothing to do.
+        assert_eq!(changes.get(), 0);
+        draws.get()
+    };
+    assert_eq!(draws_in_three_seconds(cx), 0, "it does not blink");
+    terminal.set(blinking(CursorShape::Block), cx);
+    assert_eq!(draws_in_three_seconds(cx), 6);
+
+    terminal.update(cx, |_, window, cx| window.blur(cx));
+    assert_eq!(draws_in_three_seconds(cx), 0, "without the keyboard");
+    terminal.update(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    assert_eq!(draws_in_three_seconds(cx), 6);
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    assert_eq!(draws_in_three_seconds(cx), 0, "in an inactive window");
+    assert!(shows_cursor(&terminal, cx), "at least its outline");
+}
+
+#[gpui_kit::test]
+async fn preview_blinks_without_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| TerminalView::preview("", window, cx))
+            })
+        })
+        .await
+        .expect("open a window");
+    let preview = Fixture::focused(window, view, cx);
+    preview.update(cx, |_, window, cx| window.blur(cx));
+    preview.set(blinking(CursorShape::Block), cx);
+    for shown in [true, false, true, false] {
+        assert_eq!(shows_cursor(&preview, cx), shown);
+        wait(500, cx);
+    }
 }

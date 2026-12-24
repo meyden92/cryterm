@@ -2,6 +2,7 @@
 //!
 //! The crate knows neither SSH nor processes: its owner carries the bytes.
 
+mod blink;
 mod colors;
 mod element;
 mod glyphs;
