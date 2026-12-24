@@ -1,9 +1,10 @@
 //! Sync Servers for tests: each with a database of its own in the Postgres from
-//! `compose.yaml`, and with users and devices in any state. And a Sign-in Service
-//! that lets anyone in or misbehaves.
+//! `compose.yaml`, and with users and devices in any state. Devices that keep a
+//! Vault in sync. And a Sign-in Service that lets anyone in or misbehaves.
 
 mod browser;
 mod database;
+mod device;
 mod provider;
 mod relay;
 mod server;
@@ -11,9 +12,10 @@ mod users;
 
 pub use browser::browse;
 pub use database::wait_for_blocked_query;
+pub use device::TestDevice;
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
-pub use server::{TestServer, config};
+pub use server::{Snapshot, TestServer, config};
 pub use users::{Answer, TestCredentials, TestEvents, TestUser};
 
 /// A Sign-in Service that never answers.

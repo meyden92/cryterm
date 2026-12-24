@@ -376,6 +376,23 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
     });
 }
 
+/// The tests that skip minutes rely on it. A pause in the time of GPUI would stop
+/// the clock 2500 times here, each time for a whole frame.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn does_not_hold_up_the_clock_while_the_host_writes(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("yes");
+    window.wait_until("the flood is on the screen", |window| {
+        window.screen().contains("\ny\ny\n")
+    });
+    let started = Instant::now();
+    window.advance_clock(Duration::from_secs(10));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
