@@ -1126,10 +1126,11 @@ impl<'a> Window<'a> {
         self.cx.opened_url()
     }
 
-    /// Quits the app. The tabs are kept until then, so that no session ends
-    /// because its tab is gone.
+    /// Quits the app. The tabs and the Port Forwards are kept until then, so that no
+    /// connection ends because its owner is gone.
     pub fn quit(mut self) {
         let _tabs = self.sessions(|sessions, _, _| sessions.tabs().to_vec());
+        let _forwards = self.port_forwards(|_, _, cx| cx.entity());
         self.cx.quit();
     }
 
