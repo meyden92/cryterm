@@ -12,8 +12,8 @@ use cryterm_sync_protocol::{
     UnlockSecret, VaultId,
 };
 use cryterm_vault::{
-    AutoLock, Contents, Existing, HostLogin, JoinSync, KdfCost, Protection, RecoveryCode,
-    SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
+    AutoLock, Contents, EntryValue, Existing, HostLogin, HostValue, JoinSync, KdfCost, Protection,
+    RecoveryCode, Relation, SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
 };
 use sha2::{Digest, Sha256};
 use support::{
@@ -631,6 +631,36 @@ fn what_the_server_has_is_merged_and_only_the_rest_is_sent() {
     assert_eq!(vault.open_shared(&sent).unwrap().hosts[0].port, 2023);
     vault.pushed(StateId([4; 16])).unwrap();
     assert!(vault.prepare_push(None).unwrap().is_none());
+}
+
+/// Such as when an old backup of the server has been restored, and another device has
+/// gone on from it.
+#[test]
+fn a_state_beside_the_own_one_undoes_nothing_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let upload = vault.prepare_upload().unwrap();
+    let old = vault.open_shared(&stored(&upload)).unwrap();
+    vault.accept(StateId([1; 16]), old.clone()).unwrap();
+    assert_eq!(vault.relation(&old), Relation::Successor);
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    vault.prepare_push(None).unwrap().unwrap();
+    vault.pushed(StateId([2; 16])).unwrap();
+    assert_eq!(vault.relation(&old), Relation::Ancestor);
+
+    let gone_on = changed_elsewhere(&old, |server| {
+        server.devices[0].pushes += 1;
+        server.hosts[1].name = "ferry".to_owned();
+    });
+    assert_eq!(vault.relation(&gone_on), Relation::Parallel);
+    vault.accept(StateId([3; 16]), gone_on).unwrap();
+    let contents = vault.contents();
+    assert_eq!(contents.hosts[1].name, "ferry");
+    let host = contents.hosts[0].id;
+    let mut conflicts = contents.conflicts.iter();
+    assert!(conflicts.any(|it| it.other == EntryValue::Host(host, HostValue::Port(2022))));
 }
 
 #[cfg(unix)]
