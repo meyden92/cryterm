@@ -110,7 +110,11 @@ impl Shared {
             hosts: merge.entries(&base.hosts, &own.hosts, &server.hosts),
             identities: merge.entries(&base.identities, &own.identities, &server.identities),
             keys: merge.entries(&base.keys, &own.keys, &server.keys),
-            known_hosts: known_hosts(&base.known_hosts, &own.known_hosts, &server.known_hosts),
+            known_hosts: known_hosts(
+                &base.known_hosts,
+                &merge.known_hosts_of(own, base),
+                &merge.known_hosts_of(server, base),
+            ),
             devices: devices(&base.devices, &own.devices, &server.devices),
             recovery: match own.recovery != base.recovery && server.recovery == base.recovery {
                 true => own.recovery.clone(),
@@ -441,6 +445,19 @@ impl Merge<'_> {
             self.add_deletion(other, deleted_at, deleted_by);
         }
         true
+    }
+
+    /// The host keys of one side. Those behind a Jump Host that it has deleted for
+    /// good come back if the Jump Host stays. Otherwise the app would ask about the
+    /// next host key there, also if it is another one.
+    fn known_hosts_of(&self, side: &Shared, base: &Shared) -> Vec<KnownHost> {
+        let comes_back = |known: &&KnownHost| {
+            known.jump_host.is_some_and(|id| {
+                self.kept.contains(&EntryId::Host(id)) && side.hosts.iter().all(|it| it.id != id)
+            })
+        };
+        let back = base.known_hosts.iter().filter(comes_back);
+        side.known_hosts.iter().chain(back).cloned().collect()
     }
 
     fn is_changed<T: Values>(&self, before: &T, after: &T) -> bool {
