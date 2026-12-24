@@ -6,13 +6,11 @@ use cryterm_app::SessionState;
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
-    session::{Keys, Window},
-    splits::{SPLIT_BELOW, SPLIT_RIGHT, log_in, names, open, split, start},
+    session::Window,
+    splits::{BROADCAST, FOCUS_MODE, SPLIT_BELOW, SPLIT_RIGHT, log_in, names, open, split, start},
     vault_host::VaultHost,
 };
 
-const BROADCAST: Keys = ("cmd-shift-i", "ctrl-shift-i");
-const FOCUS_MODE: Keys = ("cmd-shift-m", "ctrl-shift-m");
 const CONFIRM: &str = "secondary-enter";
 const NAMES: [&str; 3] = ["atlas", "harbor", "delta"];
 
@@ -109,6 +107,8 @@ async fn leaves_out_what_the_user_takes_out(cx: &mut TestAppContext) {
     let back = Some("Broadcast to harbor as well".to_owned());
     assert_eq!(sign(&mut window, "harbor"), back);
 
+    // Only the mark was meant.
+    assert_eq!(window.active_pane(), "delta");
     // It is the active one now, and out.
     window.click_pane("harbor");
     window.input("h");

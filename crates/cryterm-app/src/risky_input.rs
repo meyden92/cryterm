@@ -159,8 +159,9 @@ impl Typed {
             UserInput::Key(event) => event.keystroke.key.as_str(),
             UserInput::Text(_) | UserInput::Paste(_) => "",
         };
-        // Ctrl+C and Ctrl+U.
-        let clears = matches!(key, "up" | "down" | "escape") || matches!(bytes, [0x03 | 0x15]);
+        // Ctrl+C, Ctrl+U and Ctrl+O, with which some shells run the line.
+        let clears =
+            matches!(key, "up" | "down" | "escape") || matches!(bytes, [0x03 | 0x15 | 0x0f]);
         if clears {
             return self.clear();
         }
@@ -201,7 +202,10 @@ impl Typed {
         match input {
             UserInput::Paste(text) => risk_of_paste(text),
             UserInput::Key(_) | UserInput::Text(_) => {
-                if !bytes.contains(&b'\r') && !bytes.contains(&b'\n') {
+                if !bytes
+                    .iter()
+                    .any(|byte| matches!(byte, b'\r' | b'\n' | 0x0f))
+                {
                     return None;
                 }
                 let new = str::from_utf8(bytes).unwrap_or_default();

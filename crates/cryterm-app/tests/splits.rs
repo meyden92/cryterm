@@ -90,6 +90,21 @@ async fn tells_every_host_its_part_of_a_moved_divider(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn survives_that_a_dragged_divider_goes_away(cx: &mut TestAppContext) {
+    let hosts = start("splits-divider-gone", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    split(&mut window, SPLIT_RIGHT, "delta");
+    let harbor = place(&mut window, "harbor");
+    window.start_dragging(point(harbor.right(), harbor.center().y));
+    // Its shell may end just now.
+    window.press_shortcut("w");
+    window.move_dragged(harbor.center());
+    window.release_mouse();
+    assert_eq!(names(&mut window), ["atlas", "harbor"]);
+}
+
+#[gpui_kit::test]
 async fn drops_a_tab_beside_a_terminal(cx: &mut TestAppContext) {
     let hosts = start("splits-drop", ["atlas", "harbor", "delta"]);
     let mut window = open(&hosts, cx).await;
@@ -146,6 +161,36 @@ async fn forgets_a_dragged_tab_when_the_vault_locks(cx: &mut TestAppContext) {
     window.unlock();
     assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
     assert!(!window.is_there("drop-place"));
+    window.start_dragging_tab(1);
+    assert!(!window.is_there("drop-place"));
+    window.release_mouse();
+}
+
+/// The dialog of the terminal that leaves was in the way of the other question.
+#[gpui_kit::test]
+async fn asks_the_next_question_when_the_asking_terminal_goes(cx: &mut TestAppContext) {
+    let hosts = start("splits-next-question", ["atlas", "harbor"]);
+    let targets = hosts.iter().map(|(_, target)| target.clone());
+    let mut window = Window::open_with(targets.collect(), cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.sessions(|sessions, window, cx| {
+        let target = PaneTarget::Host(Box::new((*hosts[1].1).clone()));
+        sessions.split(Side::Right, target, window, cx);
+    });
+    window.look_at_pane(1);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let asked = window.label("host-key").unwrap();
+    // Whatever closes it: nobody can click beside the dialog.
+    window.sessions(|sessions, window, cx| {
+        let tab = sessions.active().unwrap().read(cx);
+        let first = tab.terminals().next().unwrap().id();
+        sessions.close_terminal(first, window, cx);
+    });
+    window.wait_until("the other one asks", |window| {
+        window.label("host-key").is_some_and(|text| text != asked)
+    });
 }
 
 #[gpui_kit::test]
@@ -315,4 +360,16 @@ async fn moves_a_terminal_to_a_tab_of_its_own(cx: &mut TestAppContext) {
     window.input("to atlas");
     window.wait_until("the host has it", |_| hosts[0].0.typed() == "to atlas");
     assert_eq!(hosts[1].0.typed(), "");
+}
+
+/// The keyboard opens the menu of any terminal without going there first.
+#[gpui_kit::test]
+async fn the_menu_is_about_its_own_terminal(cx: &mut TestAppContext) {
+    let hosts = start("splits-menu", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    window.focus_in_pane("atlas", "terminal-menu");
+    window.press("enter");
+    window.choose_in_menu("Close");
+    assert_eq!(names(&mut window), ["harbor"]);
 }

@@ -415,6 +415,10 @@ impl Sessions {
         let Some(index) = self.tabs.iter().position(|other| other == tab) else {
             return;
         };
+        // It may be gone since the user let go.
+        if onto.read(cx).terminal(*beside).is_none() {
+            return;
+        }
         self.tabs.remove(index);
         self.history.retain(|other| *other != tab.entity_id());
         let layout = tab.read(cx).layout().clone();
@@ -458,6 +462,8 @@ impl Sessions {
         if self.active == Some(tab.entity_id()) {
             // The keyboard was in the terminal that is gone.
             tab.update(cx, |tab, cx| tab.focus(window, cx));
+            // Its question may have had the dialog.
+            self.review_questions(window, cx);
         }
         Some(terminal)
     }

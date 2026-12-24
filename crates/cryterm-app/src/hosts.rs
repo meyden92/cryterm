@@ -765,6 +765,13 @@ fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
 pub(crate) fn add_missing_host(mut host: Host, contents: &mut Contents) {
     if !contents.hosts.iter().any(|other| other.id == host.id) {
         leave_out_missing_keys(&mut host, contents);
+        if let HostLogin::Identity(id) = host.login
+            && !contents.identities.iter().any(|other| other.id == id)
+        {
+            host.login = blank_host().login;
+        }
+        // It may have been in the Trash before it was gone for good.
+        host.deleted_at = None;
         contents.hosts.push(host);
     }
 }

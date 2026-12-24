@@ -560,7 +560,7 @@ async fn neither_asks_nor_takes_input_for_late_news_of_a_session(cx: &mut TestAp
         assert_eq!(window.state(), SessionState::Connecting);
         let news = window.lock_and_watch_the_tab();
         window.wait_for_end(EndReason::ClosedByUser);
-        let news = news.borrow();
+        let news = news.take();
         assert!(news.iter().any(|(state, ..)| *state == late), "{news:?}");
         for (state, has_dialog, takes_input) in news.iter() {
             assert!(!has_dialog && !takes_input, "{state:?}");

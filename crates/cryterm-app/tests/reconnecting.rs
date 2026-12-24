@@ -190,6 +190,23 @@ async fn stops_and_goes_ahead_when_the_user_wants(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn goes_on_by_itself_when_the_user_was_too_early(cx: &mut TestAppContext) {
+    let host = LoginHost::new("return-early", PASSWORD);
+    let mut window = connected(&host.target("atlas"), cx).await;
+    window.wait_for_state(SessionState::Connected);
+    host.set_answers(false);
+    lose(&mut window, &host);
+    window.click("reconnect");
+    window.wait_until("the attempt reaches the host", |_| {
+        host.unfinished_logins() == 1
+    });
+    lose(&mut window, &host);
+    host.set_answers(true);
+    window.advance_clock(Duration::from_secs(60));
+    window.wait_for_state(SessionState::Connected);
+}
+
+#[gpui_kit::test]
 async fn asks_nothing_by_itself(cx: &mut TestAppContext) {
     let host = LoginHost::with_code("return-code", PASSWORD, CODE);
     let atlas = host.target("atlas");

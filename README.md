@@ -78,7 +78,13 @@ On such a host, the app holds back what is easily sent by mistake, and a bar abo
 
 Settings > Production hosts lists all patterns that come with the app, and there you add your own. The words of a pattern have to be in the command in this order, in upper or lower case. `*` stands for any characters within a word, and alone for any number of words: `git push * --force` matches `git push origin main --force`.
 
-This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice what an alias or a script does, what you type into a full screen program such as `vim`, or an `ssh` to a production host from a [local shell](#local-shells) or from another host.
+This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice:
+
+- what an alias, a script or a shortcut of the shell such as `!!` does
+- a command over several lines, of which it only checks the one with the cursor
+- a command from the history of the shell or completed with Tab, if you press Enter before the host has shown it
+- what you type or paste into a full screen program such as `vim`, which includes everything inside `tmux` and `screen`
+- an `ssh` to a production host from a [local shell](#local-shells) or from another host
 
 ### Quick connect
 

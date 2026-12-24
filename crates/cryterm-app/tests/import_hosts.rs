@@ -726,7 +726,7 @@ async fn takes_over_nothing_if_it_locks(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn takes_over_everything_or_nothing(cx: &mut TestAppContext) {
     let mut outcomes = Vec::new();
-    for turns in 0..12 {
+    for turns in 0..24 {
         let dir = data_dir_with_vault();
         let file = || fs::read(dir.path().join("vault.cryterm")).unwrap();
         let mut window = Window::start(dir.path(), cx).await;
@@ -973,7 +973,7 @@ async fn stops_when_a_new_recovery_code_is_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn tells_what_a_new_recovery_code_has_stopped(cx: &mut TestAppContext) {
     let mut outcomes = Vec::new();
-    for turns in 0..12 {
+    for turns in 0..24 {
         let mut window = Window::open_with(Vec::new(), cx).await;
         write_config(&window, "Host atlas\nHost harbor\n");
         open_import(&mut window);
@@ -1006,7 +1006,10 @@ async fn tells_what_a_new_recovery_code_has_stopped(cx: &mut TestAppContext) {
         cx.update(|cx| cx.clear_key_bindings());
     }
     // Both have happened.
-    assert!(outcomes.contains(&(true, 0)) && outcomes.contains(&(true, 2)));
+    assert!(
+        outcomes.contains(&(true, 0)) && outcomes.contains(&(true, 2)),
+        "{outcomes:?}"
+    );
 }
 
 #[gpui_kit::test]

@@ -9,12 +9,12 @@ use gpui_kit::{
 };
 use support::{
     login_host::LoginHost,
-    session::{Keys, PASSWORD as VAULT_PASSWORD, Window},
+    session::{PASSWORD as VAULT_PASSWORD, Window},
+    splits::SPLIT_RIGHT,
     vault_host::{VaultHost, VaultKey},
 };
 
 const PASSWORD: &str = "secret";
-const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
 
 /// A Host of this Group that nobody connects to, for the one test with this name.
 fn host(test: &str, name: &str, group: Option<&str>) -> VaultHost {

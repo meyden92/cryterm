@@ -84,6 +84,8 @@ impl Workspaces {
                 add_missing_host(host, contents);
             }
             contents.workspaces.push(workspace);
+            // One of the others may be gone for good meanwhile.
+            contents.drop_missing_hosts();
         };
         self.change(add, cx)
     }

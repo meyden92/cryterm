@@ -10,15 +10,13 @@ use cryterm_vault::Password;
 use gpui_kit::{Role, TestAppContext};
 use support::{
     login_host::LoginHost,
-    session::{
-        Keys, PASSWORD as MASTER_PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts,
+    session::{PASSWORD as MASTER_PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts},
+    splits::{
+        FOCUS_MODE, PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, log_in, log_in_once, split_known, start,
     },
-    splits::{PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, log_in, log_in_once, split_known, start},
     test_host::TestHost,
     vault_host::VaultHost,
 };
-
-const FOCUS_MODE: Keys = ("cmd-shift-m", "ctrl-shift-m");
 
 /// Longer than the pause between two times the terminals are saved.
 const A_WHILE: Duration = Duration::from_secs(31);
@@ -94,7 +92,8 @@ async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
     split_known(&mut window, SPLIT_RIGHT, "atlas");
     split_known(&mut window, SPLIT_BELOW, "delta");
     window.click_pane("atlas 2");
-    write(&mut window, &hosts[0].0, "\x1b[31mred\x1b[0m and plain");
+    hosts[0].0.write("\x1b[31mred\x1b[0m");
+    write(&mut window, &hosts[0].0, " and plain");
     let (titles, shown, panes) = (window.titles(), window.shown_tab(), window.panes());
     let histories_before = histories(&mut window);
     assert!(histories_before[0].contains("31"), "{histories_before:?}");
@@ -281,9 +280,9 @@ async fn misses_only_what_is_damaged(cx: &mut TestAppContext) {
         write(&mut window, host, &format!("from {}", target.name));
     }
     window.press_lock();
-    let files = files(&window);
-    assert_eq!(files.len(), 3);
-    fs::copy(&files[0], &files[1]).unwrap();
+    let saved = files(&window);
+    assert_eq!(saved.len(), 3);
+    fs::copy(&saved[0], &saved[1]).unwrap();
     let mut window = window.crash_and_restart().await;
     window.unlock();
     assert_eq!(window.titles().len(), 4);
@@ -300,6 +299,8 @@ async fn misses_only_what_is_damaged(cx: &mut TestAppContext) {
     let mut window = window.crash_and_restart().await;
     window.unlock();
     assert_eq!(window.titles(), ["Vault"]);
+    // Nobody can tell to which tab they belong.
+    window.wait_until("nothing is left of them", |window| files(window).is_empty());
     open(&mut window, &hosts[0].1);
 }
 
@@ -347,6 +348,16 @@ async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
 
     fs::remove_dir(&in_the_way).unwrap();
     window.advance_clock(A_WHILE);
+    window.wait_until("the history is saved", |window| files(window).len() == 1);
+    // The same for the file of one terminal.
+    let in_the_way = files(&window).remove(0);
+    fs::remove_file(&in_the_way).unwrap();
+    fs::create_dir(&in_the_way).unwrap();
+    for number in 0..3 {
+        write(&mut window, &hosts[0].0, &format!("line {number}"));
+        window.advance_clock(A_WHILE);
+    }
+    assert_eq!(log.text().matches("the open tabs are not saved").count(), 2);
     let mut window = window.crash_and_restart().await;
     window.unlock();
     assert_eq!(window.titles(), ["Vault", "atlas"]);
@@ -360,11 +371,11 @@ async fn leaves_nothing_of_a_closed_tab(cx: &mut TestAppContext) {
         write(&mut window, host, "something");
     }
     window.advance_clock(A_WHILE);
-    assert_eq!(files(&window).len(), 2);
+    window.wait_until("both are saved", |window| files(window).len() == 2);
     window.close_tab(1);
-    assert_eq!(files(&window).len(), 1);
+    window.wait_until("one is left", |window| files(window).len() == 1);
     window.close_tab(1);
-    assert!(files(&window).is_empty());
+    window.wait_until("none is left", |window| files(window).is_empty());
 }
 
 #[gpui_kit::test]
@@ -400,6 +411,10 @@ async fn knows_the_hosts_that_are_deleted_or_were_never_saved(cx: &mut TestAppCo
     window.click_tab(1);
     let notice = window.label("session-notice");
     assert_eq!(notice.as_deref(), Some("This host is in the trash."));
+    // One that is gone for good is like one that was never saved.
+    window.change_elsewhere(move |contents| contents.purge_host(atlas));
+    window.click("reconnect");
+    window.wait_for_state(SessionState::AwaitingLogin);
 }
 
 #[gpui_kit::test]
