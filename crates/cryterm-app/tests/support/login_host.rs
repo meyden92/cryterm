@@ -1,5 +1,5 @@
-//! russh's own server on this machine, which takes a password or asks questions
-//! and writes down what it gets. It needs no Docker, but has no shell either.
+//! russh's own server on this machine, which takes a password but no key or asks
+//! questions, and writes down what it gets. It needs no Docker, but has no shell either.
 
 use std::{
     borrow::Cow,
@@ -11,7 +11,7 @@ use cryterm_ssh::load_private_key;
 use cryterm_vault::{HostLogin, Login};
 use russh::{
     Channel, ChannelId, ChannelOpenFailure, MethodKind, Pty,
-    server::{self, Auth, ChannelOpenHandle, Config, Msg, Response, Session},
+    server::{self, Auth, ChannelOpenHandle, Config, Msg, PublicKeyOffer, Response, Session},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -146,7 +146,7 @@ impl LoginHost {
         self.port
     }
 
-    /// Every password with its user, and every answer.
+    /// Every key, every password with its user, and every answer.
     pub fn received(&self) -> Vec<String> {
         self.received.lock().unwrap().clone()
     }
@@ -168,6 +168,16 @@ impl server::Handler for Handler {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        Ok(rejects(MethodKind::Password, false))
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        _user: &str,
+        offer: PublicKeyOffer<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let key = offer.public_key.fingerprint(Default::default());
+        self.received.lock().unwrap().push(key.to_string());
         Ok(rejects(MethodKind::Password, false))
     }
 

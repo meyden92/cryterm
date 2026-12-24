@@ -663,7 +663,8 @@ fn is_none(value: &str) -> bool {
     value.eq_ignore_ascii_case("none")
 }
 
-fn local_user() -> String {
+/// Who is logged in to this computer. Empty if the system does not tell.
+pub fn local_user() -> String {
     env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_default()
 }
 

@@ -49,6 +49,7 @@ mod open_backup_form;
 mod panel_form;
 mod passphrase_form;
 mod question;
+mod quick_target;
 mod quick_unlock;
 mod quick_unlock_settings;
 mod recovery_code_view;
@@ -79,6 +80,7 @@ pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
 pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
+pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
     Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
 };

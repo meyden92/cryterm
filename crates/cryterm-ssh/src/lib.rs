@@ -32,5 +32,6 @@ pub use session::{
     Stop, WindowSize, open,
 };
 pub use ssh_config::{
-    ConfiguredHost, Note, Problem, ProblemKind, SshConfigError, SshConfigHosts, read_ssh_config,
+    ConfiguredHost, Note, Problem, ProblemKind, SshConfigError, SshConfigHosts, local_user,
+    read_ssh_config,
 };

@@ -164,6 +164,8 @@ pub struct SessionTab {
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
     hosts: Entity<Hosts>,
+    /// Whether the Host was not in the Vault when the tab was opened.
+    is_unsaved: bool,
     timings: SessionTimings,
     state: SessionState,
     /// Whether the window shows this tab. Another one may have the keyboard.
@@ -223,6 +225,7 @@ impl SessionTab {
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         cx.on_release(|tab, _| tab.disconnect()).detach();
         let mut tab = Self {
+            is_unsaved: !hosts.read(cx).is_known(host.id, cx),
             host,
             way: Vec::new(),
             stop: 0,
@@ -250,6 +253,11 @@ impl SessionTab {
 
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// Whether the user has connected without a saved Host and can still save it.
+    pub(crate) fn can_save_host(&self, cx: &App) -> bool {
+        self.is_unsaved && self.hosts.read(cx).can_save(&self.host, cx)
     }
 
     /// How the session has logged in, or else how it would now.
@@ -570,6 +578,10 @@ impl SessionTab {
                 self.state = SessionState::Connected;
                 self.stop = self.place_of(Stop::Target);
                 self.save_passwords(self.way.len(), cx);
+                let key = self.way.last().and_then(|target| target.login.key);
+                self.hosts
+                    .update(cx, |hosts, cx| hosts.mark_connected(self.host.id, key, cx))
+                    .detach();
                 self.program_title = None;
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.

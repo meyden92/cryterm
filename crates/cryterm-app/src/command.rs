@@ -1,10 +1,10 @@
-use cryterm_vault::{HostId, IdentityId};
+use cryterm_vault::{HostId, IdentityId, KeyId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
-use crate::AppWindow;
+use crate::{AppWindow, QuickTarget};
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, PartialEq)]
@@ -39,6 +39,11 @@ pub enum Command {
     },
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
+    /// Connects to the Host that the user has saved for it, or else as in
+    /// [`Self::ConnectWith`], but asks for the key if there are several.
+    QuickConnect(QuickTarget),
+    /// Connects with this key, or without one, and saves no Host.
+    ConnectWith(QuickTarget, Option<KeyId>),
     ShowSession(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.
     Lock,
