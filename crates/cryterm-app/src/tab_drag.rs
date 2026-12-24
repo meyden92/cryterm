@@ -40,6 +40,7 @@ impl Render for DragPreview {
             .rounded(tokens::RADIUS_S)
             .bg(cx.theme().tokens.tab_active)
             .text_size(tokens::FONT_SIZE_M)
+            .text_color(cx.theme().foreground)
             .opacity(0.75)
             .child(div().truncate().child(self.0.clone()))
     }

@@ -4,7 +4,7 @@ mod support;
 
 use cryterm_app::{PaneTarget, SessionState};
 use cryterm_vault::Side;
-use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, TestAppContext, point, px};
+use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, Pixels, TestAppContext, point, px};
 use support::{
     session::Window,
     splits::{
@@ -185,7 +185,19 @@ async fn puts_a_tab_and_the_one_it_is_dropped_on_together(cx: &mut TestAppContex
         log_in(&mut window);
     }
 
-    // The shown one, and one that is not shown.
+    // The shown one, and one that is not shown. A mark shows where it will go.
+    let atlas = window.tab_bounds(1);
+    window.start_dragging_tab(3);
+    window.move_dragged(atlas.center());
+    let is_near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+    let mark = window.bounds("tab-drop-place");
+    assert!(is_near(mark.left(), atlas.left()) && is_near(mark.right(), atlas.right()));
+    window.move_dragged(point(atlas.left() + px(4.), atlas.center().y));
+    let mark = window.bounds("tab-drop-place");
+    assert!(is_near(mark.left(), atlas.left()) && mark.size.width == px(2.));
+    window.move_dragged(atlas.center() + point(px(0.), px(200.)));
+    assert!(!window.is_there("tab-drop-place"));
+    window.release_mouse();
     window.drag_tab_to(3, 1, 0.3);
     assert_eq!(window.titles(), ["Vault", "atlas · delta", "harbor"]);
     let (atlas, delta) = (place(&mut window, "atlas"), place(&mut window, "delta"));
@@ -209,13 +221,14 @@ async fn keeps_a_tab_that_the_user_only_nudges(cx: &mut TestAppContext) {
     let mut window = open(&hosts, cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
     log_in(&mut window);
-    let (vault, center) = (window.tab_bounds(0).center(), window.tab_bounds(1).center());
+    let center = window.tab_bounds(1).center();
     // Another tab was above it, but went nowhere.
     window.start_dragging_tab(2);
     window.move_dragged(center);
-    window.move_dragged(vault);
+    window.press_lock();
     window.release_mouse();
-    window.drag(center, center);
+    window.unlock();
+    assert!(!window.is_there("tab-drop-place"));
     window.press_mouse();
     window.move_dragged(center + point(px(5.), px(0.)));
     assert!(window.is_dragging());
