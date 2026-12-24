@@ -55,6 +55,15 @@ fn targets(config: &SshConfigHosts) -> Vec<String> {
     config.hosts.iter().map(target).collect()
 }
 
+/// The names of the Jump Hosts of every Host.
+fn ways(config: &SshConfigHosts) -> Vec<Vec<&str>> {
+    let name = |jump: &usize| &*config.hosts[*jump].alias;
+    let hosts = config.hosts.iter();
+    hosts
+        .map(|host| host.jump_hosts.iter().map(name).collect())
+        .collect()
+}
+
 fn local_user() -> String {
     let name = if cfg!(windows) { "USERNAME" } else { "USER" };
     env::var(name).unwrap()
@@ -149,14 +158,17 @@ Match all
     assert_eq!(
         notes,
         [
-            &[Note::ProxyJump][..],
+            &[][..],
             &[Note::ProxyCommand],
             &[Note::Match],
             &[Note::HostKeyAlias],
             &[Note::UserKnownHostsFile],
             &[Note::Match],
+            // The jump host of the first one.
+            &[],
         ]
     );
+    assert_eq!(ways(&config)[0], ["gate.example.com"]);
     // What needs no command and no network is taken over.
     assert_eq!(target(&config.hosts[2]), "somebody@direct:2222");
     assert_eq!(
@@ -406,8 +418,97 @@ Host *
     let notes: Vec<_> = config.hosts.iter().map(|host| &*host.notes).collect();
     assert_eq!(
         notes,
-        [&[Note::ProxyJump][..], &[Note::ProxyCommand], &[], &[],]
+        [
+            &[][..],
+            &[Note::ProxyCommand],
+            &[],
+            &[],
+            &[Note::ProxyCommand]
+        ]
     );
+    let none: [&str; 0] = [];
+    assert_eq!(
+        ways(&config),
+        [&["gate.example.com"][..], &none, &none, &none, &none]
+    );
+}
+
+#[test]
+fn finds_the_jump_hosts() {
+    let config = read(
+        "\
+Host list
+    ProxyJump gate,harbor,[2001:db8::1]:2222
+Host named
+    ProxyJump root@gate:2200
+Host url
+    ProxyJump ssh://miner@quarry.internal:2222/
+Host same
+    ProxyJump GATE.example.com
+Host unreadable
+    ProxyJump gate,%h.example.com
+Host no-port
+    ProxyJump gate:0
+Host none
+    ProxyJump none
+Host gate
+    HostName gate.example.com
+    IdentityFile /keys/%r
+Host harbor
+    ProxyJump quarry.internal
+Host *.internal
+    ProxyJump far.internal
+Host *
+    User deploy
+    ProxyJump gate
+",
+    );
+    let none: &[&str] = &[];
+    let quarry = "miner@quarry.internal:2222";
+    let expected = [
+        ("list", &["gate", "harbor", "[2001:db8::1]:2222"][..]),
+        ("named", &["root@gate:2200"]),
+        ("url", &[quarry]),
+        ("same", &["gate"]),
+        ("unreadable", none),
+        ("no-port", none),
+        ("none", none),
+        // The one for all hosts does not lead over itself.
+        ("gate", none),
+        ("harbor", &["quarry.internal"]),
+        ("[2001:db8::1]:2222", &["gate"]),
+        ("root@gate:2200", &["gate"]),
+        (quarry, &["far.internal"]),
+        ("quarry.internal", &["far.internal"]),
+        ("far.internal", none),
+    ];
+    let ways = ways(&config);
+    let found: Vec<_> = aliases(&config)
+        .into_iter()
+        .zip(ways.iter().map(|way| &**way))
+        .collect();
+    assert_eq!(found, expected);
+    assert_eq!(
+        targets(&config)[9..],
+        [
+            "deploy@2001:db8::1:2222",
+            "root@gate.example.com:2200",
+            quarry,
+            "deploy@quarry.internal:22",
+            "deploy@far.internal:22",
+        ]
+    );
+    // What the config says about its name counts, but not against the `ProxyJump`.
+    assert_eq!(
+        config.hosts[10].identity_files,
+        [PathBuf::from("/keys/root")]
+    );
+    let unreadable = config.hosts.iter().filter(|host| !host.notes.is_empty());
+    let unreadable: Vec<_> = unreadable
+        .map(|host| (&*host.alias, &*host.notes))
+        .collect();
+    let note = &[Note::ProxyJump][..];
+    assert_eq!(unreadable, [("unreadable", note), ("no-port", note)]);
 }
 
 #[cfg(unix)]

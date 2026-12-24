@@ -7,6 +7,7 @@
 
 use std::{
     borrow::Cow,
+    collections::HashMap,
     env, fs, io, mem,
     path::{Component, Path, PathBuf, is_separator},
     sync::{
@@ -41,12 +42,14 @@ const MAX_PROBLEMS: usize = 1000;
 
 /// What an SSH config says about the Hosts it names.
 pub struct SshConfigHosts {
+    /// After those with a name of their own come the ones that are only Jump Hosts of
+    /// others. The name of such a one is what the config writes for it.
     pub hosts: Vec<ConfiguredHost>,
     /// What could not be read. The rest is in `hosts`.
     pub problems: Vec<Problem>,
 }
 
-/// A Host with a name of its own in an SSH config, not just a pattern.
+/// A Host that an SSH config names, not just a pattern.
 pub struct ConfiguredHost {
     pub alias: String,
     pub address: String,
@@ -56,12 +59,17 @@ pub struct ConfiguredHost {
     pub user: String,
     /// In the order OpenSSH tries them. Not all of them need to exist.
     pub identity_files: Vec<PathBuf>,
+    /// The way to the Host, as positions in [`SshConfigHosts::hosts`]. The first one is
+    /// reached on its own way, the others over the one before. Never leads over the
+    /// Host itself, but the ways of several Hosts can make a loop.
+    pub jump_hosts: Vec<usize>,
     pub notes: Vec<Note>,
 }
 
 /// Something that changes how OpenSSH connects to a Host and is not taken over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
+    /// It cannot be read, so the way to the Host is missing.
     ProxyJump,
     ProxyCommand,
     /// The host key is known by another name than the address.
@@ -420,21 +428,66 @@ impl Reader {
                 asked.store(true, Ordering::Relaxed);
                 (*context.criterion == match_marker().criterion).then_some(true)
             });
-        let hosts = self.aliases.into_iter().map(|alias| {
+        // What `ssh jump` connects to.
+        let look_up = |jump: JumpTarget| {
             depends_on_match.store(false, Ordering::Relaxed);
-            let query = HostQuery::new(&*alias).local_user(&*local_user);
-            let params = config.query_with(&query);
+            let mut query = HostQuery::new(&*jump.host).local_user(&*local_user);
+            if let Some(user) = &jump.user {
+                query = query.user(user);
+            }
+            let mut params = config.query_with(&query);
+            params.user = jump.user.or(params.user);
+            params.port = jump.port.or(params.port);
             let depends_on_match = depends_on_match.load(Ordering::Relaxed);
             configured_host(
-                alias,
+                jump.host,
                 params,
                 depends_on_match,
                 &local_user,
                 self.home.as_deref(),
             )
-        });
+        };
+        let named = self.aliases.into_iter().map(JumpTarget::alias);
+        let (mut hosts, mut jumps): (Vec<_>, Vec<_>) = named.map(look_up).unzip();
+        // Every `ProxyJump` stands for the same Host wherever it is.
+        let mut found = HashMap::new();
+        let mut index = 0;
+        while index < hosts.len() {
+            let texts = mem::take(&mut jumps[index]);
+            let way = texts.into_iter().map(|text| {
+                if let Some(position) = found.get(&text) {
+                    return Some(*position);
+                }
+                let (host, further_jumps) = look_up(JumpTarget::parse(&text)?);
+                let same = |other: &&ConfiguredHost| is_same_target(other, &host);
+                let by_name = hosts
+                    .iter()
+                    .position(|other| same(&other) && other.alias == host.alias);
+                let position = by_name.or_else(|| hosts.iter().position(|other| same(&other)));
+                let position = position.unwrap_or_else(|| {
+                    let alias = without_scheme(&text).to_owned();
+                    hosts.push(ConfiguredHost { alias, ..host });
+                    jumps.push(further_jumps);
+                    hosts.len() - 1
+                });
+                found.insert(text, position);
+                Some(position)
+            });
+            match way.collect::<Option<Vec<_>>>() {
+                None => hosts[index].notes.insert(0, Note::ProxyJump),
+                Some(mut way) => {
+                    // A `ProxyJump` for all Hosts counts for the Jump Hosts as well.
+                    let itself = |jump: &usize| is_same_target(&hosts[*jump], &hosts[index]);
+                    if let Some(end) = way.iter().position(itself) {
+                        way.truncate(end);
+                    }
+                    hosts[index].jump_hosts = way;
+                }
+            }
+            index += 1;
+        }
         SshConfigHosts {
-            hosts: hosts.collect(),
+            hosts,
             problems: self.problems,
         }
     }
@@ -447,13 +500,82 @@ fn unreadable(path: PathBuf, error: &io::Error) -> ProblemKind {
     }
 }
 
+/// A Host as it is given to `ssh`, or as a part of a `ProxyJump`.
+struct JumpTarget {
+    host: String,
+    user: Option<String>,
+    port: Option<u16>,
+}
+
+impl JumpTarget {
+    fn alias(host: String) -> Self {
+        Self {
+            host,
+            user: None,
+            port: None,
+        }
+    }
+
+    /// Reads `[user@]host[:port]`, also behind `ssh://`. Tokens and encoded characters
+    /// are not supported.
+    fn parse(text: &str) -> Option<Self> {
+        let target = without_scheme(text);
+        let (user, target) = match target.rsplit_once('@') {
+            Some((user, target)) => (Some(user), target),
+            None => (None, target),
+        };
+        let (host, port) = match target.strip_prefix('[') {
+            Some(target) => {
+                let (host, rest) = target.split_once(']')?;
+                match rest {
+                    "" => (host, None),
+                    rest => (host, Some(rest.strip_prefix(':')?)),
+                }
+            }
+            None => match target.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (target, None),
+            },
+        };
+        let is_valid = |part: &str| {
+            let is_unusual = |c: char| c.is_whitespace() || c.is_control() || "%/;[]".contains(c);
+            !part.is_empty() && !part.starts_with('-') && !part.contains(is_unusual)
+        };
+        if !is_valid(host) || !user.is_none_or(is_valid) {
+            return None;
+        }
+        Some(Self {
+            host: host.to_owned(),
+            user: user.map(str::to_owned),
+            port: match port {
+                None => None,
+                Some(port) => Some(port.parse().ok().filter(|port| *port != 0)?),
+            },
+        })
+    }
+}
+
+fn without_scheme(target: &str) -> &str {
+    match target.strip_prefix("ssh://") {
+        Some(target) => target.strip_suffix('/').unwrap_or(target),
+        None => target,
+    }
+}
+
+/// Whether both are the same account of the same server.
+fn is_same_target(one: &ConfiguredHost, other: &ConfiguredHost) -> bool {
+    one.address.eq_ignore_ascii_case(&other.address)
+        && (one.port, &one.user) == (other.port, &other.user)
+}
+
+/// The Host without its Jump Hosts, and those as the config writes them.
 fn configured_host(
     alias: String,
     params: HostParams,
     depends_on_match: bool,
     local_user: &str,
     home: Option<&Path>,
-) -> ConfiguredHost {
+) -> (ConfiguredHost, Vec<String>) {
     let address = params.host_name.map_or_else(
         || alias.clone(),
         |name| expand(&name, |token| (token == 'h').then(|| alias.clone())),
@@ -480,13 +602,16 @@ fn configured_host(
         .collect();
 
     let mut notes = Vec::new();
-    match params.proxy_jump.as_deref() {
-        None => {}
+    let jumps = match params.proxy_jump {
+        None => Vec::new(),
         // See `Reader::read`.
-        Some([]) => notes.push(Note::ProxyCommand),
-        Some(jumps) if jumps.iter().all(|jump| is_none(jump)) => {}
-        Some(_) => notes.push(Note::ProxyJump),
-    }
+        Some(jumps) if jumps.is_empty() => {
+            notes.push(Note::ProxyCommand);
+            jumps
+        }
+        Some(jumps) if jumps.iter().all(|jump| is_none(jump)) => Vec::new(),
+        Some(jumps) => jumps,
+    };
     if params.host_key_alias.is_some() {
         notes.push(Note::HostKeyAlias);
     }
@@ -496,14 +621,16 @@ fn configured_host(
     if depends_on_match {
         notes.push(Note::Match);
     }
-    ConfiguredHost {
+    let host = ConfiguredHost {
         alias,
         address,
         port,
         user,
         identity_files,
+        jump_hosts: Vec::new(),
         notes,
-    }
+    };
+    (host, jumps)
 }
 
 /// Replaces tokens like `%h`. Those without a value stay as they are.

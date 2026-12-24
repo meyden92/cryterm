@@ -439,7 +439,7 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
         ("Left out", OTHER_HOST_KEY),
         ("Known", ""),
         ("Left out", UNREADABLE_HOST_KEY),
-        ("", "ProxyJump is not supported"),
+        ("Known", ""),
         ("", "ProxyCommand is not supported"),
         ("", "HostKeyAlias is not supported"),
         ("", "UserKnownHostsFile is not supported"),
@@ -451,12 +451,11 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
 
     // The summary names it once more.
     let summary = window.label("import-summary").unwrap();
-    let (_, notes) = summary.split_once("With notes: 8\n").unwrap();
+    let (_, notes) = summary.split_once("With notes: 7\n").unwrap();
     let expected = format!(
         "atlas: {OTHER_HOST_KEY}\n\
          atlas-root: {OTHER_HOST_KEY}\n\
          quarry: {UNREADABLE_HOST_KEY}\n\
-         inner: ProxyJump is not supported\n\
          proxied: ProxyCommand is not supported\n\
          aliased: HostKeyAlias is not supported\n\
          apart: UserKnownHostsFile is not supported\n\
@@ -465,11 +464,13 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
     assert_eq!(notes, expected);
 
     assert_eq!(host_names(&mut window).len(), 10);
+    let atlas = contents(&mut window, |contents| contents.hosts[0].id);
     let expected = [
         known("Atlas.Example.com", 22, None, &[&confirmed, ecdsa]),
         stored[1].clone(),
         stored[2].clone(),
         known("harbor.example.com", 2222, None, &[&first, &second]),
+        known("inner.example.com", 22, Some(atlas), &[&first]),
     ];
     contents(&mut window, |contents| {
         assert!(

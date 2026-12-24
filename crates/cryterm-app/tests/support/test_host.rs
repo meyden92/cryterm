@@ -88,6 +88,12 @@ impl TestHost {
             .to_owned()
     }
 
+    /// The public key of the machine behind the test host.
+    pub fn hidden_host_key(&self) -> String {
+        let scan = "ssh-keyscan -t ed25519 hidden-host | grep '^hidden-host ' | cut -d ' ' -f 2,3";
+        in_container(scan).trim().to_owned()
+    }
+
     /// What sshd has written so far.
     pub fn log(&self) -> String {
         compose(&["logs", "--no-log-prefix", "test-host"])
