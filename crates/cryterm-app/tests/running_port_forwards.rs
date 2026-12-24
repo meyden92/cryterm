@@ -470,6 +470,8 @@ async fn waits_longer_and_longer(cx: &mut TestAppContext) {
         window.wait_until_within(Duration::from_secs(5), &what, |_| {
             host.connections() > connections
         });
+        // The next wait begins when the app learns of the end of this attempt.
+        window.watch(Duration::from_millis(20));
     }
 
     host.set_online(true);
