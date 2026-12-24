@@ -7,7 +7,7 @@ use std::{
 };
 
 use cryterm_sync_protocol::{
-    Blob, DeviceId, KeyGeneration, NewVault, StoredVault, UnlockSecret, VaultId,
+    Blob, DeviceId, KeyGeneration, NewVault, Push, StateId, StoredVault, UnlockSecret, VaultId,
 };
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
-    sync::{Device, JoinSync, JoinedKey, Shared, SyncRecord},
+    sync::{Base, Device, JoinSync, JoinedKey, Shared, SyncRecord},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -95,6 +95,18 @@ pub struct Vault {
     is_old_version: bool,
     /// Released when the Vault is dropped.
     _lock: File,
+}
+
+/// How a state of the Sync Server relates to the last one that this device had in
+/// common with it. How often each device had sent tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    /// It builds on that one, or is the same.
+    Successor,
+    /// It is older, such as from a restored backup of the server.
+    Ancestor,
+    /// Other devices have gone on from an older state, or there is no common one.
+    Parallel,
 }
 
 impl Vault {
@@ -240,6 +252,10 @@ impl Vault {
         self.header.vault_id
     }
 
+    pub fn protection(&self) -> Protection {
+        self.header.protection()
+    }
+
     /// Opens this Vault until it gets another one, as with a new Master Password.
     pub fn key(&self) -> &VaultKey {
         &self.key
@@ -255,8 +271,16 @@ impl Vault {
             .map(|key| key.is_some())
     }
 
+    /// The same for what the Sync Server gives out after signing in. `WrongKind` if
+    /// the Vault is not synced.
+    pub fn verify_unlock_secret(&self, secret: &UnlockSecret) -> Result<bool, VaultError> {
+        self.header
+            .open_with_unlock_secret(secret)
+            .map(|key| key.is_some())
+    }
+
     /// Which key a synced Vault has.
-    pub(crate) fn generation(&self) -> Option<KeyGeneration> {
+    pub fn generation(&self) -> Option<KeyGeneration> {
         self.header.generation()
     }
 
@@ -416,6 +440,111 @@ impl Vault {
             recovery_envelope: recovery.envelope,
             recovery_proof_hash: recovery.proof_hash,
         })
+    }
+
+    /// How a state that the Sync Server has came about.
+    pub fn relation(&self, server: &Shared) -> Relation {
+        let Some(common) = self.last_common(server) else {
+            return Relation::Parallel;
+        };
+        let has_more = |one: &Shared, other: &Shared| {
+            let mut devices = one.devices.iter();
+            devices.any(|device| device.pushes > other.pushes_of(device.id))
+        };
+        match (has_more(server, common), has_more(common, server)) {
+            (_, false) => Relation::Successor,
+            (false, true) => Relation::Ancestor,
+            (true, true) => Relation::Parallel,
+        }
+    }
+
+    /// The last state that this device had in common with the Sync Server.
+    fn last_common(&self, server: &Shared) -> Option<&Shared> {
+        let sync = self.contents.sync.as_ref()?;
+        let device = self.device()?;
+        // What this device has sent last is that, once it is in what comes back.
+        // Otherwise the user would disagree with themselves.
+        let sent = sync.sent.as_ref();
+        let arrived = sent.filter(|sent| server.pushes_of(device) >= sent.pushes_of(device));
+        arrived.or(sync.base.as_ref().map(|base| &base.shared))
+    }
+
+    /// Merges a state that the Sync Server has with what is here, and remembers it
+    /// as the last one that both had. If this fails, nothing has changed.
+    /// `WrongKind` if the Vault is not synced.
+    ///
+    /// Not for a [`Relation::Ancestor`]: newer entries would look like deleted ones.
+    pub fn accept(&mut self, state: StateId, server: Shared) -> Result<(), VaultError> {
+        let device = self.device().ok_or(VaultError::WrongKind)?;
+        let mut contents = self.contents.clone();
+        let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
+        let own = self.contents.shared();
+        let base = match self.relation(&server) {
+            Relation::Parallel => None,
+            _ => self.last_common(&server),
+        };
+        let merged = Shared::merge(base, &own, &server, &self.key, device)?;
+        sync.base = Some(Base {
+            state,
+            shared: server,
+        });
+        sync.sent = None;
+        contents.set_shared(merged.shared);
+        self.write(self.header.clone(), self.key.clone(), contents)
+    }
+
+    /// What the Sync Server lacks since the last state that both had. `None` if it
+    /// lacks nothing. `WrongKind` if there is no such state yet.
+    ///
+    /// `ancestor` is what the Sync Server has instead, if that is an older state. It
+    /// always lacks something then.
+    pub fn prepare_push(&mut self, ancestor: Option<StateId>) -> Result<Option<Push>, VaultError> {
+        let sync = self.contents.sync.as_ref();
+        let base = sync.and_then(|sync| sync.base.as_ref());
+        let base = base.ok_or(VaultError::WrongKind)?;
+        if ancestor.is_none() && self.contents.shared() == base.shared {
+            return Ok(None);
+        }
+        let expected = ancestor.unwrap_or(base.state);
+        let shared = self.count_push()?;
+        let sealed = self.seal_shared(&shared)?;
+        Ok(Some(Push { expected, sealed }))
+    }
+
+    /// The Sync Server has accepted what [`Vault::prepare_push`] has returned.
+    pub fn pushed(&mut self, state: StateId) -> Result<(), VaultError> {
+        let mut contents = self.contents.clone();
+        let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
+        let shared = sync.sent.take().ok_or(VaultError::WrongKind)?;
+        sync.base = Some(Base { state, shared });
+        self.write(self.header.clone(), self.key.clone(), contents)
+    }
+
+    /// Like [`Vault::new_upload`], but counts it as sent.
+    pub fn prepare_upload(&mut self) -> Result<NewVault, VaultError> {
+        self.count_push()?;
+        self.new_upload()
+    }
+
+    /// Notes that this device sends what is here now, and returns it.
+    fn count_push(&mut self) -> Result<Shared, VaultError> {
+        let own = self.device().ok_or(VaultError::WrongKind)?;
+        let mut contents = self.contents.clone();
+        let base = self.contents.sync.as_ref().and_then(|it| it.base.as_ref());
+        // Sending the same again must not look like a new state to those who have a
+        // later one.
+        if base.is_none_or(|base| base.shared != contents.shared()) {
+            for device in &mut contents.devices {
+                if device.id == own {
+                    device.pushes += 1;
+                }
+            }
+        }
+        let shared = contents.shared();
+        let sync = contents.sync.as_mut().ok_or(VaultError::WrongKind)?;
+        sync.sent = Some(shared.clone());
+        self.write(self.header.clone(), self.key.clone(), contents)?;
+        Ok(shared)
     }
 
     /// Encrypts for the Sync Server. `WrongKind` if the Vault is not synced,
