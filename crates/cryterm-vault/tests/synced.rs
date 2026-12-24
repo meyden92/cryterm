@@ -71,7 +71,13 @@ fn assert_secrets_open(vault: &Vault) {
 /// Everything about the entries but the secrets, which are sealed anew.
 fn entries(contents: &Contents) -> impl PartialEq + use<> {
     let mut json = serde_json::to_value(contents).unwrap();
-    for field in ["devices", "recovery", "sync", "unconfirmed_recovery_code"] {
+    for field in [
+        "devices",
+        "recovery",
+        "sync",
+        "unconfirmed_recovery_code",
+        "last_key_number",
+    ] {
         json.as_object_mut().unwrap().remove(field).unwrap();
     }
     drop_secrets(&mut json);
