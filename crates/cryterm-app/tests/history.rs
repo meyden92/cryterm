@@ -62,6 +62,15 @@ fn bring_back(window: &mut Window, row: usize) {
     window.settle();
 }
 
+/// What the buttons in the rows are called.
+fn ways_back(window: &mut Window) -> Vec<String> {
+    let buttons = window.elements(Role::Button).into_iter();
+    let names = buttons.filter_map(|button| button.label().map(str::to_owned));
+    names
+        .filter(|name| name.starts_with("Bring back"))
+        .collect()
+}
+
 fn is_focused(window: &mut Window, id: &'static str) -> bool {
     window.draw();
     window.update(|window, _| window.find(id).focused()) == Some(true)
@@ -205,6 +214,17 @@ async fn puts_every_detail_into_words(cx: &mut TestAppContext) {
         "Login: Identity crew",
     ];
     assert_eq!(past(&mut window)[..6], something);
+    let set_deleted = |deleted_at| {
+        move |contents: &mut Contents| {
+            contents.identities[0].deleted_at = deleted_at;
+            contents.keys[0].deleted_at = deleted_at;
+        }
+    };
+    change(&mut window, set_deleted(Some(SystemTime::now()))).await;
+    let in_trash = past(&mut window);
+    assert_eq!(in_trash[4], "Forwarded keys: work laptop (in the trash)");
+    assert_eq!(in_trash[5], "Login: Identity crew (in the trash)");
+    change(&mut window, set_deleted(None)).await;
 
     // All that is gone for good now.
     let gone = "Its key was deleted for good.";
@@ -264,16 +284,11 @@ async fn tells_of_the_trash_without_a_way_back(cx: &mut TestAppContext) {
         "Login: alice, key work laptop",
     ];
     assert_eq!(past(&mut window), expected);
-    let buttons = window.elements(Role::Button).into_iter();
-    let names = buttons.filter_map(|button| button.label().map(str::to_owned));
-    let names: Vec<_> = names
-        .filter(|name| name.starts_with("Bring back"))
-        .collect();
     let expected = [
         "Bring back Login: No user, key work laptop",
         "Bring back Login: alice, key work laptop",
     ];
-    assert_eq!(names, expected);
+    assert_eq!(ways_back(&mut window), expected);
 }
 
 const PAST_PASSWORD: &str = "invented-past-password";
@@ -307,6 +322,11 @@ async fn never_shows_a_password(cx: &mut TestAppContext) {
     window.unlock();
     select(&mut window);
     assert_eq!(past(&mut window), ["Password changed", "Password changed"]);
+    let names = [
+        "Bring back the former password",
+        "Bring back Password: None",
+    ];
+    assert_eq!(ways_back(&mut window), names);
     change(&mut window, |contents| {
         let HostLogin::Own(login) = &mut contents.hosts[0].login else {
             panic!("has no login of its own");
@@ -396,7 +416,7 @@ async fn leaves_the_side_panel_usable(cx: &mut TestAppContext) {
     assert!(notes.starts_with("note 0\n"), "{}", &notes[..10]);
 }
 
-/// Everything that the panel can show about a Host at once.
+/// A Host with a trusted key and a long past.
 #[gpui_kit::test]
 async fn reaches_everything_in_the_smallest_window(cx: &mut TestAppContext) {
     let mut window = open(host("everything"), cx).await;
@@ -430,6 +450,38 @@ async fn reaches_everything_in_the_smallest_window(cx: &mut TestAppContext) {
         window.press("tab");
         assert!(is_focused(&mut window, id) && fits(&mut window, id), "{id}");
     }
+}
+
+#[gpui_kit::test]
+async fn begins_at_the_top_of_every_host(cx: &mut TestAppContext) {
+    let harbor = host("harbor").named("harbor");
+    let mut window = Window::open_with(vec![host("top"), harbor], cx).await;
+    window.resize(880., 540.);
+    for port in 1..=6 {
+        change(&mut window, move |contents| {
+            for host in &mut contents.hosts {
+                host.port = port;
+            }
+        })
+        .await;
+    }
+    select(&mut window);
+    let top = |window: &mut Window| {
+        window.draw();
+        window.update(|window, _| window.find("host-details").bounds().top())
+    };
+    let first = top(&mut window);
+    // Goes down to the last row by keyboard, which scrolls.
+    window.focus("show-all-changes");
+    window.press("enter");
+    for _ in 0..6 {
+        window.press("tab");
+    }
+    assert!(top(&mut window) < first, "scrolls");
+    let row = window.elements(Role::ListBoxOption).remove(1);
+    let id = row.path().last().unwrap().clone();
+    window.update(|window, cx| window.click(id, cx));
+    assert_eq!(top(&mut window), first);
 }
 
 #[gpui_kit::test]
