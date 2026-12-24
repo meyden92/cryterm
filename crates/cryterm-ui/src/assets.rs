@@ -15,6 +15,7 @@ assets::icon_assets!(
         GitMerge,
         Import,
         KeyRound,
+        LayoutDashboard,
         LayoutGrid,
         LayoutPanelLeft,
         List,
@@ -24,6 +25,7 @@ assets::icon_assets!(
         RadioOff,
         RefreshCw,
         Rows2,
+        Save,
         Server,
         Trash
     ]

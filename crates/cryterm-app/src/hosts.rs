@@ -92,6 +92,12 @@ impl Hosts {
         self.list(cx).find(|host| host.id == id)
     }
 
+    /// The Host, and be it in the Trash.
+    pub(crate) fn find<'a>(&self, id: HostId, cx: &'a App) -> Option<&'a Host> {
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.find(|host| host.id == id)
+    }
+
     /// The only Host with this name, if the target may be one, or else the only one that
     /// is reached there by this user.
     pub(crate) fn for_target<'a>(&self, target: &QuickTarget, cx: &'a App) -> Option<&'a Host> {
@@ -121,8 +127,28 @@ impl Hosts {
 
     /// Whether the Host is in the Vault, and be it in the Trash.
     pub(crate) fn is_known(&self, id: HostId, cx: &App) -> bool {
-        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
-        hosts.any(|host| host.id == id)
+        self.find(id, cx).is_some()
+    }
+
+    /// The Host in the Vault that is meant by this one: itself, or else one that is
+    /// reached in the same way by the same user.
+    pub(crate) fn saved_as(&self, host: &Host, cx: &App) -> Option<HostId> {
+        if self.is_known(host.id, cx) {
+            return Some(host.id);
+        }
+        let same = self
+            .list(cx)
+            .find(|other| self.is_same_way(other, host, cx));
+        same.map(|host| host.id)
+    }
+
+    /// Whether both lead to the same address for the same user.
+    pub(crate) fn is_same_way(&self, host: &Host, other: &Host, cx: &App) -> bool {
+        let user = self.user(other, cx);
+        self.contents(cx).is_some_and(|contents| {
+            host.jump_host == other.jump_host
+                && is_reached_at(contents, host, &other.address, other.port, &user)
+        })
     }
 
     /// The Hosts that have this one as their Jump Host.
@@ -134,14 +160,12 @@ impl Hosts {
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
     /// for a while. One that is gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {
-        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
-        hosts.find(|known| known.id == host.id).unwrap_or(host)
+        self.find(host.id, cx).unwrap_or(host)
     }
 
     /// Whether the user has marked the Host. One that is not saved never is.
     pub fn is_production(&self, id: HostId, cx: &App) -> bool {
-        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
-        hosts.any(|host| host.id == id && host.is_production)
+        self.find(id, cx).is_some_and(|host| host.is_production)
     }
 
     /// What the user wants to be asked about on production Hosts, besides what CryTerm
@@ -379,18 +403,8 @@ impl Hosts {
     }
 
     /// Adds a Host with which a Session goes on already, unless it is there.
-    pub(crate) fn save(
-        &self,
-        mut host: Host,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), VaultError>> {
-        let save = move |contents: &mut Contents| {
-            if !contents.hosts.iter().any(|other| other.id == host.id) {
-                leave_out_missing_keys(&mut host, contents);
-                contents.hosts.push(host);
-            }
-        };
-        self.change(save, cx)
+    pub(crate) fn save(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        self.change(|contents| add_missing_host(host, contents), cx)
     }
 
     /// Saves what the user has made of the Host that they were `shown`. `update`
@@ -745,6 +759,14 @@ fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
     }
     let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
     host.forwarded_keys.retain(is_there);
+}
+
+/// See [`Hosts::save`].
+pub(crate) fn add_missing_host(mut host: Host, contents: &mut Contents) {
+    if !contents.hosts.iter().any(|other| other.id == host.id) {
+        leave_out_missing_keys(&mut host, contents);
+        contents.hosts.push(host);
+    }
 }
 
 /// The user may have deleted the key for good after choosing it.

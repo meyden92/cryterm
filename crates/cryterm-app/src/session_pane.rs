@@ -11,13 +11,13 @@ use cryterm_ssh::{
 use cryterm_sync::Backoff;
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, UserInput};
 use cryterm_ui::tokens;
-use cryterm_vault::{self as vault, Host, VaultError};
+use cryterm_vault::{self as vault, Host, HostId, OpenTarget, VaultError};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, Global,
     IntoElement, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     component::{
-        Disableable, Sizable,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
     },
     div,
@@ -59,6 +59,8 @@ pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
+    /// The terminal was opened, but nothing has tried to connect.
+    NotBegun,
     Connecting,
     /// A dialog asks the user whether to trust the Host.
     AwaitingHostKey,
@@ -103,6 +105,7 @@ impl SessionState {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::NotBegun => "Not connected",
             Self::Connecting => "Connecting…",
             Self::AwaitingHostKey => "Waiting for your confirmation",
             Self::AwaitingLogin => "Waiting for your answer",
@@ -146,7 +149,7 @@ pub struct SessionPane {
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
     hosts: Entity<Hosts>,
-    /// Whether the Host was not in the Vault when the terminal was opened.
+    /// Whether the Host has not been in the Vault since the terminal was opened.
     is_unsaved: bool,
     timings: SessionTimings,
     state: SessionState,
@@ -174,8 +177,8 @@ pub struct SessionPane {
 }
 
 impl SessionPane {
-    /// Connects to the Host at once.
-    pub fn new(
+    /// Connects only with [`Self::connect`].
+    pub(crate) fn new(
         host: Host,
         title: SharedString,
         hosts: Entity<Hosts>,
@@ -200,6 +203,7 @@ impl SessionPane {
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
+            pane.is_unsaved &= !pane.hosts.read(cx).is_known(pane.host.id, cx);
             pane.follow_terminal_settings(cx);
             pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
@@ -213,14 +217,14 @@ impl SessionPane {
         let request_changes = cx.observe(&key_requests, |_, _, cx| cx.notify());
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
         cx.on_release(|pane, _| pane.disconnect()).detach();
-        let mut pane = Self {
+        let pane = Self {
             is_unsaved: !hosts.read(cx).is_known(host.id, cx),
             host,
             login_way,
             title,
             hosts,
             timings,
-            state: SessionState::Connecting,
+            state: SessionState::NotBegun,
             locked: false,
             program_title: None,
             terminal,
@@ -241,7 +245,6 @@ impl SessionPane {
             ],
         };
         pane.follow_terminal_settings(cx);
-        pane.connect(Start::ByHand, window, cx);
         pane
     }
 
@@ -261,6 +264,54 @@ impl SessionPane {
     /// Whether the user has connected without a saved Host and can still save it.
     pub(crate) fn can_save_host(&self, cx: &App) -> bool {
         self.is_unsaved && self.hosts.read(cx).can_save(&self.host, cx)
+    }
+
+    /// The Host as a Workspace names it. One that is not in the Vault keeps its own ID.
+    pub(crate) fn saved_host(&self, cx: &App) -> HostId {
+        let saved = self.hosts.read(cx).saved_as(&self.host, cx);
+        saved.unwrap_or(self.host.id)
+    }
+
+    /// What a restart of the app needs to know to open the terminal again.
+    pub(crate) fn open_target(&self) -> OpenTarget {
+        match self.is_unsaved {
+            true => OpenTarget::Unsaved(Box::new(self.host.clone())),
+            false => OpenTarget::Host(self.host.id),
+        }
+    }
+
+    /// Whether nothing connects to the Host before it is restored from the Trash.
+    fn is_kept_back(&self, cx: &App) -> bool {
+        let host = self.hosts.read(cx).current(&self.host, cx);
+        self.state == SessionState::NotBegun && host.deleted_at.is_some()
+    }
+
+    /// Connects as if the user had begun it, if the Host is not in the Trash and there is
+    /// a way to it. If two devices disagree on that, the user has to decide first, and
+    /// this returns `false`.
+    pub(crate) fn connect_if_possible(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let hosts = self.hosts.read(cx);
+        if self.is_kept_back(cx) || hosts.obstacle(&self.host, cx).is_some() {
+            return true;
+        }
+        if hosts.disputed_way(self.host.id, None, cx).is_some() {
+            self.state = SessionState::NeedsUser(Need::Decision);
+            return false;
+        }
+        self.connect(Start::ByHand, window, cx);
+        true
+    }
+
+    /// Connects after a restart of the app, as after a lost connection: nothing asks the
+    /// user, and it tries again by itself.
+    pub(crate) fn go_on(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.is_kept_back(cx) {
+            self.coming_back = Some(Return {
+                reason: "The session ended with the app.".into(),
+                due: None,
+            });
+            self.connect_by_itself(window, cx);
+        }
     }
 
     /// How the session has logged in, or else how it would now.
@@ -331,14 +382,16 @@ impl SessionPane {
     }
 
     /// Whether the user can connect again, be it before the session does so itself.
-    pub(crate) fn can_connect(&self) -> bool {
-        self.has_ended() || self.state == SessionState::WaitingToReconnect
+    pub(crate) fn can_connect(&self, cx: &App) -> bool {
+        let is_over = self.has_ended() || self.state == SessionState::WaitingToReconnect;
+        is_over && !self.is_kept_back(cx)
     }
 
     pub(crate) fn has_ended(&self) -> bool {
         matches!(
             self.state,
-            SessionState::Ended(_)
+            SessionState::NotBegun
+                | SessionState::Ended(_)
                 | SessionState::WithoutKey
                 | SessionState::UnreadablePassword
                 | SessionState::UnreadableHostKey
@@ -432,7 +485,8 @@ impl SessionPane {
             | SessionState::WaitingToReconnect
             | SessionState::AwaitingHostKey
             | SessionState::AwaitingLogin => self.cancel(cx),
-            SessionState::Connected
+            SessionState::NotBegun
+            | SessionState::Connected
             | SessionState::Ended(_)
             | SessionState::WithoutKey
             | SessionState::UnreadablePassword
@@ -471,8 +525,10 @@ impl SessionPane {
         self.coming_back = None;
         self.connect(Start::ByHand, window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
-        // use elsewhere.
-        self.terminal.focus_handle(cx).focus(window, cx);
+        // use elsewhere, as it is now if there is another question.
+        if !window.has_active_dialog(cx) {
+            self.terminal.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -522,7 +578,7 @@ impl SessionPane {
     }
 
     /// Gets the private keys and the passwords, and then opens a session with the Host.
-    fn connect(&mut self, start: Start, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn connect(&mut self, start: Start, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
         self.typed.clear();
         self.forwarding_refused = false;
@@ -771,7 +827,8 @@ impl Render for SessionPane {
         };
 
         let obstacle = self.hosts.read(cx).obstacle(&self.host, cx);
-        let is_blocked = obstacle.is_some();
+        let is_kept_back = self.is_kept_back(cx);
+        let is_blocked = obstacle.is_some() || is_kept_back;
         let login_way = self.login_way.read(cx);
         let jump_host = login_way.jump_host();
         let host = jump_host.map_or("this host", |host| &host.name);
@@ -826,6 +883,11 @@ impl Render for SessionPane {
                 })
         });
         let ended = match (self.state, end, obstacle) {
+            (SessionState::NotBegun, ..) if is_kept_back => {
+                Some("This host is in the trash.".to_owned())
+            }
+            (SessionState::NotBegun, _, Some(obstacle)) => Some(obstacle.to_string()),
+            (SessionState::NotBegun, _, None) => Some("This host is not connected.".to_owned()),
             (_, Some(end), None) => Some(end),
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
             (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),

@@ -163,11 +163,10 @@ fn a_file_that_was_changed_counts_as_none() {
 }
 
 #[test]
-fn an_earlier_key_or_another_vault_opens_nothing() {
+fn another_vault_opens_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut vault, _) = create(dir.path());
-    let tabs = open_tabs(&vault);
-    vault.write_open_tabs(&tabs).unwrap();
+    let (vault, _) = create(dir.path());
+    vault.write_open_tabs(&open_tabs(&vault)).unwrap();
     let (id, history) = write_history(&vault, dir.path());
 
     let other_dir = tempfile::tempdir().unwrap();
@@ -177,14 +176,30 @@ fn an_earlier_key_or_another_vault_opens_nothing() {
     }
     assert_eq!(other.read_open_tabs(), Ok(None));
     assert_eq!(other.read_terminal_history(id), Ok(None));
+}
+
+#[test]
+fn everything_gets_the_new_key_of_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vault, _) = create(dir.path());
+    let tabs = open_tabs(&vault);
+    vault.write_open_tabs(&tabs).unwrap();
+    let (id, history) = write_history(&vault, dir.path());
+    let text = vault.read_terminal_history(id).unwrap().unwrap();
+    let former = [TABS, &history].map(|name| (name, fs::read(dir.path().join(name)).unwrap()));
 
     vault
         .change_password(&password("another password"))
         .unwrap();
+    assert_eq!(vault.read_open_tabs(), Ok(Some(tabs)));
+    assert_eq!(vault.read_terminal_history(id), Ok(Some(text)));
+
+    // What somebody has copied before does not open in the place of what is there now.
+    for (name, bytes) in former {
+        fs::write(dir.path().join(name), bytes).unwrap();
+    }
     assert_eq!(vault.read_open_tabs(), Ok(None));
     assert_eq!(vault.read_terminal_history(id), Ok(None));
-    vault.write_open_tabs(&tabs).unwrap();
-    assert_eq!(vault.read_open_tabs(), Ok(Some(tabs)));
 }
 
 /// Root may write everywhere, and Windows ignores that a folder is read-only.

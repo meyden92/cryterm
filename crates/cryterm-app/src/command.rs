@@ -1,4 +1,4 @@
-use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side};
+use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side, WorkspaceId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
@@ -39,6 +39,10 @@ pub enum Command {
     /// Sends what the user enters in one terminal of the tab to all of them, or only there
     /// again.
     ToggleBroadcast,
+    /// Keeps the terminals of the shown tab in the Vault as a Workspace.
+    SaveWorkspace,
+    /// Shows the tab of this Workspace, or opens one with everything in it.
+    OpenWorkspace(WorkspaceId),
     /// Closes the active terminal, and with the last one its tab.
     CloseTerminal,
     /// Closes the shown tab, unless it is the Vault.
@@ -280,6 +284,20 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| {
             let tab = window.sessions().read(cx).active();
             tab.is_some_and(|tab| tab.read(cx).can_broadcast(cx))
+        },
+    },
+    CommandEntry {
+        id: "save-workspace",
+        command: Command::SaveWorkspace,
+        title: "Save workspace",
+        icon: IconName::Save,
+        shortcut: Some(Shortcut {
+            mac: "cmd-s",
+            other: "ctrl-shift-s",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).can_be_saved(cx))
         },
     },
     CommandEntry {

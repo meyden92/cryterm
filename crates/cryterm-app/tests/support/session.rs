@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -690,7 +691,7 @@ impl<'a> Window<'a> {
         let item = items.iter().find(|item| item.label() == Some(title));
         let item = item.unwrap_or_else(|| panic!("no {title} in {items:?}"));
         let id = item.path().last().unwrap().clone();
-        self.update(|window, cx| window.click(id, cx));
+        self.update(|window, cx| window.within("popup-menu").click(id, cx));
         self.cx.run_until_parked();
     }
 
@@ -1282,6 +1283,39 @@ impl<'a> Window<'a> {
 
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
+        self.end();
+    }
+
+    /// Ends the app and starts it again. The Vault is locked then.
+    pub async fn restart(self) -> Self {
+        let (cx, data_dir) = self.end();
+        Self::start_again(cx, data_dir).await
+    }
+
+    /// Starts the app as if it had crashed at this moment.
+    pub async fn crash_and_restart(self) -> Self {
+        let copy = tempfile::tempdir().unwrap();
+        for entry in fs::read_dir(self.data_dir()).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+        let (cx, _) = self.end();
+        Self::start_again(cx, Some(copy)).await
+    }
+
+    /// The folder of the Vault, for a window that has one of its own.
+    pub fn data_dir(&self) -> &Path {
+        self._data_dir.as_ref().unwrap().path()
+    }
+
+    async fn start_again(cx: &'a mut TestAppContext, data_dir: Option<TempDir>) -> Self {
+        cx.update(|cx| cx.clear_key_bindings());
+        let mut window = Self::start(data_dir.as_ref().unwrap().path(), cx).await;
+        window._data_dir = data_dir;
+        window
+    }
+
+    fn end(self) -> (&'a mut TestAppContext, Option<TempDir>) {
         let Self {
             cx,
             handle,
@@ -1294,6 +1328,7 @@ impl<'a> Window<'a> {
         cx.update_window(handle.into(), |_, window, _| window.remove_window())
             .expect("the main window is open");
         cx.run_until_parked();
+        (cx, _data_dir)
     }
 
     pub fn update<R>(

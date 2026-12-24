@@ -5,7 +5,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use cryterm_ui::tokens;
+use cryterm_ui::{DetailList, tokens};
 
 use crate::{
     form_dialog::{DialogForm, OnResult},
@@ -17,6 +17,8 @@ pub(crate) struct NameForm {
     name: Entity<InputState>,
     check: fn(&str) -> Option<&'static str>,
     problem: Option<&'static str>,
+    /// What else the user has to know, above the name.
+    explanation: Option<(&'static str, DetailList)>,
     on_name: OnResult<String>,
     /// Whether what has the name now was deleted since the form opened.
     is_gone: Box<dyn Fn(&App) -> bool>,
@@ -34,6 +36,7 @@ impl NameForm {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             check: |name| name.is_empty().then_some("The key needs a name."),
             problem: None,
+            explanation: None,
             on_name: Box::new(on_name),
             is_gone: Box::new(|_| false),
         }
@@ -42,6 +45,11 @@ impl NameForm {
     /// Tells what is wrong with a name.
     pub fn check(mut self, check: fn(&str) -> Option<&'static str>) -> Self {
         self.check = check;
+        self
+    }
+
+    pub fn explain(mut self, text: &'static str, details: DetailList) -> Self {
+        self.explanation = Some((text, details));
         self
     }
 
@@ -81,6 +89,9 @@ impl Render for NameForm {
             .when((self.is_gone)(cx), |form| {
                 let text = "This key was deleted meanwhile.";
                 form.child(named_problem("entry-gone", text))
+            })
+            .when_some(self.explanation.clone(), |form, (text, details)| {
+                form.child(text).child(details)
             })
             .child(Input::new(&self.name).aria_label("Name"))
             .children(self.problem.map(problem))

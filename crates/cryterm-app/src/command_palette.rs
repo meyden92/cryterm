@@ -21,7 +21,8 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AppWindow, COMMANDS, Command, Hosts, PaneTarget, QuickTarget, Run, SessionPane,
-    Sessions, TerminalPane, hosts::PRODUCTION, parse_quick_target, quick_target::user_at_address,
+    Sessions, TerminalPane, Workspaces, hosts::PRODUCTION, parse_quick_target,
+    quick_target::user_at_address,
 };
 
 const WIDTH: Pixels = px(600.);
@@ -263,6 +264,22 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
         hint: Some(Hint::Text("Go to tab".into())),
     });
     group("Sessions", entries)
+}
+
+pub(crate) fn workspaces(workspaces: &Workspaces, cx: &App) -> CommandGroup {
+    let entries = workspaces.matching("", cx).into_iter().map(|workspace| {
+        let terminals = workspaces.terminals(workspace, cx);
+        let hint = SharedString::from(terminals.join(", "));
+        Entry {
+            command: Command::OpenWorkspace(workspace.id),
+            title: SharedString::from(&workspace.name),
+            keywords: terminals.into_iter().map(SharedString::from).collect(),
+            is_production: false,
+            mark: Mark::Icon(IconName::LayoutDashboard),
+            hint: Some(Hint::Text(hint)),
+        }
+    });
+    group("Workspaces", entries)
 }
 
 /// What a new terminal can be for. `then` tells what choosing it does.

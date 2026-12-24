@@ -51,6 +51,32 @@ pub fn log_in(window: &mut Window) {
     window.wait_for_state(SessionState::Connected);
 }
 
+/// Logs in to each of these Hosts and closes the tab again. Nothing is left to ask
+/// afterwards.
+pub fn log_in_once<const N: usize>(window: &mut Window, hosts: &[(LoginHost, VaultHost); N]) {
+    for (_, target) in hosts {
+        window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
+        window.look_at_shown();
+        window.wait_for_state(SessionState::AwaitingHostKey);
+        window.click("accept-host-key");
+        window.wait_for_state(SessionState::AwaitingLogin);
+        window.click("save-password");
+        window.focus("login-password");
+        window.input(PASSWORD);
+        window.press("enter");
+        window.wait_for_state(SessionState::Connected);
+        window.close_tab(1);
+    }
+}
+
+/// The same as [`split`] for a Host that asks nothing any more.
+pub fn split_known(window: &mut Window, keys: Keys, host: &str) {
+    window.press_keys(keys);
+    window.choose(host);
+    window.look_at_shown();
+    window.wait_for_state(SessionState::Connected);
+}
+
 /// Presses the keys and connects the new terminal to this Host.
 pub fn split(window: &mut Window, keys: Keys, host: &str) {
     window.press_keys(keys);

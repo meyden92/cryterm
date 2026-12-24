@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use cryterm_terminal::{TerminalViewEvent, UserInput};
 use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, tokens};
-use cryterm_vault::{Layout, Side, SplitAxis, WorkspaceId, WorkspaceView};
+use cryterm_vault::{Layout, Side, SplitAxis, Workspace, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId,
     EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, Pixels, Render, Role, ScrollHandle,
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Command, Run, TerminalPane,
+    Command, Run, TerminalPane, Workspaces,
     risk_bar::{RiskBar, RiskQuestion},
     risky_input::Risk,
     row_selection::RowSelection,
@@ -83,8 +83,9 @@ pub struct WorkspaceTab {
     /// The terminal that has the keyboard as long as the tab is shown.
     active: EntityId,
     view: WorkspaceView,
-    /// The Workspace in the Vault that the tab belongs to.
+    /// The Workspace that the tab belongs to. The user may have deleted it since.
     saved_as: Option<WorkspaceId>,
+    workspaces: Entity<Workspaces>,
     followed: Vec<Followed>,
     /// Where the terminals were last drawn.
     area: Bounds<Pixels>,
@@ -108,13 +109,23 @@ impl EventEmitter<LayoutChanged> for WorkspaceTab {}
 impl EventEmitter<TabDropped> for WorkspaceTab {}
 
 impl WorkspaceTab {
-    pub(crate) fn new(terminal: TerminalPane, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        layout: Layout<TerminalPane>,
+        workspaces: Entity<Workspaces>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let first = layout.terminals().next();
+        let active = first.expect("a layout has a terminal").id();
+        let followed = layout.terminals();
+        let followed = followed.map(|terminal| Self::follow(terminal, window, cx));
         Self {
-            active: terminal.id(),
-            followed: vec![Self::follow(&terminal, window, cx)],
-            layout: Layout::Terminal(terminal),
+            active,
+            followed: followed.collect(),
+            layout,
             view: WorkspaceView::Split,
             saved_as: None,
+            workspaces,
             area: Bounds::default(),
             held: None,
             has_answered: false,
@@ -354,7 +365,34 @@ impl WorkspaceTab {
         self.saved_as
     }
 
+    pub(crate) fn set_saved_as(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        self.saved_as = Some(id);
+        cx.notify();
+    }
+
+    /// The Workspace that the tab belongs to, as it is in the Vault now.
+    pub(crate) fn saved<'a>(&self, cx: &'a App) -> Option<&'a Workspace> {
+        self.workspaces.read(cx).get(self.saved_as?, cx)
+    }
+
+    /// A single terminal is no Workspace, unless others of it are gone.
+    pub(crate) fn can_be_saved(&self, cx: &App) -> bool {
+        self.has_several() || self.saved(cx).is_some()
+    }
+
+    /// Whether saving the tab would change its Workspace.
+    pub fn is_changed(&self, cx: &App) -> bool {
+        self.saved(cx).is_some_and(|saved| {
+            let has_other_view = self.has_several() && self.view != saved.view;
+            has_other_view || self.layout.clone().map(|it| it.saved(cx)) != saved.layout
+        })
+    }
+
+    /// The name of its Workspace, or else those of its terminals.
     pub fn title(&self, cx: &App) -> SharedString {
+        if let Some(saved) = self.saved(cx) {
+            return SharedString::from(&saved.name);
+        }
         let titles: Vec<_> = self.terminals().map(|it| it.title(cx)).collect();
         match titles.as_slice() {
             [title] => title.clone(),

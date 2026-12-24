@@ -169,8 +169,8 @@ If the host does not allow agent forwarding, the tab says so.
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds deleted hosts, identities, keys, workspaces, port forwards and snippets for 30 days:
 
-- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and the question names them. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. A port forward stays, but needs another host.
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. With a workspace, it asks the same about its hosts. The app does not connect to a host whose key or identity is in the trash.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and the question names them. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. The question names both. A port forward stays, but needs another host.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -184,7 +184,7 @@ The vault is a single encrypted file, `vault.cryterm`, in the data folder of the
 | Windows | `%APPDATA%\CryTerm` |
 | Linux | `$XDG_DATA_HOME/CryTerm`, by default `~/.local/share/CryTerm` |
 
-On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault.
+On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault. `vault.cryterm.tabs` and the files `vault.cryterm.terminal-…` hold what comes back [after a restart](#after-a-restart), encrypted like the vault. If one of them is damaged, only what it holds is missing.
 
 Development builds use the folder in the environment variable `CRYTERM_DATA_DIR` instead, if it is set. `just dev` sets it to `.dev/data`, which Git ignores, so that your own vault stays untouched. `just run` does not. Release builds ignore the variable.
 
@@ -279,6 +279,17 @@ A tab can hold several terminals side by side. "Split right" and "Split below" a
 - Closing a tab with several running terminals asks first.
 - "Toggle focus mode" shows the active terminal large and the others as a list beside it, with their states. Click one, use the arrow keys in the list, or go up and down with the shortcuts. All terminals already have the size of the large one, so no text breaks anew when you change. The same command brings the splits back as they were.
 
+### Saving a workspace
+
+"Save workspace" keeps the terminals of the shown tab under a name: which hosts and local shells they are, how the tab is divided, and whether it is in focus mode. From then on, the tab has that name.
+
+- Open a workspace in the area "Hosts" or with the command palette. All its terminals connect at once. If it is open already, the app goes to its tab.
+- A workspace is in the vault and so on all your devices. In a smaller window, the terminals share the space in the same proportions.
+- A dot in the tab says that it is no longer as it was saved. Nothing is saved by itself: "Save workspace" does it, and nobody else sees what you only try out. If another device changes the workspace, your open tab stays as it is and gets the dot.
+- Targets of [Quick connect](#quick-connect) can only be part of it as hosts of the vault. The app names them and saves them along with the workspace, or neither.
+- If a host is in the trash or misses something, the other terminals connect all the same, and its own says why. "Reconnect" connects it once that is settled. If your devices [disagree](#sync) on the way to a host, the app asks first, for that host only.
+- To rename or delete it, use its menu "…" in the area "Hosts". A deleted one goes to the [trash](#trash).
+
 ### Broadcast
 
 "Toggle broadcast" sends what you type and paste to all connected terminals of the tab at once, also to local shells. Each gets it the way its program wants it. A line above the terminals tells how many take part, with "Stop". Those have a frame, and the sign in their head, or in the list of the focus mode, takes one out or back in.
@@ -288,6 +299,18 @@ A tab can hold several terminals side by side. "Split right" and "Split below" a
 - With [production hosts](#production-hosts) among them, it asks before it begins. A risky command asks once and names all production hosts it would reach. Until you answer, none of the terminals gets it.
 - The mouse wheel stays with its terminal.
 - It ends when fewer than two terminals take part, and when the vault locks.
+
+### After a restart
+
+When you have unlocked the vault after a start of the app, all tabs are back as they were, with what was written in their terminals. This also works after an update or a crash.
+
+- Whatever was connected connects again, at most four at once. Nothing asks you by itself: if a host wants a password or a code, its terminal says so, with "Connect".
+- What had ended stays so until you choose "Reconnect". Local shells start anew in your home folder.
+- A host in the [trash](#trash) shows what was written, but connects only once it is restored. A terminal whose host was deleted for good is gone. Targets of Quick connect come back.
+- Programs do not come back, unless they run on the host in something like `tmux`. A broadcast ends as well.
+- After a crash, the last 30 seconds of what was written may be missing, and all that has come while the vault was locked. When you quit the app, only the latter is.
+
+This is kept only on this device, in encrypted files [beside the vault](#where-the-vault-is-stored), up to 4 MiB for each terminal. Closing a terminal deletes what was written in it.
 
 ## Local shells
 
@@ -309,6 +332,7 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 | Go to the terminal on that side | `⌘⌥` with an arrow key | `Ctrl+Shift` with an arrow key |
 | Show one terminal large, or all of them again | `⌘⇧M` | `Ctrl+Shift+M` |
 | Type into all terminals of the tab, or only into one again | `⌘⇧I` | `Ctrl+Shift+I` |
+| Save the tab as a workspace | `⌘S` | `Ctrl+Shift+S` |
 | Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |

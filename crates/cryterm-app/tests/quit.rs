@@ -514,6 +514,7 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
         "Go to terminal below alt-cmd-down",
         "Toggle focus mode cmd-shift-m",
         "Toggle broadcast cmd-shift-i",
+        "Save workspace cmd-s",
         "Close terminal cmd-w",
         "Close tab",
         "Toggle side panel cmd-b",

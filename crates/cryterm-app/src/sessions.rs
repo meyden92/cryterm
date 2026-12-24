@@ -1,11 +1,22 @@
-use std::{ffi::OsString, rc::Rc};
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::OsString,
+    rc::Rc,
+};
 
 use cryterm_ssh::SessionTimings;
-use cryterm_vault::{EntryValue, Host, HostId, Layout, Side};
-use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
+use cryterm_terminal::TerminalView;
+use cryterm_vault::{
+    EntryValue, Host, HostId, Layout, OpenTabs, OpenTarget, OpenTerminalId, SavedTerminal, Side,
+    WorkspaceId,
+};
+use gpui_kit::{
+    App, AppContext, Context, Entity, EntityId, SharedString, Window, component::WindowExt,
+};
 
 use crate::{
-    Hosts, PaneTarget, SessionPane, SessionState, ShellPane, TerminalPane, WorkspaceTab,
+    Hosts, PaneTarget, SessionPane, SessionState, ShellPane, Start, TerminalPane, WorkspaceTab,
+    Workspaces,
     disputed_way::{WayWords, ask_about},
     question::{self, Question},
     route::Obstacle,
@@ -32,6 +43,7 @@ enum Beginning {
 /// Owns all tabs with their terminals, their order and which of them is shown.
 pub struct Sessions {
     hosts: Entity<Hosts>,
+    workspaces: Entity<Workspaces>,
     /// Of all new Sessions.
     timings: SessionTimings,
     /// The program of all new Local Shells with its arguments. Without one, the shell
@@ -42,18 +54,23 @@ pub struct Sessions {
     active: Option<EntityId>,
     /// Every tab, in the order in which they were last shown.
     history: Vec<EntityId>,
+    /// The terminals of a Workspace for which the user still has to be asked about the
+    /// way to the Host. Only one dialog is open at a time.
+    undecided: VecDeque<EntityId>,
 }
 
 impl Sessions {
     /// Takes the logins from the Hosts and notes every new connection there.
-    pub fn new(hosts: Entity<Hosts>) -> Self {
+    pub fn new(hosts: Entity<Hosts>, workspaces: Entity<Workspaces>) -> Self {
         Self {
             hosts,
+            workspaces,
             timings: SessionTimings::default(),
             local_shell: None,
             tabs: Vec::new(),
             active: None,
             history: Vec::new(),
+            undecided: VecDeque::new(),
         }
     }
 
@@ -121,6 +138,14 @@ impl Sessions {
         }
     }
 
+    fn ask_undecided(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !window.has_active_dialog(cx)
+            && let Some(pane) = self.undecided.pop_front()
+        {
+            self.begin(Beginning::Again(pane), None, window, cx);
+        }
+    }
+
     fn open_at(
         &mut self,
         place: Place,
@@ -131,14 +156,113 @@ impl Sessions {
         match target {
             PaneTarget::Host(host) => self.begin(Beginning::New(host, place), None, window, cx),
             PaneTarget::LocalShell => {
-                let shells = self.shells(cx).into_iter();
-                let taken = shells.map(|shell| shell.read(cx).title()).collect();
-                let title = free_title("Local shell", taken);
-                let (program, hosts) = (self.local_shell.clone(), self.hosts.clone());
-                let pane = cx.new(|cx| ShellPane::new(title, program, hosts, window, cx));
-                self.add(TerminalPane::LocalShell(pane), place, window, cx);
+                let shell = self.new_shell(&[], window, cx);
+                self.add(shell, place, window, cx);
             }
         }
+    }
+
+    /// Shows the tab of the Workspace, or opens one with everything in it.
+    pub fn open_workspace(&mut self, id: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tabs = self.tabs.iter();
+        if let Some(tab) = tabs.find(|tab| tab.read(cx).saved_as() == Some(id)) {
+            return self.show(Some(tab.entity_id()), window, cx);
+        }
+        let Some(workspace) = self.workspaces.read(cx).get(id, cx).cloned() else {
+            return;
+        };
+        let mut opened = Vec::new();
+        let layout = workspace.layout.map(|terminal| {
+            let terminal = match terminal {
+                SavedTerminal::LocalShell => self.new_shell(&opened, window, cx),
+                SavedTerminal::Host(host) => {
+                    let host = self.hosts.read(cx).find(host, cx).cloned();
+                    let host = host.expect("a workspace has only hosts that are in the vault");
+                    TerminalPane::Session(self.new_session(host, &opened, window, cx))
+                }
+            };
+            opened.push(terminal.clone());
+            terminal
+        });
+        let tab = self.add_tab(layout, window, cx);
+        tab.update(cx, |tab, cx| {
+            tab.set_view(workspace.view, cx);
+            tab.set_saved_as(id, cx);
+        });
+        self.show(Some(tab.entity_id()), window, cx);
+        let sessions = opened.iter().filter_map(TerminalPane::session);
+        let undecided = sessions
+            .filter(|pane| !pane.update(cx, |pane, cx| pane.connect_if_possible(window, cx)))
+            .map(Entity::entity_id);
+        self.undecided.extend(undecided);
+        self.ask_undecided(window, cx);
+    }
+
+    /// Opens what was open when the app ended, without Hosts that are not in the Vault any
+    /// more. `show_history` fills every terminal before something runs in it. Returns which
+    /// one each of them was.
+    pub(crate) fn restore(
+        &mut self,
+        open: OpenTabs,
+        show_history: impl Fn(OpenTerminalId, &mut TerminalView, &mut Context<TerminalView>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HashMap<EntityId, OpenTerminalId> {
+        let mut opened = HashMap::new();
+        let mut going_on = Vec::new();
+        let mut shown = None;
+        for (index, saved) in open.tabs.into_iter().enumerate() {
+            let is_gone = |target: &OpenTarget| match target {
+                OpenTarget::Host(host) => !self.hosts.read(cx).is_known(*host, cx),
+                OpenTarget::Unsaved(_) | OpenTarget::LocalShell => false,
+            };
+            let Some(layout) = saved.layout.without(|it| is_gone(&it.target)) else {
+                continue;
+            };
+            let mut in_tab = Vec::new();
+            let layout = layout.map(|saved| {
+                let terminal = match saved.target {
+                    OpenTarget::LocalShell => self.new_shell(&in_tab, window, cx),
+                    OpenTarget::Unsaved(host) => {
+                        TerminalPane::Session(self.new_session(*host, &in_tab, window, cx))
+                    }
+                    OpenTarget::Host(id) => {
+                        let host = self.hosts.read(cx).find(id, cx).cloned();
+                        let host = host.expect("the others are left out");
+                        TerminalPane::Session(self.new_session(host, &in_tab, window, cx))
+                    }
+                };
+                terminal
+                    .terminal(cx)
+                    .update(cx, |terminal, cx| show_history(saved.id, terminal, cx));
+                opened.insert(terminal.id(), saved.id);
+                in_tab.push(terminal.clone());
+                if saved.goes_on {
+                    going_on.extend(terminal.session().cloned());
+                }
+                terminal
+            });
+            let mut ids = in_tab.iter().map(TerminalPane::id);
+            let active = ids.find(|id| opened[id] == saved.active);
+            let tab = self.add_tab(layout, window, cx);
+            tab.update(cx, |tab, cx| {
+                tab.set_view(saved.view, cx);
+                if let Some(workspace) = saved.saved_as {
+                    tab.set_saved_as(workspace, cx);
+                }
+                if let Some(active) = active {
+                    tab.activate(active, window, cx);
+                }
+            });
+            if open.shown == Some(index) {
+                shown = Some(tab.entity_id());
+            }
+        }
+        self.show(shown, window, cx);
+        for session in going_on {
+            session.update(cx, |session, cx| session.go_on(window, cx));
+        }
+        opened
     }
 
     /// Begins the Session unless it goes on already. If two devices disagree on how
@@ -154,7 +278,7 @@ impl Sessions {
         let host = match &beginning {
             Beginning::New(host, _) => host.id,
             Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
-                Some(pane) if pane.can_connect() => pane.host().id,
+                Some(pane) if pane.can_connect(cx) => pane.host().id,
                 _ => return,
             },
         };
@@ -178,8 +302,17 @@ impl Sessions {
             return ask_about(way, words, hosts, on_decided, sessions, window, cx);
         }
         match beginning {
-            Beginning::New(host, place) => self.connect_new(&host, place, window, cx),
+            Beginning::New(host, place) => {
+                let host = self.hosts.read(cx).current(&host, cx).clone();
+                let pane = self.new_session(host, &[], window, cx);
+                pane.update(cx, |pane, cx| pane.connect(Start::ByHand, window, cx));
+                self.add(TerminalPane::Session(pane), place, window, cx);
+            }
             Beginning::Again(id) => {
+                // The user may have been asked about one that is not the active one.
+                if let Some(tab) = self.tab_with(id, cx).cloned() {
+                    tab.update(cx, |tab, cx| tab.activate(id, window, cx));
+                }
                 if let Some(pane) = self.session(id, cx).cloned() {
                     pane.update(cx, |pane, cx| pane.reconnect(window, cx));
                 }
@@ -187,19 +320,35 @@ impl Sessions {
         }
     }
 
-    fn connect_new(
-        &mut self,
-        host: &Host,
-        place: Place,
+    /// `others` are terminals that have no tab yet, but count for the title.
+    fn new_shell(
+        &self,
+        others: &[TerminalPane],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let hosts = self.hosts.clone();
-        let host = hosts.read(cx).current(host, cx).clone();
-        let panes = self.sessions(cx).map(|pane| pane.read(cx));
+    ) -> TerminalPane {
+        let shells = self.terminals(cx).chain(others);
+        let shells = shells.filter_map(TerminalPane::shell);
+        let taken = shells.map(|shell| shell.read(cx).title()).collect();
+        let title = free_title("Local shell", taken);
+        let (program, hosts) = (self.local_shell.clone(), self.hosts.clone());
+        TerminalPane::LocalShell(cx.new(|cx| ShellPane::new(title, program, hosts, window, cx)))
+    }
+
+    /// The same for a Session with this Host, which is not connected yet.
+    fn new_session(
+        &self,
+        host: Host,
+        others: &[TerminalPane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SessionPane> {
+        let panes = self.terminals(cx).chain(others);
+        let panes = panes.filter_map(TerminalPane::session);
+        let panes = panes.map(|pane| pane.read(cx));
         let taken = panes.filter(|pane| pane.host().id == host.id);
         let title = free_title(&host.name, taken.map(SessionPane::title).collect());
-        let timings = self.timings;
+        let (hosts, timings) = (self.hosts.clone(), self.timings);
         let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, window, cx));
         let pane_id = pane.entity_id();
         cx.subscribe_in(
@@ -210,7 +359,21 @@ impl Sessions {
             },
         )
         .detach();
-        self.add(TerminalPane::Session(pane), place, window, cx);
+        pane
+    }
+
+    fn add_tab(
+        &mut self,
+        layout: Layout<TerminalPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<WorkspaceTab> {
+        let workspaces = self.workspaces.clone();
+        let tab = cx.new(|cx| WorkspaceTab::new(layout, workspaces, window, cx));
+        cx.subscribe_in(&tab, window, Self::join_tabs).detach();
+        self.tabs.push(tab.clone());
+        self.history.push(tab.entity_id());
+        tab
     }
 
     /// Shows a terminal that has no tab yet.
@@ -234,9 +397,7 @@ impl Sessions {
                 tab.insert(Layout::Terminal(terminal), beside, side, window, cx);
             }),
             None => {
-                let tab = cx.new(|cx| WorkspaceTab::new(terminal, window, cx));
-                cx.subscribe_in(&tab, window, Self::join_tabs).detach();
-                self.tabs.push(tab);
+                self.add_tab(Layout::Terminal(terminal), window, cx);
             }
         }
         self.show_terminal(id, window, cx);
@@ -398,6 +559,7 @@ impl Sessions {
     /// Leaves only connected Sessions and Local Shells, and no terminal that takes input. The tabs
     /// stay, and so does which one is shown.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undecided.clear();
         for tab in &self.tabs {
             tab.update(cx, |tab, cx| tab.lock(window, cx));
         }
@@ -419,6 +581,7 @@ impl Sessions {
         if let Some(shown) = self.active() {
             shown.update(cx, |shown, cx| shown.review(window, cx));
         }
+        self.ask_undecided(window, cx);
     }
 
     /// Moves a tab. Both positions count the Vault as the first tab, which

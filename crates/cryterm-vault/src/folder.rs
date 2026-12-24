@@ -173,15 +173,20 @@ pub fn delete_open_tabs(dir: &Path) -> io::Result<()> {
 
 /// Deletes the history of every terminal whose file has such a name.
 pub fn delete_histories(dir: &Path, is_gone: impl Fn(&str) -> bool) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_str();
-        if name.is_some_and(|name| name.starts_with(HISTORY_PREFIX) && is_gone(name)) {
-            fs::remove_file(entry.path())?;
-        }
+    for name in histories(dir)?.iter().filter(|name| is_gone(name)) {
+        fs::remove_file(dir.join(name))?;
     }
     Ok(())
+}
+
+/// The names of the files with the history of a terminal.
+pub fn histories(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name().into_string();
+        names.extend(name.ok().filter(|name| name.starts_with(HISTORY_PREFIX)));
+    }
+    Ok(names)
 }
 
 /// Deletes the Vault, the open tabs and every other file that may hold a Vault. If one of them

@@ -141,16 +141,8 @@ pub(crate) fn remedy_after_deletion(jump_host: &str) -> String {
 /// Tells before a Host is deleted who cannot connect without it. `remedy` is what
 /// helps then. `None` if nobody depends on it.
 pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Option<String> {
-    let names = dependents.iter().map(|host| host.name.as_str());
-    let mut names: Vec<_> = names.take(NAMED_DEPENDENTS).collect();
-    let more = match dependents.len() - names.len() {
-        0 => names.pop()?.to_owned(),
-        more => format!("{more} more"),
-    };
-    let names = match names.is_empty() {
-        true => more,
-        false => format!("{} and {more}", names.join(", ")),
-    };
+    let names: Vec<_> = dependents.iter().map(|host| host.name.as_str()).collect();
+    let names = name_list(&names)?;
     let (connect, they) = match dependents.len() {
         1 => ("connects", "It"),
         _ => ("connect", "They"),
@@ -160,7 +152,20 @@ pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Opt
     ))
 }
 
-const NAMED_DEPENDENTS: usize = 5;
+const NAMED_IN_LIST: usize = 5;
+
+/// The names in a sentence, but not all of many. `None` without any.
+pub(crate) fn name_list(names: &[&str]) -> Option<String> {
+    let mut named: Vec<_> = names.iter().copied().take(NAMED_IN_LIST).collect();
+    let last = match names.len() - named.len() {
+        0 => named.pop()?.to_owned(),
+        more => format!("{more} more"),
+    };
+    Some(match named.is_empty() {
+        true => last,
+        false => format!("{} and {last}", named.join(", ")),
+    })
+}
 
 /// Between two Hosts on a way.
 pub(crate) const ARROW: &str = " → ";

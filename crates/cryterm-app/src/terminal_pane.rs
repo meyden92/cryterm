@@ -1,5 +1,5 @@
 use cryterm_terminal::{TerminalView, UserInput};
-use cryterm_vault::Host;
+use cryterm_vault::{Host, OpenTarget, SavedTerminal};
 use gpui_kit::{AnyView, App, Context, Entity, EntityId, SharedString, Subscription, Window};
 
 use crate::{SessionPane, SessionState, ShellPane, risky_input::Risk};
@@ -30,6 +30,21 @@ impl TerminalPane {
         match self {
             Self::Session(session) => session.read(cx).title(),
             Self::LocalShell(shell) => shell.read(cx).title(),
+        }
+    }
+
+    /// What a Workspace keeps of it.
+    pub(crate) fn saved(&self, cx: &App) -> SavedTerminal {
+        match self {
+            Self::Session(session) => SavedTerminal::Host(session.read(cx).saved_host(cx)),
+            Self::LocalShell(_) => SavedTerminal::LocalShell,
+        }
+    }
+
+    pub(crate) fn open_target(&self, cx: &App) -> OpenTarget {
+        match self {
+            Self::Session(session) => session.read(cx).open_target(),
+            Self::LocalShell(_) => OpenTarget::LocalShell,
         }
     }
 

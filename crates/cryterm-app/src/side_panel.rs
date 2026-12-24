@@ -32,6 +32,7 @@ use crate::{
     question::ask,
     running_time::live_for,
     tag_chip::tag_chip,
+    workspace_details::workspace_details,
 };
 
 /// What the side panel is about.
@@ -193,7 +194,7 @@ impl SidePanel {
             // In its own terminal, a Session that is being connected needs nothing.
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
-                Subject::Session(pane) => pane.read(cx).can_connect(),
+                Subject::Session(pane) => pane.read(cx).can_connect(cx),
                 Subject::Shell(_) | Subject::Key(_) => false,
             };
             if can_connect {
@@ -299,6 +300,16 @@ impl RenderOnce for SidePanel {
             && let Some(form) = area.read(cx).form()
         {
             return panel.child(form.clone());
+        }
+        if let Subject::Host(area) = &self.subject
+            && let Some(workspace) = area.read(cx).selected_workspace(cx)
+        {
+            let entry = EntryId::Workspace(workspace.id);
+            let details = workspace_details(workspace, area, &self.context, cx);
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
+            let history = history(entry, &self.context.vault, window, cx);
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
         }
         let Some(host) = self.host(cx) else {
             return panel.child(EmptyState::new(

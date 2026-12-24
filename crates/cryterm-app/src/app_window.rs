@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, PaneTarget, QuickTarget, Run,
     SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane, VaultEvent,
-    VaultPhase, VaultState, WorkspaceTab,
+    VaultPhase, VaultState, WorkspaceTab, Workspaces,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -36,8 +36,10 @@ use crate::{
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
+    open_tabs_keeper::OpenTabsKeeper,
     question,
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
+    save_workspace::save_workspace,
     secret_clipboard::ClipboardProblem,
     settings_area::SettingsArea,
     setup::Setup,
@@ -87,7 +89,9 @@ pub struct AppWindow {
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
     snippets: Entity<Snippets>,
+    workspaces: Entity<Workspaces>,
     sessions: Entity<Sessions>,
+    open_tabs: Entity<OpenTabsKeeper>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -119,7 +123,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
 }
 
 impl AppWindow {
@@ -130,7 +134,9 @@ impl AppWindow {
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
-        let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+        let workspaces = cx.new(|cx| Workspaces::new(vault.clone(), cx));
+        let sessions = cx.new(|_| Sessions::new(hosts.clone(), workspaces.clone()));
+        let open_tabs = cx.new(|cx| OpenTabsKeeper::new(vault.clone(), sessions.clone(), cx));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
         let app_window = cx.weak_entity();
@@ -152,6 +158,7 @@ impl AppWindow {
                 hosts: hosts.clone(),
                 identities: identities.clone(),
                 snippets: snippets.clone(),
+                workspaces: workspaces.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
@@ -176,6 +183,9 @@ impl AppWindow {
                     app_window.follow_vault(window, cx);
                 }),
                 cx.subscribe_in(&vault, window, Self::handle_vault_event),
+                cx.observe_in(&open_tabs, window, |app_window, _, window, cx| {
+                    app_window.follow_vault(window, cx);
+                }),
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
                 cx.observe(&sync_indicator, |_, _, cx| cx.notify()),
                 cx.observe_in(&sync, window, |app_window, _, window, cx| {
@@ -197,7 +207,9 @@ impl AppWindow {
             hosts,
             identities,
             snippets,
+            workspaces,
             sessions,
+            open_tabs,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -257,6 +269,8 @@ impl AppWindow {
             // device has replaced that by now.
             (VaultPhase::Open(_), Screen::NewRecoveryCode { .. })
                 if !self.vault.read(cx).is_usable() => {}
+            // They come back before the user can do anything.
+            (VaultPhase::Open(_), _) if !self.open_tabs.read(cx).has_read() => {}
             (VaultPhase::Open(_), _) => self.show_app(window, cx),
         }
     }
@@ -345,6 +359,8 @@ impl AppWindow {
         // Without a tab nothing has the keyboard, so that Tab begins from the
         // start.
         window.blur(cx);
+        self.open_tabs
+            .update(cx, |open_tabs, cx| open_tabs.restore(window, cx));
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
@@ -482,6 +498,7 @@ impl AppWindow {
                 let offer = command_palette::Offer {
                     groups: vec![
                         command_palette::sessions(self.sessions.read(cx), cx),
+                        command_palette::workspaces(self.workspaces.read(cx), cx),
                         command_palette::hosts(
                             self.hosts.read(cx),
                             |host| Command::Connect(host.id),
@@ -542,6 +559,15 @@ impl AppWindow {
                     tab.update(cx, |tab, cx| tab.toggle_broadcast(window, cx));
                 }
             }
+            Command::SaveWorkspace => {
+                let tab = self.sessions.read(cx).active().cloned();
+                if let Some(tab) = tab.filter(|tab| tab.read(cx).can_be_saved(cx)) {
+                    save_workspace(&tab, &self.context(), window, cx);
+                }
+            }
+            Command::OpenWorkspace(id) => self.sessions.update(cx, |sessions, cx| {
+                sessions.open_workspace(id, window, cx);
+            }),
             Command::CloseTerminal => self.sessions.update(cx, |sessions, cx| {
                 if let Some(id) = sessions.active_terminal(cx).map(TerminalPane::id) {
                     sessions.close_terminal(id, window, cx);
@@ -935,6 +961,7 @@ impl AppWindow {
                         .flex()
                         .items_center()
                         .gap(tokens::SPACE_XS)
+                        .when(tab.is_changed(cx), |suffix| suffix.child(changed_mark()))
                         .when(tab.is_production(cx), |suffix| {
                             suffix.child(ProductionMark::new("production").short())
                         })
@@ -1127,6 +1154,7 @@ impl AppWindow {
             hosts: self.hosts.clone(),
             identities: self.identities.clone(),
             snippets: self.snippets.clone(),
+            workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
@@ -1560,6 +1588,19 @@ fn ask_to_close(
 /// happens in the capture phase.
 pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
+}
+
+/// Tells that the Workspace of a tab is in the Vault in another way.
+fn changed_mark() -> impl IntoElement {
+    div()
+        .id("changed")
+        .test_support()
+        .role(Role::Image)
+        .aria_label("Changed since it was saved")
+        .flex_none()
+        .size(tokens::SPACE_XS)
+        .rounded_full()
+        .bg(Hsla::from(tokens::TEXT_MUTED))
 }
 
 /// Shows the state of the terminals beside the name of their tab, but first of all

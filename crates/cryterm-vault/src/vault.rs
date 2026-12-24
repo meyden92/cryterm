@@ -3,7 +3,7 @@ mod key_change;
 use std::{
     collections::HashSet,
     fs::File,
-    io,
+    io, mem,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -353,10 +353,13 @@ impl Vault {
             true => folder::replace(&self.dir, &header, &key, &contents)?,
             false => folder::write(&self.dir, &header, &key, &contents)?,
         }
+        let (former_id, former_key) = (self.id(), mem::replace(&mut self.key, key));
         self.header = header;
-        self.key = key;
         self.contents = contents;
         self.is_old_version = false;
+        if (former_id, &former_key) != (self.id(), &self.key) {
+            self.reseal_open_tabs(former_id, &former_key);
+        }
         Ok(())
     }
 

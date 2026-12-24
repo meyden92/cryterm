@@ -10,6 +10,9 @@
 //! Everything before the content is authenticated with it, together with the ID of the Vault
 //! and the name of the file. So none of them opens in the place of another.
 
+use std::path::Path;
+
+use cryterm_sync_protocol::VaultId;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -19,6 +22,7 @@ use crate::{
     file::{not_read, read_bytes, to_padded_json},
     folder,
     layout::Layout,
+    secret::VaultKey,
     vault::{Vault, VaultError, not_written},
 };
 
@@ -114,39 +118,71 @@ impl Vault {
             .map_err(not_written)
     }
 
+    /// Encrypts everything again after the Vault has got another key or ID, so that the
+    /// former key opens nothing any more. A file for which that fails counts as none.
+    pub(crate) fn reseal_open_tabs(&self, former_id: VaultId, former_key: &VaultKey) {
+        let histories = folder::histories(self.dir()).unwrap_or_else(|error| {
+            tracing::warn!("the terminal histories do not get the new key: {error}");
+            Vec::new()
+        });
+        for name in histories
+            .iter()
+            .map(String::as_str)
+            .chain([folder::OPEN_TABS])
+        {
+            let content = read_sealed(self.dir(), name, former_id, former_key);
+            let written = content.and_then(|content| match content {
+                Some(content) => self.write_sealed(name, &content),
+                None => Ok(()),
+            });
+            if let Err(error) = written {
+                tracing::warn!("a file of the open tabs does not get the new key: {error}");
+            }
+        }
+    }
+
     fn write_sealed(&self, name: &str, content: &[u8]) -> Result<(), VaultError> {
         let mut bytes = start_of_file();
-        let context = self.context(name);
         bytes.extend(crypto::encrypt(
             &open_tabs_key(self.key()),
-            &context,
+            &context(self.id(), name),
             content,
         ));
         self.write_beside(name, &bytes)
     }
 
     fn read_sealed(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
-        let bytes = match read_bytes(&self.dir().join(name)).map_err(not_read) {
-            Err(VaultError::Missing) => {
-                log_unusable("is missing");
-                return Ok(None);
-            }
-            bytes => bytes?,
-        };
-        let Some(sealed) = bytes.strip_prefix(start_of_file().as_slice()) else {
-            log_unusable("is damaged or of another version");
-            return Ok(None);
-        };
-        let content = crypto::decrypt(&open_tabs_key(self.key()), &self.context(name), sealed);
-        if content.is_none() {
-            log_unusable("is damaged or has another key");
-        }
-        Ok(content)
+        read_sealed(self.dir(), name, self.id(), self.key())
     }
+}
 
-    fn context(&self, name: &str) -> Vec<u8> {
-        [&start_of_file(), &self.id().0[..], name.as_bytes()].concat()
+/// Reads a file that the Vault with this ID has written while it had this key.
+fn read_sealed(
+    dir: &Path,
+    name: &str,
+    id: VaultId,
+    key: &VaultKey,
+) -> Result<Option<Zeroizing<Vec<u8>>>, VaultError> {
+    let bytes = match read_bytes(&dir.join(name)).map_err(not_read) {
+        Err(VaultError::Missing) => {
+            log_unusable("is missing");
+            return Ok(None);
+        }
+        bytes => bytes?,
+    };
+    let Some(sealed) = bytes.strip_prefix(start_of_file().as_slice()) else {
+        log_unusable("is damaged or of another version");
+        return Ok(None);
+    };
+    let content = crypto::decrypt(&open_tabs_key(key), &context(id, name), sealed);
+    if content.is_none() {
+        log_unusable("is damaged or has another key");
     }
+    Ok(content)
+}
+
+fn context(id: VaultId, name: &str) -> Vec<u8> {
+    [&start_of_file(), &id.0[..], name.as_bytes()].concat()
 }
 
 fn start_of_file() -> Vec<u8> {
