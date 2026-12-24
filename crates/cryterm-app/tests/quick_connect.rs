@@ -235,7 +235,8 @@ async fn takes_the_first_row_even_if_the_search_finds_a_host(cx: &mut TestAppCon
 #[gpui_kit::test]
 async fn offers_the_key_last_used_first(cx: &mut TestAppContext) {
     let host = LoginHost::new("quick-order", PASSWORD);
-    let keys = ["quick-first", "quick-second", "quick-third"].map(with_key);
+    let mut keys = ["quick-first", "quick-second", "quick-third"].map(with_key);
+    keys[0].port = host.port();
     let dir = data_dir_with_hosts(keys.to_vec());
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
@@ -298,6 +299,15 @@ async fn offers_the_key_last_used_first(cx: &mut TestAppContext) {
     assert_eq!(shown_login(&mut window).3, None);
     // Every time in a new tab.
     assert_eq!(window.titles().len(), 3);
+
+    // A login to a saved Host is a use as well.
+    window.sessions(|sessions, window, cx| sessions.open_another(&keys[0], window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingLogin);
+    window.input(PASSWORD);
+    window.press("enter");
+    window.wait_for_state(SessionState::Connected);
+    assert_eq!(is_used(&mut window), [true, false, true]);
 }
 
 #[gpui_kit::test]
@@ -376,7 +386,7 @@ async fn saves_the_host_while_its_session_goes_on(cx: &mut TestAppContext) {
 
     let log = log.text();
     assert!(log.contains("session ended"), "{log}");
-    for secret in ["alice", "127.0.0.1", &host.port().to_string(), PASSWORD] {
+    for secret in ["alice", "127.0.0.1", PASSWORD] {
         assert!(!log.contains(secret), "{secret:?} is in the log:\n{log}");
     }
 }

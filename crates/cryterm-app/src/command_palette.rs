@@ -118,9 +118,17 @@ pub(crate) fn open(
             });
         let list = match offer.quick_connect.clone() {
             Some(hosts) => {
-                let quick_entry = quick_entry.clone();
+                let (quick_entry, state) = (quick_entry.clone(), state.downgrade());
                 list.on_query(move |text, window, cx| {
-                    *quick_entry.borrow_mut() = quick_connect(text, hosts.read(cx), cx);
+                    let entry = quick_connect(text, hosts.read(cx), cx);
+                    if entry.is_new {
+                        // Until it is selected, Enter must not run what the search has
+                        // found, such as another Host. Fails when the palette is gone.
+                        let _ = state.update(cx, |state, cx| {
+                            state.set_selected_index(None, window, cx);
+                        });
+                    }
+                    *quick_entry.borrow_mut() = entry;
                     window.refresh();
                 })
             }
