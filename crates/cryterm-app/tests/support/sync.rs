@@ -1,15 +1,31 @@
-use cryterm_sync_testing::{TestDevice, TestProvider, TestServer, browse};
-use cryterm_vault::AutoLock;
+use cryterm_sync_protocol::{DeviceToken, ServerAddress};
+use cryterm_sync_testing::{Misbehavior, TestDevice, TestProvider, TestServer, browse};
+use cryterm_vault::{AutoLock, DeviceKeys, JoinSync, RecoveryCode, Vault};
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
 use super::{key_store::TestKeyStore, session::Window};
+
+/// A folder with a synced Vault, for a server that knows nothing of it.
+pub fn data_dir_with_synced_vault(server: &str) -> (TempDir, RecoveryCode) {
+    let dir = tempfile::tempdir().unwrap();
+    let code = RecoveryCode::random();
+    let join = JoinSync {
+        server: ServerAddress::parse(server).unwrap(),
+        device_name: "test device".to_owned(),
+        keys: DeviceKeys::random(),
+        token: DeviceToken::new([7; 32]),
+    };
+    drop(Vault::create_synced(dir.path(), join, &code).unwrap());
+    (dir, code)
+}
 
 /// A Sync Server with a user who signs in without being asked anything. Needs the
 /// Postgres from `compose.yaml`.
 pub struct TestSync {
     // Dropped before the runtime it runs on.
     server: TestServer,
-    _provider: TestProvider,
+    provider: TestProvider,
     runtime: Runtime,
 }
 
@@ -23,13 +39,34 @@ impl TestSync {
         });
         Self {
             server,
-            _provider: provider,
+            provider,
             runtime,
         }
     }
 
     pub fn url(&self) -> String {
         self.server.url()
+    }
+
+    /// Everyone who signs in from now on is this user. At first it is `alice`.
+    pub fn sign_in_as(&self, user: &str) {
+        self.provider.sign_in_as(user);
+    }
+
+    /// The Sign-in Service takes whoever is signed in there already.
+    pub fn take_old_sign_ins(&self, takes_them: bool) {
+        let misbehavior = takes_them.then_some(Misbehavior::OldSignIn);
+        self.provider.misbehave(misbehavior);
+    }
+
+    /// Lets another device remove this one.
+    pub fn remove(&self, device: &TestDevice) {
+        self.runtime.block_on(device.is_removed());
+    }
+
+    /// The server gives this device something else than what opens its Vault.
+    pub fn give_another_unlock_secret(&self, device: &TestDevice) {
+        self.runtime.block_on(device.gets_another_unlock_secret());
     }
 
     /// A device that has turned the sync on.

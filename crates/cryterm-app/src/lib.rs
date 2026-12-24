@@ -52,6 +52,7 @@ mod passphrase_form;
 mod question;
 mod quick_unlock;
 mod quick_unlock_settings;
+mod recovery_code_form;
 mod recovery_code_view;
 mod restore_form;
 mod row_selection;

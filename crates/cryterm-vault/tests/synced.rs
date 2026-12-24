@@ -140,6 +140,8 @@ fn only_signing_in_and_the_new_code_open_a_synced_vault() {
     for open in ways {
         let mut vault = open().unwrap();
         assert_eq!(vault.id(), id);
+        assert_eq!(vault.verify_unlock_secret(&secret), Ok(true));
+        assert_eq!(vault.verify_unlock_secret(&other_secret), Ok(false));
         assert_eq!(vault.contents(), &after);
         assert_secrets_open(&vault);
         // It opens in the same ways after a change.

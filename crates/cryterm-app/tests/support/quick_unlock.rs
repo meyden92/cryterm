@@ -7,7 +7,7 @@ use std::{
 };
 
 use cryterm_app::{Availability, QuickUnlock, QuickUnlockError};
-use cryterm_vault::VaultKey;
+use cryterm_vault::{Vault, VaultKey};
 
 /// Tells the envelopes of all devices apart.
 static NEXT_ENVELOPE: AtomicUsize = AtomicUsize::new(0);
@@ -36,6 +36,13 @@ struct Content {
 }
 
 impl TestQuickUnlock {
+    /// Puts the key of the Vault beside it, as switching on does.
+    pub fn switch_on(&self, vault: &Vault) {
+        let mut file = vault.id().to_string().into_bytes();
+        file.extend(self.seal(vault.key()).unwrap());
+        vault.write_beside("quick-unlock", &file).unwrap();
+    }
+
     pub fn set_availability(&self, availability: Availability) {
         self.0.content.lock().unwrap().availability = Some(availability);
     }

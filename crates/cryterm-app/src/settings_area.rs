@@ -40,9 +40,10 @@ const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Quick Unlock",
-        hint: "Opens the vault with your fingerprint, also after a restart. After 14 days, CryTerm \
-               asks for the master password again. Other programs of your user account can ask for \
-               your fingerprint as well, so cancel every request that you have not caused.",
+        hint: "Opens the vault with your fingerprint, also after a restart. If the vault has a \
+               master password, CryTerm asks for it again after 14 days. Other programs of your \
+               user account can ask for your fingerprint as well, so cancel every request that you \
+               have not caused.",
         is_there: |vault| {
             let availability = vault.quick_unlock_availability();
             availability.is_some_and(|it| it != Availability::Unsupported)
