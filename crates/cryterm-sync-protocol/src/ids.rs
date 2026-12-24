@@ -45,6 +45,11 @@ id! {
     /// random. It does not tell which of two states is newer.
     StateId
 }
+id! {
+    /// One Device Approval, for which the Sync Server chooses the ID at random. A device
+    /// that asks again gets another one.
+    ApprovalId
+}
 
 /// Which key the Vault is encrypted with. The number grows with every new key,
 /// the ID tells two keys with the same number apart.

@@ -5,7 +5,7 @@ use serde_json::Value;
 use url::form_urlencoded;
 
 use crate::{
-    DeviceId, DeviceToken, KeyGeneration, StateId, UnlockSecret, VaultId,
+    ApprovalId, DeviceId, DeviceToken, KeyGeneration, StateId, UnlockSecret, VaultId,
     encoding::{base64, hex},
 };
 
@@ -247,6 +247,13 @@ pub struct ApprovalMessage {
     pub sequence: u32,
     pub sender: DeviceId,
     pub body: Blob,
+}
+
+/// Messages of a Device Approval that a device does not have yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalMessages {
+    pub approval: ApprovalId,
+    pub messages: Vec<ApprovalMessage>,
 }
 
 /// What `GET /events` reports. It only says that something is new, and the
