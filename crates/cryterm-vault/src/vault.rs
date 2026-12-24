@@ -14,6 +14,7 @@ use crate::{
     backup::{Backup, PreparedBackup},
     contents::{Contents, KeyId},
     crypto::{KdfCost, SealedSecret, random},
+    device_key::DevicePrivateKey,
     file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
@@ -254,6 +255,17 @@ impl Vault {
             .map(|key| key.is_some())
     }
 
+    /// Which key a synced Vault has.
+    pub(crate) fn generation(&self) -> Option<KeyGeneration> {
+        self.header.generation()
+    }
+
+    /// This device and its key. `None` if the Vault is not synced.
+    pub(crate) fn own_device(&self) -> Option<(DeviceId, &DevicePrivateKey)> {
+        let sync = self.contents.sync.as_ref()?;
+        Some((self.device()?, &sync.private_key))
+    }
+
     /// Which device this is. `None` if the Vault is not synced.
     fn device(&self) -> Option<DeviceId> {
         match self.header.protection() {
@@ -316,7 +328,7 @@ impl Vault {
         join: JoinSync,
         recovery_code: &RecoveryCode,
     ) -> Result<(), VaultError> {
-        let last_number = self.header.generation().map_or(0, |last| last.number);
+        let last_number = self.generation().map_or(0, |last| last.number);
         let joined = new_key(self.id(), last_number + 1);
         self.sync_with(join, joined, Some(recovery_code))
     }
@@ -390,7 +402,7 @@ impl Vault {
         let recovery = recovery.ok_or(VaultError::WrongKind)?;
         Ok(NewVault {
             vault_id: self.id(),
-            generation: self.header.generation().ok_or(VaultError::WrongKind)?,
+            generation: self.generation().ok_or(VaultError::WrongKind)?,
             sealed: self.seal_shared(&shared)?,
             recovery_envelope: recovery.envelope,
             recovery_proof_hash: recovery.proof_hash,
@@ -400,13 +412,13 @@ impl Vault {
     /// Encrypts for the Sync Server. `WrongKind` if the Vault is not synced,
     /// `TooLargeToSync` if the Sync Server would not take it.
     pub fn seal_shared(&self, shared: &Shared) -> Result<Blob, VaultError> {
-        let generation = self.header.generation().ok_or(VaultError::WrongKind)?;
+        let generation = self.generation().ok_or(VaultError::WrongKind)?;
         file::seal_shared(shared, &self.key, self.id(), generation)
     }
 
     /// Opens what the Sync Server has. A Vault that is not synced has another key.
     pub fn open_shared(&self, stored: &StoredVault) -> Result<Shared, SealedError> {
-        let generation = self.header.generation().ok_or(SealedError::OtherKey)?;
+        let generation = self.generation().ok_or(SealedError::OtherKey)?;
         file::open_shared(stored, &self.key, self.id(), generation)
     }
 
