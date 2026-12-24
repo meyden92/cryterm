@@ -1637,6 +1637,36 @@ fn a_purged_host_stays_only_for_whoever_has_just_begun_to_use_it() {
     }
 }
 
+/// What the Host was in is not lost with it on the other device.
+#[test]
+fn a_purged_host_that_stays_keeps_its_place_in_workspaces() {
+    let (_dir, vault, mut base) = setup();
+    let [kept, other] = [0, 1].map(|index| base.hosts[index].id);
+    let only = |id| Layout::Terminal(SavedTerminal::Host(id));
+    base.workspaces[0].layout = split(SplitAxis::Vertical, [(300, only(kept)), (700, only(other))]);
+    base.workspaces[1].layout = only(kept);
+    let purged = changed(&base, |contents| contents.purge_host(kept));
+    assert_eq!(purged.workspaces.len(), 1);
+    let edited = changed(&base, |contents| {
+        contents.hosts[0].notes = "still needed".to_owned();
+    });
+    for (own, server) in [(&purged, &edited), (&edited, &purged)] {
+        let merged = merge(&vault, &base, own, server);
+        assert!(merged.hosts.iter().any(|host| host.id == kept));
+        assert_eq!(merged.workspaces.len(), 2);
+        for workspace in &base.workspaces {
+            assert!(merged.workspaces.contains(workspace));
+        }
+    }
+
+    // A layout that was changed after that stays as it is.
+    let rearranged = changed(&purged, |contents| {
+        contents.workspaces[0].layout = Layout::Terminal(SavedTerminal::LocalShell);
+    });
+    let merged = merge(&vault, &base, &rearranged, &edited);
+    assert_eq!(merged.workspaces[0].layout, rearranged.workspaces[0].layout);
+}
+
 #[test]
 fn an_edited_layout_loses_the_hosts_that_were_deleted_for_good() {
     let (_dir, _vault, mut shown) = setup();

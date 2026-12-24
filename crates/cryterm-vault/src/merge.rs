@@ -112,7 +112,11 @@ impl Shared {
             hosts: merge.entries(&base.hosts, &own.hosts, &server.hosts),
             identities: merge.entries(&base.identities, &own.identities, &server.identities),
             keys: merge.entries(&base.keys, &own.keys, &server.keys),
-            workspaces: merge.entries(&base.workspaces, &own.workspaces, &server.workspaces),
+            workspaces: {
+                let own = merge.workspaces_of(own, base);
+                let server = merge.workspaces_of(server, base);
+                merge.entries(&base.workspaces, &own, &server)
+            },
             port_forwards: merge.entries(
                 &base.port_forwards,
                 &own.port_forwards,
@@ -585,6 +589,40 @@ impl Merge<'_> {
         };
         let back = base.known_hosts.iter().filter(comes_back);
         side.known_hosts.iter().chain(back).cloned().collect()
+    }
+
+    /// The Workspaces of one side. Whatever they have only lost with a Host that it has
+    /// deleted for good comes back if the Host stays. They come back with all their
+    /// Hosts, because the merge takes out those that do not stay.
+    fn workspaces_of(&mut self, side: &Shared, base: &Shared) -> Vec<Workspace> {
+        let is_gone = |terminal: &SavedTerminal| match terminal {
+            SavedTerminal::Host(id) => side.hosts.iter().all(|host| host.id != *id),
+            SavedTerminal::LocalShell => false,
+        };
+        let mut workspaces = side.workspaces.clone();
+        for before in &base.workspaces {
+            let stays = |terminal: &SavedTerminal| match terminal {
+                SavedTerminal::Host(id) => self.kept.contains(&EntryId::Host(*id)),
+                SavedTerminal::LocalShell => false,
+            };
+            let mut terminals = before.layout.terminals();
+            if !terminals.any(|terminal| is_gone(terminal) && stays(terminal)) {
+                continue;
+            }
+            let left = before.layout.clone().without(is_gone);
+            let after = workspaces.iter_mut().find(|it| it.id == before.id);
+            match (after, left) {
+                (Some(after), Some(left)) if after.layout == left => {
+                    after.layout = before.layout.clone();
+                }
+                (None, None) => {
+                    self.kept.insert(EntryId::Workspace(before.id));
+                    workspaces.push(before.clone());
+                }
+                _ => {}
+            }
+        }
+        workspaces
     }
 
     fn is_changed<T: Values>(&self, before: &T, after: &T) -> bool {

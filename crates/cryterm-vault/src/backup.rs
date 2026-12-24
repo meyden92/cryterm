@@ -51,9 +51,9 @@ struct BackupContents {
     #[serde(default)]
     snippets: Vec<Snippet>,
     known_hosts: Vec<KnownHost>,
-    /// Since version 3.
+    /// Since version 3. An older Backup leaves what applies.
     #[serde(default)]
-    risky_patterns: Vec<String>,
+    risky_patterns: Option<Vec<String>>,
     /// Since version 3. An older Backup leaves what applies.
     #[serde(default)]
     terminal: Option<TerminalSettings>,
@@ -112,7 +112,7 @@ impl Backup {
             port_forwards: self.contents.port_forwards,
             snippets: self.contents.snippets,
             known_hosts: self.contents.known_hosts,
-            risky_patterns: self.contents.risky_patterns,
+            risky_patterns: self.contents.risky_patterns.unwrap_or(rest.risky_patterns),
             terminal: self.contents.terminal.unwrap_or(rest.terminal),
             shortcuts: self.contents.shortcuts.unwrap_or(rest.shortcuts),
             conflicts: self.contents.conflicts,
@@ -189,7 +189,7 @@ impl PreparedBackup {
             port_forwards,
             snippets,
             known_hosts,
-            risky_patterns,
+            risky_patterns: Some(risky_patterns),
             terminal: Some(terminal),
             shortcuts: Some(shortcuts),
             conflicts,
@@ -350,7 +350,7 @@ mod tests {
             port_forwards: Vec::new(),
             snippets: Vec::new(),
             known_hosts: Vec::new(),
-            risky_patterns: Vec::new(),
+            risky_patterns: None,
             terminal: None,
             shortcuts: None,
             conflicts: Vec::new(),

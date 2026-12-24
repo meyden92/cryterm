@@ -9,7 +9,14 @@ const WHOLE: u32 = 1000;
 
 /// Terminals and how the space is divided among them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    into = "Vec<Node<T>>",
+    try_from = "Vec<Node<T>>",
+    bound(
+        serialize = "T: Clone + Serialize",
+        deserialize = "T: Deserialize<'de>"
+    )
+)]
 pub enum Layout<T> {
     Terminal(T),
     /// At least two parts, none of them a split along the same axis.
@@ -19,8 +26,7 @@ pub enum Layout<T> {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LayoutPart<T> {
     /// In thousandths. Those of all parts add up to 1000.
     pub share: u16,
@@ -41,6 +47,64 @@ pub enum Side {
     Right,
     Above,
     Below,
+}
+
+/// What the file has of a layout, as a list in which every split comes right before its
+/// parts. `serde_json` does not read what is nested as deeply as a layout can be.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Node<T> {
+    Terminal(T),
+    Split { axis: SplitAxis, shares: Vec<u16> },
+}
+
+impl<T> From<Layout<T>> for Vec<Node<T>> {
+    fn from(layout: Layout<T>) -> Self {
+        let mut nodes = Self::new();
+        let mut left = vec![layout];
+        while let Some(layout) = left.pop() {
+            match layout {
+                Layout::Terminal(terminal) => nodes.push(Node::Terminal(terminal)),
+                Layout::Split { axis, parts } => {
+                    let shares = parts.iter().map(|part| part.share).collect();
+                    nodes.push(Node::Split { axis, shares });
+                    left.extend(parts.into_iter().rev().map(|part| part.layout));
+                }
+            }
+        }
+        nodes
+    }
+}
+
+/// Only finds out whether the parts of all splits are there.
+impl<T> TryFrom<Vec<Node<T>>> for Layout<T> {
+    type Error = &'static str;
+
+    fn try_from(nodes: Vec<Node<T>>) -> Result<Self, Self::Error> {
+        // From the back, so that the parts of a split are there before it, the first of
+        // them on top.
+        let mut ready = Vec::new();
+        for node in nodes.into_iter().rev() {
+            let layout = match node {
+                Node::Terminal(terminal) => Self::Terminal(terminal),
+                Node::Split { axis, shares } => {
+                    let parts = shares.into_iter().map(|share| {
+                        let layout = ready.pop()?;
+                        Some(LayoutPart { share, layout })
+                    });
+                    let parts = parts.collect::<Option<_>>();
+                    let parts = parts.ok_or("a part of a split is missing")?;
+                    Self::Split { axis, parts }
+                }
+            };
+            ready.push(layout);
+        }
+        let layout = ready.pop().ok_or("the layout is empty")?;
+        match ready.is_empty() {
+            true => Ok(layout),
+            false => Err("there is more than one layout"),
+        }
+    }
 }
 
 impl<T> Layout<T> {
