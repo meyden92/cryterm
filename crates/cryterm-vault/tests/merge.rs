@@ -1545,9 +1545,7 @@ fn different_details_of_the_new_kinds_come_together() {
 fn without_a_common_state_the_same_entries_of_the_new_kinds_become_one() {
     let (_dir, vault, mut own) = setup();
     let (_other_dir, _, mut server) = setup();
-    for sealed in [&mut server.keys[0].private_key] {
-        *sealed = seal(&vault, "the same");
-    }
+    server.keys[0].private_key = seal(&vault, "the same");
     for contents in [&mut own, &mut server] {
         contents.identities[0].login.password = None;
         contents.hosts[1].login = HostLogin::Own(login("ferryman"));
