@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime};
 
 use cryterm_ssh::load_private_key;
 use cryterm_vault::{
-    Contents, Device, DeviceKeys, HostLogin, Identity, IdentityId, KdfCost, KnownHost, Login,
-    Password, SecretText, Vault,
+    Backspace, Contents, CursorShape, CursorStyle, Device, DeviceKeys, FontSize, HostLogin,
+    Identity, IdentityId, KdfCost, KnownHost, Login, OwnTerminalSettings, Password, SecretText,
+    TerminalFont, Theme, Vault,
 };
 use gpui_kit::{
     Role, TestAppContext, px,
@@ -253,6 +254,54 @@ async fn puts_every_detail_into_words(cx: &mut TestAppContext) {
     window.update(|window, cx| window.within(last).click("bring-back", cx));
     window.settle();
     assert!(window.vault(|vault, _| *vault.contents().unwrap() == before));
+}
+
+#[gpui_kit::test]
+async fn puts_the_terminal_settings_of_a_host_into_words(cx: &mut TestAppContext) {
+    let mut window = open(host("terminal"), cx).await;
+    window.resize(1280., 1600.);
+    change(&mut window, |contents| {
+        contents.hosts[0].is_production = true;
+        contents.hosts[0].terminal = OwnTerminalSettings {
+            theme: Some(Theme::SolarizedLight),
+            font: Some(TerminalFont::Installed("invented font".to_owned())),
+            font_size: FontSize::new(17),
+            cursor: Some(CursorStyle {
+                shape: CursorShape::Bar,
+                blinks: true,
+            }),
+            backspace: Some(Backspace::ControlH),
+        };
+    })
+    .await;
+    window.click("show-all-changes");
+    let before = [
+        "Backspace: Same as in settings",
+        "Cursor: Same as in settings",
+        "Font size: Same as in settings",
+        "Font: Same as in settings",
+        "Theme: Same as in settings",
+        "Production host: No",
+    ];
+    assert_eq!(past(&mut window), before);
+    change(&mut window, |contents| {
+        contents.hosts[0].is_production = false;
+        contents.hosts[0].terminal = OwnTerminalSettings::default();
+    })
+    .await;
+    let own = [
+        "Backspace: Control-H (^H)",
+        "Cursor: Bar, blinking",
+        "Font size: 17 px",
+        "Font: invented font",
+        "Theme: Solarized Light",
+        "Production host: Yes",
+    ];
+    assert_eq!(past(&mut window)[..6], own);
+
+    bring_back(&mut window, 4);
+    let theme = window.vault(|vault, _| vault.contents().unwrap().hosts[0].terminal.theme);
+    assert!(theme == Some(Theme::SolarizedLight));
 }
 
 #[gpui_kit::test]

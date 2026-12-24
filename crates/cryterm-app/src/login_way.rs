@@ -7,7 +7,7 @@ use cryterm_ssh::{
     UnusableHostKey, parse_private_key,
 };
 use cryterm_ui::DetailList;
-use cryterm_vault::{self as vault, Host, SecretText, VaultError};
+use cryterm_vault::{self as vault, Host, HostId, SecretText, VaultError};
 use gpui_kit::{
     App, Context, DismissEvent, Entity, EventEmitter, SharedString, Subscription, Task, Window,
     component::{
@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    Hosts,
+    ConnectionQueue, Hosts, Place, Start,
     form_dialog::open_form_dialog,
     login_dialog::{LoginAnswers, LoginDialog},
     route::Waypoint,
@@ -41,6 +41,8 @@ pub(crate) struct LoginWay {
     stop: usize,
     may_ask: bool,
     question: Option<Question>,
+    /// As long as the connection is being set up and does not wait for the user.
+    place: Option<Place>,
     /// The user wants to save them once the Hosts at these places on the way have
     /// accepted them.
     passwords_to_save: Vec<(usize, SecretText)>,
@@ -90,13 +92,21 @@ impl LoginWay {
             stop: 0,
             may_ask: false,
             question: None,
+            place: None,
             passwords_to_save: Vec::new(),
         }
     }
 
-    /// Gets the private keys, the passwords and the confirmed host keys. The Host itself
-    /// comes last. Dropping the task gives up.
-    pub fn begin(&mut self, host: Host, cx: &mut Context<Self>) -> Task<Result<Vec<Hop>, NoStart>> {
+    /// Waits for a place in the [`ConnectionQueue`], and then gets the private keys, the
+    /// passwords and the confirmed host keys. The Host itself comes last. Dropping the
+    /// task gives up.
+    pub fn begin(
+        &mut self,
+        host: Host,
+        start: Start,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<Hop>, NoStart>> {
+        self.place = None;
         self.passwords_to_save.clear();
         self.stop = 0;
         let way = self.hosts.read(cx).way(&host, cx);
@@ -104,16 +114,12 @@ impl LoginWay {
         if self.way.is_empty() {
             return Task::ready(Err(NoStart::WithoutKey));
         }
-        let logins = self.way.iter();
-        let logins = logins.map(|waypoint| read_login(&self.hosts, &waypoint.login, cx));
-        let logins: Vec<_> = logins.collect();
-        // Only now, because the Vault does one after the other and writing takes
-        // longer.
-        self.hosts
-            .update(cx, |hosts, cx| hosts.mark_used(host.id, cx))
-            .detach();
+        let place = ConnectionQueue::wait(start, cx);
         let way = cx.entity();
         cx.spawn(async move |_, cx| {
+            // Free again if the logins cannot be read.
+            let place = place.await;
+            let logins = way.update(cx, |way, cx| way.read_logins(host.id, cx));
             let mut read = Vec::new();
             for (stop, login) in logins.into_iter().enumerate() {
                 match login.await {
@@ -124,8 +130,29 @@ impl LoginWay {
                     }
                 }
             }
-            way.update(cx, |way, cx| way.hops(read, cx))
+            way.update(cx, |way, cx| {
+                let hops = way.hops(read, cx)?;
+                way.place = Some(place);
+                Ok(hops)
+            })
         })
+    }
+
+    /// Reads what the Hosts on the way need for their logins.
+    fn read_logins(
+        &self,
+        host: HostId,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<Login, NoStart>>> {
+        let logins = self.way.iter();
+        let logins = logins.map(|waypoint| read_login(&self.hosts, &waypoint.login, cx));
+        let logins = logins.collect();
+        // Only now, because the Vault does one after the other and writing takes
+        // longer.
+        self.hosts
+            .update(cx, |hosts, cx| hosts.mark_used(host, cx))
+            .detach();
+        logins
     }
 
     /// There is a login for every Host on the way.
@@ -183,7 +210,8 @@ impl LoginWay {
         }
     }
 
-    /// The Hosts before this one have accepted their passwords.
+    /// The Hosts before this one have accepted their passwords. The connection goes on
+    /// without its place in the queue, because the Host does not wait for long.
     pub fn ask(
         &mut self,
         stop: Stop,
@@ -192,6 +220,7 @@ impl LoginWay {
         cx: &mut Context<Self>,
     ) {
         self.go_to(stop, cx);
+        self.place = None;
         if let HostQuestion::Login(prompt) = &question {
             let is_over = match prompt.question() {
                 // The Host has not accepted the last one, or wants another.
@@ -247,11 +276,13 @@ impl LoginWay {
     /// connection, so it notifies nobody.
     pub fn refuse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.take_prompt(window, cx);
+        self.place = None;
         self.passwords_to_save.clear();
     }
 
     /// All Hosts have accepted their logins.
     pub fn connected(&mut self, cx: &mut Context<Self>) {
+        self.place = None;
         self.stop = self.place_of(Stop::Target);
         self.save_passwords(self.way.len(), cx);
         if let Some(Waypoint { host, login }) = self.way.last() {
@@ -269,6 +300,7 @@ impl LoginWay {
         cx: &mut Context<Self>,
     ) {
         self.take_prompt(window, cx);
+        self.place = None;
         self.stop = self.place_of(stop);
         let accepted = match reason {
             // Says nothing about the logins.

@@ -8,7 +8,7 @@ use cryterm_app::SessionState;
 use cryterm_vault::{
     Conflict, ConflictId, Contents, Device, DeviceKeys, EntryValue, Host, HostId, HostLogin,
     HostValue, Identity, IdentityId, IdentityValue, KeyId, KeyValue, Login, Password, SealedSecret,
-    SecretText, Vault,
+    SecretText, Theme, Vault,
 };
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
@@ -327,6 +327,24 @@ async fn connects_only_after_an_answer(cx: &mut TestAppContext) {
     assert_eq!(first_host(&mut window).port, port);
     assert_eq!(contents(&mut window, count), 1);
     assert_eq!(window.terminal_focused(), Some(true));
+}
+
+/// These say nothing about the way to the Host.
+#[gpui_kit::test]
+async fn connects_in_spite_of_conflicts_about_the_terminal(cx: &mut TestAppContext) {
+    let (listener, atlas) = listening("terminal");
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    dispute_host(&mut window, HostValue::Theme(Some(Theme::Nord)));
+    dispute_host(&mut window, HostValue::IsProduction(true));
+    select(&mut window, 0);
+    let rows = conflicts(&mut window);
+    for (row, text) in rows.iter().zip(["Theme", "Production host"]) {
+        assert!(row.contains(text), "{row}");
+    }
+    assert_eq!(rows.len(), 2);
+    connect(&mut window);
+    assert!(window.dialogs().is_empty());
+    let _connection = accept(&listener);
 }
 
 /// Its tab stays, and so does what the user decides there.
