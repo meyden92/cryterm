@@ -7,6 +7,7 @@
 // checked before it sees one.
 
 import CryptoKit
+import CryptoTokenKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -73,6 +74,23 @@ private func wrappingKey(
         outputByteCount: 32)
 }
 
+/// Loads the key in the Secure Enclave. A reference that names none never will, but
+/// any other error may pass.
+private func loadKey(
+    _ reference: Data, _ context: LAContext
+) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
+    do {
+        return try SecureEnclave.P256.KeyAgreement.PrivateKey(
+            dataRepresentation: reference, authenticationContext: context)
+    } catch let error as NSError
+        where error.domain == TKErrorDomain
+        && [TKError.Code.corruptedData.rawValue, TKError.Code.badParameter.rawValue]
+            .contains(error.code)
+    {
+        throw Refusal(outcome: .invalidated)
+    }
+}
+
 /// Looks for the reason also in what has caused the error, because CryptoKit may
 /// wrap what comes from the dialog.
 private func outcome(of error: Error) -> Outcome {
@@ -81,7 +99,9 @@ private func outcome(of error: Error) -> Outcome {
     while let error = next {
         if error.domain == LAErrorDomain {
             switch LAError.Code(rawValue: error.code) {
-            case .userCancel, .appCancel, .systemCancel, .userFallback: return .cancelled
+            // The context is invalid once the question is withdrawn.
+            case .userCancel, .appCancel, .systemCancel, .userFallback, .invalidContext:
+                return .cancelled
             case .biometryNotEnrolled: return .notSetUp
             case .biometryNotAvailable, .biometryLockout, .notInteractive, .passcodeNotSet:
                 return .unavailable
@@ -151,25 +171,40 @@ public func seal(
     } catch { return fail(error, failure) }
 }
 
+/// Makes the `LAContext` of a single question, which `release` has to end.
+@_cdecl("cryterm_quick_unlock_question")
+public func question() -> UnsafeMutableRawPointer {
+    Unmanaged.passRetained(LAContext()).toOpaque()
+}
+
+/// Closes the dialog of `open`, also from another thread, or keeps it from appearing.
+@_cdecl("cryterm_quick_unlock_withdraw")
+public func withdraw(_ question: UnsafeMutableRawPointer) {
+    Unmanaged<LAContext>.fromOpaque(question).takeUnretainedValue().invalidate()
+}
+
+@_cdecl("cryterm_quick_unlock_release")
+public func release(_ question: UnsafeMutableRawPointer) {
+    Unmanaged<LAContext>.fromOpaque(question).release()
+}
+
 /// Shows the dialog of Touch ID and blocks until the user has answered. Whatever
 /// will never work again is refused without it.
 @_cdecl("cryterm_quick_unlock_open")
 public func open(
-    _ envelope: UnsafePointer<UInt8>, _ length: Int, _ reason: UnsafePointer<CChar>,
-    _ key: UnsafeMutablePointer<UInt8>, _ failure: UnsafeMutablePointer<CChar>
+    _ question: UnsafeMutableRawPointer, _ envelope: UnsafePointer<UInt8>, _ length: Int,
+    _ reason: UnsafePointer<CChar>, _ key: UnsafeMutablePointer<UInt8>,
+    _ failure: UnsafeMutablePointer<CChar>
 ) -> Int32 {
     guard let envelope = Envelope(Data(bytes: envelope, count: length))
     else { return Outcome.invalidated.rawValue }
     do {
-        let context = LAContext()
+        let context = Unmanaged<LAContext>.fromOpaque(question).takeUnretainedValue()
         context.localizedReason = String(cString: reason)
         guard try enrolledFingers(context) == envelope.fingers else {
             throw Refusal(outcome: .invalidated)
         }
-        // Fails for a key of another device.
-        guard let enclave = try? SecureEnclave.P256.KeyAgreement.PrivateKey(
-            dataRepresentation: envelope.reference, authenticationContext: context)
-        else { throw Refusal(outcome: .invalidated) }
+        let enclave = try loadKey(envelope.reference, context)
         let secret = try enclave.sharedSecretFromKeyAgreement(with: envelope.oneTime)
         var opened = try AES.GCM.open(
             envelope.box, using: wrappingKey(secret, envelope.oneTime, enclave.publicKey))

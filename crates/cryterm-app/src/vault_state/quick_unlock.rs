@@ -11,7 +11,8 @@ use super::{
     OTHER_SECRET, OpenedVault, VaultPhase, VaultState, explain, note_entered_password, reveal,
 };
 use crate::quick_unlock::{
-    Availability, QuickUnlockError, QuickUnlocker, delete_envelope, read_envelope, write_envelope,
+    Asked, Availability, QuickUnlockError, QuickUnlocker, delete_envelope, read_envelope,
+    write_envelope,
 };
 
 /// How long Quick Unlock works after the Master Password was entered.
@@ -88,12 +89,13 @@ enum Refusal {
 
 #[derive(Default)]
 pub(super) struct QuickUnlockState {
-    /// When it was last looked at.
+    /// When it was last looked at. `None` until the system has answered once.
     availability: Option<Availability>,
     /// The one in the file. `None` while Quick Unlock is off.
     envelope: Option<Vec<u8>>,
-    /// Waits for the answer of the user. Without this, it counts no more.
-    asking: Option<Task<()>>,
+    /// The question that is open, and the task that waits for the answer. Without this,
+    /// the dialog closes and an answer counts no more.
+    asking: Option<(Asked, Task<()>)>,
     problem: Option<QuickUnlockProblem>,
     /// It was on until its envelope became useless.
     is_offered: bool,
@@ -105,8 +107,11 @@ impl VaultState {
         self.quick_unlock.availability
     }
 
+    /// Whether it is on. Not before the system has answered whether it supports it.
     pub(crate) fn has_quick_unlock(&self) -> bool {
+        let availability = self.quick_unlock.availability;
         self.quick_unlock.envelope.is_some()
+            && availability.is_some_and(|it| it != Availability::Unsupported)
     }
 
     /// Whether the user can still open the locked Vault in the dialog of the system.
@@ -139,35 +144,35 @@ impl VaultState {
 
     /// Finds out whether Quick Unlock is on for the Vault in the folder.
     pub(super) fn find_quick_unlock(&mut self, vault: VaultId, cx: &mut Context<Self>) {
-        let Some(system) = QuickUnlocker::system(cx) else {
-            return;
-        };
         let dir = self.dir.clone();
-        let find = move |_: &mut Option<Vault>| {
-            let availability = system.availability();
-            let is_supported = availability != Availability::Unsupported;
-            let envelope = is_supported.then(|| read_envelope(&dir, vault)).flatten();
-            (availability, envelope)
-        };
-        let finish = |state: &mut Self, (availability, envelope), cx: &mut Context<Self>| {
-            state.quick_unlock.availability = Some(availability);
+        let finish = |state: &mut Self, envelope, cx: &mut Context<Self>| {
             state.quick_unlock.envelope = envelope;
             cx.notify();
         };
-        self.enqueue(find, finish, cx).detach();
+        self.enqueue(move |_| read_envelope(&dir, vault), finish, cx)
+            .detach();
+        self.check_quick_unlock(cx);
     }
 
-    /// Looks again whether Quick Unlock can be used, which the user can change.
+    /// Looks again whether Quick Unlock can be used, which the user can change. Nothing
+    /// else waits for the system, which may take forever.
     pub(crate) fn check_quick_unlock(&mut self, cx: &mut Context<Self>) {
-        let Some(system) = QuickUnlocker::system(cx) else {
+        let Some(unlocker) = cx.try_global::<QuickUnlocker>() else {
             return;
         };
-        let finish = |state: &mut Self, availability, cx: &mut Context<Self>| {
-            state.quick_unlock.availability = Some(availability);
-            cx.notify();
-        };
-        self.enqueue(move |_| system.availability(), finish, cx)
-            .detach();
+        let checked = unlocker.check();
+        cx.spawn(async move |state, cx| {
+            // Fails when the check has crashed.
+            let Ok(availability) = checked.await else {
+                return;
+            };
+            // Fails when the state is gone.
+            let _ = state.update(cx, |state, cx| {
+                state.quick_unlock.availability = Some(availability);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Switches Quick Unlock on for the open Vault, or tells the user why not.
@@ -255,9 +260,9 @@ impl VaultState {
         let Some(unlocker) = cx.try_global::<QuickUnlocker>() else {
             return;
         };
-        let answered = unlocker.open(envelope);
+        let (asked, answered) = unlocker.open(envelope);
         self.quick_unlock.problem = None;
-        self.quick_unlock.asking = Some(cx.spawn(async move |state, cx| {
+        let follow = cx.spawn(async move |state, cx| {
             let no_answer = || Err(QuickUnlockError::Failed("no answer".to_owned()));
             let mut answer = Some(answered.await.unwrap_or_else(|_| no_answer()));
             // Fails when the state is gone.
@@ -266,7 +271,8 @@ impl VaultState {
             {
                 others.await;
             }
-        }));
+        });
+        self.quick_unlock.asking = Some((asked, follow));
         cx.notify();
     }
 
@@ -335,7 +341,7 @@ impl VaultState {
         cx.notify();
     }
 
-    /// The answer to a question that is still open counts no more.
+    /// Closes the dialog of the system if it is still open. Its answer counts no more.
     pub(crate) fn stop_asking_for_quick_unlock(&mut self, cx: &mut Context<Self>) {
         self.quick_unlock.asking = None;
         cx.notify();
@@ -350,7 +356,9 @@ impl VaultState {
     /// See [`Self::discard_former_key`] and [`Self::lock_out`].
     pub(super) fn discard_quick_unlock(&mut self, cx: &mut Context<Self>) {
         self.end_quick_unlock(cx);
-        if self.has_quick_unlock() {
+        let is_supported = self.quick_unlock.availability != Some(Availability::Unsupported);
+        // Also while the system has not answered yet.
+        if self.quick_unlock.envelope.is_some() && is_supported {
             self.quick_unlock.is_offered = true;
         } else if self.contents().is_some() {
             // It is off, but the user may be switching it on with the new password.

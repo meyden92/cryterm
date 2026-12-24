@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use cryterm_vault::{Password, RecoveryCode, VaultError};
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, IntoElement, Render, Subscription, TestSupportExt,
@@ -12,7 +14,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    Sessions, VaultEvent, VaultPhase, VaultState,
+    AutoLocker, Sessions, VaultEvent, VaultPhase, VaultState,
+    auto_locker::Slept,
     new_password_form::{NewPasswordForm, Purpose},
     recovery_code_form::RecoveryCodeForm,
     restore_form::RestoreForm,
@@ -25,6 +28,9 @@ use crate::{
     vault_state::{OTHER_SECRET, explain},
 };
 
+/// How long after a press of a key the user may still be typing.
+const TYPING_PAUSE: Duration = Duration::from_secs(3);
+
 /// What the lock screen offers.
 enum Form {
     Unlock,
@@ -34,7 +40,8 @@ enum Form {
     StartOver(Entity<StartOverForm>),
 }
 
-/// When the lock screen asks for Quick Unlock by itself, which it does once at most.
+/// When the lock screen asks for Quick Unlock by itself, which it does once at most, and
+/// once more after the computer has slept.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OwnQuestion {
     /// As soon as the window is active and the Vault can be opened that way.
@@ -62,6 +69,7 @@ enum SigningIn {
 pub(crate) struct LockScreen {
     vault: Entity<VaultState>,
     sessions: Entity<Sessions>,
+    auto_locker: Entity<AutoLocker>,
     form: Form,
     /// Only for a Vault with a Master Password.
     password: Entity<InputState>,
@@ -76,7 +84,9 @@ pub(crate) struct LockScreen {
     /// Another device has removed this one, which has locked the Vault.
     was_removed: bool,
     own_question: OwnQuestion,
-    _subscriptions: [Subscription; 4],
+    /// When a key was last pressed, unless it has submitted something since then.
+    last_key: Option<Instant>,
+    _subscriptions: [Subscription; 6],
 }
 
 impl LockScreen {
@@ -84,6 +94,7 @@ impl LockScreen {
     pub fn new(
         vault: Entity<VaultState>,
         sessions: Entity<Sessions>,
+        auto_locker: Entity<AutoLocker>,
         is_locked_by_hand: bool,
         was_removed: bool,
         window: &mut Window,
@@ -94,6 +105,7 @@ impl LockScreen {
                 .masked(true)
                 .placeholder("Master password")
         });
+        let screen = cx.weak_entity();
         Self {
             _subscriptions: [
                 cx.observe_in(&vault, window, |screen, _, window, cx| {
@@ -129,9 +141,25 @@ impl LockScreen {
                         screen.unlock(window, cx);
                     }
                 }),
+                cx.subscribe_in(&auto_locker, window, |screen, _, _: &Slept, window, cx| {
+                    screen.ask_after_sleep(cx);
+                    screen.ask_by_itself(window, cx);
+                }),
+                // Unlike the field, it also gets the keys while the Vault is busy.
+                cx.intercept_keystrokes(move |_, _, cx| {
+                    let now = cx.background_executor().now();
+                    // Fails when the Vault is open.
+                    let _ = screen.update(cx, |screen, cx| {
+                        // Whoever signs in has no field for anything secret.
+                        if !matches!(screen.form, Form::Unlock) || !screen.is_synced(cx) {
+                            screen.last_key = Some(now);
+                        }
+                    });
+                }),
             ],
             vault,
             sessions,
+            auto_locker,
             form: Form::Unlock,
             password,
             signing_in: SigningIn::No,
@@ -143,6 +171,7 @@ impl LockScreen {
                 true => OwnQuestion::AfterReturn,
                 false => OwnQuestion::Due,
             },
+            last_key: None,
         }
     }
 
@@ -151,9 +180,21 @@ impl LockScreen {
         if self.own_question == OwnQuestion::Due
             && matches!(self.form, Form::Unlock)
             && window.is_window_active()
+            && !self.auto_locker.read(cx).is_asleep()
             && self.vault.read(cx).is_ready_for_quick_unlock()
         {
             self.ask_for_quick_unlock(cx);
+        }
+    }
+
+    /// The computer goes to sleep or wakes up. The system may end a question that was open
+    /// before, and the user would find only the button when they come back.
+    fn ask_after_sleep(&mut self, cx: &mut Context<Self>) {
+        let is_in_browser = matches!(self.signing_in, SigningIn::InBrowser { .. });
+        if matches!(self.form, Form::Unlock) && !is_in_browser {
+            self.own_question = OwnQuestion::Due;
+            self.vault
+                .update(cx, |vault, cx| vault.stop_asking_for_quick_unlock(cx));
         }
     }
 
@@ -178,13 +219,19 @@ impl LockScreen {
     }
 
     /// Whether there is a part of the Master Password or the Recovery Code that was not
-    /// submitted.
+    /// submitted, or the user has just pressed a key. The field may be empty then, because
+    /// they are starting anew or the Vault is still busy with what they entered before.
     pub fn is_typing(&self, cx: &App) -> bool {
-        match &self.form {
-            Form::Unlock => !typed_secret(&self.password, cx).as_str().is_empty(),
-            Form::RecoveryCode(form) => form.read(cx).is_typing(cx),
-            _ => false,
-        }
+        let now = cx.background_executor().now();
+        let is_pressing_keys = self
+            .last_key
+            .is_some_and(|at| now.duration_since(at) < TYPING_PAUSE);
+        is_pressing_keys
+            || match &self.form {
+                Form::Unlock => !typed_secret(&self.password, cx).as_str().is_empty(),
+                Form::RecoveryCode(form) => form.read(cx).is_typing(cx),
+                _ => false,
+            }
     }
 
     fn is_synced(&self, cx: &App) -> bool {
@@ -210,12 +257,14 @@ impl LockScreen {
     }
 
     fn show_recovery_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vault = self.vault.clone();
+        let (vault, screen) = (self.vault.clone(), cx.weak_entity());
         let unlock = move |code: RecoveryCode, cx: &mut App| {
             // The key in the credential store may be opening the Vault just now.
             if matches!(vault.read(cx).phase(), VaultPhase::Busy) {
                 return None;
             }
+            // Fails when the lock screen is gone.
+            let _ = screen.update(cx, |screen, _| screen.last_key = None);
             let unlock = |vault: &mut VaultState, cx: &mut Context<_>| {
                 vault.unlock_with_recovery_code(code, cx)
             };
@@ -251,6 +300,7 @@ impl LockScreen {
         }
         self.password
             .update(cx, |password, cx| password.set_value("", window, cx));
+        self.last_key = None;
         // The button may have it.
         self.focus(window, cx);
         let password = Password::new(typed.as_str());
@@ -326,6 +376,8 @@ impl LockScreen {
                     if matches!(screen.signing_in, SigningIn::Failed(_)) {
                         screen.signing_in = SigningIn::No;
                     }
+                    // Pressing the button is not typing.
+                    screen.last_key = None;
                     screen.ask_for_quick_unlock(cx);
                     // The button has it now.
                     screen.focus(window, cx);
