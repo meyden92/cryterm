@@ -123,9 +123,12 @@ impl AppWindow {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
-        let port_forwards = cx.new(|cx| PortForwards::new(vault.clone(), cx));
         let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+        let port_forwards = cx.new(|cx| {
+            let (hosts, sessions) = (hosts.clone(), sessions.clone());
+            PortForwards::new(hosts, sessions, vault.clone(), window, cx)
+        });
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
         let app_window = cx.weak_entity();
@@ -182,9 +185,7 @@ impl AppWindow {
                         && app_window.vault.update(cx, VaultState::lock_out)
                     {
                         app_window.was_removed = true;
-                        app_window
-                            .sessions
-                            .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                        app_window.end_connections(window, cx);
                     }
                 }),
             ],
@@ -204,6 +205,14 @@ impl AppWindow {
             approval: None,
             has_ended_approval: false,
         }
+    }
+
+    /// Ends all Sessions and Port Forwards without asking.
+    fn end_connections(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sessions
+            .update(cx, |sessions, cx| sessions.close_all(window, cx));
+        self.port_forwards
+            .update(cx, |forwards, cx| forwards.stop_all(window, cx));
     }
 
     /// Changes to the screen that belongs to the state of the Vault.
@@ -273,6 +282,8 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.hide(window, cx));
+        self.port_forwards
+            .update(cx, |forwards, cx| forwards.hide(window, cx));
         let hint = match self.vault.read(cx).sync_server() {
             Some(_) => SYNCED_CODE_HINT,
             None => {
@@ -313,6 +324,8 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.lock(window, cx));
+        self.port_forwards
+            .update(cx, |forwards, cx| forwards.lock(window, cx));
         let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
         let by_hand = mem::take(&mut self.is_locked_by_hand);
         let was_removed = mem::take(&mut self.was_removed);
@@ -342,6 +355,8 @@ impl AppWindow {
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
+        self.port_forwards
+            .update(cx, |forwards, cx| forwards.unlock(window, cx));
         if self.is_still_typing {
             window.blur(cx);
         }
@@ -386,8 +401,7 @@ impl AppWindow {
                 return;
             }
             VaultEvent::Replaced => {
-                self.sessions
-                    .update(cx, |sessions, cx| sessions.close_all(window, cx));
+                self.end_connections(window, cx);
                 None
             }
             VaultEvent::RestoringStopped => return self.close_dialogs_and_drags(window, cx),
@@ -436,6 +450,10 @@ impl AppWindow {
         &self.hosts
     }
 
+    pub fn port_forwards(&self) -> &Entity<PortForwards> {
+        &self.port_forwards
+    }
+
     pub fn sessions(&self) -> &Entity<Sessions> {
         &self.sessions
     }
@@ -480,6 +498,7 @@ impl AppWindow {
                     groups: vec![
                         command_palette::sessions(self.sessions.read(cx), cx),
                         command_palette::hosts(self.hosts.read(cx), cx),
+                        command_palette::port_forwards(self.port_forwards.read(cx), cx),
                         command_palette::areas(),
                         command_palette::commands(self, cx),
                     ],
@@ -573,6 +592,17 @@ impl AppWindow {
                         .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                 }
             }
+            Command::TogglePortForward(id) => {
+                let forwards = self.port_forwards.read(cx);
+                if !forwards.state(id).goes_on() && forwards.obstacle(id, cx).is_some() {
+                    // The side panel tells why.
+                    let area = self.show_with_side_panel::<ForwardingArea>(window, cx);
+                    area.update(cx, |area, cx| area.select(id, window, cx));
+                } else {
+                    self.port_forwards
+                        .update(cx, |forwards, cx| forwards.toggle(id, window, cx));
+                }
+            }
             Command::QuickConnect(target) => {
                 let hosts = self.hosts.read(cx);
                 if let Some(host) = hosts.for_target(&target, cx) {
@@ -660,6 +690,7 @@ impl AppWindow {
     /// unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
         self.sessions.read(cx).live(cx).next().is_some()
+            || self.port_forwards.read(cx).active() > 0
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
             || !self.context().unsaved_input(cx).is_empty()
@@ -688,6 +719,10 @@ impl AppWindow {
             cx.observe_in(&forwarding_area, window, |app_window, _, window, cx| {
                 app_window.review_close_question(window, cx);
             });
+        let running_changes =
+            cx.observe_in(&self.port_forwards, window, |app_window, _, window, cx| {
+                app_window.review_close_question(window, cx);
+            });
         let tabs = self.sessions.read(cx).tabs().to_vec();
         let changes = tabs.iter().map(|tab| {
             cx.observe_in(tab, window, |app_window, _, window, cx| {
@@ -696,7 +731,12 @@ impl AppWindow {
         });
         self.close_question = Some(CloseQuestion {
             _changes: changes
-                .chain([hosts_changes, keys_changes, forwarding_changes])
+                .chain([
+                    hosts_changes,
+                    keys_changes,
+                    forwarding_changes,
+                    running_changes,
+                ])
                 .collect(),
             dialog: ask_to_close(self, window, cx),
         });
@@ -704,14 +744,15 @@ impl AppWindow {
     }
 
     /// Takes the question back when there is nothing left to ask. But the question
-    /// of a tab would get the keys meant for this one.
+    /// of a Host would get the keys meant for this one.
     fn review_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab_waits = self
             .sessions
             .read(cx)
             .active()
             .is_some_and(|tab| tab.read(cx).state().needs_answer());
-        if !tab_waits && !self.has_reason_to_ask(cx) {
+        let host_waits = tab_waits || self.port_forwards.read(cx).needs_answer();
+        if !host_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
     }
@@ -1003,6 +1044,8 @@ impl AppWindow {
     }
 
     fn navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let forwarding = self.find_area::<ForwardingArea>().0;
+        let ended = self.port_forwards.read(cx).needs_user();
         let areas = |at_bottom| {
             let areas = AREAS.iter().enumerate();
             let areas = areas.filter(move |(_, area)| area.at_bottom == at_bottom);
@@ -1012,6 +1055,14 @@ impl AppWindow {
                     .icon(Icon::new(area.icon))
                     .text_size(tokens::FONT_SIZE_M)
                     .active(index == self.area)
+                    .when(ended && index == forwarding, |item| {
+                        let label = format!("{}, a port forward has stopped by itself", area.name);
+                        item.accessibility_label(label).suffix(|_, _| {
+                            Icon::new(IconName::TriangleAlert)
+                                .size(tokens::FONT_SIZE_M)
+                                .text_color(Hsla::from(tokens::DANGER))
+                        })
+                    })
                     .on_click(cx.listener(move |app_window, _, _, cx| {
                         app_window.choose_area(index, cx);
                     }))
@@ -1343,6 +1394,37 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
     deferred(title_bar.occlude()).with_priority(ABOVE_DIALOGS)
 }
 
+/// What goes on until the app quits.
+struct Ending {
+    verb: &'static str,
+    count: usize,
+    /// One of them.
+    what: &'static str,
+    /// The button if nothing else ends.
+    answer: &'static str,
+}
+
+/// The title and the main button of the question whether to quit.
+fn title_of_quitting(endings: &[Ending]) -> (String, &'static str) {
+    let endings: Vec<_> = endings.iter().filter(|ending| ending.count > 0).collect();
+    let answer = match endings.as_slice() {
+        [] => return ("Quit CryTerm?".to_owned(), "Quit"),
+        [ending] => ending.answer,
+        _ => "Close all",
+    };
+    let parts = endings.iter().map(
+        |Ending {
+             verb, count, what, ..
+         }| {
+            let plural = if *count == 1 { "" } else { "s" };
+            format!("{verb} {count} {what}{plural}")
+        },
+    );
+    let title = parts.collect::<Vec<_>>().join(" and ");
+    let (first, rest) = title.split_at(1);
+    (format!("{}{rest}?", first.to_uppercase()), answer)
+}
+
 /// Opens the question whether to close the window. It names everything that would
 /// end or be lost. Only its main button means yes.
 fn ask_to_close(
@@ -1351,6 +1433,7 @@ fn ask_to_close(
     cx: &mut Context<AppWindow>,
 ) -> DialogId {
     let sessions = app_window.sessions.clone();
+    let port_forwards = app_window.port_forwards.clone();
     let vault = app_window.vault.clone();
     let context = app_window.context();
     let app_window = cx.weak_entity();
@@ -1364,11 +1447,20 @@ fn ask_to_close(
             }
         };
         let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
-        let (title, answer) = match sessions.read(cx).live(cx).count() {
-            0 => ("Quit CryTerm?".to_owned(), "Quit"),
-            1 => ("Close 1 session?".to_owned(), "Close sessions"),
-            count => (format!("Close {count} sessions?"), "Close sessions"),
-        };
+        let (title, answer) = title_of_quitting(&[
+            Ending {
+                verb: "close",
+                count: sessions.read(cx).live(cx).count(),
+                what: "session",
+                answer: "Close sessions",
+            },
+            Ending {
+                verb: "stop",
+                count: port_forwards.read(cx).active(),
+                what: "port forward",
+                answer: "Stop and quit",
+            },
+        ]);
         let code = vault.read(cx).has_unconfirmed_code().then_some(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",

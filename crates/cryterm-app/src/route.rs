@@ -20,6 +20,11 @@ pub enum RouteError {
 /// Why nobody can connect to a Host.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Obstacle {
+    /// The Host is gone.
+    MissingHost,
+    HostInTrash {
+        name: String,
+    },
     Route(RouteError),
     /// `jump_host` is the name of the one on the way, or `None` for the Host itself.
     Login {
@@ -37,6 +42,8 @@ pub(crate) struct Waypoint {
 impl fmt::Display for Obstacle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingHost => f.write_str("The host is no longer in the vault."),
+            Self::HostInTrash { name } => write!(f, "The host {name} is in the trash."),
             Self::Route(RouteError::Missing) => {
                 f.write_str("A jump host on the way to this host is no longer in the vault.")
             }

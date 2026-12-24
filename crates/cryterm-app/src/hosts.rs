@@ -8,7 +8,7 @@ use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task
 
 use crate::{
     KnownHosts, QuickTarget, VaultState,
-    disputed_way::{DisputedWay, disputed_way},
+    disputed_way::{DisputedWay, Goal, disputed_way},
     hosts_area::HostsArea,
     identities::hosts_with_identity,
     login_dialog::SavePlace,
@@ -246,6 +246,18 @@ impl Hosts {
         self.way(host, cx).err()
     }
 
+    /// The same for whoever knows only the ID.
+    pub(crate) fn obstacle_to(&self, id: HostId, cx: &App) -> Option<Obstacle> {
+        let contents = self.contents(cx)?;
+        match contents.hosts.iter().find(|host| host.id == id) {
+            None => Some(Obstacle::MissingHost),
+            Some(host) if host.deleted_at.is_some() => Some(Obstacle::HostInTrash {
+                name: host.name.clone(),
+            }),
+            Some(host) => self.obstacle(host, cx),
+        }
+    }
+
     /// How to log in to the Host.
     fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
         let login = self.login(host, cx).ok_or(NoAccess::IdentityInTrash)?;
@@ -299,11 +311,11 @@ impl Hosts {
     /// See [`disputed_way`].
     pub(crate) fn disputed_way(
         &self,
-        host: HostId,
+        goal: Goal,
         accepted: Option<&[EntryValue]>,
         cx: &App,
     ) -> Option<DisputedWay> {
-        disputed_way(host, accepted, self.contents(cx)?)
+        disputed_way(goal, accepted, self.contents(cx)?)
     }
 
     /// Ends these Conflicts with the values that do not apply yet.

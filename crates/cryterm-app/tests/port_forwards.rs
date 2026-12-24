@@ -210,6 +210,7 @@ async fn keeps_port_forwards_of_every_kind_after_a_restart(cx: &mut TestAppConte
     let expected = [
         [
             "8080 → [::1]:3000",
+            "Stopped",
             "Remote",
             "harbor: 127.0.0.1:8080",
             "[::1]:3000",
@@ -217,6 +218,7 @@ async fn keeps_port_forwards_of_every_kind_after_a_restart(cx: &mut TestAppConte
         ],
         [
             "database",
+            "Stopped",
             "Local",
             "127.0.0.1:15432",
             "db.internal:5432",
@@ -224,6 +226,7 @@ async fn keeps_port_forwards_of_every_kind_after_a_restart(cx: &mut TestAppConte
         ],
         [
             "SOCKS5 on 1080",
+            "Stopped",
             "Dynamic",
             "localhost:1080",
             "Any (SOCKS5)",
@@ -538,7 +541,7 @@ async fn tells_that_the_host_is_not_there(cx: &mut TestAppContext) {
         select(&mut window, name);
         let mut rows = rows(&mut window).into_iter();
         let (cells, _) = rows.find(|(cells, _)| cells[0] == name).unwrap();
-        assert_eq!(cells[4], host);
+        assert_eq!(cells[5], host);
         let details = window.label("port-forward-details").unwrap();
         assert!(details.contains(&format!("\nHost: {host}\n")), "{details}");
         window.click("edit-port-forward");

@@ -24,6 +24,7 @@ pub mod example_hosts;
 mod files_settings;
 mod first_click;
 mod form_dialog;
+mod forward_activity;
 mod forwarding_area;
 mod groups;
 mod history_section;
@@ -62,6 +63,7 @@ mod monitor_tile;
 mod name_form;
 mod new_password_form;
 mod open_backup_form;
+mod open_connections;
 mod panel_form;
 mod passphrase_form;
 mod port_forward_details;
@@ -91,6 +93,7 @@ mod side_panel;
 mod sign_in_view;
 mod snippets;
 mod start_over_form;
+mod started_forward;
 mod suggestions;
 mod sync_indicator;
 mod sync_settings;
@@ -123,6 +126,7 @@ pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboar
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
 pub use snippets::Snippets;
+pub use started_forward::ForwardState;
 pub use sync_state::{SyncEvent, SyncState};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 
@@ -139,7 +143,7 @@ use crate::{
     secret_clipboard::RealClipboard,
 };
 
-/// Prepares the user interface and the commands. When the app quits, all sessions
+/// Prepares the user interface and the commands. When the app quits, all connections
 /// end, and what is still being written is finished. Call it once, before opening
 /// a window.
 pub fn init(cx: &mut App) {
@@ -148,7 +152,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
-        let ended = session_tab::end_all(cx);
+        let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);
         ended

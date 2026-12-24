@@ -7,9 +7,10 @@ use cryterm_ssh::{
     UnusableHostKey, parse_private_key,
 };
 use cryterm_ui::DetailList;
-use cryterm_vault::{self as vault, Host, HostId, SecretText, VaultError};
+use cryterm_vault::{self as vault, Host, SecretText, VaultError};
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, EventEmitter, SharedString, Subscription, Task, Window,
+    App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, SharedString,
+    Subscription, Task, WeakEntity, Window,
     component::{
         WindowExt,
         button::Button,
@@ -21,9 +22,11 @@ use gpui_kit::{
 
 use crate::{
     ConnectionQueue, Hosts, Place, Start,
+    closed_dialogs::closed_dialogs,
     form_dialog::open_form_dialog,
     login_dialog::{LoginAnswers, LoginDialog},
     route::Waypoint,
+    vault_state,
 };
 
 /// The way of one connection to its Host: the logins and the confirmed host keys, and
@@ -39,6 +42,8 @@ pub(crate) struct LoginWay {
     way: Vec<Waypoint>,
     /// Which Host on the way the question and the end are about.
     stop: usize,
+    /// An automatic connection does not count as a use of the key.
+    start: Start,
     may_ask: bool,
     question: Option<Question>,
     /// As long as the connection is being set up and does not wait for the user.
@@ -75,6 +80,8 @@ struct Question {
     /// Open as long as [`LoginWay::set_may_ask`] allows it, unless another dialog was
     /// there first. What has been typed into it is gone when it closes.
     dialog: Option<DialogId>,
+    /// Opens the dialog once there is no other one any more.
+    waiting: Option<Task<()>>,
     /// Writes the key that the user has confirmed. The login waits for it.
     saving: Option<Task<()>>,
     /// Settles the question once the answer is in the Vault, no matter for which
@@ -90,6 +97,7 @@ impl LoginWay {
             purpose,
             way: Vec::new(),
             stop: 0,
+            start: Start::ByHand,
             may_ask: false,
             question: None,
             place: None,
@@ -107,6 +115,7 @@ impl LoginWay {
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<Hop>, NoStart>> {
         self.place = None;
+        self.start = start;
         self.passwords_to_save.clear();
         self.stop = 0;
         let way = self.hosts.read(cx).way(&host, cx);
@@ -119,7 +128,7 @@ impl LoginWay {
         cx.spawn(async move |_, cx| {
             // Free again if the logins cannot be read.
             let place = place.await;
-            let logins = way.update(cx, |way, cx| way.read_logins(host.id, cx));
+            let logins = way.update(cx, |way, cx| way.read_logins(cx));
             let mut read = Vec::new();
             for (stop, login) in logins.into_iter().enumerate() {
                 match login.await {
@@ -139,20 +148,11 @@ impl LoginWay {
     }
 
     /// Reads what the Hosts on the way need for their logins.
-    fn read_logins(
-        &self,
-        host: HostId,
-        cx: &mut Context<Self>,
-    ) -> Vec<Task<Result<Login, NoStart>>> {
+    fn read_logins(&self, cx: &mut Context<Self>) -> Vec<Task<Result<Login, NoStart>>> {
         let logins = self.way.iter();
-        let logins = logins.map(|waypoint| read_login(&self.hosts, &waypoint.login, cx));
-        let logins = logins.collect();
-        // Only now, because the Vault does one after the other and writing takes
-        // longer.
-        self.hosts
-            .update(cx, |hosts, cx| hosts.mark_used(host, cx))
-            .detach();
         logins
+            .map(|waypoint| read_login(&self.hosts, &waypoint.login, cx))
+            .collect()
     }
 
     /// There is a login for every Host on the way.
@@ -184,6 +184,28 @@ impl LoginWay {
     /// itself.
     pub fn jump_host(&self) -> Option<&Host> {
         self.is_at_jump_host().then(|| &self.way[self.stop].host)
+    }
+
+    /// The Host that the question or the end is about.
+    pub fn host_in_question(&self) -> Option<&Host> {
+        Some(&self.way.get(self.stop)?.host)
+    }
+
+    /// What a Host wants to know, in words for a user who is not asked now.
+    pub fn describe(&self, stop: Stop, question: &HostQuestion) -> String {
+        let host = &self.way[self.place_of(stop)].host;
+        let host = match stop {
+            Stop::JumpHost(_) => host.name.as_str(),
+            Stop::Target => "The host",
+        };
+        let question = match question {
+            HostQuestion::HostKey(_) => "has a key that you have not confirmed yet",
+            HostQuestion::Login(prompt) => match prompt.question() {
+                LoginQuestion::Password(_) => "asks for a password",
+                LoginQuestion::FromHost { .. } => "asks a question",
+            },
+        };
+        format!("{host} {question}.")
     }
 
     /// The confirmed keys of a Host on the way.
@@ -239,6 +261,7 @@ impl LoginWay {
         self.question = Some(Question {
             prompt: question,
             dialog: None,
+            waiting: None,
             saving: None,
             _vault_changes: cx.observe_in(&self.hosts, window, |way, _, window, cx| {
                 way.review(window, cx);
@@ -285,7 +308,9 @@ impl LoginWay {
         self.place = None;
         self.stop = self.place_of(Stop::Target);
         self.save_passwords(self.way.len(), cx);
-        if let Some(Waypoint { host, login }) = self.way.last() {
+        if let Some(Waypoint { host, login }) = self.way.last()
+            && self.start == Start::ByHand
+        {
             self.hosts
                 .update(cx, |hosts, cx| hosts.mark_connected(host.id, login.key, cx))
                 .detach();
@@ -314,8 +339,8 @@ impl LoginWay {
 
     /// Settles a question about the host key if the Vault has got a key of this
     /// address since the connection began. Otherwise asks, but not twice, and not while
-    /// it may not or while another dialog has the keyboard. Whoever closes that one
-    /// calls this.
+    /// it may not or while another dialog has the keyboard. Whoever closes that one may
+    /// call this. Otherwise the question follows with the next frame.
     pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(question) = &self.question else {
             return;
@@ -326,7 +351,12 @@ impl LoginWay {
         };
         if known.as_ref().is_ok_and(Vec::is_empty) {
             let is_asked = question.dialog.is_some() || question.saving.is_some();
-            if self.may_ask && !is_asked && !window.has_active_dialog(cx) {
+            if self.may_ask && !is_asked && window.has_active_dialog(cx) {
+                let waiting = cx.spawn_in(window, wait_for_dialogs);
+                if let Some(question) = &mut self.question {
+                    question.waiting.get_or_insert(waiting);
+                }
+            } else if self.may_ask && !is_asked {
                 let dialog = match &question.prompt {
                     HostQuestion::HostKey(prompt) => {
                         self.ask_about_host_key(prompt.host_key(), window, cx)
@@ -337,6 +367,7 @@ impl LoginWay {
                 };
                 if let Some(question) = &mut self.question {
                     question.dialog = Some(dialog);
+                    question.waiting = None;
                 }
             }
             return;
@@ -628,7 +659,59 @@ impl LoginWay {
     }
 }
 
+impl LoginWay {
+    /// The same if the connection is over before the login.
+    pub fn explain_no_start(&self, reason: NoStart, in_side_panel: bool) -> String {
+        let jump_host = self.jump_host();
+        let host = jump_host.map_or("this host", |host| &host.name);
+        match reason {
+            NoStart::WithoutKey => format!("The key of {host} cannot be read from the vault."),
+            NoStart::UnreadablePassword => {
+                format!("The password of {host} cannot be read from the vault.")
+            }
+            NoStart::UnreadableHostKey if in_side_panel && jump_host.is_none() => {
+                "The host key you trusted cannot be read from the vault, so CryTerm did not \
+                 connect. Choose “Forget host key” in the side panel to be asked about it again."
+                    .to_owned()
+            }
+            NoStart::UnreadableHostKey => format!(
+                "The host key of {host} that you trusted cannot be read from the vault, so CryTerm \
+                 did not connect. Choose “Show host keys” to forget it and be asked again."
+            ),
+            NoStart::UnsavedHostKey(error) => format!(
+                "Your trust in {} is not saved, so CryTerm did not log in. {}",
+                jump_host.map_or("the host", |host| &host.name),
+                vault_state::explain(error)
+            ),
+            NoStart::HostKeyChanged => self.explain(EndReason::HostKeyChanged, in_side_panel),
+        }
+    }
+}
+
 impl EventEmitter<NoStart> for LoginWay {}
+
+/// Lets the question go ahead once no dialog is open.
+async fn wait_for_dialogs(way: WeakEntity<LoginWay>, cx: &mut AsyncWindowContext) {
+    let Ok(mut closed) = cx.update(|_, cx| closed_dialogs(cx)) else {
+        return;
+    };
+    // Fails when the app or the connection is gone.
+    while closed.changed().await.is_ok() {
+        let has_dialog = way.update_in(cx, |way, window, cx| {
+            let has_dialog = window.has_active_dialog(cx);
+            if !has_dialog {
+                if let Some(question) = &mut way.question {
+                    question.waiting = None;
+                }
+                way.review(window, cx);
+            }
+            has_dialog
+        });
+        if !has_dialog.unwrap_or(false) {
+            return;
+        }
+    }
+}
 
 /// Reads what the login needs from the Vault.
 fn read_login(

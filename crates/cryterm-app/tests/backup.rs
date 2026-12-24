@@ -17,7 +17,9 @@ use cryterm_ssh::EndReason;
 use cryterm_vault::{Backup, Contents, HostId, KdfCost, Password, Vault, VaultError};
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use support::{
+    forwards::{self, RUNNING, answers, forward, free_port, local, toggle, wait_for},
     key_file,
+    login_host::LoginHost,
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts},
     test_host::TestHost,
     vault_host::{VaultHost, VaultKey},
@@ -1121,4 +1123,39 @@ async fn ends_connected_sessions_when_it_replaces_the_vault(cx: &mut TestAppCont
     window.wait_for_end(EndReason::ClosedByUser);
     confirm_recovery_code(&mut window);
     assert_eq!(window.titles(), ["Vault"]);
+}
+
+/// No port may lead anywhere that the Vault does not know any more.
+#[gpui_kit::test]
+async fn stops_port_forwards_that_the_new_vault_does_not_have(cx: &mut TestAppContext) {
+    let host = LoginHost::new("backup-forwards", "a password");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my.cryterm-backup");
+    backup_of(Vec::new(), &path);
+    let port = free_port();
+    let forwards = |atlas: &VaultHost| vec![forward("db", atlas.id, local(port, "db"))];
+    let mut window = forwards::open(&host, "a password", forwards, cx).await;
+    let before = window.vault(|vault, _| vault.contents().unwrap().clone());
+    toggle(&mut window, "db");
+    wait_for(&mut window, "db", RUNNING);
+    restore(&mut window, &path);
+    window.wait_until("the port is closed", |_| !answers(port));
+    window.wait_until("the host sees the end", |_| host.open_connections() == 0);
+
+    window.change_elsewhere(|contents| {
+        contents.hosts = before.hosts;
+        contents.keys = before.keys;
+        contents.known_hosts = before.known_hosts;
+        contents.port_forwards = before.port_forwards;
+    });
+    window.click_area("Forwarding");
+    toggle(&mut window, "db");
+    wait_for(&mut window, "db", RUNNING);
+    window.press_lock();
+    window.click("restore-backup");
+    open_backup(&mut window, &path, BACKUP_PASSWORD);
+    press_button(&mut window, "answer-yes");
+    choose_master_password(&mut window);
+    window.wait_until("the port is closed", |_| !answers(port));
+    window.wait_until("the host sees the end", |_| host.open_connections() == 0);
 }

@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AppWindow, COMMANDS, Command, Hosts, QuickTarget, Run, SessionTab, Sessions,
-    parse_quick_target, quick_target::user_at_address,
+    AREAS, AppWindow, COMMANDS, Command, Hosts, PortForwards, QuickTarget, Run, SessionTab,
+    Sessions, history_section::rule_text, parse_quick_target, quick_target::user_at_address,
 };
 
 const WIDTH: Pixels = px(600.);
@@ -267,6 +267,23 @@ pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
         }
     });
     group("Hosts", entries)
+}
+
+pub(crate) fn port_forwards(forwards: &PortForwards, cx: &App) -> CommandGroup {
+    let entries = forwards.list(cx).map(|forward| Entry {
+        command: Command::TogglePortForward(forward.id),
+        title: SharedString::from(&forward.name),
+        keywords: vec![
+            rule_text(&forward.rule).into(),
+            forwards.host_name(forward, cx).into(),
+        ],
+        mark: Mark::Icon(IconName::ArrowLeftRight),
+        hint: Some(Hint::Text(match forwards.state(forward.id).goes_on() {
+            true => "Stop".into(),
+            false => "Start".into(),
+        })),
+    });
+    group("Port forwards", entries)
 }
 
 pub(crate) fn areas() -> CommandGroup {

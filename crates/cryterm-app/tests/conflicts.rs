@@ -7,11 +7,16 @@ use std::{net::TcpListener, time::SystemTime};
 use cryterm_app::SessionState;
 use cryterm_vault::{
     Conflict, ConflictId, Contents, Device, DeviceKeys, EntryValue, Host, HostId, HostLogin,
-    HostValue, Identity, IdentityId, IdentityValue, KeyId, KeyValue, Login, Password, SealedSecret,
-    SecretText, Theme, Vault,
+    HostValue, Identity, IdentityId, IdentityValue, KeyId, KeyValue, Login, Password,
+    PortForwardValue, SealedSecret, SecretText, Theme, Vault,
 };
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
+    forwards::{
+        self, RUNNING, answers, forward, free_port, local, select as select_forward, state, toggle,
+        wait_for,
+    },
+    login_host::LoginHost,
     network::{accept, silent_host},
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts},
     target,
@@ -837,4 +842,73 @@ async fn works_for_keys_as_well(cx: &mut TestAppContext) {
         assert_eq!(key.fingerprint, before.fingerprint);
         select(&mut window, 0);
     }
+}
+
+const START_QUESTION: &str = "Start with the current values?";
+
+/// The device "studio" has set something else for the first Port Forward.
+fn dispute_forward(window: &mut Window, other: PortForwardValue) {
+    window.change_elsewhere(|contents| {
+        let id = contents.port_forwards[0].id;
+        dispute(contents, EntryValue::PortForward(id, other));
+    });
+}
+
+#[gpui_kit::test]
+async fn starts_a_port_forward_only_after_an_answer(cx: &mut TestAppContext) {
+    let host = LoginHost::new("conflicts-forward", "a password");
+    let (current, other) = (free_port(), free_port());
+    let forwards = |atlas: &VaultHost| vec![forward("db", atlas.id, local(current, "db"))];
+    let mut window = forwards::open(&host, "a password", forwards, cx).await;
+    // Neither of these says where it leads.
+    dispute_forward(&mut window, PortForwardValue::Name("invoices".to_owned()));
+    dispute_forward(&mut window, PortForwardValue::Reconnects(false));
+    toggle(&mut window, "db, has a conflict");
+    wait_for(&mut window, "db, has a conflict", RUNNING);
+    toggle(&mut window, "db, has a conflict");
+    window.change_elsewhere(|contents| contents.conflicts.clear());
+
+    dispute_forward(&mut window, PortForwardValue::Rule(local(other, "db")));
+    let name = "db, has a conflict";
+    toggle(&mut window, name);
+    assert_eq!(window.dialogs(), [START_QUESTION]);
+    let details = window.label("disputed-way").unwrap();
+    for port in [current, other] {
+        assert!(details.contains(&port.to_string()), "{details}");
+    }
+    window.press("escape");
+    assert_eq!(state(&mut window, name), "Stopped");
+
+    toggle(&mut window, name);
+    window.click("answer-yes");
+    wait_for(&mut window, name, RUNNING);
+    assert!(answers(current) && !answers(other));
+    assert_eq!(
+        contents(&mut window, |contents| contents.conflicts.len()),
+        1
+    );
+
+    // Nobody asks when it connects again.
+    host.hang_up();
+    let reason = "Two devices disagree on how it connects. Start the port forward again to decide.";
+    wait_for(&mut window, name, reason);
+    assert!(window.dialogs().is_empty());
+
+    toggle(&mut window, name);
+    window.click("use-others");
+    wait_for(&mut window, "db", RUNNING);
+    assert!(answers(other) && !answers(current));
+    assert_eq!(
+        contents(&mut window, |contents| contents.conflicts.len()),
+        0
+    );
+
+    // The way to its Host counts as well.
+    toggle(&mut window, "db");
+    dispute_host(&mut window, HostValue::Port(1));
+    select_forward(&mut window, "db");
+    window.click("toggle-port-forward");
+    assert_eq!(window.dialogs(), [START_QUESTION]);
+    window.click("answer-yes");
+    wait_for(&mut window, "db", RUNNING);
 }

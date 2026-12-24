@@ -11,6 +11,8 @@ use gpui_kit::{
     KeyBinding, OperatingSystem, OwnedMenuItem, TestAppContext, point, px, test::TestWindowExt,
 };
 use support::{
+    forwards::{self, RUNNING, forward, free_port, local, toggle, wait_for},
+    login_host::LoginHost,
     network::silent_host,
     session::{PASSWORD, Window, data_dir_with_vault, run_on},
     target,
@@ -524,5 +526,45 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
         window.dispatch_action(action, cx);
     });
     window.advance_clock(Duration::ZERO);
+    assert!(!window.is_open());
+}
+
+/// Also while they connect again.
+#[gpui_kit::test]
+async fn asks_before_it_stops_port_forwards(cx: &mut TestAppContext) {
+    let host = LoginHost::new("quit-forwards", "a password");
+    let forwards = |atlas: &VaultHost| {
+        ["first", "second"].map(|name| forward(name, atlas.id, local(free_port(), "db")))
+    };
+    let forwards = |atlas: &VaultHost| forwards(atlas).into();
+    let mut window = forwards::open(&host, "a password", forwards, cx).await;
+    toggle(&mut window, "first");
+    wait_for(&mut window, "first", RUNNING);
+    window.press_quit();
+    assert_eq!(window.dialogs(), ["Stop 1 port forward?"]);
+    assert_eq!(window.label("close-sessions").unwrap(), "Stop and quit");
+    window.press("escape");
+    assert!(window.is_open());
+
+    toggle(&mut window, "second");
+    wait_for(&mut window, "second", RUNNING);
+    window.press_quit();
+    assert_eq!(window.dialogs(), ["Stop 2 port forwards?"]);
+    window.press("escape");
+
+    let atlas = window.vault(|vault, _| vault.contents().unwrap().hosts[0].clone());
+    window.sessions(|sessions, window, cx| sessions.connect(&atlas, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::Connected);
+    window.press_quit();
+    let title = "Close 1 session and stop 2 port forwards?";
+    assert_eq!(window.dialogs(), [title]);
+    assert_eq!(window.label("close-sessions").unwrap(), "Close all");
+
+    host.set_online(false);
+    window.wait_until("the session is over", |window| {
+        window.dialogs() == ["Stop 2 port forwards?"]
+    });
+    window.click("close-sessions");
     assert!(!window.is_open());
 }

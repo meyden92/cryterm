@@ -1,20 +1,26 @@
+use std::time::Duration;
+
 use cryterm_ui::{
     EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
 use cryterm_vault::{Contents, EntryId, PortForward, PortForwardId};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, Render, Role, SharedString,
-    Subscription, Window,
+    AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement, KeyDownEvent, KeyboardButton,
+    Pixels, Render, Role, SharedString, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
-    component::{button::Button, scroll::ScrollableElement},
+    component::{Disableable, Icon, Sizable, button::Button, scroll::ScrollableElement},
     div,
     prelude::*,
+    px,
 };
 
 use crate::{
-    AreaContext, VaultEvent,
+    AreaContext, Command, ForwardState, Run, VaultEvent,
     deleted_notice::DeletedNotice,
+    first_click::first_click,
+    forward_activity::failure_text,
     hosts_area::{label_with_marks, name_with_marks},
+    port_forward_details::toggle_text,
     port_forward_form::{PortForwardForm, PortForwardFormEvent, Template},
     port_forwards::{destination, kind, listens_on},
     question::{Question, answer, ask},
@@ -24,10 +30,14 @@ use crate::{
 /// What the user reads before the changes in the form are lost.
 const UNSAVED_PORT_FORWARD: &str = "What you have typed about the port forward is not saved.";
 
-const COLUMNS: [ListColumn; 5] = [
+const COLUMNS: [ListColumn; 6] = [
     ListColumn {
         title: "Name",
         share: 5.,
+    },
+    ListColumn {
+        title: "State",
+        share: 4.,
     },
     ListColumn {
         title: "Kind",
@@ -47,12 +57,21 @@ const COLUMNS: [ListColumn; 5] = [
     },
 ];
 
+/// Of the button at the end of a row, so that its text can change.
+const TOGGLE_WIDTH: Pixels = px(56.);
+
+const REFRESH_TIME: Duration = Duration::from_secs(1);
+
 /// The Area that shows all Port Forwards.
 pub struct ForwardingArea {
     context: AreaContext,
     rows: RowSelection<PortForwardId>,
     /// What the side panel shows instead of what is selected.
     form: Option<OpenForm>,
+    /// Where the last click began, so that a double click is about one row only.
+    clicked: Option<PortForwardId>,
+    /// Draws anew what changes all the time while something is running.
+    refresh: Option<Task<()>>,
     deleted_notice: Entity<DeletedNotice>,
     _vault_events: Subscription,
     _changes: Subscription,
@@ -90,6 +109,8 @@ impl ForwardingArea {
             context,
             rows: RowSelection::default(),
             form: None,
+            clicked: None,
+            refresh: None,
         }
     }
 
@@ -118,10 +139,23 @@ impl ForwardingArea {
 
     /// In the order in which they are shown.
     fn sorted(&self, cx: &App) -> Vec<PortForward> {
-        let forwards = self.context.port_forwards.read(cx).list(cx);
-        let mut forwards: Vec<_> = forwards.cloned().collect();
-        forwards.sort_by_cached_key(|forward| forward.name.to_lowercase());
+        let port_forwards = self.context.port_forwards.read(cx);
+        let mut forwards: Vec<_> = port_forwards.list(cx).cloned().collect();
+        forwards.sort_by_cached_key(|forward| {
+            let is_active = port_forwards.state(forward.id).is_active();
+            (!is_active, forward.name.to_lowercase())
+        });
         forwards
+    }
+
+    /// Selects it, unless there is a form with changes that the user wants to keep.
+    pub(crate) fn select(
+        &mut self,
+        id: PortForwardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to(Next::Select(id), window, cx);
     }
 
     /// Opens the form for a new Port Forward, unless there is one with changes that the
@@ -269,6 +303,31 @@ impl ForwardingArea {
         }
     }
 
+    /// Selects it, or starts or stops it for a double click or Enter.
+    fn choose(
+        &mut self,
+        id: PortForwardId,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if click.click_count() <= 1 {
+            self.clicked = Some(id);
+        } else if self.clicked != Some(id) {
+            return;
+        }
+        if !self.go_to(Next::Select(id), window, cx) {
+            return;
+        }
+        let toggles = match click {
+            ClickEvent::Keyboard(click) => click.button == KeyboardButton::Enter,
+            _ => click.click_count() == 2,
+        };
+        if toggles {
+            window.dispatch_action(Box::new(Run(Command::TogglePortForward(id))), cx);
+        }
+    }
+
     fn row(&mut self, forward: PortForward, is_tab_stop: bool, cx: &mut Context<Self>) -> ListRow {
         let id = forward.id;
         let focus = self.rows.focus_handle(id, is_tab_stop, cx);
@@ -277,13 +336,39 @@ impl ForwardingArea {
             .vault
             .read(cx)
             .has_conflict(EntryId::PortForward(id));
-        let hosts = self.context.hosts.read(cx);
-        let host = hosts.jump_host_name(forward.host, cx).unwrap_or_default();
+        let forwards = self.context.port_forwards.read(cx);
+        let host = forwards.host_name(&forward, cx);
+        let state = forwards.state(id);
+        let is_running = matches!(state, ForwardState::Running { .. });
+        let failure = forwards
+            .activity(id)
+            .and_then(|activity| activity.last_failure);
+        let failure = failure.filter(|failure| is_running && !failure.is_over);
+        let state_cell = div()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_XS)
+            .children(failure.map(|failure| failure_mark(failure_text(&failure, &host))))
+            .child(TruncatedText::new("state", state.text(cx)));
+        let goes_on = state.goes_on();
+        let toggle = toggle_text(goes_on);
+        let toggle = Button::new("toggle")
+            .small()
+            .w(TOGGLE_WIDTH)
+            .label(toggle)
+            .accessibility_label(format!("{toggle} {}", forward.name))
+            // The row does the same for Enter.
+            .tab_stop(false)
+            .disabled(!goes_on && forwards.obstacle(id, cx).is_some())
+            .on_click(first_click(move |window, cx| {
+                window.dispatch_action(Box::new(Run(Command::TogglePortForward(id))), cx);
+            }));
         let element_id = SharedString::from(format!("{id:?}"));
         let label = label_with_marks(&forward.name, has_conflict);
         ListRow::new(element_id, label, &focus, &COLUMNS)
             .selected(self.rows.selected == Some(id))
-            .child(name_with_marks(forward.name, false, has_conflict))
+            .child(name_with_marks(forward.name, is_running, has_conflict))
+            .child(state_cell)
             .child(TruncatedText::new("kind", kind(&forward.rule)))
             .child(TruncatedText::new(
                 "listens-on",
@@ -294,9 +379,10 @@ impl ForwardingArea {
                 destination(&forward.rule),
             ))
             .child(TruncatedText::new("host", host))
-            .on_click(cx.listener(move |area, _, window, cx| {
-                area.go_to(Next::Select(id), window, cx);
+            .on_click(cx.listener(move |area, click, window, cx| {
+                area.choose(id, click, window, cx);
             }))
+            .actions(toggle)
     }
 
     fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -323,14 +409,42 @@ impl ForwardingArea {
             .aria_label("All port forwards")
             .flex()
             .flex_col()
-            .child(ListHeader::new(&COLUMNS))
+            .child(ListHeader::new(&COLUMNS).actions_width(TOGGLE_WIDTH))
             .children(rows)
             .into_any_element()
     }
 }
 
+/// Tells that the last connection of a program has failed. The state has to stand beside
+/// it.
+fn failure_mark(failure: String) -> impl IntoElement {
+    div()
+        .id("failure")
+        .test_support()
+        .role(Role::Image)
+        .aria_label("The last connection failed")
+        .flex_shrink_0()
+        .tooltip(TruncatedText::tooltip("failure-hint", failure.into()))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .size(tokens::FONT_SIZE_M)
+                .text_color(Hsla::from(tokens::DANGER)),
+        )
+}
+
 impl Render for ForwardingArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.refresh.is_none() && self.context.port_forwards.read(cx).active() > 0 {
+            // It ends with the last time that the Area is drawn.
+            self.refresh = Some(cx.spawn(async move |area, cx| {
+                cx.background_executor().timer(REFRESH_TIME).await;
+                // Fails when the window is gone.
+                let _ = area.update(cx, |area, cx| {
+                    area.refresh = None;
+                    cx.notify();
+                });
+            }));
+        }
         let new = Button::new("new-port-forward")
             .icon(IconName::Plus)
             .label("New port forward")

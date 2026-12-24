@@ -36,6 +36,9 @@ async fn fill_only_a_new_vault(cx: &mut TestAppContext) {
         assert_eq!(contents.hosts.len(), 12);
         let through = |host: &&cryterm_vault::Host| host.jump_host.is_some();
         assert_eq!(contents.hosts.iter().filter(through).count(), 2);
+        let mut forwards = contents.port_forwards.iter();
+        assert_eq!(forwards.len(), 3);
+        assert!(forwards.all(|forward| forward.host == contents.hosts[0].id));
         let key = contents.keys[0].id;
         for host in &contents.hosts {
             let HostLogin::Own(login) = &host.login else {
