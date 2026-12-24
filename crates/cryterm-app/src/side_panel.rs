@@ -2,7 +2,7 @@ use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
     DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TagChip, TruncatedText, tokens,
 };
-use cryterm_vault::{Host, HostId};
+use cryterm_vault::{Host, HostId, HostLogin};
 use gpui_kit::{
     App, Div, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
     SharedString, TestSupportExt, Window,
@@ -20,7 +20,9 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run, SessionState, SessionTab,
     first_click::first_click,
+    hosts::key_name,
     hosts_area::HostsArea,
+    identity_details::identity_details,
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
@@ -36,11 +38,12 @@ pub enum Subject {
     Host(Entity<HostsArea>),
     /// The Session whose tab is shown.
     Session(Entity<SessionTab>),
-    /// The key that is selected there, if there is one.
+    /// The Identity or the key that is selected there, if there is one, or the form
+    /// for an Identity.
     Key(Entity<KeysArea>),
 }
 
-/// Shows the details of a Host or a key beside the content of the window.
+/// Shows the details of a Host, an Identity or a key beside the content of the window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
@@ -271,7 +274,14 @@ impl RenderOnce for SidePanel {
             .bg(Hsla::from(tokens::SURFACE))
             .text_size(tokens::FONT_SIZE_M);
         if let Subject::Key(area) = &self.subject {
-            return panel.child(key_details(area, cx));
+            let keys = area.read(cx);
+            if let Some(form) = keys.form() {
+                return panel.child(form.clone());
+            }
+            return panel.child(match keys.selected_identity(cx) {
+                Some(identity) => identity_details(identity, area, &self.context, cx),
+                None => key_details(area, cx),
+            });
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -338,6 +348,56 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
                 }))
         });
+        let login = match &self.subject {
+            Subject::Session(tab) => tab.read(cx).login(cx),
+            Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
+        };
+        let user = login.map(|login| login.user.clone()).unwrap_or_default();
+        let contents = self.context.vault.read(cx).contents();
+        let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
+        let identities = self.context.identities.read(cx);
+        let identity = match host.login {
+            HostLogin::Identity(id) => Some(id),
+            HostLogin::Own(_) => None,
+        };
+        let identity_name = identity.and_then(|id| identities.name(id, cx));
+        let details = DetailList::new("host-details")
+            .row("Address", host.address.clone())
+            .row("Port", host.port.to_string());
+        let details = match identity_name {
+            Some(name) => details.row("Identity", name),
+            None => details,
+        };
+        let keys = host.forwarded_keys.iter();
+        let keys = keys.filter_map(|key| Some(key_name(contents?, Some(*key))));
+        let keys: Vec<_> = keys.collect();
+        let keys = match keys.is_empty() {
+            true => "Off".to_owned(),
+            false => keys.join(", "),
+        };
+        // Its name is too long for a row of the list above.
+        let forwarding = div()
+            .id("agent-forwarding")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("Agent forwarding: {keys}"))
+            .flex()
+            .gap(tokens::SPACE_S)
+            .child(div().flex_shrink_0().child("Agent forwarding"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(TruncatedText::new("forwarded-keys", keys)),
+            );
+        let identity = identity.filter(|id| identities.get(*id, cx).is_some());
+        let show_identity = identity.map(|id| {
+            Button::new("show-identity")
+                .label("Show identity")
+                .on_click(first_click(move |window, cx| {
+                    window.dispatch_action(Box::new(Run(Command::ShowIdentity(id))), cx);
+                }))
+        });
         // Gives way to the buttons in a small window.
         let about = div()
             .id("about-host")
@@ -350,13 +410,12 @@ impl RenderOnce for SidePanel {
             .flex_col()
             .gap(tokens::SPACE_L)
             .child(
-                DetailList::new("host-details")
-                    .row("Address", host.address.clone())
-                    .row("Port", host.port.to_string())
-                    .row("User", hosts.user(&host, cx))
-                    .row("Key", hosts.key_name(&host, cx))
+                details
+                    .row("User", user)
+                    .row("Key", key.unwrap_or_default())
                     .truncated(),
             )
+            .child(forwarding)
             .children(known.map(known_host_keys))
             .children(self.tags(&current))
             .children(note);
@@ -393,6 +452,7 @@ impl RenderOnce for SidePanel {
                     .children(self.actions(host, live, window, cx))
                     .children(open_another)
                     .children(obstacle)
+                    .children(show_identity)
                     .children(edit.into_iter().flatten())
                     .children(forget),
             )

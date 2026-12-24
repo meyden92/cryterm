@@ -10,8 +10,8 @@ pub(crate) fn key_details(area: &Entity<KeysArea>, cx: &App) -> AnyElement {
     let Some(key) = area.read(cx).selected_key(cx) else {
         return EmptyState::new(
             "no-key-selected",
-            "No key selected",
-            "Select a key to see its details.",
+            "Nothing selected",
+            "Select an identity or a key to see its details.",
         )
         .into_any_element();
     };
