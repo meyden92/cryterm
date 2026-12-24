@@ -143,3 +143,15 @@ _Avoid_: Preview, thumbnail, miniature
 **Command Palette**:
 The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards**, saved **Workspaces**, **Snippets** and commands and runs what is chosen.
 _Avoid_: Search, launcher, quick open
+
+**File Pane**:
+One of the two halves of the **Area** Files. It shows the folders of this device or of one **Host**, whose connection both File Panes and the **Transfers** share and which is not a **Session**.
+_Avoid_: Column, side, panel, SFTP session
+
+**Working Copy**:
+The unencrypted copy of a file of a **Host** that CryTerm keeps on this device while the user edits the file in another program.
+_Avoid_: Local copy, temporary file, download
+
+**Transfer**:
+One order to copy files or folders from one place to another, where each is this device or a **Host**. From **Host** to **Host** it always passes through this device. The **Area** Files lists it with its progress until the user clears it or CryTerm quits.
+_Avoid_: Copy job, upload, download, sync
