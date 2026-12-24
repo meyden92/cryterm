@@ -197,7 +197,8 @@ async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
 
     for _ in 0..30 {
         window.sessions(|sessions, window, cx| {
-            let host = sessions.active().unwrap().read(cx).host().clone();
+            let session = sessions.active_terminal(cx).unwrap().session().unwrap();
+            let host = session.read(cx).host().clone();
             sessions.open_another(&host, window, cx);
         });
     }

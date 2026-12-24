@@ -7,26 +7,27 @@ use gpui_kit::{
 };
 
 use crate::{
-    Hosts, SessionState, SessionTab,
+    Hosts, PaneTarget, SessionPane, SessionState, TerminalPane, WorkspaceTab,
     disputed_way::DisputedWay,
     question::{Alternative, ask_with_alternative},
     route::Obstacle,
-    session_tab::ReconnectRequested,
+    session_pane::ReconnectRequested,
 };
 
 /// The Session that the user wants to begin.
 #[derive(Clone)]
 enum Beginning {
     InNewTab(Box<Host>),
-    InTab(EntityId),
+    /// In a terminal that has had one.
+    Again(EntityId),
 }
 
-/// Owns the tabs of all Sessions, their order and which of them is shown.
+/// Owns all tabs with their terminals, their order and which of them is shown.
 pub struct Sessions {
     hosts: Entity<Hosts>,
     /// Of all new Sessions.
     timings: SessionTimings,
-    tabs: Vec<Entity<SessionTab>>,
+    tabs: Vec<Entity<WorkspaceTab>>,
     /// The tab that is shown, or `None` for the Vault.
     active: Option<EntityId>,
     /// Every tab, in the order in which they were last shown.
@@ -58,32 +59,32 @@ impl Sessions {
         self.hosts.read(cx).obstacle(host, cx)
     }
 
-    /// Shows the tab of the Host. If its Session has ended, it connects again.
+    /// Shows the terminal of the Host. If its Session has ended, it connects again.
     /// Among several, the one last shown counts, preferably with a Session that
     /// goes on. Without any, starts a Session in a new tab.
     pub fn connect(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let going_on = self
-            .recent(host.id, cx)
-            .find(|tab| !tab.read(cx).has_ended());
-        let open = going_on
-            .or_else(|| self.recent(host.id, cx).next())
-            .cloned();
-        let Some(tab) = open else {
+        let mut open = self.recent(host.id, cx);
+        let going_on = open.iter().position(|pane| !pane.read(cx).has_ended());
+        if open.is_empty() {
             return self.open_another(host, window, cx);
-        };
-        let id = tab.entity_id();
-        self.show(Some(id), window, cx);
-        self.begin(Beginning::InTab(id), None, window, cx);
+        }
+        let id = open.swap_remove(going_on.unwrap_or(0)).entity_id();
+        self.show_terminal(id, window, cx);
+        self.begin(Beginning::Again(id), None, window, cx);
     }
 
     /// Starts a Session in a new tab, even if the Host has one already.
     pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin(
-            Beginning::InNewTab(Box::new(host.clone())),
-            None,
-            window,
-            cx,
-        );
+        self.open(PaneTarget::Host(Box::new(host.clone())), window, cx);
+    }
+
+    /// Starts this in a new tab.
+    pub fn open(&mut self, target: PaneTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            PaneTarget::Host(host) => {
+                self.begin(Beginning::InNewTab(host), None, window, cx);
+            }
+        }
     }
 
     /// Begins the Session unless it goes on already. If two devices disagree on how
@@ -98,8 +99,8 @@ impl Sessions {
     ) {
         let host = match &beginning {
             Beginning::InNewTab(host) => host.id,
-            Beginning::InTab(id) => match self.tab(*id).map(|tab| tab.read(cx)) {
-                Some(tab) if tab.has_ended() => tab.host().id,
+            Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
+                Some(pane) if pane.has_ended() => pane.host().id,
                 _ => return,
             },
         };
@@ -108,9 +109,9 @@ impl Sessions {
         }
         match beginning {
             Beginning::InNewTab(host) => self.open_tab(&host, window, cx),
-            Beginning::InTab(id) => {
-                if let Some(tab) = self.tab(id) {
-                    tab.update(cx, |tab, cx| tab.reconnect(window, cx));
+            Beginning::Again(id) => {
+                if let Some(pane) = self.session(id, cx).cloned() {
+                    pane.update(cx, |pane, cx| pane.reconnect(window, cx));
                 }
             }
         }
@@ -187,25 +188,27 @@ impl Sessions {
         let host = hosts.read(cx).current(host, cx).clone();
         let title = self.free_title(&host, cx);
         let timings = self.timings;
-        let tab = cx.new(|cx| SessionTab::new(host, title, hosts, timings, window, cx));
-        let id = tab.entity_id();
+        let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, window, cx));
+        let pane_id = pane.entity_id();
         cx.subscribe_in(
-            &tab,
+            &pane,
             window,
             move |sessions, _, _: &ReconnectRequested, window, cx| {
-                sessions.begin(Beginning::InTab(id), None, window, cx);
+                sessions.begin(Beginning::Again(pane_id), None, window, cx);
             },
         )
         .detach();
+        let tab = cx.new(|cx| WorkspaceTab::new(TerminalPane::Session(pane), cx));
+        let id = tab.entity_id();
         self.tabs.push(tab);
         self.show(Some(id), window, cx);
     }
 
-    /// The name of the Host, with the smallest number that none of its tabs has.
+    /// The name of the Host, with the smallest number that none of its terminals has.
     fn free_title(&self, host: &Host, cx: &App) -> SharedString {
-        let tabs = self.tabs.iter().map(|tab| tab.read(cx));
-        let taken = tabs.filter(|tab| tab.host().id == host.id);
-        let taken: Vec<_> = taken.map(SessionTab::title).collect();
+        let panes = self.sessions(cx).map(|pane| pane.read(cx));
+        let taken = panes.filter(|pane| pane.host().id == host.id);
+        let taken: Vec<_> = taken.map(SessionPane::title).collect();
         let mut title = SharedString::from(&host.name);
         let mut number = 1;
         while taken.contains(&title) {
@@ -234,7 +237,19 @@ impl Sessions {
         cx.notify();
     }
 
-    /// Ends a Session without asking and removes its tab. If that was shown, its
+    /// Shows the tab with this terminal and gives it the keyboard. One that is gone
+    /// changes nothing.
+    pub fn show_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tabs = self.tabs.iter();
+        let Some(tab) = tabs.find(|tab| tab.read(cx).terminal(id).is_some()) else {
+            return;
+        };
+        let tab = tab.clone();
+        tab.update(cx, |tab, cx| tab.activate(id, cx));
+        self.show(Some(tab.entity_id()), window, cx);
+    }
+
+    /// Ends what runs in a tab without asking and removes it. If that was shown, its
     /// right neighbour is next, or else the left one, or else the Vault.
     pub fn close(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|other| other.entity_id() == tab) else {
@@ -288,10 +303,11 @@ impl Sessions {
         }
     }
 
-    /// Lets the question of the shown tab go ahead that has waited for a dialog. Whoever closes one calls this.
-    pub(crate) fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the questions of the shown tab go ahead that have waited for a dialog.
+    /// Whoever closes one calls this.
+    pub(crate) fn review_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = self.active() {
-            shown.update(cx, |shown, cx| shown.review_question(window, cx));
+            shown.update(cx, |shown, cx| shown.review(window, cx));
         }
     }
 
@@ -307,41 +323,63 @@ impl Sessions {
         cx.notify();
     }
 
-    pub fn active(&self) -> Option<&Entity<SessionTab>> {
+    pub fn active(&self) -> Option<&Entity<WorkspaceTab>> {
         self.active.and_then(|id| self.tab(id))
     }
 
-    pub fn tabs(&self) -> &[Entity<SessionTab>] {
+    pub fn tabs(&self) -> &[Entity<WorkspaceTab>] {
         &self.tabs
     }
 
-    /// The tabs whose Session is connected.
-    pub fn live(&self, cx: &App) -> impl Iterator<Item = &Entity<SessionTab>> {
-        self.tabs
-            .iter()
-            .filter(|tab| tab.read(cx).state() == SessionState::Connected)
+    /// The terminal that has the keyboard, unless the Vault is shown.
+    pub fn active_terminal<'a>(&'a self, cx: &'a App) -> Option<&'a TerminalPane> {
+        self.active().map(|tab| tab.read(cx).active())
+    }
+
+    /// All terminals in the order of their tabs.
+    pub fn terminals<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a TerminalPane> {
+        self.tabs.iter().flat_map(|tab| tab.read(cx).terminals())
+    }
+
+    pub(crate) fn sessions<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Entity<SessionPane>> {
+        self.terminals(cx).filter_map(TerminalPane::session)
+    }
+
+    /// The Sessions that are connected.
+    pub fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<SessionPane>> {
+        self.sessions(cx)
+            .filter(|pane| pane.read(cx).state() == SessionState::Connected)
     }
 
     /// Whether any Session with the Host goes on.
     pub(crate) fn has_session(&self, host: HostId, cx: &App) -> bool {
-        let mut tabs = self.tabs.iter().map(|tab| tab.read(cx));
-        tabs.any(|tab| tab.host().id == host && !tab.has_ended())
+        let mut panes = self.sessions(cx).map(|pane| pane.read(cx));
+        panes.any(|pane| pane.host().id == host && !pane.has_ended())
     }
 
-    /// The tab with a connected Session to the Host. Among several, the one last
-    /// shown counts.
-    pub fn live_session(&self, host: HostId, cx: &App) -> Option<&Entity<SessionTab>> {
-        self.recent(host, cx)
-            .find(|tab| tab.read(cx).state() == SessionState::Connected)
+    /// The connected Session with the Host. Among several, the one last shown counts.
+    pub fn live_session(&self, host: HostId, cx: &App) -> Option<Entity<SessionPane>> {
+        let mut recent = self.recent(host, cx).into_iter();
+        recent.find(|pane| pane.read(cx).state() == SessionState::Connected)
     }
 
-    /// The tabs of the Host, beginning with the one last shown.
-    fn recent(&self, host: HostId, cx: &App) -> impl Iterator<Item = &Entity<SessionTab>> {
+    /// The Sessions with the Host, beginning with the one last shown.
+    fn recent(&self, host: HostId, cx: &App) -> Vec<Entity<SessionPane>> {
         let tabs = self.history.iter().rev().filter_map(|id| self.tab(*id));
-        tabs.filter(move |tab| tab.read(cx).host().id == host)
+        let panes = tabs.flat_map(|tab| tab.read(cx).terminals());
+        let panes = panes.filter_map(TerminalPane::session);
+        let panes = panes.filter(|pane| pane.read(cx).host().id == host);
+        panes.cloned().collect()
     }
 
-    fn tab(&self, id: EntityId) -> Option<&Entity<SessionTab>> {
+    fn session<'a>(&'a self, id: EntityId, cx: &'a App) -> Option<&'a Entity<SessionPane>> {
+        self.sessions(cx).find(|pane| pane.entity_id() == id)
+    }
+
+    fn tab(&self, id: EntityId) -> Option<&Entity<WorkspaceTab>> {
         self.tabs.iter().find(|tab| tab.entity_id() == id)
     }
 }

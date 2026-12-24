@@ -2,7 +2,7 @@ use std::{cell::RefCell, mem, rc::Rc};
 
 use cryterm_terminal::MonitorElement;
 use cryterm_ui::{TruncatedText, tokens};
-use cryterm_vault::SshKey;
+use cryterm_vault::{Host, SshKey};
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, FontWeight, IntoElement, Keystroke, Pixels,
     Role, SharedString, TestSupportExt, WeakEntity, Window,
@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AppWindow, COMMANDS, Command, Hosts, QuickTarget, Run, SessionTab, Sessions,
-    parse_quick_target, quick_target::user_at_address,
+    AREAS, AppWindow, COMMANDS, Command, Hosts, PaneTarget, QuickTarget, Run, SessionPane,
+    Sessions, TerminalPane, parse_quick_target, quick_target::user_at_address,
 };
 
 const WIDTH: Pixels = px(600.);
@@ -38,7 +38,7 @@ pub(crate) const PLACEHOLDER: &str = "Find a host or run a command";
 enum Mark {
     Icon(IconName),
     /// The monitor of the Session, or an icon while it is not connected.
-    Session(WeakEntity<SessionTab>),
+    Session(WeakEntity<SessionPane>),
 }
 
 /// What the end of a row shows.
@@ -242,24 +242,36 @@ pub(crate) fn keys(target: &QuickTarget, keys: &[&SshKey]) -> CommandGroup {
 }
 
 pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
-    let entries = sessions.tabs().iter().map(|tab| Entry {
-        command: Command::ShowSession(tab.entity_id()),
-        title: tab.read(cx).title(),
+    let entries = sessions.terminals(cx).map(|terminal| Entry {
+        command: Command::ShowTerminal(terminal.id()),
+        title: terminal.title(cx),
         keywords: Vec::new(),
-        mark: Mark::Session(tab.downgrade()),
+        mark: match terminal {
+            TerminalPane::Session(pane) => Mark::Session(pane.downgrade()),
+        },
         hint: Some(Hint::Text("Go to tab".into())),
     });
     group("Sessions", entries)
 }
 
-pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
+/// What a new terminal can be for. `then` tells what choosing it does.
+pub(crate) fn targets(
+    app_window: &AppWindow,
+    then: impl Fn(PaneTarget) -> Command,
+    cx: &App,
+) -> Vec<CommandGroup> {
+    let to_host = |host: &Host| then(PaneTarget::Host(Box::new(host.clone())));
+    vec![hosts(app_window.hosts().read(cx), to_host, cx)]
+}
+
+pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) -> CommandGroup {
     let entries = hosts.list(cx).map(|host| {
         let address = SharedString::from(hosts.user_at_host(host, cx));
         let mut keywords = vec![address.clone()];
         let details = host.group.iter().chain(&host.tags).chain([&host.notes]);
         keywords.extend(details.map(SharedString::from));
         Entry {
-            command: Command::Connect(host.id),
+            command: then(host),
             title: SharedString::from(&host.name),
             keywords,
             mark: Mark::Icon(IconName::Server),
@@ -370,9 +382,9 @@ impl Mark {
     fn render(self, cx: &App) -> AnyElement {
         let icon = match self {
             Self::Icon(icon) => icon,
-            Self::Session(tab) => {
-                let tab = tab.upgrade();
-                if let Some(monitor) = tab.as_ref().and_then(|tab| tab.read(cx).monitor()) {
+            Self::Session(pane) => {
+                let pane = pane.upgrade();
+                if let Some(monitor) = pane.as_ref().and_then(|pane| pane.read(cx).monitor()) {
                     return div()
                         .w(MONITOR_WIDTH)
                         .h_full()

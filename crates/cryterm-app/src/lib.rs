@@ -73,7 +73,7 @@ mod running_time;
 mod runtime;
 mod save_key_form;
 mod secret_clipboard;
-mod session_tab;
+mod session_pane;
 mod sessions;
 mod settings_area;
 mod setup;
@@ -92,6 +92,7 @@ mod turn_on_sync;
 mod upload_view;
 mod vault_form;
 mod vault_state;
+mod workspace_tab;
 
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
@@ -106,10 +107,11 @@ pub use quick_unlock::{
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
-pub use session_tab::{SessionState, SessionTab};
+pub use session_pane::{SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use sync_state::{SyncEvent, SyncState};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
+pub use workspace_tab::{PaneTarget, TerminalPane, WorkspaceTab};
 
 use std::path::PathBuf;
 
@@ -133,7 +135,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
-        let ended = session_tab::end_all(cx);
+        let ended = session_pane::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);
         ended

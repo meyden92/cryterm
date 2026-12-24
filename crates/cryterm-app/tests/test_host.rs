@@ -383,10 +383,10 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
 async fn shows_much_output_in_few_steps(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    let tab = window.tab.clone().expect("a session tab");
+    let session = window.session.clone().expect("a session");
     let steps = Rc::new(Cell::new(0));
     let _subscription = window.update(|_, cx| {
-        let terminal = tab.read(cx).terminal().clone();
+        let terminal = session.read(cx).terminal().clone();
         let steps = steps.clone();
         cx.observe(&terminal, move |_, _| steps.set(steps.get() + 1))
     });
@@ -609,11 +609,11 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     let mut window = Window::connected(&host, cx).await;
     // It has the same address, so nobody asks for its key again.
     let second = window.add(host.target()).await;
-    window.tab = window.sessions(|sessions, window, cx| {
+    window.session = window.sessions(|sessions, window, cx| {
         sessions.connect(&second, window, cx);
-        let tab = sessions.active().cloned();
+        let session = sessions.active_terminal(cx)?.session().cloned();
         sessions.show(None, window, cx);
-        tab
+        session
     });
     // Nothing arrives from the network before the click.
     window.click_area("Keys");
@@ -1052,9 +1052,9 @@ async fn tells_for_how_long_a_session_has_been_running(cx: &mut TestAppContext) 
     // Nothing else redraws the window while the Session is idle.
     let changes = Rc::new(Cell::new(0));
     let counter = Rc::clone(&changes);
-    let tab = window.tab.clone().unwrap();
+    let session = window.session.clone().unwrap();
     let _changes =
-        window.update(|_, cx| cx.observe(&tab, move |_, _| counter.set(counter.get() + 1)));
+        window.update(|_, cx| cx.observe(&session, move |_, _| counter.set(counter.get() + 1)));
     window.advance_clock(MINUTE);
     assert_eq!(changes.get(), 1);
 }
@@ -1383,8 +1383,8 @@ async fn shows_the_other_live_sessions_beside_a_terminal(cx: &mut TestAppContext
     let mut window = open_sessions(1, &host, cx).await;
     assert_eq!(window.label("also-live-heading"), None);
     let atlas = window.sessions(|sessions, _, cx| {
-        let tab = sessions.active().unwrap();
-        tab.read(cx).host().clone()
+        let session = sessions.active_terminal(cx).unwrap().session().unwrap();
+        session.read(cx).host().clone()
     });
     for position in [2, 3] {
         window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
@@ -1637,7 +1637,7 @@ async fn shows_the_monitors_of_live_sessions_in_the_palette(cx: &mut TestAppCont
     }
 
     // The content goes with the Session, although the entry stays.
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(filled(&mut window, 0x010203), []);
     assert_eq!(window.palette().map(|entries| entries.len()), Some(3));

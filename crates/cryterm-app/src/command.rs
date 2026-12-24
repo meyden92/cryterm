@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName, base::Root,
 };
 
-use crate::{AppWindow, QuickTarget};
+use crate::{AppWindow, QuickTarget, TerminalPane};
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, PartialEq)]
@@ -44,7 +44,8 @@ pub enum Command {
     QuickConnect(QuickTarget),
     /// Connects with this key, or without one, and saves no Host.
     ConnectWith(QuickTarget, Option<KeyId>),
-    ShowSession(EntityId),
+    /// Shows this terminal and its tab.
+    ShowTerminal(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.
     Lock,
     /// Ends the app, but asks before that if a Session is connected or if something
@@ -140,10 +141,9 @@ pub const COMMANDS: &[CommandEntry] = &[
         icon: IconName::KeyRound,
         shortcut: None,
         is_offered: |window, cx| {
-            let sessions = window.sessions().read(cx);
-            sessions
-                .active()
-                .is_some_and(|tab| tab.read(cx).wants_key(cx))
+            let terminal = window.sessions().read(cx).active_terminal(cx);
+            let session = terminal.and_then(TerminalPane::session);
+            session.is_some_and(|pane| pane.read(cx).wants_key(cx))
         },
     },
     CommandEntry {

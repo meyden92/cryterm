@@ -47,7 +47,7 @@ pub(crate) fn open_form<F: DialogForm>(
     window
         .subscribe(&form, cx, move |_, _: &DismissEvent, window, cx| {
             window.close_dialog_by_id(dialog, cx);
-            sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+            sessions.update(cx, |sessions, cx| sessions.review_questions(window, cx));
         })
         .detach();
 }

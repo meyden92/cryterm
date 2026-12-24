@@ -894,8 +894,8 @@ impl HostsArea {
     /// The connected Sessions in the order of their tabs, if there are any.
     fn live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let sessions = &self.context.sessions;
-        let tabs = sessions.read(cx).live(cx);
-        let tiles = tabs.filter_map(|tab| monitor_tile(tab, sessions, cx));
+        let live = sessions.read(cx).live(cx);
+        let tiles = live.filter_map(|pane| monitor_tile(pane, sessions, cx));
         let tiles: Vec<_> = match self.view {
             HostsView::Cards => tiles.collect(),
             HostsView::List => tiles.map(MonitorTile::compact).collect(),
