@@ -1,6 +1,6 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
-use cryterm_sync::ApprovalRequest;
+use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use cryterm_vault::{Host, RecoveryCode, VaultError};
 use gpui_kit::{
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
-    Sessions, SyncState, VaultEvent, VaultPhase, VaultState,
+    Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -82,6 +82,8 @@ pub struct AppWindow {
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
+    /// Another device has removed this one, and the Vault here is being deleted.
+    was_removed: bool,
     /// Lets a new device have the Vault, or has ended that.
     approval: Option<Entity<ApprovalDialog>>,
     /// The Vault has locked while a new device was being approved.
@@ -106,7 +108,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl AppWindow {
@@ -166,6 +168,12 @@ impl AppWindow {
                     app_window.finish_closing(window, cx);
                     cx.notify();
                 }),
+                cx.subscribe(&sync, |app_window, _, event, cx| {
+                    if *event == SyncEvent::Stopped(Stopped::Removed { verified: true }) {
+                        app_window.was_removed = true;
+                        app_window.vault.update(cx, VaultState::start_over).detach();
+                    }
+                }),
             ],
             sync_indicator,
             hosts,
@@ -177,6 +185,7 @@ impl AppWindow {
             screen: Screen::Starting,
             unsaved: None,
             failed_backup: None,
+            was_removed: false,
             approval: None,
             has_ended_approval: false,
         }
@@ -218,10 +227,9 @@ impl AppWindow {
         }
         match (self.vault.read(cx).phase(), &self.screen) {
             (VaultPhase::Busy, _) => {}
-            (VaultPhase::Missing, Screen::Starting) => self.show_setup(window, cx),
-            // The user has started over.
-            (VaultPhase::Missing, Screen::Locked(_)) => self.show_setup(window, cx),
-            (VaultPhase::Missing, _) => {}
+            (VaultPhase::Missing, Screen::Setup(_)) => {}
+            // At the start, or the Vault was deleted.
+            (VaultPhase::Missing, _) => self.show_setup(window, cx),
             (VaultPhase::Locked(_), Screen::Locked(_)) => {}
             (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
             // It goes on until the user has written the Recovery Code down.
@@ -231,7 +239,10 @@ impl AppWindow {
     }
 
     fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|cx| Setup::new(self.vault.clone(), self.sessions.clone(), window, cx));
+        self.close_dialogs_and_drags(window, cx);
+        let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
+        let was_removed = mem::take(&mut self.was_removed);
+        let setup = cx.new(|cx| Setup::new(vault, sessions, was_removed, window, cx));
         self.screen = Screen::Setup(setup);
         cx.notify();
     }
@@ -671,6 +682,8 @@ impl AppWindow {
             hosts_area.update(cx, HostsArea::forget_deleted);
             let (_, keys_area) = self.find_area::<KeysArea>();
             keys_area.update(cx, KeysArea::forget_deleted);
+            // One of the areas shows them.
+            self.sync.update(cx, SyncState::refresh_devices);
         }
         self.area = index;
         cx.notify();

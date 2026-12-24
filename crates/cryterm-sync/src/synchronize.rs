@@ -206,7 +206,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
                     self.push(&connection).await?;
-                    self.remove_devices(&connection).await?;
+                    self.follow_devices(&connection).await?;
                 }
             }
         }
@@ -314,16 +314,12 @@ impl<V: SyncedVault> Synchronizer<V> {
         Ok(())
     }
 
+    /// Takes the access from every device that counts as removed in the Vault. Usually that
+    /// was just now, but something may have come in between, or the server has got an old
+    /// backup.
     async fn follow_devices(&self, connection: &Connection) -> Result<(), Failure> {
-        let devices = fetch_devices(connection).await?;
-        self.devices.send_replace(devices);
-        self.remove_devices(connection).await
-    }
-
-    /// Takes the access from every device that counts as removed in the Vault. That is
-    /// left to do if something has come in between, or after a backup of the server.
-    async fn remove_devices(&self, connection: &Connection) -> Result<(), Failure> {
-        let known = self.devices.borrow().clone();
+        let known = fetch_devices(connection).await?;
+        self.devices.send_replace(known.clone());
         let notices = self.run(move |vault| {
             let own = own_id(vault)?;
             let removed = |id| {

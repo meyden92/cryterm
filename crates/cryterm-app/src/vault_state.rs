@@ -473,8 +473,11 @@ impl VaultState {
         )
     }
 
-    /// Deletes the locked Vault, also one that cannot be opened.
+    /// Deletes the Vault, also one that cannot be opened. An open one locks before.
     pub fn start_over(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        if self.contents().is_some() {
+            self.lock(cx);
+        }
         self.set_busy(cx);
         // Before the Vault goes, because later nobody would know its ID.
         self.discard_former_key(cx);

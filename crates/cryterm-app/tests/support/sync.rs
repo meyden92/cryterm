@@ -70,7 +70,7 @@ impl TestSync {
 
     /// Lets another device remove this one.
     pub fn remove(&self, device: &TestDevice) {
-        self.runtime.block_on(device.is_removed());
+        self.runtime.block_on(device.is_removed(None));
     }
 
     /// The device needs another approval, and everyone connects anew.

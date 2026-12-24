@@ -1,4 +1,9 @@
-use cryterm_sync::{APPROVAL_LIFETIME, ApprovalRequest, Stopped, SyncStatus, is_open, synchronize};
+use cryterm_sync::{
+    APPROVAL_LIFETIME, ApprovalRequest, Stopped, SyncError, SyncStatus, is_open, list_devices,
+    remove_unknown_device, synchronize,
+};
+use cryterm_sync_protocol::{DeviceId, DeviceInfo};
+use cryterm_vault::RemovalKind;
 use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
 use tokio::sync::{mpsc, watch};
 
@@ -26,7 +31,10 @@ struct Running {
     stopped: Option<Stopped>,
     /// Of new devices that wait, one after the other.
     requests: Vec<Request>,
-    _tasks: [Task<()>; 2],
+    /// What the Sync Server knows of the devices, once it has told.
+    devices: Vec<DeviceInfo>,
+    _tasks: [Task<()>; 3],
+    _asking_for_devices: Task<()>,
 }
 
 struct Request {
@@ -66,6 +74,65 @@ impl SyncState {
     /// Whether it exchanges something with the Sync Server right now.
     pub(crate) fn is_syncing(&self) -> bool {
         self.stopped().is_none() && self.status() == Some(&SyncStatus::Syncing)
+    }
+
+    /// What the Sync Server knows of the devices of the Vault. `None` as long as it does not
+    /// answer.
+    pub(crate) fn devices(&self) -> Option<&[DeviceInfo]> {
+        let running = self.running.as_ref()?;
+        let is_connected = running.stopped.is_none()
+            && matches!(
+                running.status,
+                SyncStatus::Syncing | SyncStatus::UpToDate { .. }
+            );
+        (is_connected && !running.devices.is_empty()).then_some(&running.devices)
+    }
+
+    /// Asks when the devices were last there, of which the Sync Server tells nothing by
+    /// itself.
+    pub(crate) fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let access = self.vault.update(cx, |vault, cx| vault.access(cx));
+        if let Some(running) = &mut self.running {
+            let listed = runtime::spawn(list_devices(access));
+            running._asking_for_devices = cx.spawn(async move |sync, cx| {
+                // Whatever is wrong, the sync finds out as well.
+                if let Some(Ok(devices)) = listed.await {
+                    // Fails when the state is gone.
+                    let _ = sync.update(cx, |sync, cx| sync.show_devices(devices, cx));
+                }
+            });
+        }
+    }
+
+    fn show_devices(&mut self, devices: Vec<DeviceInfo>, cx: &mut Context<Self>) {
+        if let Some(running) = &mut self.running {
+            running.devices = devices;
+            cx.notify();
+        }
+    }
+
+    /// Takes the Vault from another device. If that is in the Vault, the sync tells the
+    /// server as soon as it can, and an error is one of the Vault, which the window shows.
+    pub(crate) fn remove(
+        &mut self,
+        device: DeviceId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), SyncError>> {
+        self.vault.update(cx, |vault, cx| {
+            let contents = vault.contents();
+            if contents.is_some_and(|it| it.devices.iter().any(|known| known.id == device)) {
+                vault
+                    .change(
+                        move |contents| contents.mark_removed(device, RemovalKind::Removed),
+                        cx,
+                    )
+                    .detach();
+                return Task::ready(Ok(()));
+            }
+            let removed = runtime::spawn(remove_unknown_device(vault.access(cx), device));
+            // The Vault may have locked meanwhile.
+            cx.spawn(async move |_, _| removed.await.unwrap_or(Ok(())))
+        })
     }
 
     /// A new device that waits for its Device Approval, unless another one has answered.
@@ -139,8 +206,9 @@ impl SyncState {
         let status = SyncStatus::Syncing;
         let (sender, mut statuses) = watch::channel(status);
         let (approvals, mut requests) = mpsc::channel(1);
+        let (devices, mut known) = watch::channel(Vec::new());
         let changed = self.changed.subscribe();
-        let stopped = runtime::spawn(synchronize(access, changed, sender, approvals));
+        let stopped = runtime::spawn(synchronize(access, changed, sender, approvals, devices));
         let follow_status = cx.spawn(async move |sync, cx| {
             // Until the sync has stopped.
             while statuses.changed().await.is_ok() {
@@ -162,11 +230,19 @@ impl SyncState {
                 let _ = sync.update(cx, |sync, cx| sync.check_request(request, cx));
             }
         });
+        let follow_devices = cx.spawn(async move |sync, cx| {
+            while known.changed().await.is_ok() {
+                let devices = known.borrow_and_update().clone();
+                let _ = sync.update(cx, |sync, cx| sync.show_devices(devices, cx));
+            }
+        });
         Running {
             status,
             stopped: None,
             requests: Vec::new(),
-            _tasks: [follow_status, follow_requests],
+            devices: Vec::new(),
+            _tasks: [follow_status, follow_requests, follow_devices],
+            _asking_for_devices: Task::ready(()),
         }
     }
 
