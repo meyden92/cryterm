@@ -17,6 +17,8 @@ use crate::{
 #[derive(Clone, Copy)]
 enum Place {
     NewTab,
+    /// The same without showing the tab.
+    HiddenTab,
     /// On this side of a terminal, or into a new tab if that is gone.
     Beside(EntityId, Side),
 }
@@ -25,6 +27,8 @@ enum Place {
 #[derive(Clone)]
 enum Beginning {
     New(Box<Host>, Place),
+    /// In a new tab that is not shown. Runs this command once it is connected.
+    Run(Box<Host>, String),
     /// In a terminal that has had one.
     Again(EntityId),
 }
@@ -94,6 +98,21 @@ impl Sessions {
         self.open(PaneTarget::Host(Box::new(host.clone())), window, cx);
     }
 
+    /// Runs the command once on each of the Hosts, in a new tab that is not shown. Also
+    /// if a Host has a Session already.
+    pub(crate) fn run_on(
+        &mut self,
+        hosts: Vec<Host>,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for host in hosts {
+            let beginning = Beginning::Run(Box::new(host), command.clone());
+            self.begin(beginning, None, window, cx);
+        }
+    }
+
     /// Starts a Local Shell in a new tab.
     pub fn open_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open(PaneTarget::LocalShell, window, cx);
@@ -152,7 +171,7 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let host = match &beginning {
-            Beginning::New(host, _) => host.id,
+            Beginning::New(host, _) | Beginning::Run(host, _) => host.id,
             Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
                 Some(pane) if pane.has_ended() => pane.host().id,
                 _ => return,
@@ -178,7 +197,10 @@ impl Sessions {
             return ask_about(way, words, hosts, on_decided, sessions, window, cx);
         }
         match beginning {
-            Beginning::New(host, place) => self.connect_new(&host, place, window, cx),
+            Beginning::New(host, place) => self.connect_new(&host, place, None, window, cx),
+            Beginning::Run(host, command) => {
+                self.connect_new(&host, Place::HiddenTab, Some(command), window, cx);
+            }
             Beginning::Again(id) => {
                 if let Some(pane) = self.session(id, cx).cloned() {
                     pane.update(cx, |pane, cx| pane.reconnect(window, cx));
@@ -191,6 +213,7 @@ impl Sessions {
         &mut self,
         host: &Host,
         place: Place,
+        command: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -200,7 +223,10 @@ impl Sessions {
         let taken = panes.filter(|pane| pane.host().id == host.id);
         let title = free_title(&host.name, taken.map(SessionPane::title).collect());
         let timings = self.timings;
-        let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, window, cx));
+        let pane = cx.new(|cx| {
+            let pane = SessionPane::new(host, title, hosts, timings, window, cx);
+            pane.running_first(command)
+        });
         let pane_id = pane.entity_id();
         cx.subscribe_in(
             &pane,
@@ -213,7 +239,8 @@ impl Sessions {
         self.add(TerminalPane::Session(pane), place, window, cx);
     }
 
-    /// Shows a terminal that has no tab yet.
+    /// Gives a place to a terminal that has no tab yet, and shows it unless the place is
+    /// hidden.
     fn add(
         &mut self,
         terminal: TerminalPane,
@@ -223,7 +250,7 @@ impl Sessions {
     ) {
         let id = terminal.id();
         let beside = match place {
-            Place::NewTab => None,
+            Place::NewTab | Place::HiddenTab => None,
             Place::Beside(beside, side) => self
                 .tab_with(beside, cx)
                 .cloned()
@@ -239,7 +266,10 @@ impl Sessions {
                 self.tabs.push(tab);
             }
         }
-        self.show_terminal(id, window, cx);
+        match place {
+            Place::HiddenTab => cx.notify(),
+            Place::NewTab | Place::Beside(..) => self.show_terminal(id, window, cx),
+        }
     }
 
     /// Moves all terminals of the dropped tab into the one it was dropped on.

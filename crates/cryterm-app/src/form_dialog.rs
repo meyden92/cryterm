@@ -28,7 +28,7 @@ pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
     }
 
     /// Another name for the main button, depending on what has been typed.
-    fn main_button(&self, _cx: &App) -> Option<&'static str> {
+    fn main_button(&self, _cx: &App) -> Option<SharedString> {
         None
     }
 }
@@ -65,7 +65,7 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
 ) -> DialogId {
     let title = title.into();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let main = form.read(cx).main_button(cx).unwrap_or(main);
+        let main = form.read(cx).main_button(cx).unwrap_or(main.into());
         let submit = || {
             let form = form.clone();
             move |window: &mut Window, cx: &mut App| {

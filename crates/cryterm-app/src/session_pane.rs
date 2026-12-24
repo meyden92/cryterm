@@ -108,6 +108,15 @@ struct Running {
     _minutes: Task<()>,
 }
 
+/// The command that runs in the terminal as soon as it is connected.
+enum SnippetToRun {
+    /// There was none, or it has run.
+    None,
+    Waits(String),
+    /// The first attempt has ended without a connection, and no other one runs it.
+    HasNotRun,
+}
+
 /// A terminal that is connected to a Host.
 pub struct SessionPane {
     /// As it was when the session began. The Vault may have changed it since.
@@ -133,6 +142,7 @@ pub struct SessionPane {
     forwarding_refused: bool,
     /// Set as long as the session is connected.
     running: Option<Running>,
+    snippet: SnippetToRun,
     /// Gets the private key and the password first.
     session_events: Task<()>,
     _subscriptions: [Subscription; 5],
@@ -161,7 +171,7 @@ impl SessionPane {
             cx.notify();
         });
         let ends = cx.subscribe(&login_way, |pane, _, reason: &NoStart, cx| {
-            pane.state = (*reason).into();
+            pane.set_ended((*reason).into());
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
@@ -193,6 +203,7 @@ impl SessionPane {
             key_requests,
             forwarding_refused: false,
             running: None,
+            snippet: SnippetToRun::None,
             session_events: Task::ready(()),
             _subscriptions: [
                 terminal_events,
@@ -205,6 +216,14 @@ impl SessionPane {
         pane.follow_terminal_settings(cx);
         pane.connect(window, cx);
         pane
+    }
+
+    /// Runs this command once if the first attempt to connect succeeds.
+    pub(crate) fn running_first(mut self, command: Option<String>) -> Self {
+        if let Some(command) = command {
+            self.snippet = SnippetToRun::Waits(command);
+        }
+        self
     }
 
     /// While the Vault is locked, the terminal stays as it is.
@@ -320,11 +339,25 @@ impl SessionPane {
         }
     }
 
+    fn set_ended(&mut self, state: SessionState) {
+        self.state = state;
+        self.forget_snippet();
+    }
+
+    /// It must not run any more unless it has already.
+    fn forget_snippet(&mut self) {
+        if let SnippetToRun::Waits(_) = self.snippet {
+            self.snippet = SnippetToRun::HasNotRun;
+        }
+    }
+
     /// Ends the session, also if it still waits for the private key or the password.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        // The session may be connected before it hears of this.
+        self.forget_snippet();
         if self.session.is_none() && self.state == SessionState::Connecting {
             self.session_events = Task::ready(());
-            self.state = SessionState::Ended(EndReason::ClosedByUser);
+            self.set_ended(SessionState::Ended(EndReason::ClosedByUser));
             cx.notify();
         }
         self.disconnect();
@@ -390,6 +423,7 @@ impl SessionPane {
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.host = self.hosts.read(cx).current(&self.host, cx).clone();
+        self.snippet = SnippetToRun::None;
         self.connect(window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
         // use elsewhere.
@@ -405,7 +439,7 @@ impl SessionPane {
             way.begin(self.host.clone(), Start::ByHand, cx)
         });
         if self.login_way.read(cx).way().is_empty() {
-            self.state = SessionState::WithoutKey;
+            self.set_ended(SessionState::WithoutKey);
             return;
         }
         self.state = SessionState::Connecting;
@@ -415,7 +449,7 @@ impl SessionPane {
                 Err(reason) => {
                     // Fails when the terminal is gone.
                     let _ = pane.update(cx, |pane, cx| {
-                        pane.state = reason.into();
+                        pane.set_ended(reason.into());
                         cx.notify();
                     });
                     return;
@@ -491,6 +525,13 @@ impl SessionPane {
                     monitor: cx.new(|cx| Monitor::new(&self.terminal, cx)),
                     _minutes: cx.spawn(announce_minutes(since)),
                 });
+                if let SnippetToRun::Waits(command) =
+                    mem::replace(&mut self.snippet, SnippetToRun::None)
+                {
+                    self.terminal.update(cx, |terminal, cx| {
+                        terminal.enter(UserInput::Run(command), cx);
+                    });
+                }
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             // The terminal has given the reason for the end itself.
@@ -501,7 +542,7 @@ impl SessionPane {
                 self.forwarding_refused = false;
                 self.key_requests
                     .update(cx, |requests, cx| requests.refuse_all(window, cx));
-                self.state = SessionState::Ended(reason);
+                self.set_ended(SessionState::Ended(reason));
                 self.running = None;
                 self.terminal
                     .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
@@ -640,12 +681,28 @@ impl Render for SessionPane {
             _ => None,
         }
         .map(|message| {
+            let has_not_run = matches!(self.snippet, SnippetToRun::HasNotRun);
+            let has_not_run = has_not_run.then(|| {
+                let text = "The snippet has not run.";
+                div()
+                    .id("snippet-not-run")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .child(text)
+            });
             row()
                 .id("session-notice")
                 .test_support()
                 .role(Role::Alert)
                 .aria_label(message.clone())
-                .child(div().flex_1().min_w_0().child(message))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(message)
+                        .children(has_not_run),
+                )
                 .children(show_host_keys)
                 .child(
                     Button::new("reconnect")

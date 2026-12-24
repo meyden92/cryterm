@@ -8,8 +8,8 @@ use gpui_kit::{
     ScrollHandle, SharedString, TestSupportExt, Window,
     base::SelectableText,
     component::{
-        Disableable, ThemeStyled,
-        button::{Button, ButtonVariants},
+        Disableable, Selectable, Sizable, ThemeStyled,
+        button::{Button, ButtonGroup, ButtonVariants},
         scroll::ScrollableElement,
     },
     div, point,
@@ -33,6 +33,7 @@ use crate::{
     running_time::live_for,
     snippet_details::snippet_details,
     snippets_area::SnippetsArea,
+    snippets_panel::SnippetsPanel,
     tag_chip::tag_chip,
 };
 
@@ -56,11 +57,56 @@ pub enum Subject {
 pub struct SidePanel {
     context: AreaContext,
     subject: Subject,
+    /// The other half of the panel, which there is only beside a terminal.
+    snippets: Option<Entity<SnippetsPanel>>,
 }
 
 impl SidePanel {
     pub fn new(context: AreaContext, subject: Subject) -> Self {
-        Self { context, subject }
+        Self {
+            context,
+            subject,
+            snippets: None,
+        }
+    }
+
+    /// Lets the user switch to the Snippets.
+    pub(crate) fn with_snippets(mut self, snippets: Entity<SnippetsPanel>) -> Self {
+        self.snippets = Some(snippets);
+        self
+    }
+
+    /// The buttons for the two halves, if there are two.
+    fn switch(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let snippets = self.snippets.as_ref()?;
+        let shows_snippets = snippets.read(cx).is_shown();
+        let button = |id, name, leads_to_snippets| {
+            let snippets = snippets.clone();
+            Button::new(id)
+                .small()
+                .flex_1()
+                .label(name)
+                .selected(shows_snippets == leads_to_snippets)
+                .on_click(move |_, _, cx| {
+                    snippets.update(cx, |it, cx| it.set_shown(leads_to_snippets, cx));
+                })
+        };
+        let subject = match self.subject {
+            Subject::Shell(_) => "Shell",
+            _ => "Host",
+        };
+        let buttons = ButtonGroup::new("side-panel-buttons")
+            .w_full()
+            .child(button("show-subject", subject, false))
+            .child(button("show-snippets", "Snippets", true));
+        let switch = div()
+            .id("side-panel-switch")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Content of the side panel")
+            .flex_shrink_0()
+            .child(buttons);
+        Some(switch)
     }
 
     pub(crate) fn host(&self, cx: &App) -> Option<Host> {
@@ -262,7 +308,12 @@ impl RenderOnce for SidePanel {
             .border_l_1()
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
-            .text_size(tokens::FONT_SIZE_M);
+            .text_size(tokens::FONT_SIZE_M)
+            .children(self.switch(cx));
+        let snippets = self.snippets.as_ref();
+        if let Some(snippets) = snippets.filter(|it| it.read(cx).is_shown()) {
+            return panel.child(snippets.clone());
+        }
         if let Subject::Key(area) = &self.subject {
             let keys = area.read(cx);
             if let Some(host_keys) = keys.host_keys() {
@@ -554,7 +605,7 @@ pub(crate) fn sections() -> Div {
 }
 
 /// Takes what is left of the height of the panel and scrolls what is higher.
-fn scrolling(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
+pub(crate) fn scrolling(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()

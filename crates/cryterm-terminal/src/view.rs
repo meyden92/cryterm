@@ -191,6 +191,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub fn is_input_enabled(&self) -> bool {
+        self.input_enabled
+    }
+
     /// What the program in this terminal expects for `input`, if anything.
     pub fn bytes_for(&self, input: &UserInput, cx: &App) -> Option<Vec<u8>> {
         let bytes = match input {

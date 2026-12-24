@@ -46,6 +46,7 @@ pub(crate) fn snippet_details(
         });
         section("defaults-heading", "Default values").child(list)
     });
+    let run = area.clone();
     let edit = area.clone();
     let delete = area.clone();
     sections()
@@ -61,6 +62,13 @@ pub(crate) fn snippet_details(
                 .flex()
                 .flex_col()
                 .gap(tokens::SPACE_S)
+                .child(
+                    Button::new("run-on-hosts")
+                        .label("Run on hosts…")
+                        .on_click(first_click(move |window, cx| {
+                            run.update(cx, |area, cx| area.run_on_hosts(window, cx));
+                        })),
+                )
                 .child(
                     Button::new("edit-snippet")
                         .label("Edit")

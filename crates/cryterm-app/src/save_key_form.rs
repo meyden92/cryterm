@@ -1,8 +1,8 @@
 use cryterm_ui::tokens;
 use cryterm_vault::SecretText;
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, EventEmitter, IntoElement, Render, Role, Subscription,
-    TestSupportExt, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, IntoElement, Render, Role, SharedString,
+    Subscription, TestSupportExt, Window,
     component::input::{InputContentType, InputEvent, InputState},
     div,
     prelude::*,
@@ -76,8 +76,9 @@ impl DialogForm for SaveKeyForm {
         cx.emit(DismissEvent);
     }
 
-    fn main_button(&self, cx: &App) -> Option<&'static str> {
-        self.has_passphrase(cx).then_some("Save with passphrase")
+    fn main_button(&self, cx: &App) -> Option<SharedString> {
+        self.has_passphrase(cx)
+            .then(|| "Save with passphrase".into())
     }
 }
 

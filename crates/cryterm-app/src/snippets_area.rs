@@ -25,6 +25,7 @@ use crate::{
     question::{Question, answer, ask},
     renaming::rename_group,
     row_selection::RowSelection,
+    snippet_dialog::{SnippetUse, use_snippet},
     snippet_form::{SnippetForm, SnippetFormEvent},
 };
 
@@ -132,10 +133,8 @@ impl SnippetsArea {
 
     /// The Snippets that match the filter, in the order in which they are shown.
     fn ids(&self, cx: &App) -> Vec<SnippetId> {
-        let snippets = self.context.snippets.read(cx);
-        let groups = snippets.by_group(&self.filter.read(cx).text(cx), cx);
-        let snippets = groups.into_iter().flat_map(|(_, snippets)| snippets);
-        snippets.map(|snippet| snippet.id).collect()
+        let text = self.filter.read(cx).text(cx);
+        self.context.snippets.read(cx).matching(&text, cx)
     }
 
     /// Shows the Snippet in the side panel and gives it the keyboard, unless there is a
@@ -155,6 +154,13 @@ impl SnippetsArea {
     pub(crate) fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(snippet) = self.selected_snippet(cx).cloned() {
             self.open_form(Some(&snippet), window, cx);
+        }
+    }
+
+    /// Lets the user choose Hosts for the selected Snippet, and runs it there.
+    pub(crate) fn run_on_hosts(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(snippet) = self.selected_snippet(cx).cloned() {
+            use_snippet(&snippet, SnippetUse::RunOnHosts, &self.context, window, cx);
         }
     }
 

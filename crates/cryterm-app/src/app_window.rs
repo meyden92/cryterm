@@ -42,6 +42,7 @@ use crate::{
     shortcuts,
     side_panel::{SidePanel, Subject},
     snippets_area::SnippetsArea,
+    snippets_panel::SnippetsPanel,
     sync_indicator::SyncIndicator,
     tab_drag::{TabDrag, TabDragPreview},
     vault_state::{KeyProblem, explain},
@@ -117,6 +118,8 @@ pub struct AppWindow {
     drops_after: bool,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
+    /// Its other half beside every terminal. It also keeps which one is shown.
+    snippets_panel: Entity<SnippetsPanel>,
     sync_indicator: Entity<SyncIndicator>,
     _subscriptions: [Subscription; 7],
 }
@@ -146,20 +149,21 @@ impl AppWindow {
                 .detach_and_log_err(cx);
             false
         });
-        let area_views = AREAS.iter().map(|area| {
-            let context = AreaContext {
-                hosts: hosts.clone(),
-                identities: identities.clone(),
-                snippets: snippets.clone(),
-                sessions: sessions.clone(),
-                vault: vault.clone(),
-                sync: sync.clone(),
-            };
-            area.view.map(|view| view(context, window, cx))
-        });
+        let context = AreaContext {
+            hosts: hosts.clone(),
+            identities: identities.clone(),
+            snippets: snippets.clone(),
+            sessions: sessions.clone(),
+            vault: vault.clone(),
+            sync: sync.clone(),
+        };
+        let area_views = AREAS
+            .iter()
+            .map(|area| area.view.map(|view| view(context.clone(), window, cx)));
         Self {
             area: 0,
             area_views: area_views.collect(),
+            snippets_panel: cx.new(|cx| SnippetsPanel::new(context, window, cx)),
             tabs_scroll: ScrollHandle::new(),
             palette: None,
             close_question: None,
@@ -1094,9 +1098,16 @@ impl AppWindow {
 
     /// The panel for what is shown now, unless it is an Area without one.
     pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
+        let beside_terminal = |subject| {
+            SidePanel::new(self.context(), subject).with_snippets(self.snippets_panel.clone())
+        };
         let subject = match self.sessions.read(cx).active_terminal(cx) {
-            Some(TerminalPane::Session(pane)) => Subject::Session(pane.clone()),
-            Some(TerminalPane::LocalShell(pane)) => Subject::Shell(pane.clone()),
+            Some(TerminalPane::Session(pane)) => {
+                return Some(beside_terminal(Subject::Session(pane.clone())));
+            }
+            Some(TerminalPane::LocalShell(pane)) => {
+                return Some(beside_terminal(Subject::Shell(pane.clone())));
+            }
             None => {
                 let area = self.area_views[self.area].clone()?;
                 match area.downcast::<HostsArea>() {

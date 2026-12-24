@@ -57,6 +57,13 @@ impl Snippets {
         by_group(matching.into_iter(), |snippet| snippet.group.as_deref())
     }
 
+    /// The same ones in the same order, for whoever follows the arrow keys.
+    pub(crate) fn matching(&self, text: &str, cx: &App) -> Vec<SnippetId> {
+        let groups = self.by_group(text, cx).into_iter();
+        let snippets = groups.flat_map(|(_, snippets)| snippets);
+        snippets.map(|snippet| snippet.id).collect()
+    }
+
     /// The names of all Groups, sorted. They have nothing to do with those of the
     /// Hosts.
     pub fn groups(&self, cx: &App) -> BTreeSet<String> {
