@@ -482,6 +482,36 @@ async fn adds_the_host_keys_that_known_hosts_trusts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn tells_that_port_forwards_are_left_out(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    let known_hosts = window.ssh_dir.path().join("known_hosts");
+    let key = host_key("port-forwards-host");
+    let line = format!("[atlas.example.com]:2222 {key}\n");
+    fs::write(known_hosts, line).unwrap();
+    write_config(
+        &window,
+        "Host atlas\n  HostName atlas.example.com\n  Port 2222\n  \
+         LocalForward 5432 db.internal:5432\n  DynamicForward 1080\n\
+         Host harbor\n  HostName harbor.example.com\n\
+         Host *\n  User alice\n",
+    );
+    open_import(&mut window);
+    let shown = preview(&mut window);
+    let notes: Vec<_> = shown.iter().map(|row| row.rsplit(" | ").next()).collect();
+    assert_eq!(notes, [Some("Port forwards are left out"), Some("")]);
+    start(&mut window);
+
+    let summary = window.label("import-summary").unwrap();
+    let notes = summary.split_once("With notes: 1\n").unwrap().1;
+    assert_eq!(notes, "atlas: Port forwards are left out");
+    contents(&mut window, |contents| {
+        let atlas = &contents.hosts[0];
+        assert_eq!((&*atlas.name, atlas.port), ("atlas", 2222));
+        assert_eq!(contents.known_hosts.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
 async fn marks_the_hosts_that_are_in_the_vault(cx: &mut TestAppContext) {
     let key = VaultKey::generate("import-present");
     let host = |address: &str, port| VaultHost::new(address, port, "alice", key.clone());
