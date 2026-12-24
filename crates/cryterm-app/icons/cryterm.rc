@@ -1,0 +1,2 @@
+// GPUI gives its windows the icon with the number 1, Explorer shows the first one.
+1 ICON "CryTerm.ico"

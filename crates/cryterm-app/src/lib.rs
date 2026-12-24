@@ -236,10 +236,21 @@ pub fn open_main_window(
         // Otherwise Linux adds a title bar of its own above ours. The other
         // systems ignore it.
         window_decorations: Some(WindowDecorations::Client),
+        // Linux finds the name and icon of the app in the desktop entry with this name.
+        app_id: Some("cryterm".into()),
+        #[cfg(target_os = "linux")]
+        icon: Some(window_icon()),
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
         let app_window = cx.new(|cx| AppWindow::new(data_dir, working_copies, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
+}
+
+/// What X11 shows without a desktop entry.
+#[cfg(target_os = "linux")]
+fn window_icon() -> std::sync::Arc<image::RgbaImage> {
+    let icon = image::load_from_memory(include_bytes!("../icons/CryTerm-256.png"));
+    std::sync::Arc::new(icon.expect("the icon is a PNG").into_rgba8())
 }
