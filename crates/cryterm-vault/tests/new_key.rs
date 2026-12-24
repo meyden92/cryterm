@@ -409,6 +409,28 @@ fn a_lost_device_cannot_use_up_the_numbers() {
     }
 }
 
+/// The server then has the lower count, but the devices still know the higher one.
+#[test]
+fn a_lost_device_cannot_part_the_others_with_a_lower_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut thief, mut other], _, stored) = devices(dir.path());
+    let id = own.id();
+    let devices = &own.vault.contents().devices;
+    let known = devices.iter().find(|it| it.id == id).unwrap().pushes;
+    let arrives = |sealed, state| StoredVault {
+        state: StateId([state; 16]),
+        sealed,
+        ..stored.clone()
+    };
+    for (state, pushes) in [(7, known + (1 << 32)), (8, 0)] {
+        let forged = arrives(with_pushes(&mut thief, id, pushes), state);
+        assert_eq!(own.take_over(&forged), Ok(None));
+        assert_eq!(other.take_over(&forged), Ok(None));
+    }
+    let push = other.vault.prepare_push(None).unwrap().unwrap();
+    assert_eq!(own.take_over(&arrives(push.sealed, 9)), Ok(None));
+}
+
 /// It has nothing to compare with, and nobody else might be left to let it in.
 #[test]
 fn a_new_device_takes_high_numbers_as_they_are() {
