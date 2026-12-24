@@ -371,7 +371,7 @@ impl Vault {
         let mut devices = self.contents().devices.iter();
         devices
             .find(|device| device.id == notice.sender && device.removed.is_none())
-            .and_then(|sender| key.open_from(&sender.public_key, REMOVAL, &notice.sealed))
+            .and_then(|sender| key.open_from(sender.genuine_key()?, REMOVAL, &notice.sealed))
             .is_some_and(|removed| *removed == own_id.0)
     }
 }
