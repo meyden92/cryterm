@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use cryterm_ui::{
-    Card, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow, LiveDot,
-    MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
+    Card, ConflictMark, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow,
+    LiveDot, MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, Host, HostId};
+use cryterm_vault::{Contents, EntryId, Host, HostId};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, KeyboardButton, Pixels, Render, Role, SharedString, Subscription, TestSupportExt,
@@ -688,6 +688,10 @@ impl HostsArea {
         sessions.live_session(id, cx).is_some()
     }
 
+    fn has_conflict(&self, id: HostId, cx: &App) -> bool {
+        self.context.vault.read(cx).has_conflict(EntryId::Host(id))
+    }
+
     /// `has_tags` tells whether any Host in the view has.
     fn card(
         &mut self,
@@ -699,9 +703,12 @@ impl HostsArea {
         let id = host.id;
         let focus = self.focus_handle(id, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
-        Card::new(host_element_id(id), host.name.clone(), &focus)
+        let has_conflict = self.has_conflict(id, cx);
+        let label = label_with_marks(&host.name, has_conflict);
+        let is_live = self.is_live(id, cx);
+        Card::new(host_element_id(id), label, &focus)
             .selected(self.selected == Some(host.id))
-            .child(name(&host, self.is_live(host.id, cx)))
+            .child(name_with_marks(host.name.clone(), is_live, has_conflict))
             .child(
                 div()
                     .text_size(tokens::FONT_SIZE_S)
@@ -724,9 +731,10 @@ impl HostsArea {
             true => "Live".to_owned(),
             false => last_used(host.last_used),
         };
+        let has_conflict = self.has_conflict(id, cx);
         ListRow::new(
             host_element_id(id),
-            host.name.clone(),
+            label_with_marks(&host.name, has_conflict),
             &focus,
             &LIST_COLUMNS,
         )
@@ -736,7 +744,7 @@ impl HostsArea {
                 .flex()
                 .items_center()
                 .gap(tokens::SPACE_S)
-                .child(name(&host, is_live))
+                .child(name_with_marks(host.name.clone(), is_live, has_conflict))
                 .when(!host.tags.is_empty(), |cell| {
                     cell.child(
                         div()
@@ -985,8 +993,21 @@ fn tag_row(host: &Host, cx: &Context<HostsArea>) -> TagRow {
     TagRow::new(&host.tags, chips.map(IntoElement::into_any_element))
 }
 
-/// The name of a Host, with a mark while a Session is connected.
-fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
+/// What assistive technologies read about a card or a row.
+pub(crate) fn label_with_marks(name: &str, has_conflict: bool) -> String {
+    match has_conflict {
+        true => format!("{name}, has a conflict"),
+        false => name.to_owned(),
+    }
+}
+
+/// The name of an entry, with a mark while a Session is connected and one as long as
+/// two devices disagree.
+pub(crate) fn name_with_marks(
+    name: String,
+    is_live: bool,
+    has_conflict: bool,
+) -> impl IntoElement + use<> {
     div()
         .min_w_0()
         .flex()
@@ -994,7 +1015,10 @@ fn name(host: &Host, is_live: bool) -> impl IntoElement + use<> {
         .gap(tokens::SPACE_S)
         .font_weight(FontWeight::MEDIUM)
         .when(is_live, |name| name.child(LiveDot::new("live")))
-        .child(TruncatedText::new("name", host.name.clone()))
+        .child(TruncatedText::new("name", name))
+        .when(has_conflict, |name| {
+            name.child(ConflictMark::new("conflict"))
+        })
 }
 
 impl Columns {

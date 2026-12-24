@@ -9,7 +9,7 @@ use cryterm_ui::tokens;
 
 use crate::{
     form_dialog::{DialogForm, OnResult},
-    vault_form::problem,
+    vault_form::{named_problem, problem},
 };
 
 /// Asks for the name of a key or, with another [`Self::check`], of something else.
@@ -18,6 +18,8 @@ pub(crate) struct NameForm {
     check: fn(&str) -> Option<&'static str>,
     problem: Option<&'static str>,
     on_name: OnResult<String>,
+    /// Whether what has the name now was deleted since the form opened.
+    is_gone: Box<dyn Fn(&App) -> bool>,
 }
 
 impl NameForm {
@@ -33,12 +35,19 @@ impl NameForm {
             check: |name| name.is_empty().then_some("The key needs a name."),
             problem: None,
             on_name: Box::new(on_name),
+            is_gone: Box::new(|_| false),
         }
     }
 
     /// Tells what is wrong with a name.
     pub fn check(mut self, check: fn(&str) -> Option<&'static str>) -> Self {
         self.check = check;
+        self
+    }
+
+    /// Offers to add the key again once it is gone.
+    pub fn watching(mut self, is_gone: impl Fn(&App) -> bool + 'static) -> Self {
+        self.is_gone = Box::new(is_gone);
         self
     }
 }
@@ -55,16 +64,24 @@ impl DialogForm for NameForm {
         (self.on_name)(name, window, cx);
         cx.emit(DismissEvent);
     }
+
+    fn main_button(&self, cx: &App) -> Option<&'static str> {
+        (self.is_gone)(cx).then_some("Add again")
+    }
 }
 
 impl EventEmitter<DismissEvent> for NameForm {}
 
 impl Render for NameForm {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
             .gap(tokens::SPACE_M)
+            .when((self.is_gone)(cx), |form| {
+                let text = "This key was deleted meanwhile.";
+                form.child(named_problem("entry-gone", text))
+            })
             .child(Input::new(&self.name).aria_label("Name"))
             .children(self.problem.map(problem))
     }

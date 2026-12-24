@@ -2,8 +2,8 @@
 //! eye.
 
 use cryterm_ui::{
-    Assets, Card, DetailList, EmptyState, FilterField, ListColumn, ListHeader, ListRow, LiveDot,
-    MonitorTile, SectionHeading, TagChip, TagRow, TruncatedText,
+    Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, ListColumn, ListHeader,
+    ListRow, LiveDot, MonitorTile, SectionHeading, TagChip, TagRow, TruncatedText,
     tokens::{self, Color},
 };
 use gpui_kit::{
@@ -21,7 +21,7 @@ use gpui_kit::{
     px,
 };
 
-const COLORS: [(&str, Color); 11] = [
+const COLORS: [(&str, Color); 12] = [
     ("BACKGROUND", tokens::BACKGROUND),
     ("SURFACE", tokens::SURFACE),
     ("RAISED", tokens::RAISED),
@@ -32,6 +32,7 @@ const COLORS: [(&str, Color); 11] = [
     ("TEXT_MUTED", tokens::TEXT_MUTED),
     ("DANGER", tokens::DANGER),
     ("LIVE", tokens::LIVE),
+    ("CONFLICT", tokens::CONFLICT),
     ("TERMINAL_SELECTION", tokens::TERMINAL_SELECTION),
 ];
 
@@ -419,6 +420,13 @@ impl Render for Gallery {
                 )
                 .child(
                     section("LiveDot").child(row().child(LiveDot::new("live-dot")).child("atlas")),
+                )
+                .child(
+                    section("ConflictMark").child(
+                        row()
+                            .child(ConflictMark::new("conflict-mark"))
+                            .child("atlas"),
+                    ),
                 )
                 .child(
                     section("DetailList").child(

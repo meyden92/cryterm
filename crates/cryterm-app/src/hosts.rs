@@ -1,14 +1,19 @@
 use std::{collections::BTreeSet, mem, time::SystemTime};
 
 use cryterm_vault::{
-    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, SshKey, Vault,
-    VaultError,
+    ConflictId, Contents, Host, HostId, HostLogin, KeyId, Login, Resolution, SealedSecret,
+    SecretText, SshKey, Vault, VaultError,
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
 use crate::{
-    KnownHosts, VaultState, hosts_area::HostsArea, identities::hosts_with_identity,
-    login_dialog::SavePlace, login_form::LoginChange, login_owner::LoginOwner,
+    KnownHosts, VaultState,
+    disputed_way::{DisputedWay, disputed_way},
+    hosts_area::HostsArea,
+    identities::hosts_with_identity,
+    login_dialog::SavePlace,
+    login_form::LoginChange,
+    login_owner::LoginOwner,
 };
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
@@ -83,10 +88,11 @@ impl Hosts {
         self.list(cx).find(|host| host.id == id)
     }
 
-    /// The Host as it is in the Vault now, for whoever has kept it for a while. One
-    /// that is in the Trash or gone stays as it was.
+    /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
+    /// for a while. One that is gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {
-        self.get(host.id, cx).unwrap_or(host)
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.find(|known| known.id == host.id).unwrap_or(host)
     }
 
     /// The Hosts that contain every word of the text, each in any of their details,
@@ -201,6 +207,26 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.unseal(secret, cx))
     }
 
+    /// What two devices disagree on between here and the Host.
+    pub(crate) fn disputed_way(&self, host: HostId, cx: &App) -> Option<DisputedWay> {
+        disputed_way(host, self.contents(cx)?)
+    }
+
+    /// Ends these Conflicts with the values that do not apply yet.
+    pub(crate) fn use_others(
+        &self,
+        conflicts: Vec<ConflictId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let use_others = |contents: &mut Contents| {
+            for conflict in conflicts {
+                // One that cannot be used by now stays a Conflict.
+                let _ = contents.resolve(conflict, Resolution::UseOther);
+            }
+        };
+        self.change(use_others, cx)
+    }
+
     /// `own_login` only counts if the Host has a login of its own.
     pub(crate) fn add(
         &self,
@@ -220,26 +246,58 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
-    /// The same for one that is there. `update` comes first.
+    /// Saves what the user has made of the Host that they were `shown`. `update`
+    /// comes first. See [`Contents::apply_edit`] for what has changed elsewhere since.
     pub(crate) fn update(
         &self,
-        id: HostId,
+        mut shown: Host,
         update: impl FnOnce(&mut Host) + Send + 'static,
         own_login: LoginChange,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let update = move |vault: &mut Vault| {
             let own_login = own_login.seal(vault);
-            let update = update_host(id, |host| {
-                update(host);
-                own_login.apply_to_own(host);
-            });
+            own_login.take_over_own_password(&mut shown, vault);
+            let mut edited = shown.clone();
+            update(&mut edited);
+            own_login.apply_to_own(&mut edited);
+            let mut hosts = vault.contents().hosts.iter();
+            let current = hosts.find(|host| host.id == shown.id);
+            // A name that only follows the address gives way to one that somebody chose.
+            let follows = |host: &Host| host.name == host.address;
+            if follows(&shown) && follows(&edited) && current.is_some_and(|host| !follows(host)) {
+                edited.name.clone_from(&shown.name);
+            }
             vault.change(|contents| {
-                update(contents);
-                spell_tags_like_others(contents, id);
+                contents.apply_edit(&shown, edited);
+                spell_tags_like_others(contents, shown.id);
             })
         };
         self.vault.update(cx, |vault, cx| vault.edit(update, cx))
+    }
+
+    /// The same if the Host is gone meanwhile: makes a new one with this ID.
+    pub(crate) fn add_again(
+        &self,
+        mut shown: Host,
+        id: HostId,
+        update: impl FnOnce(&mut Host) + Send + 'static,
+        own_login: LoginChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let add = move |vault: &mut Vault| {
+            let own_login = own_login.seal(vault);
+            own_login.take_over_own_password(&mut shown, vault);
+            let mut host = Host { id, ..shown };
+            update(&mut host);
+            own_login.apply_to_own(&mut host);
+            vault.change(|contents| {
+                leave_out_missing_keys(&mut host, contents);
+                contents.hosts.push(host);
+                spell_tags_like_others(contents, id);
+            })
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
     /// Where the password of this user can be saved. `None` if the Host, which the

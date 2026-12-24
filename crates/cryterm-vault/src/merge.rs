@@ -142,6 +142,7 @@ impl Shared {
                 contents.conflicts.push(conflict);
             }
         }
+        contents.end_settled_conflicts(key);
         contents.shared()
     }
 
