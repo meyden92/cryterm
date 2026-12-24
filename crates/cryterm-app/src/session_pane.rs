@@ -1,5 +1,4 @@
 use std::{
-    mem,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -13,9 +12,8 @@ use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, U
 use cryterm_ui::tokens;
 use cryterm_vault::{self as vault, Host, HostId, OpenTarget, VaultError};
 use gpui_kit::{
-    App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, Global,
-    IntoElement, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
-    Window,
+    App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, IntoElement,
+    Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
         Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -28,34 +26,15 @@ use zeroize::Zeroizing;
 use crate::{
     Command, Hosts, Run, Start,
     app_window::notice,
+    disputed_way::Goal,
     key_requests::KeyRequests,
-    login_way::{HostQuestion, LoginWay, NoStart},
+    login_way::{HasPlace, HostQuestion, LoginWay, NoStart},
+    open_connections::{OpenConnection, remember},
     output::FeedTime,
     risky_input::{Risk, Typed},
     route::{ARROW, Leg},
     runtime::RUNTIME,
-    vault_state::explain,
 };
-
-/// Every session that is not over yet. The app quits after its window and with it
-/// the tabs are gone, but still has to say goodbye to the Hosts.
-#[derive(Default)]
-struct OpenSessions(Vec<Rc<SessionHandle>>);
-
-impl Global for OpenSessions {}
-
-/// Ends all sessions and waits until the Hosts have been told.
-pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
-    let sessions = mem::take(&mut cx.default_global::<OpenSessions>().0);
-    for session in &sessions {
-        session.close();
-    }
-    async move {
-        for session in sessions {
-            session.ended().await;
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -196,7 +175,7 @@ pub struct SessionPane {
     snippet: SnippetToRun,
     /// Waits for the next attempt, or gets the private key and the password first.
     session_events: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl SessionPane {
@@ -222,6 +201,15 @@ impl SessionPane {
                 pane.state = SessionState::Connecting;
             }
             cx.notify();
+        });
+        let begins = cx.subscribe(&login_way, |pane, _, _: &HasPlace, cx| {
+            // Coming back by itself is no use of the Host.
+            if !pane.goes_by_itself() {
+                let hosts = &pane.hosts;
+                hosts
+                    .update(cx, |hosts, cx| hosts.mark_used(pane.host.id, cx))
+                    .detach();
+            }
         });
         let ends = cx.subscribe(&login_way, |pane, _, reason: &NoStart, cx| {
             pane.give_up((*reason).into());
@@ -266,6 +254,7 @@ impl SessionPane {
             _subscriptions: [
                 terminal_events,
                 answers,
+                begins,
                 ends,
                 vault_changes,
                 request_changes,
@@ -275,17 +264,19 @@ impl SessionPane {
         pane
     }
 
-    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID.
+    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID. The
+    /// Session of a production Host never becomes that of another one.
     fn follow_host(&mut self, cx: &App) {
         let hosts = self.hosts.read(cx);
         if let Some(host) = hosts.find(self.host.id, cx) {
             self.is_unsaved = false;
             self.host.is_production = host.is_production;
             self.way = hosts.way_to(host.id, cx);
-        } else if let Some(way) = &self.way
-            && let Some(host) = hosts.at_the_end_of(way, cx)
-        {
-            self.host = host.clone();
+        } else if let Some(way) = &self.way {
+            let mut others = hosts.at_the_end_of(way, cx);
+            if let Some(host) = others.find(|it| it.is_production || !self.host.is_production) {
+                self.host = host.clone();
+            }
         }
     }
 
@@ -335,7 +326,10 @@ impl SessionPane {
         if self.is_kept_back(cx) || hosts.obstacle(&self.host, cx).is_some() {
             return true;
         }
-        if hosts.disputed_way(self.host.id, None, cx).is_some() {
+        if hosts
+            .disputed_way(Goal::Host(self.host.id), None, cx)
+            .is_some()
+        {
             self.state = SessionState::NeedsUser(Need::Decision);
             return false;
         }
@@ -600,7 +594,9 @@ impl SessionPane {
     /// nothing asks the user.
     fn connect_by_itself(&mut self, window: &Window, cx: &mut Context<Self>) {
         let hosts = self.hosts.read(cx);
-        let is_disputed = hosts.disputed_way(self.host.id, None, cx).is_some();
+        let is_disputed = hosts
+            .disputed_way(Goal::Host(self.host.id), None, cx)
+            .is_some();
         if is_disputed {
             self.give_up(SessionState::NeedsUser(Need::Decision));
         } else {
@@ -699,9 +695,7 @@ impl SessionPane {
         };
         let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
         let session = Rc::new(session);
-        let open_sessions = &mut cx.default_global::<OpenSessions>().0;
-        open_sessions.retain(|session| !session.is_ended());
-        open_sessions.push(Rc::clone(&session));
+        remember(OpenConnection::Session(Rc::clone(&session)), cx);
         self.session = Some(session);
         Some((events, FeedTime::shared(cx)))
     }
@@ -913,29 +907,16 @@ impl Render for SessionPane {
         let is_kept_back = self.is_kept_back(cx);
         let is_blocked = obstacle.is_some() || is_kept_back;
         let login_way = self.login_way.read(cx);
-        let jump_host = login_way.jump_host();
-        let host = jump_host.map_or("this host", |host| &host.name);
+        let no_start = match self.state {
+            SessionState::UnreadablePassword => Some(NoStart::UnreadablePassword),
+            SessionState::UnreadableHostKey => Some(NoStart::UnreadableHostKey),
+            SessionState::UnsavedHostKey(error) => Some(NoStart::UnsavedHostKey(error)),
+            _ => None,
+        };
         let end = match self.state {
             SessionState::Ended(reason) => Some(login_way.explain(reason, true)),
-            SessionState::UnreadablePassword => Some(format!(
-                "The password of {host} cannot be read from the vault."
-            )),
-            SessionState::UnreadableHostKey if jump_host.is_some() => Some(format!(
-                "The host key of {host} that you trusted cannot be read from the vault, so CryTerm \
-                 did not connect. Choose “Show host keys” to forget it and be asked again."
-            )),
-            SessionState::UnreadableHostKey => Some(
-                "The host key you trusted cannot be read from the vault, so CryTerm did not \
-                 connect. Choose “Forget host key” in the side panel to be asked about it again."
-                    .to_owned(),
-            ),
-            SessionState::UnsavedHostKey(error) => Some(format!(
-                "Your trust in {} is not saved, so CryTerm did not log in. {}",
-                jump_host.map_or("the host", |host| &host.name),
-                explain(error)
-            )),
             SessionState::NeedsUser(need) => {
-                let name = &jump_host.unwrap_or(&self.host).name;
+                let name = &login_way.jump_host().unwrap_or(&self.host).name;
                 Some(match need {
                     Need::HostKey => format!("The host key of {name} is not confirmed."),
                     Need::Password => format!("{name} asks for a password."),
@@ -945,19 +926,14 @@ impl Render for SessionPane {
                     }
                 })
             }
-            _ => None,
+            _ => no_start.map(|reason| login_way.explain_no_start(reason, true)),
         };
         let is_about_known_keys = matches!(
             self.state,
             SessionState::Ended(EndReason::HostKeyChanged) | SessionState::UnreadableHostKey
         );
         let show_host_keys = is_about_known_keys.then(|| {
-            let host = jump_host.unwrap_or(&self.host);
-            let command = Command::ShowHostKeys {
-                address: host.address.clone(),
-                port: host.port,
-                jump_host: host.jump_host,
-            };
+            let command = Command::show_host_keys(login_way.jump_host().unwrap_or(&self.host));
             Button::new("show-host-keys")
                 .small()
                 .label("Show host keys")
@@ -975,7 +951,7 @@ impl Render for SessionPane {
             (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
             (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
             (SessionState::WithoutKey, None, None) => {
-                Some(format!("The key of {host} cannot be read from the vault."))
+                Some(login_way.explain_no_start(NoStart::WithoutKey, true))
             }
             _ => None,
         }

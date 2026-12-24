@@ -24,7 +24,7 @@ use crate::{
     command_text::whole_command,
     fill,
     form_dialog::{DialogForm, open_form},
-    host_choice::HostChoice,
+    hosts_choice::HostsChoice,
     key_requests::is_new,
     panel_form::labelled,
     risk_bar::{ConfirmRisky, KEY_CONTEXT},
@@ -195,7 +195,7 @@ pub(crate) struct SnippetDialog {
     /// One for each Variable, in the order in which they appear.
     values: Vec<(SharedString, Entity<InputState>)>,
     /// Only to run it on Hosts.
-    hosts: Option<Entity<HostChoice>>,
+    hosts: Option<Entity<HostsChoice>>,
     /// The Variable that still needs a value.
     missing: Option<SharedString>,
     /// The names of the production Hosts that it would go to, and since when the user can
@@ -223,7 +223,7 @@ impl SnippetDialog {
         });
         let values = values.collect();
         let hosts = matches!(how, SnippetUse::RunOnHosts).then(|| {
-            let hosts = cx.new(|cx| HostChoice::new(context.clone(), window, cx));
+            let hosts = cx.new(|cx| HostsChoice::new(context.clone(), window, cx));
             // The main button says how many there are.
             cx.observe(&hosts, |dialog, _, cx| dialog.follow_hosts(cx))
                 .detach();

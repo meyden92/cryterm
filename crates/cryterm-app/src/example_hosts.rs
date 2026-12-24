@@ -4,7 +4,8 @@ use std::path::Path;
 
 use cryterm_ssh::{KeyError, PrivateKey, load_private_key};
 use cryterm_vault::{
-    FontSize, Host, HostLogin, Login, OwnTerminalSettings, Theme, Vault, VaultError,
+    Endpoint, FontSize, ForwardRule, Host, HostLogin, Login, OwnTerminalSettings, PortForward,
+    PortForwardId, Theme, Vault, VaultError,
 };
 use gpui_kit::Global;
 
@@ -124,6 +125,37 @@ const JUMP_HOSTS: [(&str, &str); 2] = [("cellar", "atlas"), ("attic", "cellar")]
 /// The name of the Host whose terminals look different from the others.
 const WITH_OWN_TERMINAL: &str = "harbor";
 
+/// Names and rules of Port Forwards over the first Host. The first one leads to the
+/// database from compose.yaml, which answers there.
+fn example_forwards() -> [(&'static str, ForwardRule); 3] {
+    let endpoint = |address: &str, port| Endpoint {
+        address: address.to_owned(),
+        port,
+    };
+    [
+        (
+            "postgres",
+            ForwardRule::Local {
+                bind: endpoint("127.0.0.1", 15432),
+                destination: endpoint("postgres", 5432),
+            },
+        ),
+        (
+            "preview",
+            ForwardRule::Remote {
+                bind: endpoint("127.0.0.1", 8080),
+                destination: endpoint("127.0.0.1", 3000),
+            },
+        ),
+        (
+            "browser",
+            ForwardRule::Dynamic {
+                bind: endpoint("127.0.0.1", 1080),
+            },
+        ),
+    ]
+}
+
 /// Makes every new Vault start with the example Hosts, which log in with this
 /// key. After that they are Hosts like all others.
 #[derive(Clone)]
@@ -175,6 +207,18 @@ impl ExampleHosts {
             font_size: FontSize::new(16),
             ..Default::default()
         };
-        vault.change(|contents| contents.hosts.extend(hosts))
+        let atlas = hosts[0].id;
+        let forwards = example_forwards().map(|(name, rule)| PortForward {
+            id: PortForwardId::random(),
+            name: name.to_owned(),
+            host: atlas,
+            rule,
+            reconnects: true,
+            deleted_at: None,
+        });
+        vault.change(|contents| {
+            contents.hosts.extend(hosts);
+            contents.port_forwards.extend(forwards);
+        })
     }
 }

@@ -34,7 +34,7 @@ use crate::{
     monitor_tile::monitor_tile,
     question::{Question, answer, ask},
     renaming::{Renaming, rename_group},
-    route::{cut_off, remedy_after_deletion},
+    route::needed_by,
     tag_chip::tag_chip,
     workspaces::{name_problem, workspace_element_id},
 };
@@ -503,8 +503,8 @@ impl HostsArea {
         };
         let (id, name) = (host.id, host.name.clone());
         let hosts = self.context.hosts.clone();
-        let dependents = hosts.read(cx).dependents(id, cx);
-        let cut_off = cut_off(&dependents, &name, &remedy_after_deletion(&name));
+        let contents = self.context.vault.read(cx).contents();
+        let needed_by = contents.and_then(|contents| needed_by(contents, id, &name));
         let title = format!("Delete “{name}”?");
         let notice = self.deleted_notice.clone();
         let delete = move |_: &mut Window, cx: &mut App| {
@@ -514,12 +514,12 @@ impl HostsArea {
                 notice.follow(name.clone(), deletion, restore, cx);
             });
         };
-        let Some(cut_off) = cut_off else {
+        let Some(needed_by) = needed_by else {
             return delete(window, cx);
         };
         let question = Question {
             title: title.into(),
-            description: cut_off.into(),
+            description: needed_by.into(),
             details: None,
             yes: || Button::new("confirm-delete-host").danger().label("Delete"),
         };

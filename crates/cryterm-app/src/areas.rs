@@ -1,17 +1,18 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    Hosts, Identities, Sessions, Snippets, SyncState, VaultState, Workspaces,
-    hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea,
-    snippets_area::SnippetsArea, trash_area::TrashArea,
+    Hosts, Identities, PortForwards, Sessions, Snippets, SyncState, VaultState, Workspaces,
+    forwarding_area::ForwardingArea, hosts_area::HostsArea, keys_area::KeysArea,
+    settings_area::SettingsArea, snippets_area::SnippetsArea, trash_area::TrashArea,
 };
 
-/// The Hosts, the Identities, the Snippets, the Workspaces, the Sessions, the Vault and
+/// The Hosts, the Identities, the Port Forwards, the Snippets, the Workspaces, the Sessions, the Vault and
 /// its sync, for the views of the Areas of the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub identities: Entity<Identities>,
+    pub port_forwards: Entity<PortForwards>,
     pub snippets: Entity<Snippets>,
     pub workspaces: Entity<Workspaces>,
     pub sessions: Entity<Sessions>,
@@ -29,8 +30,10 @@ impl AreaContext {
         let identities = identities.and_then(|area| area.read(cx).unsaved_input(cx));
         let snippets = self.snippets.read(cx).area();
         let snippets = snippets.and_then(|area| area.read(cx).unsaved_input(cx));
-        let all = hosts.into_iter().chain(identities).chain(snippets);
-        all.collect()
+        let forwards = self.port_forwards.read(cx).area();
+        let forwards = forwards.and_then(|area| area.read(cx).unsaved_input(cx));
+        let all = hosts.into_iter().chain(identities);
+        all.chain(snippets).chain(forwards).collect()
     }
 }
 
@@ -83,7 +86,7 @@ pub const AREAS: &[Area] = &[
         name: "Forwarding",
         icon: IconName::ArrowLeftRight,
         purpose: "Here you will forward ports to reach services behind a host.",
-        view: None,
+        view: Some(|context, _, cx| cx.new(|cx| ForwardingArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {
