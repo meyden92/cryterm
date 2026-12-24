@@ -439,6 +439,9 @@ async fn two_devices_exchange_messages_until_the_new_one_is_approved() {
     assert_eq!(new.message(id, 3, "changed").await, Err(stale));
     assert_eq!(old.message(id, 5, "gap").await, Err(stale));
     old.message(id, 4, "four").await.unwrap();
+    // The other device has replied already.
+    new.message(id, 3, "three").await.unwrap();
+    assert_eq!(new.message(id, 3, "changed").await, Err(stale));
     let all = vec![
         new.sent(1, "one"),
         old.sent(2, "two"),
@@ -580,6 +583,67 @@ async fn a_new_approval_ends_the_one_before() {
     new.end(id).await.unwrap();
     assert_eq!(other.approve(id).await, Err(NOT_FOUND));
     assert_eq!(new.vault().await, Err(NOT_APPROVED));
+}
+
+/// Such as one that was locked when the new device began to wait.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_device_that_connects_learns_of_the_open_approvals() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let desktop = user.device(DeviceState::Approved).await;
+    let [new, taken, expired] = [
+        user.device(DeviceState::Waiting).await,
+        user.device(DeviceState::Waiting).await,
+        user.device(DeviceState::Waiting).await,
+    ];
+    as_device(&server, &expired).begin().await.unwrap();
+    execute(
+        &server,
+        "UPDATE approvals SET started_at = now() - interval '11 minutes'",
+    )
+    .await;
+    // Knows of its own.
+    as_device(&server, &laptop).begin().await.unwrap();
+    for device in [&new, &taken] {
+        let id = device.id;
+        as_device(&server, device).begin().await.unwrap();
+        as_device(&server, device)
+            .message(id, 1, "one")
+            .await
+            .unwrap();
+    }
+    let desktop = as_device(&server, &desktop);
+    desktop.message(taken.id, 2, "two").await.unwrap();
+
+    let mut events = laptop.events(&server).await;
+    as_device(&server, &new).end(new.id).await.unwrap();
+    let approval = Event::Approval { device: new.id };
+    // That it waits, and then that it has given up.
+    for _ in 0..2 {
+        assert_eq!(events.next().await, Some(approval.clone()));
+    }
+}
+
+/// The user has confirmed the number on the other device, but not on the new one.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn a_new_device_that_gives_up_has_no_access() {
+    let server = TestServer::start().await;
+    let (user, laptop) = with_vault(&server).await;
+    let new = user.device(DeviceState::Waiting).await;
+    let id = new.id;
+    let (old, device) = (as_device(&server, &laptop), as_device(&server, &new));
+    device.begin().await.unwrap();
+    device.message(id, 1, "one").await.unwrap();
+    old.message(id, 2, "two").await.unwrap();
+    old.approve(id).await.unwrap();
+    device.vault().await.unwrap();
+    let mut events = new.events(&server).await;
+
+    device.end(id).await.unwrap();
+    assert_eq!(device.vault().await, Err(NOT_APPROVED));
+    assert_eq!(events.next().await, None);
 }
 
 #[tokio::test]

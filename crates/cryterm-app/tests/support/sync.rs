@@ -1,5 +1,7 @@
 use cryterm_sync_protocol::{DeviceToken, ServerAddress};
-use cryterm_sync_testing::{Misbehavior, TestDevice, TestProvider, TestServer, browse};
+use cryterm_sync_testing::{
+    Misbehavior, NewTestDevice, TestDevice, TestProvider, TestServer, browse,
+};
 use cryterm_vault::{AutoLock, DeviceKeys, JoinSync, RecoveryCode, Vault};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -59,9 +61,21 @@ impl TestSync {
         self.provider.misbehave(misbehavior);
     }
 
+    /// The user has begun anew with another Vault on this device.
+    pub fn begin_anew(&self) -> TestDevice {
+        self.run(self.server.delete_vaults());
+        self.first_device()
+    }
+
     /// Lets another device remove this one.
     pub fn remove(&self, device: &TestDevice) {
         self.runtime.block_on(device.is_removed());
+    }
+
+    /// The device needs another approval, and everyone connects anew.
+    pub fn take_access(&self, device: &TestDevice) {
+        self.run(device.needs_approval_again());
+        self.server.cut_connections();
     }
 
     /// The Sign-in Service no longer lets the user in, and everyone connects anew.
@@ -99,6 +113,15 @@ impl TestSync {
         let store = TestKeyStore::default();
         store.put(id, &key);
         (device, store)
+    }
+
+    pub fn run<T>(&self, action: impl Future<Output = T>) -> T {
+        self.runtime.block_on(action)
+    }
+
+    /// Another device of the user, which has no access yet.
+    pub fn new_device(&self) -> NewTestDevice {
+        self.run(NewTestDevice::sign_in(&self.server))
     }
 
     /// Does in the browser what the window waits for.

@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, SyncState, VaultState,
-    join_view::join_view,
+    join_view::{JoinView, Joined},
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{describe, unlock_secret, why_stopped},
     turn_on_sync::TurnOnSync,
@@ -25,6 +25,9 @@ pub(crate) struct SyncSettings {
     signing_in: Option<(Entity<SignInView>, Subscription)>,
     /// Why that has not worked.
     not_signed_in: Option<&'static str>,
+    /// Once this device has needed an approval. It still tells how the last one has ended
+    /// after the Vault was locked meanwhile.
+    joining: Option<(Entity<JoinView>, Subscription)>,
     _changes: Subscription,
 }
 
@@ -36,16 +39,30 @@ impl SyncSettings {
             vault,
             signing_in: None,
             not_signed_in: None,
+            joining: None,
             _changes: cx.observe(&context.sync, |settings, sync, cx| {
+                let stopped = sync.read(cx).stopped();
                 // It goes on, or the Vault has locked.
-                if sync.read(cx).stopped().is_none() {
+                if stopped.is_none() {
                     settings.signing_in = None;
                     settings.not_signed_in = None;
+                }
+                if stopped == Some(Stopped::NeedsApproval) && settings.joining.is_none() {
+                    settings.offer_joining(cx);
                 }
                 cx.notify();
             }),
             sync: context.sync.clone(),
         }
+    }
+
+    fn offer_joining(&mut self, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| JoinView::new(self.vault.clone(), None, cx));
+        let joined = cx.subscribe(&view, |settings, _, _: &Joined, cx| {
+            settings.joining = None;
+            settings.sync.update(cx, SyncState::try_again);
+        });
+        self.joining = Some((view, joined));
     }
 
     fn sign_in(&mut self, cx: &mut Context<Self>) {
@@ -119,7 +136,10 @@ impl Render for SyncSettings {
         let sync = self.sync.read(cx);
         let stopped = sync.stopped();
         let (text, is_problem) = match (stopped, sync.status()) {
-            (Some(Stopped::NeedsApproval), _) => return settings.child(server).child(join_view()),
+            (Some(Stopped::NeedsApproval), _) => {
+                let view = self.joining.iter().map(|(view, _)| view.clone());
+                return settings.child(server).children(view);
+            }
             (Some(reason), _) => (why_stopped(reason).to_owned(), true),
             (None, Some(status)) => describe(status),
             (None, None) => return settings.child(server),

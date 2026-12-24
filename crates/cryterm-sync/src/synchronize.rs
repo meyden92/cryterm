@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{DeviceId, ErrorCode, Event, Pushed, StateId, StoredVault};
+use cryterm_sync_protocol::{ErrorCode, Event, Pushed, StateId, StoredVault};
 use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use crate::{Connection, SyncError, Unreachable, surroundings::Surroundings};
+use crate::{ApprovalRequest, Connection, SyncError, Unreachable, surroundings::Surroundings};
 
 /// How long the user has to change nothing before a change is sent.
 const SEND_DELAY: Duration = Duration::from_millis(500);
@@ -68,12 +68,6 @@ pub enum Stopped {
     },
     VaultDeleted,
     TooLarge,
-}
-
-/// Another device of the user waits for its Device Approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ApprovalRequest {
-    pub device: DeviceId,
 }
 
 /// Exchanges the changes of the open Vault with the Sync Server, and creates the
@@ -299,7 +293,7 @@ impl<V: SyncedVault> Synchronizer<V> {
 }
 
 /// Here, because it may read the certificates of the system, which blocks.
-fn connect(vault: &mut Vault) -> Result<Result<Connection, SyncError>, VaultError> {
+pub fn connect(vault: &mut Vault) -> Result<Result<Connection, SyncError>, VaultError> {
     let sync = vault.contents().sync.as_ref();
     match (vault.protection(), sync) {
         (Protection::SignIn { server, .. }, Some(sync)) => {

@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::{
     VaultEvent, VaultState,
-    join_view::join_view,
+    join_view::{JoinView, Joined},
     recovery_code_view::{Confirmed, RecoveryCodeView},
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{TURNED_DOWN, why_no_address, why_not_signed_in},
@@ -56,7 +56,10 @@ enum Step {
     },
     Saving,
     /// The user has a Vault on the server already.
-    Joining,
+    Joining {
+        view: Entity<JoinView>,
+        _joined: Subscription,
+    },
 }
 
 impl TurnOnSync {
@@ -147,20 +150,22 @@ impl TurnOnSync {
         else {
             return;
         };
-        let token = match signed_in {
-            SignedIn::Waiting { token, vault: None } => token,
-            SignedIn::Waiting { .. } => return self.show(Step::Joining, cx),
+        let (token, vault) = match signed_in {
+            SignedIn::Waiting { token, vault } => (token, vault),
             // Only a device that the server knows gets these.
             SignedIn::Unlock { .. } | SignedIn::Removed => {
                 return self.fail(TURNED_DOWN, cx);
             }
         };
-        let join = Box::new(JoinSync {
+        let join = JoinSync {
             server,
             device_name: gethostname::gethostname().to_string_lossy().into_owned(),
             keys,
             token,
-        });
+        };
+        if vault.is_some() {
+            return self.join(join, cx);
+        }
         let code = RecoveryCode::random();
         let view = cx.new(|cx| RecoveryCodeView::new(code.clone(), CODE_HINT, window, cx));
         if self.focus_handle.contains_focused(window, cx) {
@@ -170,8 +175,21 @@ impl TurnOnSync {
         let step = Step::WritingDown {
             view,
             code,
-            join,
+            join: Box::new(join),
             _confirmed: confirmed,
+        };
+        self.show(step, cx);
+    }
+
+    fn join(&mut self, device: JoinSync, cx: &mut Context<Self>) {
+        let vault = self.vault.clone();
+        let view = cx.new(|cx| JoinView::new(vault, Some(device), cx));
+        let joined = cx.subscribe(&view, |form, _, _: &Joined, cx| {
+            form.show(Step::Address, cx);
+        });
+        let step = Step::Joining {
+            view,
+            _joined: joined,
         };
         self.show(step, cx);
     }
@@ -233,7 +251,9 @@ impl Render for TurnOnSync {
                 form.child(view.clone()).child(self.cancel_button(cx))
             }
             Step::Saving => form.child(progress("Turning the sync on…")),
-            Step::Joining => form.child(join_view()).child(self.cancel_button(cx)),
+            Step::Joining { view, .. } => form
+                .child(view.clone())
+                .children(view.read(cx).can_be_left().then(|| self.cancel_button(cx))),
         };
         form.children(self.problem.clone().map(problem))
     }

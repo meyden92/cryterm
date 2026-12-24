@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is only half done: a first device can turn it on, but no second device can join yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: devices can join, but the app cannot remove one yet, nor do without the last one.
 
 ## Download a test build
 
@@ -164,6 +164,14 @@ With a [sync server](docs/sync-server.md), all devices of a user have the same v
 
 - **Turn on sync…** under Settings > Sync asks for the address of the server and opens the browser to sign in there. Then the app shows a new recovery code. Until you have typed the group of it that the app asks for, nothing has changed, and **Cancel** leaves everything as it was.
 - **Sync with a server** in the setup does the same for a new vault, which never gets a master password.
+
+If your vault is on the server already, the new device needs an approval from one that has the vault:
+
+1. On the new device, sign in as above and choose **Approve on another device**.
+2. On a device that has the vault, open CryTerm and unlock it. A bar at the top of the window tells about the new device. **Compare…** opens the approval.
+3. Both devices show the same number of six digits. Confirm it on both, in any order. If the numbers differ, say so: somebody may be between your devices and the server.
+
+The server cannot read the vault, nor let a device in by itself. An approval ends after 10 minutes, when you cancel it, and when the vault locks on one of the devices. It never begins again by itself. A vault that the new device has already becomes one with that of the others: hosts that look the same become one, and nothing gets lost.
 
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 
