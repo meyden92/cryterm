@@ -406,7 +406,8 @@ async fn resumes_after_the_connection_was_lost(cx: &mut TestAppContext) {
     copy(&mut window, "one");
     copy(&mut window, "two");
     window.wait_until("both have begun", |_| parts(there.path()).len() == 2);
-    host.hang_up_after(LARGE as u64);
+    // Before one of them can be complete, even if the other still waits for the old delay.
+    host.hang_up_after(LARGE as u64 / 2);
     host.delay(Duration::ZERO);
     window.wait_until("both have stopped", |window| {
         let transfers = window.transfers();
