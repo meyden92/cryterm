@@ -55,13 +55,13 @@ fn fill(device: &TestDevice) {
         };
         atlas.login = HostLogin::Own(login(&atlas, "invented host password"));
         borealis.login = HostLogin::Identity(identity.id);
-        let add = vault_host::add(vec![atlas, borealis], |text| vault.seal(text));
-        move |contents: &mut Contents| {
-            add(contents);
-            contents.identities.push(identity);
-        }
+        (vec![atlas, borealis], identity)
     });
-    device.change(change);
+    let add = device.with_vault(|vault| -> Box<dyn FnOnce(&mut Contents)> {
+        Box::new(vault_host::add(hosts, |text| vault.seal(text)))
+    });
+    device.change(add);
+    device.change(|contents| contents.identities.push(identity));
 }
 
 #[gpui_kit::test]

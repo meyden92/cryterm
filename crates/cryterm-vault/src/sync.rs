@@ -209,11 +209,12 @@ impl Contents {
     pub fn mark_removed(&mut self, id: DeviceId, kind: RemovalKind) {
         let at = SystemTime::now();
         for device in self.devices.iter_mut().filter(|device| device.id == id) {
-            // It stays lost.
-            let removed = device
-                .removed
-                .filter(|known| known.kind != RemovalKind::Removed);
-            device.removed = removed.or(Some(Removal { at, kind }));
+            // A removed one can turn out to be lost, but it stays lost.
+            let is_news =
+                |known: Removal| (known.kind, kind) == (RemovalKind::Removed, RemovalKind::Lost);
+            if device.removed.is_none_or(is_news) {
+                device.removed = Some(Removal { at, kind });
+            }
         }
     }
 
