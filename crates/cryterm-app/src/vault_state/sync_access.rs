@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use cryterm_sync::{SignInFor, SyncedVault};
-use cryterm_sync_protocol::{DeviceToken, ServerAddress};
+use cryterm_sync_protocol::{DeviceId, DeviceToken, ServerAddress};
 use cryterm_vault::{DeviceKeys, JoinSync, JoinedKey, Protection, RecoveryCode, Vault, VaultError};
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 use tokio::sync::{mpsc, oneshot};
@@ -18,6 +18,14 @@ impl VaultState {
         match self.protection.as_ref()? {
             Protection::Password => None,
             Protection::SignIn { server, .. } => Some(server),
+        }
+    }
+
+    /// What this device is called on the Sync Server. `None` if the Vault is not synced.
+    pub(crate) fn own_device(&self) -> Option<DeviceId> {
+        match self.protection.as_ref()? {
+            Protection::Password => None,
+            Protection::SignIn { device, .. } => Some(*device),
         }
     }
 

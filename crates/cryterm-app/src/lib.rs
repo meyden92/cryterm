@@ -16,6 +16,7 @@ mod conflict_section;
 mod delete_key_dialog;
 mod deleted_notice;
 mod deletion_form;
+mod devices_section;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;

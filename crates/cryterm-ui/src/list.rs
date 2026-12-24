@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement, RenderOnce,
-    Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement, MouseButton,
+    RenderOnce, Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -58,6 +58,7 @@ pub struct ListRow {
     choice: Choice,
     columns: &'static [ListColumn],
     cells: Vec<AnyElement>,
+    actions: Option<AnyElement>,
 }
 
 impl ListRow {
@@ -72,6 +73,7 @@ impl ListRow {
             choice: Choice::new(id.into(), label.into(), focus),
             columns,
             cells: Vec::new(),
+            actions: None,
         }
     }
 
@@ -88,6 +90,13 @@ impl ListRow {
         self.choice.on_click = Some(Box::new(handler));
         self
     }
+
+    /// At the end of the row, such as a button with a menu. Using them is no click on the
+    /// row.
+    pub fn actions(mut self, actions: impl IntoElement) -> Self {
+        self.actions = Some(actions.into_any_element());
+        self
+    }
 }
 
 impl ParentElement for ListRow {
@@ -101,7 +110,13 @@ impl RenderOnce for ListRow {
         let row = row(self.columns, self.cells)
             .rounded(tokens::RADIUS_S)
             .border_color(gpui_kit::transparent_black())
-            .text_size(tokens::FONT_SIZE_M);
+            .text_size(tokens::FONT_SIZE_M)
+            .children(self.actions.map(|actions| {
+                div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(actions)
+            }));
         // Inside, because the next row would cover it.
         let ring = focus_ring().inset();
         self.choice.apply(row, ring)

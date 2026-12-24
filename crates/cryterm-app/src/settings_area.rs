@@ -7,6 +7,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, VaultState,
     backup_settings::BackupSettings,
+    devices_section::DevicesSection,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
@@ -82,6 +83,12 @@ const SECTIONS: &[Section] = &[
                password, you sign in to open it.",
         is_there: |_| true,
         view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
+    },
+    Section {
+        title: "Devices",
+        hint: "All of these have the vault. Remove a device before you give it away.",
+        is_there: |vault| vault.sync_server().is_some(),
+        view: |context, _, cx| cx.new(|cx| DevicesSection::new(context.clone(), cx)).into(),
     },
 ];
 

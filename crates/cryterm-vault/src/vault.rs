@@ -19,9 +19,7 @@ use crate::{
     file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
-    sync::{
-        Base, Device, DeviceKeys, JoinSync, JoinedKey, Removal, RemovalKind, Shared, SyncRecord,
-    },
+    sync::{Base, Device, DeviceKeys, JoinSync, JoinedKey, RemovalKind, Shared, SyncRecord},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -378,13 +376,8 @@ impl Vault {
                 contents.recovery = envelope;
             }
         }
-        for device in &mut contents.devices {
-            if Some(device.id) == former_device && device.removed.is_none() {
-                device.removed = Some(Removal {
-                    at: SystemTime::now(),
-                    kind: RemovalKind::Removed,
-                });
-            }
+        if let Some(former) = former_device {
+            contents.mark_removed(former, RemovalKind::Removed);
         }
         // Before the Vault gives up its password for a sync that never works.
         file::seal_shared(

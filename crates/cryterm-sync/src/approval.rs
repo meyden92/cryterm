@@ -7,8 +7,7 @@ use cryterm_sync_protocol::{
     ApprovalMessage, Blob, DeviceId, DeviceState, ErrorCode, OwnDevice, VaultId,
 };
 use cryterm_vault::{
-    ApprovalError, Approver, ComparisonNumber, JoinSync, JoinedKey, Newcomer, Protection,
-    VaultError,
+    ApprovalError, Approver, ComparisonNumber, JoinSync, JoinedKey, Newcomer, VaultError,
 };
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -20,7 +19,7 @@ use tokio::{
     try_join,
 };
 
-use crate::{Connection, SyncError, SyncedVault, synchronize::connect};
+use crate::{Connection, SyncError, SyncedVault, devices::own_id, synchronize::connect};
 
 /// How long a Device Approval lasts on the Sync Server.
 pub const APPROVAL_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -155,13 +154,6 @@ pub async fn approve(
         Ok(())
     })
     .await
-}
-
-fn own_id(vault: &cryterm_vault::Vault) -> Result<DeviceId, VaultError> {
-    match vault.protection() {
-        Protection::SignIn { device, .. } => Ok(device),
-        Protection::Password => Err(VaultError::WrongKind),
-    }
 }
 
 async fn in_time<T>(

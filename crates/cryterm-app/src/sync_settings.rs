@@ -11,6 +11,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, SyncState, VaultState,
+    deletion_form::{DeletionConfirmed, DeletionForm},
     join_view::{JoinView, Joined},
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{TURNED_DOWN, describe, unlock_secret, why_not_signed_in, why_stopped},
@@ -31,6 +32,9 @@ pub(crate) struct SyncSettings {
     /// Once this device has had no access to the Vault on the server. It still tells how
     /// the last attempt to get it has ended after the Vault was locked meanwhile.
     joining: Option<(Entity<JoinView>, Subscription)>,
+    /// While the user may delete the Vault, because the server says that this device was
+    /// removed.
+    deleting: Option<(Entity<DeletionForm>, Subscription)>,
     _changes: Subscription,
 }
 
@@ -43,12 +47,14 @@ impl SyncSettings {
             signing_in: None,
             not_signed_in: None,
             joining: None,
+            deleting: None,
             _changes: cx.observe(&context.sync, |settings, sync, cx| {
                 let stopped = sync.read(cx).stopped();
                 // It goes on, or the Vault has locked.
                 if stopped.is_none() {
                     settings.signing_in = None;
                     settings.not_signed_in = None;
+                    settings.deleting = None;
                 }
                 if let Some(reason @ (Stopped::NeedsApproval { .. } | Stopped::VaultDeleted)) =
                     stopped
@@ -146,18 +152,34 @@ impl SyncSettings {
         .detach();
     }
 
+    fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| DeletionForm::new("Delete the vault", window, cx));
+        form.update(cx, |form, cx| form.focus(window, cx));
+        let confirmed = cx.subscribe(&form, |settings, _, _: &DeletionConfirmed, cx| {
+            settings.vault.update(cx, VaultState::start_over).detach();
+        });
+        self.deleting = Some((form, confirmed));
+        cx.notify();
+    }
+
     /// What the user can do here about the reason why the sync has stopped.
     fn way_on(&self, reason: Stopped, cx: &mut Context<Self>) -> Option<AnyElement> {
         let way_on = div().flex().flex_col().gap(tokens::SPACE_M);
-        if let Some((view, _)) = &self.signing_in {
-            let cancel = cx.listener(|settings, _, _, cx| {
+        let under_way = match (&self.signing_in, &self.deleting) {
+            (Some((view, _)), _) => {
+                Some(("cancel-signing-in-again", view.clone().into_any_element()))
+            }
+            (None, Some((form, _))) => Some(("cancel-deletion", form.clone().into_any_element())),
+            (None, None) => None,
+        };
+        if let Some((cancel, view)) = under_way {
+            let on_click = cx.listener(|settings, _, _, cx| {
                 settings.signing_in = None;
+                settings.deleting = None;
                 cx.notify();
             });
-            let cancel = Button::new("cancel-signing-in-again")
-                .label("Cancel")
-                .on_click(cancel);
-            let way_on = way_on.child(view.clone()).child(div().flex().child(cancel));
+            let cancel = Button::new(cancel).label("Cancel").on_click(on_click);
+            let way_on = way_on.child(view).child(div().flex().child(cancel));
             return Some(way_on.into_any_element());
         }
         let button = match reason {
@@ -171,6 +193,12 @@ impl SyncSettings {
                 .label("Try again")
                 .on_click(cx.listener(|settings, _, _, cx| {
                     settings.sync.update(cx, SyncState::try_again);
+                })),
+            // Only what another device has proved deletes the Vault by itself.
+            Stopped::Removed { .. } => Button::new("delete-removed")
+                .label("Delete the vault here…")
+                .on_click(cx.listener(|settings, _, window, cx| {
+                    settings.ask_to_delete(window, cx);
                 })),
             _ => return None,
         };

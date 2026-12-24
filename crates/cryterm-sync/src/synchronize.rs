@@ -6,7 +6,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{ErrorCode, Event, OwnDevice, Pushed, StateId, StoredVault};
+use cryterm_sync_protocol::{
+    DeviceInfo, DeviceState, ErrorCode, Event, OwnDevice, Pushed, StateId, StoredVault,
+};
 use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
@@ -15,7 +17,11 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use crate::{ApprovalRequest, Connection, SyncError, Unreachable, surroundings::Surroundings};
+use crate::{
+    ApprovalRequest, Connection, SyncError, Unreachable,
+    devices::{fetch_devices, own_id, removal_notice, remove_device},
+    surroundings::Surroundings,
+};
 
 /// How long the user has to change nothing before a change is sent.
 const SEND_DELAY: Duration = Duration::from_millis(500);
@@ -88,12 +94,14 @@ pub async fn synchronize(
     mut changed: watch::Receiver<()>,
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
+    devices: watch::Sender<Vec<DeviceInfo>>,
 ) -> Stopped {
     let surroundings = Surroundings::new();
     let mut sync = Synchronizer {
         vault,
         status,
         approvals,
+        devices,
         wait: FIRST_WAIT,
         connected_at: None,
         ancestor: None,
@@ -118,6 +126,8 @@ struct Synchronizer<V> {
     vault: V,
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
+    /// What the Sync Server knows of the devices, once it has told.
+    devices: watch::Sender<Vec<DeviceInfo>>,
     /// How long to wait after the next failure.
     wait: Duration,
     /// When this connection had exchanged everything for the first time.
@@ -131,6 +141,10 @@ impl<V: SyncedVault> Synchronizer<V> {
     async fn run_until_stopped(&mut self, changed: &mut watch::Receiver<()>) -> Stopped {
         loop {
             let Err(failure) = self.stay_connected(changed).await;
+            let failure = match failure {
+                Failure::Stopped(Stopped::Removed { .. }) => self.check_removal().await,
+                failure => failure,
+            };
             match failure {
                 Failure::Stopped(reason) => return reason,
                 Failure::Unreachable(reason) => self.set_offline(reason),
@@ -165,7 +179,7 @@ impl<V: SyncedVault> Synchronizer<V> {
             events => events?,
         };
         self.fetch(&connection).await?;
-        self.push(&connection).await?;
+        self.finish(&connection).await?;
 
         let mut push_at = None;
         loop {
@@ -182,7 +196,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                     Event::Approval { device } => {
                         let _ = self.approvals.send(ApprovalRequest { device }).await;
                     }
-                    Event::Devices => {}
+                    Event::Devices => self.follow_devices(&connection).await?,
                 },
                 Ok(()) = changed.changed() => {
                     push_at = Some(Instant::now() + SEND_DELAY);
@@ -190,7 +204,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.push(&connection).await?;
+                    self.finish(&connection).await?;
                 }
             }
         }
@@ -292,10 +306,66 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Err(error) => return Err(error.into()),
             }
         }
+        Ok(())
+    }
+
+    /// Leaves nothing to do on the Sync Server. Whoever quits the app waits for that, so a
+    /// removed device has lost its access by then.
+    async fn finish(&mut self, connection: &Connection) -> Result<(), Failure> {
+        self.push(connection).await?;
+        self.follow_devices(connection).await?;
         self.connected_at.get_or_insert_with(Instant::now);
         let at = SystemTime::now();
         self.status.send_replace(SyncStatus::UpToDate { at });
         Ok(())
+    }
+
+    /// Takes the access from every device that counts as removed in the Vault. Usually that
+    /// was just now, but something may have come in between, or the server has got an old
+    /// backup.
+    async fn follow_devices(&self, connection: &Connection) -> Result<(), Failure> {
+        let known = fetch_devices(connection).await?;
+        self.devices.send_replace(known.clone());
+        let notices = self.run(move |vault| {
+            let own = own_id(vault)?;
+            let removed = |id| {
+                let mut devices = vault.contents().devices.iter();
+                devices.any(|device| device.id == id && device.removed.is_some())
+            };
+            let left = known.iter().filter(|device| {
+                // It learns from the server that it has been removed itself.
+                device.id != own && device.state != DeviceState::Removed && removed(device.id)
+            });
+            left.map(|device| Ok((device.id, removal_notice(vault, device.id)?)))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        for (removed, notice) in notices.await? {
+            remove_device(connection, removed, &notice).await?;
+            self.devices.send_modify(|devices| {
+                for device in devices.iter_mut().filter(|device| device.id == removed) {
+                    device.state = DeviceState::Removed;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// The Sync Server says that this device was removed. Whether another device has really
+    /// done that decides about the Vault here.
+    async fn check_removal(&self) -> Failure {
+        let check = async || -> Result<bool, Failure> {
+            let connection = self.run(connect).await??;
+            let own: OwnDevice = connection.send(Method::GET, "/device", None::<&()>).await?;
+            let accepts = move |vault: &mut Vault| {
+                let notice = own.notice.as_ref();
+                Ok(notice.is_some_and(|notice| vault.accepts_removal(notice)))
+            };
+            self.run(accepts).await
+        };
+        match check().await {
+            Ok(verified) => Failure::Stopped(Stopped::Removed { verified }),
+            Err(failure) => failure,
+        }
     }
 
     async fn run<T: Send + 'static>(

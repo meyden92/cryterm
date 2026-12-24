@@ -13,13 +13,15 @@ use crate::{
     new_password_form::{NewPasswordForm, Purpose},
     restore_form::RestoreForm,
     turn_on_sync::TurnOnSync,
-    vault_form::{WIDTH, hint, vault_form},
+    vault_form::{WIDTH, hint, named_problem, vault_form},
 };
 
 /// All that the window shows while there is no Vault.
 pub(crate) struct Setup {
     vault: Entity<VaultState>,
     sessions: Entity<Sessions>,
+    /// Another device has removed this one, so its Vault is gone.
+    was_removed: bool,
     form: Form,
     _subscriptions: [Subscription; 2],
 }
@@ -35,10 +37,12 @@ impl Setup {
     pub fn new(
         vault: Entity<VaultState>,
         sessions: Entity<Sessions>,
+        was_removed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            was_removed,
             _subscriptions: [
                 cx.observe(&vault, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&vault, window, |setup, _, event, window, cx| {
@@ -98,6 +102,11 @@ impl Render for Setup {
         let is_busy = matches!(self.vault.read(cx).phase(), VaultPhase::Busy);
         let form = match &self.form {
             Form::Create(form) => vault_form("Create your vault")
+                .when(self.was_removed, |view| {
+                    let text = "Another device of yours has removed this one, so the vault here \
+                                was deleted.";
+                    view.child(named_problem("was-removed", text))
+                })
                 .child(hint(
                     "It keeps your hosts and keys encrypted on this device. Choose a master \
                      password with at least 12 characters to open it.",

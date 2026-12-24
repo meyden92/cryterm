@@ -180,6 +180,8 @@ If you have no other device any more, the new one offers two other ways:
 
 If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet. If there is no vault on the server any more either, **Upload this vault** puts it there again.
 
+Settings > Devices lists the devices that have the vault, with the time of their last contact, and renames them. The server does not get to know the names. **Remove…** takes the vault from a device, such as before you give it away: the server gives it nothing any more, and it deletes its vault as soon as it is unlocked and connected. What was changed on it since its last contact is lost. A device deletes its vault only if another device of yours proves the removal. If only the server says so, the sync stops there and you decide.
+
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 
 - **Sign in to unlock** on the lock screen opens the browser. You always have to sign in anew there, also if the browser still remembers you, and only as the user the vault belongs to.
