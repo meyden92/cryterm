@@ -69,7 +69,7 @@ At most four connections are set up at the same time, because servers turn some 
 
 ### Production hosts
 
-Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions and in the command palette. A host that is not saved cannot be marked.
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions, beside its [port forwards](#port-forwarding) and in the command palette. A host that is not saved cannot be marked.
 
 On such a host, the app holds back what is easily sent by mistake, and a bar above the terminal asks for it. `⌘Enter` on macOS and `Ctrl+Enter` elsewhere send it, Escape discards it, and Enter alone does nothing. A typed command then still stands in its line, so you can change it. The app asks about:
 
