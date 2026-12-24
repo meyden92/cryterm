@@ -453,7 +453,7 @@ impl Sessions {
     }
 
     /// Moves all terminals of the dropped tab into the one it was dropped on.
-    fn join_tabs(
+    pub(crate) fn join_tabs(
         &mut self,
         onto: &Entity<WorkspaceTab>,
         dropped: &TabDropped,

@@ -177,6 +177,46 @@ async fn drops_a_tab_beside_a_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn puts_a_tab_and_the_one_it_is_dropped_on_together(cx: &mut TestAppContext) {
+    let hosts = start("splits-onto", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    for (_, target) in &hosts[1..] {
+        window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
+        log_in(&mut window);
+    }
+
+    // The shown one, and one that is not shown.
+    window.drag_tab_to(3, 1, 0.3);
+    assert_eq!(window.titles(), ["Vault", "atlas · delta", "harbor"]);
+    let (atlas, delta) = (place(&mut window, "atlas"), place(&mut window, "delta"));
+    assert_eq!(atlas.right(), delta.left());
+    assert_eq!(atlas.size, delta.size);
+    window.click_tab(0);
+    window.drag_tab_to(1, 2, 0.7);
+    assert_eq!(window.titles(), ["Vault", "harbor · atlas · delta"]);
+    let live = window.sessions(|sessions, _, cx| sessions.live(cx).count());
+    assert_eq!(live, 3);
+
+    // The one that was active in the dragged tab is active now.
+    window.input("to delta");
+    window.wait_until("the host has it", |_| hosts[2].0.typed() == "to delta");
+}
+
+#[gpui_kit::test]
+async fn sorts_tabs_that_are_dropped_on_an_edge_or_on_themselves(cx: &mut TestAppContext) {
+    let hosts = start("splits-edge", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
+    log_in(&mut window);
+    window.drag_tab_to(2, 1, 0.2);
+    assert_eq!(window.titles(), ["Vault", "harbor", "atlas"]);
+    window.drag_tab_to(1, 2, 0.8);
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+    window.drag_tab_to(1, 1, 0.6);
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+}
+
+#[gpui_kit::test]
 async fn forgets_a_dragged_tab_when_the_vault_locks(cx: &mut TestAppContext) {
     let hosts = start("splits-lock", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
@@ -334,6 +374,14 @@ async fn keeps_nine_terminals_apart_in_the_smallest_window(cx: &mut TestAppConte
     // There is no room for another.
     window.press_keys(SPLIT_RIGHT);
     assert_eq!(window.palette(), None);
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    log_in(&mut window);
+    let titles = window.titles();
+    window.drag_tab_to(2, 1, 0.4);
+    assert_eq!(
+        window.titles(),
+        [&titles[0], &titles[2], &titles[1]].map(String::as_str)
+    );
 }
 
 #[gpui_kit::test]

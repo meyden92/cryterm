@@ -6,10 +6,11 @@ use cryterm_vault::{
     Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError, WorkspaceView,
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Div,
-    DragMoveEvent, ElementId, Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role,
-    ScrollHandle, SharedString, Stateful, Subscription, Task, TestSupportExt, Window,
+    AnyElement, AnyView, App, BorrowAppContext, Bounds, ClickEvent, Context, DismissEvent, Div,
+    DragMoveEvent, ElementId, Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Pixels, Render,
+    Role, ScrollHandle, SharedString, Stateful, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
+    base::ElementExt,
     component::{
         ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
@@ -54,10 +55,11 @@ use crate::{
     snippets_area::SnippetsArea,
     snippets_panel::SnippetsPanel,
     sync_indicator::SyncIndicator,
-    tab_drag::{DragPreview, TabDrag},
+    tab_drag::{DragPreview, TabDrag, TabDropPlace},
     transfers::Transfers,
     vault_state::{KeyProblem, explain},
     working_copies::{CopyProblem, WorkingCopies},
+    workspace_tab::TabDropped,
 };
 
 /// Draws an element above the dialogs, of which at most two are open at a time.
@@ -141,8 +143,10 @@ pub struct AppWindow {
     is_still_typing: bool,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
-    /// Whether a dragged tab goes behind the one below the pointer instead of before it.
-    drops_after: bool,
+    /// Where a dragged tab goes on the one below the pointer.
+    drop_place: TabDropPlace,
+    /// Where the tabs and the Areas are, beside the side panel.
+    content_area: Bounds<Pixels>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     /// Its other half beside every terminal. It also keeps which one is shown.
@@ -223,7 +227,8 @@ impl AppWindow {
             is_locked_by_hand: false,
             is_still_typing: false,
             revealed: None,
-            drops_after: false,
+            drop_place: TabDropPlace::Before,
+            content_area: Bounds::default(),
             side_panel_open: true,
             _subscriptions: [
                 cx.on_focus_lost(window, Self::restore_focus),
@@ -1216,11 +1221,11 @@ impl AppWindow {
             .prefix(Icon::new(IconName::Lock).size(tokens::FONT_SIZE_L))
             .on_click(self.show_on_click(None))
             .capture_any_mouse_down(leave_keyboard);
-        let insert_after = self.drops_after;
+        let drop_place = self.drop_place;
         let drop_color = cx.theme().drop_target;
         let tabs = sessions.tabs().iter().enumerate().map(|(index, tab)| {
             let id = tab.entity_id();
-            let drag = TabDrag(tab.clone());
+            let (drag, below) = (TabDrag(tab.clone()), tab.clone());
             let group = SharedString::from(format!("tab-{index}"));
             let tab = tab.read(cx);
             let title = tab.title(cx);
@@ -1252,18 +1257,13 @@ impl AppWindow {
                     cx.new(|_| DragPreview(title))
                 })
                 // Every tab hears of every move.
-                .on_drag_move(
-                    cx.listener(|app_window, event: &DragMoveEvent<TabDrag>, _, cx| {
-                        let position = event.event.position;
-                        let after = position.x > event.bounds.center().x;
-                        if event.bounds.contains(&position) && app_window.drops_after != after {
-                            app_window.drops_after = after;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_drop(cx.listener(move |app_window, drag, _, cx| {
-                    app_window.drop_tab(drag, index, cx);
+                .on_drag_move(cx.listener(
+                    move |app_window, event: &DragMoveEvent<TabDrag>, _, cx| {
+                        app_window.follow_tab(&below, event, cx);
+                    },
+                ))
+                .on_drop(cx.listener(move |app_window, drag, window, cx| {
+                    app_window.drop_tab(drag, index, window, cx);
                 }))
                 .group(group.clone())
                 // Shows where a dragged tab would go.
@@ -1272,12 +1272,12 @@ impl AppWindow {
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .w(px(2.))
-                        .map(|line| match insert_after {
-                            true => line.right_0(),
-                            false => line.left_0(),
+                        .map(|mark| match drop_place {
+                            TabDropPlace::Before => mark.left_0().w(px(2.)),
+                            TabDropPlace::After => mark.right_0().w(px(2.)),
+                            TabDropPlace::Into { .. } => mark.left_0().right_0(),
                         })
-                        .group_drag_over::<TabDrag>(group, move |line| line.bg(drop_color)),
+                        .group_drag_over::<TabDrag>(group, move |mark| mark.bg(drop_color)),
                 )
                 .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
@@ -1403,10 +1403,61 @@ impl AppWindow {
         Some(button)
     }
 
-    /// Moves the dragged tab to the side of the one at `index` where the pointer is.
-    fn drop_tab(&self, TabDrag(dragged): &TabDrag, index: usize, cx: &mut Context<Self>) {
-        let target = index + usize::from(self.drops_after);
+    /// Notes where the dragged tab would go on the one below the pointer. Its outer
+    /// quarters are for the order.
+    fn follow_tab(
+        &mut self,
+        below: &Entity<WorkspaceTab>,
+        event: &DragMoveEvent<TabDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let (position, bounds) = (event.event.position, event.bounds);
+        if !bounds.contains(&position) {
+            return;
+        }
+        let TabDrag(dragged) = event.drag(cx);
+        let from_center = position.x - bounds.center().x;
+        let is_central = from_center.abs() < bounds.size.width / 4. && dragged != below;
+        let below = below.read(cx);
+        let side = is_central.then(|| below.side_for(dragged.read(cx), self.content_area));
+        let place = match side.flatten() {
+            Some(side) => TabDropPlace::Into {
+                beside: below.active().id(),
+                side,
+            },
+            None if from_center > px(0.) => TabDropPlace::After,
+            None => TabDropPlace::Before,
+        };
+        if self.drop_place != place {
+            self.drop_place = place;
+            cx.notify();
+        }
+    }
+
+    /// Moves the dragged tab beside the one at `index` or into it.
+    fn drop_tab(
+        &self,
+        TabDrag(dragged): &TabDrag,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sessions.update(cx, |sessions, cx| {
+            let target = match self.drop_place {
+                TabDropPlace::Before => index,
+                TabDropPlace::After => index + 1,
+                TabDropPlace::Into { beside, side } => {
+                    let dropped = TabDropped {
+                        tab: dragged.clone(),
+                        beside,
+                        side,
+                    };
+                    if let Some(onto) = sessions.tabs().get(index).cloned() {
+                        sessions.join_tabs(&onto, &dropped, window, cx);
+                    }
+                    return;
+                }
+            };
             let from = sessions.tabs().iter().position(|tab| tab == dragged);
             if let Some(from) = from {
                 // Its old place closes first.
@@ -1611,6 +1662,7 @@ impl AppWindow {
 
     /// What the window shows while the Vault is open.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let app_window = cx.entity();
         let active = self.sessions.read(cx).active().cloned();
         let asking = active
             .as_ref()
@@ -1655,7 +1707,16 @@ impl AppWindow {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(div().flex_1().min_w_0().child(content))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .on_prepaint(move |area, _, cx| {
+                                app_window
+                                    .update(cx, |app_window, _| app_window.content_area = area);
+                            })
+                            .child(content),
+                    )
                     .children(side_panel.filter(|_| self.side_panel_open)),
             )
             .into_any_element()

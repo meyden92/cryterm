@@ -87,6 +87,19 @@ fn files(window: &Window) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// Nobody has seen the tabs yet, so none has had a size.
+#[gpui_kit::test]
+async fn puts_tabs_together_that_were_not_shown_yet(cx: &mut TestAppContext) {
+    let hosts = start("restart-together", ["atlas", "harbor"]);
+    let mut window = with_tabs(&hosts, cx).await;
+    window.click_tab(0);
+    let mut window = window.restart().await;
+    window.unlock();
+    window.drag_tab_to(1, 2, 0.5);
+    assert_eq!(window.titles(), ["Vault", "harbor · atlas"]);
+    wait_for_all(&mut window, 2, SessionState::Connected);
+}
+
 #[gpui_kit::test]
 async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
     let hosts = start("restart-tabs", ["atlas", "harbor", "delta"]);
