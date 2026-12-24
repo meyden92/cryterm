@@ -6,6 +6,7 @@ mod approval;
 mod connection;
 mod error;
 mod http;
+mod recovery;
 mod sign_in;
 mod surroundings;
 mod synchronize;
@@ -17,6 +18,7 @@ pub use approval::{
 pub use connection::{Connection, Events};
 pub use error::{SyncError, Unreachable};
 pub use http::probe;
+pub use recovery::{recover, start_over};
 pub use reqwest::Method;
 pub use sign_in::{SignIn, SignInFor};
 pub use synchronize::{Stopped, SyncStatus, SyncedVault, synchronize};

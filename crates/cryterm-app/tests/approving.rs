@@ -7,55 +7,22 @@ use std::path::Path;
 
 use cryterm_app::SessionState;
 use cryterm_sync::EndOfApproval;
-use cryterm_sync_testing::{TestApproval, TestDevice, host};
+use cryterm_sync_testing::{TestApproval, host};
 use cryterm_vault::{AutoLock, Contents, Password, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
     key_store::TestKeyStore,
     login_host::LoginHost,
     session::{PASSWORD, Window, data_dir_with_hosts},
-    sync::TestSync,
+    sync::{
+        TestSync, add_host, approver, host_names, open_settings, shown_names, sign_in,
+        wait_until_up_to_date,
+    },
     target, vault_host,
 };
 
 const NOTICE: &str = "new-device-notice";
 const LOCKED: &str = "The approval has ended, because the vault was locked.";
-
-fn add_host(device: &TestDevice, name: &str) {
-    device.change(|contents| contents.hosts.push(host(name)));
-}
-
-fn host_names(contents: &Contents) -> Vec<String> {
-    let mut names: Vec<_> = contents.hosts.iter().map(|it| it.name.clone()).collect();
-    names.sort();
-    names
-}
-
-fn shown_names(window: &mut Window) -> Vec<String> {
-    window.vault(|vault, _| host_names(vault.contents().unwrap()))
-}
-
-/// Opens the settings, where everything is in reach without scrolling.
-fn open_settings(window: &mut Window) {
-    window.click_area("Settings");
-    window.resize(1280., 2000.);
-}
-
-/// Signs in at the server until it is clear that the Vault is there already.
-fn sign_in(window: &mut Window, sync: &TestSync) {
-    window.input(&sync.url());
-    window.press("enter");
-    sync.sign_in(window);
-    window.wait_until("it asks for another device", |window| {
-        window.is_there("join-sync")
-    });
-}
-
-fn wait_until_up_to_date(window: &mut Window) {
-    window.wait_until("the vault is up to date", |window| {
-        window.label("sync-status").as_deref() == Some("Up to date")
-    });
-}
 
 /// The number that the window shows, and what the other device asks its user.
 fn questions<Q, T>(window: &mut Window, other: &mut TestApproval<Q, T>) -> (String, Q) {
@@ -68,17 +35,6 @@ fn questions<Q, T>(window: &mut Window, other: &mut TestApproval<Q, T>) -> (Stri
         window.label("comparison-number").unwrap(),
         question.unwrap(),
     )
-}
-
-/// The app on a device that has the Vault of the other one.
-async fn approver<'a>(
-    device: &TestDevice,
-    store: &TestKeyStore,
-    cx: &'a mut TestAppContext,
-) -> Window<'a> {
-    let mut window = Window::start_with_key_store(device.dir(), store, cx).await;
-    window.wait_until("the vault is open", |window| !window.is_locked());
-    window
 }
 
 fn wait_for_notice(window: &mut Window) {

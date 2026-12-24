@@ -5,6 +5,7 @@ use cryterm_sync_protocol::{
     DeviceId, ErrorCode, PublicKey, ServerAddress, SignInComplete, SignInReturn, SignInStart,
     SignedIn, SigningIn, UnlockSecret,
 };
+use cryterm_vault::DeviceKeys;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reqwest::Method;
 use sha2::{Digest, Sha256};
@@ -44,6 +45,16 @@ pub enum SignInFor {
     },
     /// The known device wants its unlock secret back.
     Unlocking { id: DeviceId },
+}
+
+impl SignInFor {
+    pub fn new_device(keys: &DeviceKeys) -> Self {
+        Self::NewDevice {
+            id: keys.id,
+            public_key: keys.private_key.public_key(),
+            unlock_secret: keys.unlock_secret.clone(),
+        }
+    }
 }
 
 /// Signing in through the browser. Dropping it cancels and closes the local

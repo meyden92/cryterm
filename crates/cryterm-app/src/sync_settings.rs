@@ -1,5 +1,7 @@
-use cryterm_sync::Stopped;
+use cryterm_sync::{SignInFor, Stopped};
+use cryterm_sync_protocol::{DeviceToken, SignedIn};
 use cryterm_ui::tokens;
+use cryterm_vault::DeviceKeys;
 use gpui_kit::{
     AnyElement, Context, Entity, IntoElement, Render, Role, Subscription, TestSupportExt, Window,
     component::button::{Button, ButtonVariants},
@@ -11,9 +13,10 @@ use crate::{
     AreaContext, SyncState, VaultState,
     join_view::{JoinView, Joined},
     sign_in_view::{SignInEnded, SignInView},
-    sync_texts::{describe, unlock_secret, why_stopped},
+    sync_texts::{TURNED_DOWN, describe, unlock_secret, why_not_signed_in, why_stopped},
     turn_on_sync::TurnOnSync,
     vault_form::{named_problem, problem},
+    vault_state::explain,
 };
 
 /// Turns the sync on, and shows how it is going after that.
@@ -24,7 +27,7 @@ pub(crate) struct SyncSettings {
     /// While the user signs in again.
     signing_in: Option<(Entity<SignInView>, Subscription)>,
     /// Why that has not worked.
-    not_signed_in: Option<&'static str>,
+    not_signed_in: Option<String>,
     /// Once this device has needed an approval. It still tells how the last one has ended
     /// after the Vault was locked meanwhile.
     joining: Option<(Entity<JoinView>, Subscription)>,
@@ -47,8 +50,8 @@ impl SyncSettings {
                     settings.signing_in = None;
                     settings.not_signed_in = None;
                 }
-                if stopped == Some(Stopped::NeedsApproval) && settings.joining.is_none() {
-                    settings.offer_joining(cx);
+                if let Some(Stopped::NeedsApproval { is_other }) = stopped {
+                    settings.offer_joining(is_other, cx);
                 }
                 cx.notify();
             }),
@@ -56,8 +59,12 @@ impl SyncSettings {
         }
     }
 
-    fn offer_joining(&mut self, cx: &mut Context<Self>) {
+    fn offer_joining(&mut self, is_other: bool, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.joining {
+            return view.update(cx, |view, _| view.set_other(is_other));
+        }
         let view = cx.new(|cx| JoinView::new(self.vault.clone(), None, cx));
+        view.update(cx, |view, _| view.set_other(is_other));
         let joined = cx.subscribe(&view, |settings, _, _: &Joined, cx| {
             settings.joining = None;
             settings.sync.update(cx, SyncState::try_again);
@@ -74,13 +81,67 @@ impl SyncSettings {
             // Only that it has worked counts here.
             match unlock_secret(ended.0.clone()) {
                 Ok(_) => settings.sync.update(cx, SyncState::try_again),
-                Err(problem) => settings.not_signed_in = Some(problem),
+                Err(problem) => settings.not_signed_in = Some(problem.to_owned()),
             }
             cx.notify();
         });
+        self.show_sign_in(view, ended, cx);
+    }
+
+    fn show_sign_in(
+        &mut self,
+        view: Entity<SignInView>,
+        ended: Subscription,
+        cx: &mut Context<Self>,
+    ) {
         self.signing_in = Some((view, ended));
         self.not_signed_in = None;
         cx.notify();
+    }
+
+    /// Signs in as a new device, because the Sync Server does not know this one any more.
+    fn sign_in_anew(&mut self, cx: &mut Context<Self>) {
+        let Some(server) = self.vault.read(cx).sync_server().cloned() else {
+            return;
+        };
+        let keys = DeviceKeys::random();
+        let device = SignInFor::new_device(&keys);
+        let view = cx.new(|cx| SignInView::new(server, device, cx));
+        let ended = cx.subscribe(&view, move |settings, _, ended: &SignInEnded, cx| {
+            settings.signing_in = None;
+            match &ended.0 {
+                Ok(SignedIn::Waiting { token, .. }) => {
+                    settings.register_again(keys.clone(), token.clone(), cx);
+                }
+                // Only a device that the server knows gets these.
+                Ok(SignedIn::Unlock { .. } | SignedIn::Removed) => {
+                    settings.not_signed_in = Some(TURNED_DOWN.to_owned());
+                }
+                Err(error) => {
+                    settings.not_signed_in = Some(why_not_signed_in(*error).to_owned());
+                }
+            }
+            cx.notify();
+        });
+        self.show_sign_in(view, ended, cx);
+    }
+
+    fn register_again(&mut self, keys: DeviceKeys, token: DeviceToken, cx: &mut Context<Self>) {
+        let registered = self
+            .vault
+            .update(cx, |vault, cx| vault.register_again(keys, token, cx));
+        cx.spawn(async move |settings, cx| {
+            let result = registered.await;
+            // Fails when the window is gone.
+            let _ = settings.update(cx, |settings, cx| {
+                match result {
+                    Ok(()) => settings.sync.update(cx, SyncState::try_again),
+                    Err(error) => settings.not_signed_in = Some(explain(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// What the user can do here about the reason why the sync has stopped.
@@ -101,6 +162,9 @@ impl SyncSettings {
             Stopped::SignedOut => Button::new("sign-in-again")
                 .label("Sign in again")
                 .on_click(cx.listener(|settings, _, _, cx| settings.sign_in(cx))),
+            Stopped::UnknownDevice => Button::new("sign-in-again")
+                .label("Sign in again")
+                .on_click(cx.listener(|settings, _, _, cx| settings.sign_in_anew(cx))),
             Stopped::UpdateServer | Stopped::TooLarge => Button::new("try-sync-again")
                 .label("Try again")
                 .on_click(cx.listener(|settings, _, _, cx| {
@@ -111,6 +175,7 @@ impl SyncSettings {
         let way_on = way_on
             .children(
                 self.not_signed_in
+                    .clone()
                     .map(|text| named_problem("sign-in-problem", text)),
             )
             .child(div().flex().child(button.primary()));
@@ -136,7 +201,7 @@ impl Render for SyncSettings {
         let sync = self.sync.read(cx);
         let stopped = sync.stopped();
         let (text, is_problem) = match (stopped, sync.status()) {
-            (Some(Stopped::NeedsApproval), _) => {
+            (Some(Stopped::NeedsApproval { .. }), _) => {
                 let view = self.joining.iter().map(|(view, _)| view.clone());
                 return settings.child(server).children(view);
             }

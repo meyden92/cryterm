@@ -7,7 +7,8 @@ use std::{
 };
 
 use cryterm_sync_protocol::{
-    Blob, DeviceId, KeyGeneration, NewVault, Push, StateId, StoredVault, UnlockSecret, VaultId,
+    Blob, DeviceId, DeviceToken, KeyGeneration, NewVault, Push, StateId, StoredVault, UnlockSecret,
+    VaultId,
 };
 
 use crate::{
@@ -18,7 +19,9 @@ use crate::{
     file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
-    sync::{Base, Device, DeviceKeys, JoinSync, JoinedKey, Shared, SyncRecord},
+    sync::{
+        Base, Device, DeviceKeys, JoinSync, JoinedKey, Removal, RemovalKind, Shared, SyncRecord,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -360,17 +363,27 @@ impl Vault {
     ) -> Result<(), VaultError> {
         let mut contents = self.contents.clone();
         contents.reseal(&self.key, &joined.key)?;
-        let is_known = joined.vault_id == self.id() && self.device() == Some(join.keys.id);
-        let former = contents.sync.take().filter(|_| is_known);
+        let is_same_vault = joined.vault_id == self.id() && recovery_code.is_none();
+        let former = contents.sync.take().filter(|_| is_same_vault);
+        let former_device = self.device().filter(|&device| device != join.keys.id);
         let envelope = contents.recovery.take();
         let header = contents.join_sync(join, &joined, recovery_code);
         // Otherwise everything that has changed since would become a Conflict.
         if let (Some(former), Some(sync)) = (former, &mut contents.sync) {
             sync.base = former.base;
-            sync.sent = former.sent;
+            // Whether that has arrived shows only in how often this device has sent.
+            sync.sent = former.sent.filter(|_| former_device.is_none());
             // The one for a new key comes from the Sync Server.
             if self.generation() == Some(joined.generation) {
                 contents.recovery = envelope;
+            }
+        }
+        for device in &mut contents.devices {
+            if Some(device.id) == former_device && device.removed.is_none() {
+                device.removed = Some(Removal {
+                    at: SystemTime::now(),
+                    kind: RemovalKind::Removed,
+                });
             }
         }
         // Before the Vault gives up its password for a sync that never works.
@@ -397,6 +410,31 @@ impl Vault {
         joined: JoinedKey,
     ) -> Result<Self, VaultError> {
         Self::write_synced(dir, join, joined, None)
+    }
+
+    /// Makes this another device of the same Vault, because the Sync Server does not know
+    /// it any more. It still needs access there. What it was before counts as removed.
+    /// `WrongKind` if the Vault is not synced.
+    pub fn register_again(
+        &mut self,
+        keys: DeviceKeys,
+        token: DeviceToken,
+    ) -> Result<(), VaultError> {
+        let known = self.contents.join_again(&self.protection());
+        let known = known.ok_or(VaultError::WrongKind)?;
+        let joined = JoinedKey {
+            vault_id: self.id(),
+            generation: self.generation().ok_or(VaultError::WrongKind)?,
+            key: self.key.clone(),
+        };
+        self.join_sync(
+            JoinSync {
+                keys,
+                token,
+                ..known
+            },
+            joined,
+        )
     }
 
     /// Creates an empty Vault that is synced from the beginning. Like

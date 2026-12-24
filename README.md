@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: devices can join, but the app cannot remove one yet, nor do without the last one.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: devices can join, but the app cannot remove one yet.
 
 ## Download a test build
 
@@ -172,6 +172,13 @@ If your vault is on the server already, the new device needs an approval from on
 3. Both devices show the same number of six digits. Confirm it on both, in any order. If the numbers differ, say so: somebody may be between your devices and the server.
 
 The server cannot read the vault, nor let a device in by itself. An approval ends after 10 minutes, when you cancel it, and when the vault locks on one of the devices. It never begins again by itself. A vault that the new device has already becomes one with that of the others: hosts that look the same become one, and nothing gets lost.
+
+If you have no other device any more, the new one offers two other ways:
+
+- **Use the recovery code** gets the vault without another device. The code never leaves the device and stays valid. After ten wrong ones you have to wait up to an hour.
+- **I have neither** deletes the vault on the server for good, once you have typed `delete`. A vault on this device takes its place, otherwise you begin with an empty one, with a new recovery code. If you signed in more than ten minutes ago, you have to sign in again first. Your other devices keep what they have and say that there is another vault now.
+
+If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet.
 
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 
