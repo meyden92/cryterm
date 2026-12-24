@@ -95,6 +95,49 @@ fn whoever_puts_itself_in_between_changes_the_numbers() {
     assert_eq!(result.err(), Some(ApprovalError::Tampered));
 }
 
+/// Otherwise the server could try out what it sends until the numbers of both
+/// devices are the same.
+#[test]
+fn the_number_depends_on_what_the_new_device_adds() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = synced(dir.path());
+    let keys = DeviceKeys::random();
+    let start = || Newcomer::start(keys.id, &keys.private_key, NAME);
+    let ((one, message), (other, same_message)) = (start(), start());
+    assert!(message == same_message);
+    let (approver, second) = Approver::start(&vault, keys.id, &message).unwrap();
+    let (one, message) = one.commitment(&second).unwrap();
+    let (other, _) = other.commitment(&second).unwrap();
+    let (_, fourth) = approver.nonce(&message).unwrap();
+    let number = one.reveal(&fourth).unwrap().number();
+    assert!(number != other.reveal(&fourth).unwrap().number());
+}
+
+/// Anybody can work out what is exchanged with such a key.
+#[test]
+fn a_key_without_a_secret_ends_the_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = synced(dir.path());
+    let keys = DeviceKeys::random();
+    let one = [&[1][..], &[0; 31]].concat();
+    for unusable in [vec![0; 32], one] {
+        for (number, position) in [(1, 1), (2, 33)] {
+            let result = approve(&vault, &keys, |sent, mut message| {
+                if sent == number {
+                    message.0[position..position + 32].copy_from_slice(&unusable);
+                }
+                message
+            });
+            assert_eq!(result.err(), Some(ApprovalError::Tampered), "{number}");
+        }
+        let (newcomer, _) = Newcomer::start(keys.id, &keys.private_key, NAME);
+        // The new device notices it before the server has to reveal anything.
+        let message = [&[2][..], &[0; 32], &unusable, &[3; 16], &[4; 16]].concat();
+        let result = newcomer.commitment(&Blob(message));
+        assert_eq!(result.err(), Some(ApprovalError::Tampered));
+    }
+}
+
 #[test]
 fn any_changed_message_ends_the_approval() {
     let dir = tempfile::tempdir().unwrap();
@@ -236,7 +279,10 @@ fn only_a_known_device_that_is_still_there_can_remove_another() {
     }
     // Something else that the same device has sealed for this one.
     let sync = first.contents().sync.as_ref().unwrap();
-    let sealed = sync.private_key.seal_to(&public_key, "else", &id.0);
+    let sealed = sync
+        .private_key
+        .seal_to(&public_key, "else", &id.0)
+        .unwrap();
     let other_purpose = RemovalNotice {
         sender: sender.id,
         sealed,

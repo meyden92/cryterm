@@ -109,7 +109,12 @@ impl Shared {
                 true => own.recovery.clone(),
                 false => server.recovery.clone(),
             },
-            ..Contents::empty()
+            conflicts: Vec::new(),
+            history: Vec::new(),
+            // These are not shared.
+            settings: Contents::empty().settings,
+            sync: None,
+            unconfirmed_recovery_code: None,
         };
         for entry in std::mem::take(&mut merge.purged) {
             match entry {
@@ -220,7 +225,13 @@ impl Shared {
                         HostValue::Login(login) => in_host_login(login),
                         HostValue::ForwardedKeys(keys) => keys.iter_mut().for_each(key),
                         HostValue::JumpHost(jump_host) => jump_host.iter_mut().for_each(host),
-                        _ => {}
+                        HostValue::Name(_)
+                        | HostValue::Address(_)
+                        | HostValue::Port(_)
+                        | HostValue::Group(_)
+                        | HostValue::Tags(_)
+                        | HostValue::Notes(_)
+                        | HostValue::DeletedAt(_) => {}
                     }
                 }
                 EntryValue::Identity(id, _) => identity(id),
@@ -678,6 +689,20 @@ fn devices(base: &[Device], own: &[Device], server: &[Device]) -> Vec<Device> {
     both.chain(new.cloned()).collect()
 }
 
+/// Sets all details of an entry. What is none of them, such as its last use, stays
+/// as it is.
+fn set_all<T: Values>(entry: &mut T, from: &T, existing_keys: &HashSet<KeyId>) {
+    for mut value in from.values() {
+        if let Some(login) = value.login_mut() {
+            login.key = login.key.filter(|key| existing_keys.contains(key));
+        }
+        if let EntryValue::Host(_, HostValue::ForwardedKeys(keys)) = &mut value {
+            keys.retain(|key| existing_keys.contains(key));
+        }
+        entry.set(value);
+    }
+}
+
 impl Contents {
     pub fn conflicts_of(&self, entry: EntryId) -> impl Iterator<Item = &Conflict> {
         let conflicts = self.conflicts.iter();
@@ -702,6 +727,7 @@ impl Contents {
     /// Saves what the user has made of the entry they were `shown`. Something
     /// else may have arrived from another device since. If it is about the same
     /// detail, the input applies, and the value that arrived becomes a Conflict.
+    /// Keys that were deleted for good since are left out.
     pub fn apply_edit<E: Entry>(&mut self, shown: &E, edited: E) {
         let id = shown.id();
         let history = std::mem::take(&mut self.history);
@@ -716,13 +742,19 @@ impl Contents {
             purged: Vec::new(),
             conflicts: Vec::new(),
         };
+        let keys: HashSet<KeyId> = self.keys.iter().map(|key| key.id).collect();
         let entries = E::list(self);
         match entries.iter_mut().find(|entry| entry.id() == id) {
-            Some(current) => *current = merge.entry(Some(shown), current, &edited),
+            Some(current) => {
+                let merged = merge.entry(Some(shown), current, &edited);
+                set_all(current, &merged, &keys);
+            }
             // It was deleted for good.
             None if merge.is_changed(shown, &edited) => {
                 merge.add_deletion(&edited, SystemTime::now(), None);
-                entries.push(edited);
+                let mut entry = edited.clone();
+                set_all(&mut entry, &edited, &keys);
+                entries.push(entry);
             }
             None => {}
         }

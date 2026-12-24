@@ -37,11 +37,10 @@ impl DevicePrivateKey {
     /// Encrypts for one device. Opening it needs the same `purpose`, so that it
     /// cannot be passed off as something else.
     ///
-    /// Nobody opens it if `to` is not the public key of a device.
-    pub fn seal_to(&self, to: &PublicKey, purpose: &str, plaintext: &[u8]) -> Blob {
-        // The Sync Server passes on public keys and could send one with which
-        // the exchange has no secret. HPKE refuses it.
-        Blob(self.try_seal(to, purpose, plaintext).unwrap_or_default())
+    /// `None` if `to` is a key with which the exchange has no secret. No device
+    /// has one, but the Sync Server passes on public keys and could send it.
+    pub fn seal_to(&self, to: &PublicKey, purpose: &str, plaintext: &[u8]) -> Option<Blob> {
+        self.try_seal(to, purpose, plaintext).ok().map(Blob)
     }
 
     fn try_seal(

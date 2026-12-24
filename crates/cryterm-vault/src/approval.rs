@@ -26,6 +26,9 @@
 //! device, the server could pass off a Vault of its own there and get the Hosts
 //! that the new device already has.
 //!
+//! The name of the new device is only hidden from a server that keeps to the
+//! protocol. One that sends a key of its own in the second message can read it.
+//!
 //! None of this helps against somebody who controls one of the two devices, or
 //! a user who confirms without comparing.
 
@@ -129,7 +132,7 @@ impl Newcomer {
             ]
             .concat(),
         );
-        let answer = sealed_message(3, &self.key, &approver.key, NONCE, &plaintext);
+        let answer = sealed_message(3, &self.key, &approver.key, NONCE, &plaintext)?;
         self.messages.push(answer.clone());
         let committed = NewcomerCommitted {
             key: self.key,
@@ -321,13 +324,7 @@ impl ApproverCompared {
             ]
             .concat(),
         );
-        Ok(sealed_message(
-            5,
-            &self.key,
-            &self.newcomer,
-            KEY,
-            &plaintext,
-        ))
+        sealed_message(5, &self.key, &self.newcomer, KEY, &plaintext)
     }
 }
 
@@ -347,16 +344,16 @@ impl Approving {
 
 impl Vault {
     /// Tells another device that this one has removed it. `Missing` if the Vault
-    /// does not know it, `WrongKind` if the Vault is not synced.
+    /// does not know it, `WrongKind` if the Vault is not synced, `Damaged` if what
+    /// it has as the key of the other device is none.
     pub fn removal_notice(&self, removed: DeviceId) -> Result<RemovalNotice, VaultError> {
         let (sender, key) = self.own_device().ok_or(VaultError::WrongKind)?;
         let mut devices = self.contents().devices.iter();
         let device = devices.find(|device| device.id == removed);
         let public_key = device.ok_or(VaultError::Missing)?.public_key;
-        Ok(RemovalNotice {
-            sender,
-            sealed: key.seal_to(&public_key, REMOVAL, &removed.0),
-        })
+        let sealed = key.seal_to(&public_key, REMOVAL, &removed.0);
+        let sealed = sealed.ok_or(VaultError::Damaged)?;
+        Ok(RemovalNotice { sender, sealed })
     }
 
     /// Whether a device that this one knows, and that has not been removed
@@ -393,8 +390,12 @@ fn sealed_message(
     to: &PublicKey,
     purpose: &str,
     plaintext: &[u8],
-) -> Blob {
-    message(number, &[&from.seal_to(to, purpose, plaintext).0])
+) -> Result<Blob, ApprovalError> {
+    let sealed = from.seal_to(to, purpose, plaintext);
+    // Without a secret in the exchange, nothing random would be in the message,
+    // and the server could work out the number in advance.
+    let sealed = sealed.ok_or(ApprovalError::Tampered)?;
+    Ok(message(number, &[&sealed.0]))
 }
 
 /// What was in an encrypted message, after the hash of the messages before.
