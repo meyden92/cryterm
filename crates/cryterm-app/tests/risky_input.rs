@@ -504,9 +504,8 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     });
     window.wait_for_prompt();
 
-    window.run_command("vim -u NONE");
+    window.run_command("vim -u NONE -c startinsert");
     window.wait_until("vim runs", |window| window.screen().contains("VIM"));
-    window.press("i");
     window.paste("first\nreboot".to_owned());
     window.wait_until("vim shows the text", |window| {
         window.screen().starts_with("first\nreboot\n")

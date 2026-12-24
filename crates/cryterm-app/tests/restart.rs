@@ -92,7 +92,11 @@ async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
     split_known(&mut window, SPLIT_BELOW, "harbor");
     window.click_pane("atlas 2");
     hosts[0].0.write("\x1b[31mred\x1b[0m");
-    write(&mut window, &hosts[0].0, " and plain");
+    hosts[0].0.write(" and plain");
+    window.wait_until("both terminals show it", |window| {
+        let histories = histories(window).into_iter();
+        histories.filter(|it| it.contains(" and plain")).count() == 2
+    });
     let (titles, shown, panes) = (window.titles(), window.shown_tab(), window.panes());
     let histories_before = histories(&mut window);
     assert!(histories_before[0].contains("31"), "{histories_before:?}");
@@ -329,12 +333,25 @@ async fn keeps_everything_while_the_recovery_code_is_shown(cx: &mut TestAppConte
     let password = || Password::new(MASTER_PASSWORD).unwrap();
     window.vault(|vault, cx| vault.change_password(password(), password(), cx).detach());
     window.settle();
-    for _ in 0..2 {
-        window = window.crash_and_restart().await;
-        window.unlock();
-        window.advance_clock(A_WHILE);
+    let code = confirm_recovery_code(&mut window);
+
+    let mut window = window.crash_and_restart().await;
+    window.click("forgot-password");
+    window.click("password-proof");
+    for text in [&code, MASTER_PASSWORD, MASTER_PASSWORD] {
+        window.input(text);
+        window.press("tab");
     }
+    window.click("set-new-password");
+    window.advance_clock(A_WHILE);
+    window.press_lock();
+    window.unlock();
+    window.advance_clock(A_WHILE);
     confirm_recovery_code(&mut window);
+    assert_eq!(histories(&mut window), ["from the last time"]);
+    // It is still in the file as well.
+    let mut window = window.crash_and_restart().await;
+    window.unlock();
     assert_eq!(histories(&mut window), ["from the last time"]);
 }
 
@@ -378,6 +395,7 @@ async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
         window.advance_clock(A_WHILE);
     }
     assert_eq!(log.text().matches("the open tabs are not saved").count(), 2);
+    fs::remove_dir(&in_the_way).unwrap();
     let mut window = window.crash_and_restart().await;
     window.unlock();
     assert_eq!(window.titles(), ["Vault", "atlas"]);
@@ -433,8 +451,9 @@ async fn knows_the_hosts_that_are_deleted_or_were_never_saved(cx: &mut TestAppCo
     assert_eq!(notice.as_deref(), Some("This host is in the trash."));
     // One that is gone for good is like one that was never saved.
     window.change_elsewhere(move |contents| contents.purge_host(atlas));
+    window.look_at_shown();
     window.click("reconnect");
-    window.wait_for_state(SessionState::AwaitingLogin);
+    window.wait_for_state(SessionState::Connected);
 }
 
 #[gpui_kit::test]

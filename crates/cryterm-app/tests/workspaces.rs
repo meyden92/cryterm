@@ -303,14 +303,10 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     }
 
     window.press_keys(SAVE);
-    let listed = |window: &mut Window| {
-        window.draw();
-        window.update(|window, _| {
-            let list = window.within("unsaved-hosts");
-            list.try_find_by_label("bob@127.0.0.1").is_some()
-        })
+    let is_listed = |window: &mut Window| {
+        window.label("unsaved-hosts").as_deref() == Some("Host: bob@127.0.0.1")
     };
-    assert!(listed(&mut window));
+    assert!(is_listed(&mut window));
     window.click("cancel-form");
     assert_eq!(contents(&mut window, |it| it.hosts.len()), 2);
     assert!(stored(&mut window).is_empty());
@@ -336,7 +332,7 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     assert_eq!(window.label("changed").as_deref(), CHANGED);
     window.press_keys(SAVE);
     assert_eq!(window.dialogs(), ["Save the hosts as well?"]);
-    assert!(listed(&mut window));
+    assert!(is_listed(&mut window));
     window.click("answer-yes");
     assert_eq!(window.label("changed"), None);
     assert_eq!(contents(&mut window, |it| it.hosts.len()), 3);
