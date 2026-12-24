@@ -12,8 +12,8 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, PrivateKey, SessionEvent, SessionEvents, SessionHandle, load_private_key,
-    open,
+    EndReason, HostKey, PrivateKey, SessionEvent, SessionEvents, SessionHandle, Stop,
+    load_private_key, open,
 };
 use russh::{
     Channel, ChannelId, MethodKind, Pty, cipher,
@@ -150,8 +150,8 @@ impl Connection {
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut near).await;
         });
         let mut options = options(port, key);
-        options.known_host_keys = known;
-        let key = Arc::downgrade(options.login.key.as_ref().unwrap());
+        options.target.known_host_keys = known;
+        let key = Arc::downgrade(options.target.login.key.as_ref().unwrap());
         let (handle, events) = open(options, &Handle::current());
         Self {
             handle,
@@ -172,7 +172,11 @@ impl Connection {
     /// Accepts the host key and returns what comes next.
     async fn accept(&mut self) -> SessionEvent {
         let event = self.next().await;
-        let SessionEvent::HostKey(prompt) = event else {
+        let SessionEvent::HostKey {
+            stop: Stop::Target,
+            prompt,
+        } = event
+        else {
             panic!("expected the host key, got {event:?}");
         };
         prompt.accept();
@@ -244,7 +248,13 @@ async fn tells_when_the_host_opens_no_shell_after_the_login() {
         let mut connection = Connection::open(&name, &key, Some(step), Config::default()).await;
         let event = connection.accept().await;
         assert!(
-            matches!(event, SessionEvent::Ended(EndReason::ShellRefused)),
+            matches!(
+                event,
+                SessionEvent::Ended {
+                    stop: Stop::Target,
+                    reason: EndReason::ShellRefused
+                }
+            ),
             "{step:?}: {event:?}"
         );
     }
@@ -257,7 +267,11 @@ async fn lets_go_of_the_private_key_as_soon_as_the_login_is_over() {
         let name = format!("released-{refuses:?}");
         let mut connection = Connection::open(&name, &key, refuses, Config::default()).await;
         let event = connection.next().await;
-        let SessionEvent::HostKey(prompt) = event else {
+        let SessionEvent::HostKey {
+            stop: Stop::Target,
+            prompt,
+        } = event
+        else {
             panic!("expected the host key, got {event:?}");
         };
         assert!(connection.key.upgrade().is_some());
@@ -267,7 +281,10 @@ async fn lets_go_of_the_private_key_as_soon_as_the_login_is_over() {
             None => matches!(event, SessionEvent::Connected),
             Some(_) => matches!(
                 event,
-                SessionEvent::Ended(EndReason::AuthenticationRejected)
+                SessionEvent::Ended {
+                    stop: Stop::Target,
+                    reason: EndReason::AuthenticationRejected
+                }
             ),
         };
         assert!(is_expected, "{refuses:?}: {event:?}");
@@ -283,7 +300,13 @@ async fn tells_when_the_host_has_no_algorithm_in_common() {
     let mut connection = Connection::open("incompatible", &key, None, config).await;
     let event = connection.next().await;
     assert!(
-        matches!(event, SessionEvent::Ended(EndReason::NegotiationFailed)),
+        matches!(
+            event,
+            SessionEvent::Ended {
+                stop: Stop::Target,
+                reason: EndReason::NegotiationFailed
+            }
+        ),
         "{event:?}"
     );
 }
@@ -294,7 +317,11 @@ async fn tells_when_the_host_hangs_up_before_its_key_is_accepted() {
     let key = generate_key("impatient", &["-t", "ed25519", "-N", ""]);
     let mut connection = Connection::open("impatient", &key, None, Config::default()).await;
     let event = connection.next().await;
-    let SessionEvent::HostKey(prompt) = event else {
+    let SessionEvent::HostKey {
+        stop: Stop::Target,
+        prompt,
+    } = event
+    else {
         panic!("expected the host key, got {event:?}");
     };
     connection.host.abort();
@@ -302,7 +329,13 @@ async fn tells_when_the_host_hangs_up_before_its_key_is_accepted() {
     prompt.accept();
     let event = connection.next().await;
     assert!(
-        matches!(event, SessionEvent::Ended(EndReason::ConnectionLost)),
+        matches!(
+            event,
+            SessionEvent::Ended {
+                stop: Stop::Target,
+                reason: EndReason::ConnectionLost
+            }
+        ),
         "{event:?}"
     );
 }
@@ -312,14 +345,24 @@ async fn ends_when_the_host_hangs_up_while_the_owner_decides() {
     let key = generate_key("undecided", &["-t", "ed25519", "-N", ""]);
     let mut connection = Connection::open("undecided", &key, None, Config::default()).await;
     let event = connection.next().await;
-    let SessionEvent::HostKey(_prompt) = event else {
+    let SessionEvent::HostKey {
+        stop: Stop::Target,
+        prompt: _prompt,
+    } = event
+    else {
         panic!("expected the host key, got {event:?}");
     };
     assert!(!connection.handle.is_ended());
     connection.host.abort();
     let event = connection.next().await;
     assert!(
-        matches!(event, SessionEvent::Ended(EndReason::ConnectionLost)),
+        matches!(
+            event,
+            SessionEvent::Ended {
+                stop: Stop::Target,
+                reason: EndReason::ConnectionLost
+            }
+        ),
         "{event:?}"
     );
     assert!(connection.handle.is_ended());
@@ -388,7 +431,13 @@ async fn does_not_log_in_to_a_host_without_a_known_key() {
         let mut connection = Connection::open_with(&key, None, config, known).await;
         let event = connection.next().await;
         assert!(
-            matches!(event, SessionEvent::Ended(EndReason::HostKeyChanged)),
+            matches!(
+                event,
+                SessionEvent::Ended {
+                    stop: Stop::Target,
+                    reason: EndReason::HostKeyChanged
+                }
+            ),
             "{event:?}"
         );
         assert!(connection.logins.try_recv().is_err());

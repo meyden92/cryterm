@@ -503,7 +503,7 @@ async fn tells_everywhere_that_a_backup_has_failed(cx: &mut TestAppContext) {
     backup_of(Vec::new(), &newer);
     let mut file = fs::read(&newer).unwrap();
     // The version of the format.
-    file[7] = 2;
+    file[7] = 3;
     fs::write(&newer, file).unwrap();
     // A stick that is gone.
     let missing = dir.path().join("stick").join("my.cryterm-backup");
@@ -560,7 +560,7 @@ async fn tells_why_a_file_cannot_be_restored(cx: &mut TestAppContext) {
     let data_dir = data_dir_with_hosts(vec![host("old", &key("refused"))]);
     let vault = fs::read(data_dir.path().join(VAULT_FILE)).unwrap();
     let mut newer = intact.clone();
-    newer[7] = 2;
+    newer[7] = 3;
     let damaged = "This file is not a backup, or it is damaged. It cannot be restored.";
     let files = [
         (
