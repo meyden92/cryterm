@@ -9,10 +9,10 @@ use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::{
-    EndReason, PrivateKey, SessionEvent,
+    EndReason, PrivateKey,
     client::{Client, ClientError},
     host_text::plain,
-    owner::Owner,
+    owner::{Owner, Question},
     transport::SharedConnection,
 };
 
@@ -239,9 +239,9 @@ impl Attempt<'_> {
                     LoginPrompt::new(LoginQuestion::Password(self.password_reason));
                 // russh goes on reading, so the end shows in its handle.
                 let ended = async { reason_of((&mut self.connection).await) };
-                let stop = self.owner.stop;
-                let event = SessionEvent::LoginQuestion { stop, prompt };
-                let password = the_password(answers(self.owner.ask(event, answer, ended).await?)?);
+                let question = Question::Login(prompt);
+                let answer = self.owner.ask(question, answer, ended).await?;
+                let password = the_password(answers(answer)?);
                 let owner = self.owner;
                 let checked = owner.check(self.send_password(password)).await;
                 checked.map_err(|_| EndReason::TimedOut)?
@@ -360,9 +360,8 @@ impl Attempt<'_> {
             self.transport.hung_up().await;
             EndReason::ConnectionLost
         };
-        let stop = self.owner.stop;
-        let event = SessionEvent::LoginQuestion { stop, prompt };
-        answers(self.owner.ask(event, answer, hung_up).await?)
+        let question = Question::Login(prompt);
+        answers(self.owner.ask(question, answer, hung_up).await?)
     }
 
     fn count_rejected_password(&mut self) -> Result<(), EndReason> {

@@ -1,24 +1,21 @@
 use std::{future::pending, iter, mem, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
-    Channel, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
-    client::{self, Handle, Msg},
+    Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Pty,
+    client::{Handle, Msg},
     keys::PublicKey,
 };
 use tokio::{
-    net::TcpStream,
     runtime, select,
     sync::{mpsc, watch},
-    time::{Instant, sleep, timeout},
 };
 
 use crate::{
     HostKey, HostKeyPrompt, Login, LoginPrompt, SignaturePrompt,
     agent::Agent,
-    client::{Client, ClientError, config},
-    login::log_in,
-    owner::Owner,
-    transport::{Lease, Transport},
+    client::Client,
+    connection::{Connection, Limits, broken, leave, log_in_along},
+    owner::Question,
 };
 
 /// Events that wait for the owner.
@@ -35,8 +32,13 @@ const INPUT_BUFFER: usize = 4096;
 /// palette at once.
 const REPLY_BUFFER: usize = 1024;
 
-/// How long to wait at the end until the Host has been told.
-const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How much the Host may send before the app has to catch up. All of it is
+/// still to be shown after Ctrl+C, so more speed over a slow connection would
+/// cost a longer wait there.
+const RECEIVE_WINDOW: u32 = 128 * 1024;
+
+/// Has room for the windows of the shell and of all channels to the agent.
+const READ_AHEAD: usize = 4 * 1024 * 1024;
 
 pub struct SessionOptions {
     /// The way to the target, in this order. Without any, the session goes there
@@ -128,6 +130,15 @@ pub enum SessionEvent {
         stop: Stop,
         reason: EndReason,
     },
+}
+
+impl From<(Stop, Question)> for SessionEvent {
+    fn from((stop, question): (Stop, Question)) -> Self {
+        match question {
+            Question::HostKey(prompt) => Self::HostKey { stop, prompt },
+            Question::Login(prompt) => Self::LoginQuestion { stop, prompt },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,36 +337,6 @@ async fn run(
     }
 }
 
-/// The connection to a Host that has accepted the login.
-struct Connection {
-    stop: Stop,
-    handle: Handle<Client>,
-    _lease: Lease,
-}
-
-/// The first connection that is gone. Those after it ran through it.
-fn broken(path: &[Connection]) -> Option<Stop> {
-    let broken = path.iter().find(|connection| connection.handle.is_closed());
-    broken.map(|connection| connection.stop)
-}
-
-/// Closes all connections, the last one first, because the others carry it. Returns
-/// whether the last Host has said goodbye itself.
-async fn leave(mut path: Vec<Connection>) -> bool {
-    let mut said_goodbye = None;
-    let goodbyes = async {
-        while let Some(Connection { handle, _lease, .. }) = path.pop() {
-            let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
-            // russh only ends without an error when the Host has said goodbye.
-            let result = handle.await;
-            said_goodbye.get_or_insert(result.is_ok());
-        }
-    };
-    // Whatever is left closes when it is dropped.
-    let _ = timeout(GOODBYE_TIMEOUT, goodbyes).await;
-    said_goodbye.unwrap_or(false)
-}
-
 /// A shell that runs on the target.
 struct Shell {
     channel: Channel<Msg>,
@@ -364,159 +345,46 @@ struct Shell {
     forwarding_refused: bool,
 }
 
-/// Logs in to one Host after the other. Leaves the connections in `path`, also when it
-/// fails or is cancelled.
+/// Goes to the target and starts a shell there. Leaves the connections in `path`, also
+/// when it fails or is cancelled.
 async fn connect(
     options: SessionOptions,
     path: &mut Vec<Connection>,
     wishes: &watch::Receiver<Wishes>,
     events: &mpsc::Sender<SessionEvent>,
 ) -> Result<Shell, (Stop, EndReason)> {
-    let timings = options.timings;
-    // The sender lives as long as this function, which `without_pauses` relies on.
-    let (asking, asked) = watch::channel(false);
-    let owner = |stop| Owner {
-        stop,
-        events: events.clone(),
-        asking: asking.clone(),
+    let limits = Limits {
+        receive_window: RECEIVE_WINDOW,
+        read_ahead: READ_AHEAD,
+        timings: options.timings,
     };
-    let jump_hosts = options.jump_hosts.into_iter().enumerate();
-    for (index, hop) in jump_hosts {
-        let stop = Stop::JumpHost(index);
-        let connecting = log_in_to(hop, path, timings, owner(stop), None);
-        let result = without_pauses(timings.connect_timeout, asked.clone(), connecting).await;
-        let connection = result.unwrap_or(Err((stop, EndReason::TimedOut)))?;
-        path.push(connection);
-    }
-
-    let stop = Stop::Target;
     let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());
     let forwards_agent = agent.is_some();
-    let connecting = async {
-        let connection = log_in_to(options.target, path, timings, owner(stop), agent).await?;
-        // Before the shell runs, so that the goodbye is not left out if it never does.
-        path.push(connection);
-        let target = &path.last().expect("has just been added").handle;
+    let shell = async |target: &Handle<Client>| {
         let shell = start_shell(target, forwards_agent, wishes).await;
         shell.map_err(|error| match error {
             russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
                 tracing::warn!(%error, "the host refuses the shell");
-                (stop, EndReason::ShellRefused)
+                EndReason::ShellRefused
             }
-            error => (stop, lost(error)),
+            error => lost(error),
         })
     };
-    let result = without_pauses(timings.connect_timeout, asked, connecting).await;
-    result.unwrap_or(Err((stop, EndReason::TimedOut)))
-}
-
-/// Connects to a Host, through the last one in `path` if there is one, and logs in.
-async fn log_in_to(
-    hop: Hop,
-    path: &[Connection],
-    mut timings: SessionTimings,
-    owner: Owner,
-    agent: Option<Agent>,
-) -> Result<Connection, (Stop, EndReason)> {
-    let stop = owner.stop;
-    // When nothing answers any more, the connection that is broken should end first,
-    // and not one that runs through it.
-    timings.keepalive_max += path.len();
-    let write_timeout = timings.keepalive_interval * (timings.keepalive_max as u32 + 1);
-    let (transport, lease) = match path.last() {
-        None => {
-            let stream = TcpStream::connect((hop.host.as_str(), hop.port)).await;
-            let stream = stream.map_err(|error| {
-                tracing::warn!(%error, "cannot reach the host");
-                (stop, EndReason::Unreachable)
-            })?;
-            // Every key press is a small packet that should not wait for the next.
-            if let Err(error) = stream.set_nodelay(true) {
-                tracing::warn!(%error, "cannot turn off the delay of small packets");
-            }
-            Transport::new(stream, write_timeout)
-        }
-        Some(jump_host) => {
-            let channel = jump_host.handle.channel_open_direct_tcpip(
-                hop.host,
-                hop.port.into(),
-                "127.0.0.1",
-                0,
-            );
-            let channel = channel.await.map_err(|error| {
-                tracing::warn!(%error, "the jump host opens no way to the next host");
-                let reason = match error {
-                    russh::Error::ChannelOpenFailure(ChannelOpenFailure::ConnectFailed) => {
-                        EndReason::UnreachableFromJumpHost
-                    }
-                    russh::Error::ChannelOpenFailure(_) => EndReason::JumpRefused,
-                    _ => EndReason::ConnectionLost,
-                };
-                (jump_host.stop, reason)
-            })?;
-            Transport::new(channel.into_stream(), write_timeout)
-        }
-    };
-    let config = config(timings, &hop.known_host_keys);
-    let client = Client {
-        known_host_keys: hop.known_host_keys,
-        owner: owner.clone(),
-        connection: transport.connection(),
+    log_in_along(
+        options.jump_hosts,
+        options.target,
+        path,
+        limits,
+        Arc::new(events.clone()),
         agent,
-    };
-    let shared = transport.connection();
-    let handle = client::connect_stream(Arc::new(config), transport, client).await;
-    let handle = handle.map_err(|error| match error {
-        ClientError::HostKeyRejected => (stop, EndReason::HostKeyRejected),
-        ClientError::HostKeyChanged => (stop, EndReason::HostKeyChanged),
-        ClientError::HungUp => (stop, EndReason::ConnectionLost),
-        ClientError::Ssh(error) => {
-            tracing::warn!(%error, "cannot agree on a connection with the host");
-            let reason = match error {
-                // No SSH server, or one that hung up first.
-                russh::Error::Version | russh::Error::Disconnect | russh::Error::IO(_) => {
-                    EndReason::Unreachable
-                }
-                _ => EndReason::NegotiationFailed,
-            };
-            (stop, reason)
-        }
-    })?;
-    let handle = log_in(handle, hop.login, &owner, shared).await;
-    Ok(Connection {
-        stop,
-        handle: handle.map_err(|reason| (stop, reason))?,
-        _lease: lease,
-    })
+        shell,
+    )
+    .await
 }
 
 fn lost(error: russh::Error) -> EndReason {
     tracing::warn!(%error, "the connection broke before the shell was running");
     EndReason::ConnectionLost
-}
-
-/// Awaits `future` for at most `limit`, not counting the time in which
-/// `paused` is true. Returns `None` when the time is up.
-async fn without_pauses<T>(
-    limit: Duration,
-    mut paused: watch::Receiver<bool>,
-    future: impl Future<Output = T>,
-) -> Option<T> {
-    let mut future = pin!(future);
-    let mut left = limit;
-    loop {
-        let is_paused = *paused.borrow_and_update();
-        let started = Instant::now();
-        select! {
-            output = &mut future => return Some(output),
-            () = sleep(left), if !is_paused => return None,
-            _ = paused.changed() => {
-                if !is_paused {
-                    left = left.saturating_sub(started.elapsed());
-                }
-            }
-        }
-    }
 }
 
 async fn start_shell(
@@ -666,6 +534,7 @@ async fn forward_size(
 #[cfg(test)]
 mod tests {
     use russh::keys::{PublicKey, ssh_key::public::Ed25519PublicKey};
+    use tokio::time::timeout;
 
     use super::*;
 
