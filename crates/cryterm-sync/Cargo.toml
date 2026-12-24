@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 cryterm-sync-protocol = { path = "../cryterm-sync-protocol" }
+cryterm-vault = { path = "../cryterm-vault" }
 futures-util.workspace = true
 getrandom.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider", "system-proxy"] }
@@ -15,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
 tracing.workspace = true
 url.workspace = true
 zeroize.workspace = true

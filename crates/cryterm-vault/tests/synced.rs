@@ -3,15 +3,17 @@
 
 mod support;
 
-use std::{collections::HashSet, fs, io::ErrorKind, path::Path};
+use std::{collections::HashSet, fs, io::ErrorKind, path::Path, time::SystemTime};
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use cryterm_sync_protocol::{
     Blob, KeyGeneration, MAX_SEALED_VAULT, NewVault, ServerAddress, StateId, StoredVault,
     UnlockSecret, VaultId,
 };
 use cryterm_vault::{
-    Contents, Existing, HostLogin, JoinSync, KdfCost, Protection, RecoveryCode, SealedError, Vault,
-    VaultError, VaultKey, VaultStatus, status,
+    AutoLock, Contents, Existing, HostLogin, JoinSync, KdfCost, Protection, RecoveryCode,
+    SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
 };
 use sha2::{Digest, Sha256};
 use support::{
@@ -556,4 +558,95 @@ fn debug_shows_nothing_of_what_joins() {
     assert_eq!(format!("{join:?}"), "JoinSync");
     let existing = Existing::Folder("harbor".into());
     assert_eq!(format!("{existing:?}"), "Existing");
+}
+
+/// What another device would send for this change.
+fn changed_elsewhere(server: &Shared, change: impl FnOnce(&mut Shared)) -> Shared {
+    let mut changed = server.clone();
+    change(&mut changed);
+    changed
+}
+
+fn pushes(vault: &Vault) -> u64 {
+    vault.contents().devices.last().unwrap().pushes
+}
+
+fn port(vault: &Vault) -> u16 {
+    vault.contents().hosts[0].port
+}
+
+#[test]
+fn what_the_server_has_is_merged_and_only_the_rest_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced {
+        mut vault, secret, ..
+    } = synced(dir.path());
+    let own = pushes(&vault);
+    assert_eq!(vault.prepare_push().err(), Some(VaultError::WrongKind));
+    let upload = vault.prepare_upload().unwrap();
+    assert_eq!(pushes(&vault), own + 1);
+    let uploaded = vault.open_shared(&stored(&upload)).unwrap();
+    assert!(uploaded == vault.contents().shared());
+    vault.accept(StateId([1; 16]), uploaded.clone()).unwrap();
+    assert!(vault.prepare_push().unwrap().is_none());
+
+    // When it was used last is not for the server, and neither are the settings.
+    vault
+        .change(|contents| {
+            contents.hosts[0].last_used = Some(SystemTime::now());
+            contents.settings.auto_lock = AutoLock::Never;
+        })
+        .unwrap();
+    assert!(vault.prepare_push().unwrap().is_none());
+
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    let other = changed_elsewhere(&uploaded, |server| {
+        server.hosts[1].name = "ferry".to_owned();
+    });
+    vault.accept(StateId([2; 16]), other).unwrap();
+    assert_eq!(port(&vault), 2022);
+    assert_eq!(vault.contents().hosts[1].name, "ferry");
+    assert!(vault.contents().hosts[0].last_used.is_some());
+    let push = vault.prepare_push().unwrap().unwrap();
+    assert_eq!(push.expected, StateId([2; 16]));
+    assert_eq!(pushes(&vault), own + 2);
+
+    // A change while it is on its way is still to be sent afterwards.
+    vault
+        .change(|contents| contents.hosts[0].port = 2023)
+        .unwrap();
+    vault.pushed(StateId([3; 16])).unwrap();
+    drop(vault);
+    let mut vault = Vault::unlock_with_secret(dir.path(), &secret).unwrap();
+    let push = vault.prepare_push().unwrap().unwrap();
+    assert_eq!(push.expected, StateId([3; 16]));
+    let sent = StoredVault {
+        sealed: push.sealed,
+        ..stored(&upload)
+    };
+    assert_eq!(vault.open_shared(&sent).unwrap().hosts[0].port, 2023);
+    vault.pushed(StateId([4; 16])).unwrap();
+    assert!(vault.prepare_push().unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_that_cannot_be_saved_does_not_count_as_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let server = vault.contents().shared();
+    vault.accept(StateId([1; 16]), server.clone()).unwrap();
+    let before = vault.contents().clone();
+    let other = changed_elsewhere(&server, |server| server.hosts[0].port = 2022);
+
+    let set_mode = |mode| fs::set_permissions(&dir, Permissions::from_mode(mode)).unwrap();
+    set_mode(0o500);
+    let error = vault.accept(StateId([2; 16]), other.clone()).unwrap_err();
+    assert!(matches!(error, VaultError::NotWritten(_)), "{error:?}");
+    assert_eq!(vault.contents(), &before);
+    set_mode(0o700);
+    vault.accept(StateId([2; 16]), other).unwrap();
+    assert_eq!(port(&vault), 2022);
 }

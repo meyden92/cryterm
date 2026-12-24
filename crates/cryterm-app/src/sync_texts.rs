@@ -1,0 +1,95 @@
+//! What the user reads about the sync.
+
+use cryterm_sync::{Stopped, SyncError, SyncStatus, Unreachable};
+use cryterm_sync_protocol::{AddressError, ErrorCode};
+
+use crate::vault_state::explain;
+
+pub(crate) fn why_no_address(error: AddressError) -> &'static str {
+    match error {
+        AddressError::Invalid => "This is not the address of a server.",
+        AddressError::Unencrypted => {
+            "CryTerm only connects over https://, unless the server is on this device."
+        }
+    }
+}
+
+/// Why signing in has not worked.
+pub(crate) fn why_not_signed_in(error: SyncError) -> &'static str {
+    match error {
+        SyncError::NoSyncServer => "There is no CryTerm sync server at this address.",
+        SyncError::Unreachable(reason) => why_unreachable(reason),
+        SyncError::UpdateApp => UPDATE_APP,
+        SyncError::UpdateServer => UPDATE_SERVER,
+        SyncError::Cancelled | SyncError::Refused(ErrorCode::SignInFailed) => {
+            "Signing in was cancelled or has not worked. Try it again."
+        }
+        SyncError::Expired | SyncError::Refused(ErrorCode::InvalidCode) => {
+            "Signing in took too long. Try it again."
+        }
+        SyncError::Refused(ErrorCode::SignInServiceUnavailable) => {
+            "The sync server cannot reach its sign-in service, or is not set up correctly for it."
+        }
+        SyncError::Refused(ErrorCode::NoOfflineAccess) => {
+            "The sign-in service does not let the sync server check your access later. It has to \
+             allow “offline_access”."
+        }
+        SyncError::Refused(ErrorCode::WrongClock) => {
+            "The clocks of the sync server and of its sign-in service differ too much."
+        }
+        SyncError::Refused(ErrorCode::TooManySignIns) => {
+            "Too many people are signing in right now. Try it again in a few minutes."
+        }
+        SyncError::Refused(ErrorCode::TooManyDevices) => {
+            "Too many of your devices are waiting for approval. Approve or remove one of them \
+             first."
+        }
+        SyncError::Refused(_) => "The sync server has turned this down. Try it again.",
+    }
+}
+
+fn why_unreachable(reason: Unreachable) -> &'static str {
+    match reason {
+        Unreachable::NoConnection => "There is no connection to the sync server.",
+        Unreachable::TimedOut => "The sync server does not answer.",
+        Unreachable::InvalidCertificate => "The certificate of the sync server is not valid.",
+        Unreachable::NoRootCertificates => {
+            "This device has no root certificates, so CryTerm cannot check the sync server."
+        }
+        Unreachable::ServerProblem => "The sync server has a problem at the moment.",
+    }
+}
+
+const UPDATE_APP: &str = "The sync server is newer than this CryTerm. Update CryTerm.";
+const UPDATE_SERVER: &str = "The sync server is older than this CryTerm. It needs an update.";
+
+/// How the sync is going, and whether that is a problem.
+pub(crate) fn describe(status: &SyncStatus) -> (String, bool) {
+    match status {
+        SyncStatus::Syncing => ("Syncing…".to_owned(), false),
+        SyncStatus::UpToDate { .. } => ("Up to date".to_owned(), false),
+        SyncStatus::Offline { reason, .. } => {
+            let reason = why_unreachable(*reason);
+            let text = format!("Offline. {reason} CryTerm keeps trying and saves here meanwhile.");
+            (text, true)
+        }
+        SyncStatus::NotSaved(error) => (format!("Not synced. {}", explain(*error)), true),
+    }
+}
+
+pub(crate) fn why_stopped(reason: Stopped) -> &'static str {
+    match reason {
+        Stopped::SignedOut => "The sync has stopped, because you are not signed in any more.",
+        Stopped::NeedsApproval => {
+            "There is a vault of yours on this server already. Another device of yours has to \
+             approve this one before both have the same."
+        }
+        Stopped::UpdateApp => UPDATE_APP,
+        Stopped::UpdateServer => UPDATE_SERVER,
+        Stopped::Removed { .. } => "The sync has stopped, because this device was removed.",
+        Stopped::VaultDeleted => {
+            "The sync has stopped, because the vault on the server was deleted. This one stays."
+        }
+        Stopped::TooLarge => "The sync has stopped, because the vault is too large for it.",
+    }
+}

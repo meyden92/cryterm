@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
 use cryterm_vault::{
-    ConflictId, Contents, Host, HostId, HostLogin, KeyId, Login, Resolution, SealedSecret,
-    SecretText, SshKey, Vault, VaultError,
+    Conflict, Contents, EntryValue, Host, HostId, HostLogin, KeyId, Login, Resolution,
+    SealedSecret, SecretText, SshKey, Vault, VaultError,
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
@@ -181,21 +181,26 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.unseal(secret, cx))
     }
 
-    /// What two devices disagree on between here and the Host.
-    pub(crate) fn disputed_way(&self, host: HostId, cx: &App) -> Option<DisputedWay> {
-        disputed_way(host, self.contents(cx)?)
+    /// See [`disputed_way`].
+    pub(crate) fn disputed_way(
+        &self,
+        host: HostId,
+        accepted: Option<&[EntryValue]>,
+        cx: &App,
+    ) -> Option<DisputedWay> {
+        disputed_way(host, accepted, self.contents(cx)?)
     }
 
     /// Ends these Conflicts with the values that do not apply yet.
     pub(crate) fn use_others(
         &self,
-        conflicts: Vec<ConflictId>,
+        conflicts: Vec<Conflict>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let use_others = |contents: &mut Contents| {
             for conflict in conflicts {
                 // One that cannot be used by now stays a Conflict.
-                let _ = contents.resolve(conflict, Resolution::UseOther);
+                let _ = contents.resolve(conflict.id, Resolution::UseOther);
             }
         };
         self.change(use_others, cx)

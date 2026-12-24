@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is only half done: a first device can turn it on, but the lock screen cannot sign in yet, and no second device can join.
 
 ## Download a test build
 
@@ -33,10 +33,10 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
 | `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
-| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the connection |
+| `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the vault the same as on the server |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
-| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
+| `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, a sign-in service that asks for no password, and devices that keep a vault in sync |
 
 ## Hosts
 
@@ -157,6 +157,19 @@ In the setup and on the lock screen, the app lets go of a backup that you have o
 Keep a backup on another device or drive, because beside the vault it is lost together with it. A drive that is pulled out while the app writes may keep a file `cryterm-backup.<letters>.tmp`. It is encrypted as well and can be deleted.
 
 A newer version of CryTerm restores old backups. An older one refuses a backup of a newer version and asks for an update.
+
+## Sync
+
+With a [sync server](docs/sync-server.md), all devices of a user have the same vault. The server stores it encrypted and cannot read it. The app connects to no server unless you turn this on.
+
+- **Turn on sync…** under Settings > Sync asks for the address of the server and opens the browser to sign in there. Then the app shows a new recovery code. Until you have typed the group of it that the app asks for, nothing has changed, and **Cancel** leaves everything as it was.
+- **Sync with a server** in the setup does the same for a new vault, which never gets a master password.
+
+From then on, signing in takes the place of the master password, and the old recovery code stops working. **The lock screen cannot sign in yet**, so do not turn the sync on for a vault you need.
+
+A change is sent half a second after the last one and appears on the other devices within two seconds. Without a connection the app works as usual, saves on the device and tries again after 1 second at first and later about once a minute. Settings > Sync shows how it is going. If two devices change the same detail differently, one value applies, and the app marks the entry until you have chosen one.
+
+The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
 
 ## Keyboard shortcuts
 

@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
-    Sessions, VaultEvent, VaultPhase, VaultState,
+    Sessions, SyncState, VaultEvent, VaultPhase, VaultState,
     background::QUIT_LIMIT,
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
@@ -76,6 +76,7 @@ pub struct AppWindow {
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
     sessions: Entity<Sessions>,
+    sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
     /// The index of the shown Area in [`AREAS`].
@@ -108,6 +109,7 @@ impl AppWindow {
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+        let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let app_window = app_window.clone();
@@ -128,6 +130,7 @@ impl AppWindow {
                 identities: identities.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
+                sync: sync.clone(),
             };
             area.view.map(|view| view(context, window, cx))
         });
@@ -153,6 +156,7 @@ impl AppWindow {
             hosts,
             identities,
             sessions,
+            sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
             screen: Screen::Starting,
@@ -217,7 +221,10 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.hide(window, cx));
-        let view = cx.new(|cx| RecoveryCodeView::new(code, window, cx));
+        let hint = "It opens the vault if you forget the master password. CryTerm shows it only \
+                    now. If you lose both, nobody can open the vault.";
+        let view = cx.new(|cx| RecoveryCodeView::new(code, hint, window, cx));
+        view.update(cx, |view, cx| view.focus(window, cx));
         let confirmed =
             cx.subscribe_in(&view, window, |app_window, _, _: &Confirmed, window, cx| {
                 app_window
@@ -840,6 +847,7 @@ impl AppWindow {
             identities: self.identities.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
+            sync: self.sync.clone(),
         }
     }
 
