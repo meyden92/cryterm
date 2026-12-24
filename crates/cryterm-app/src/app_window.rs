@@ -599,7 +599,7 @@ impl AppWindow {
     /// The Host that the window is about, if it has a Session and can have another.
     pub(crate) fn host_with_session(&self, cx: &App) -> Option<Host> {
         let host = self.side_panel(cx)?.host(cx)?;
-        let has_access = self.hosts.read(cx).access(&host, cx).is_ok();
+        let has_access = self.hosts.read(cx).obstacle(&host, cx).is_none();
         let has_session = self.sessions.read(cx).has_session(host.id, cx);
         (has_session && has_access).then_some(host)
     }

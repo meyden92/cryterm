@@ -46,6 +46,15 @@ impl TestHost {
         self.target().named(name)
     }
 
+    /// The machine that only the test host can reach, over this Host.
+    pub fn hidden(&self, name: &str, jump_host: &VaultHost) -> VaultHost {
+        let mut host = self.named(name);
+        host.address = "hidden-host".to_owned();
+        host.port = 22;
+        host.jump_host = Some(jump_host.id);
+        host
+    }
+
     /// The user without a key, whose password is still missing.
     pub fn guest(&self) -> VaultHost {
         let mut host = self.target();

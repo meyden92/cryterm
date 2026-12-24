@@ -34,3 +34,10 @@ services:
       interval: 1s
       timeout: 3s
       retries: 60
+
+  # A second one that only the test host can reach.
+  hidden-host:
+    extends:
+      service: test-host
+    hostname: hidden-host
+    ports: !reset []

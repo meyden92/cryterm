@@ -62,7 +62,7 @@ services:
         chmod 700 .dev
         rm -f .dev/test-host.pub
         ssh-keygen -q -t ed25519 -N "" -C cryterm-test-host -f .dev/test-host
-        docker compose rm --stop --force test-host
+        docker compose rm --stop --force test-host hidden-host
     fi
 
     # A test that was killed may have left the test host paused
@@ -71,7 +71,7 @@ services:
     fi
 
     running=$(docker compose ps --services --status running)
-    # Every service in compose.yaml with its port on this machine
+    # Every service in compose.yaml that has a port on this machine
     for service in postgres:55432 test-host:52222; do
         name=${service%:*}
         port=${service#*:}

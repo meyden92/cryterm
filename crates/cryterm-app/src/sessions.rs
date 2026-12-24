@@ -2,7 +2,7 @@ use cryterm_ssh::SessionTimings;
 use cryterm_vault::{Host, HostId};
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
-use crate::{Hosts, SessionState, SessionTab, hosts::NoAccess};
+use crate::{Hosts, SessionState, SessionTab, route::Obstacle};
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
 pub struct Sessions {
@@ -34,11 +34,11 @@ impl Sessions {
     }
 
     /// Why a Session with the Host cannot be started, unless there is one already.
-    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<NoAccess> {
+    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<Obstacle> {
         if self.has_session(host.id, cx) {
             return None;
         }
-        self.hosts.read(cx).access(host, cx).err()
+        self.hosts.read(cx).obstacle(host, cx)
     }
 
     /// Shows the tab of the Host. If its Session has ended, it connects again.

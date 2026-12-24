@@ -1,0 +1,129 @@
+//! The way to a Host over its Jump Hosts.
+
+use std::fmt;
+
+use cryterm_vault::{Contents, Host, HostId, Login};
+
+use crate::hosts::NoAccess;
+
+/// Why there is no way to a Host. Its name may be an address, so this has no `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum RouteError {
+    /// A Jump Host is gone.
+    Missing,
+    InTrash {
+        name: String,
+    },
+    Loop,
+}
+
+/// Why nobody can connect to a Host.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Obstacle {
+    Route(RouteError),
+    /// `jump_host` is the name of the one on the way, or `None` for the Host itself.
+    Login {
+        jump_host: Option<String>,
+        reason: NoAccess,
+    },
+}
+
+/// One of the Hosts on the way, and how to log in to it.
+pub(crate) struct Waypoint {
+    pub host: Host,
+    pub login: Login,
+}
+
+impl fmt::Display for Obstacle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Route(RouteError::Missing) => {
+                f.write_str("A jump host on the way to this host is no longer in the vault.")
+            }
+            Self::Route(RouteError::InTrash { name }) => {
+                write!(f, "The jump host {name} is in the trash.")
+            }
+            Self::Route(RouteError::Loop) => {
+                f.write_str("The jump hosts of this host lead in a circle.")
+            }
+            Self::Login { jump_host, reason } => {
+                let host = jump_host.as_deref().unwrap_or("this host");
+                match reason {
+                    NoAccess::NoUser => {
+                        let host = jump_host.as_deref().unwrap_or("This host");
+                        write!(f, "{host} has no user to log in as.")
+                    }
+                    NoAccess::KeyInTrash => write!(f, "The key of {host} is in the trash."),
+                    NoAccess::IdentityInTrash => {
+                        write!(f, "The identity of {host} is in the trash.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Host and its Jump Hosts as far as they are there, also those in the Trash.
+/// Begins with the Host. The error tells why there is no first one.
+fn follow<'a>(contents: &'a Contents, host: &'a Host) -> (Vec<&'a Host>, Option<RouteError>) {
+    let mut hosts = vec![host];
+    let mut next = host.jump_host;
+    while let Some(id) = next {
+        if hosts.iter().any(|host| host.id == id) {
+            return (hosts, Some(RouteError::Loop));
+        }
+        let Some(host) = contents.hosts.iter().find(|host| host.id == id) else {
+            return (hosts, Some(RouteError::Missing));
+        };
+        hosts.push(host);
+        next = host.jump_host;
+    }
+    (hosts, None)
+}
+
+/// The Jump Hosts in the order of the way, and then the Host itself.
+pub(crate) fn route<'a>(
+    contents: &'a Contents,
+    host: &'a Host,
+) -> Result<Vec<&'a Host>, RouteError> {
+    let (mut hosts, error) = follow(contents, host);
+    let mut jump_hosts = hosts[1..].iter();
+    if let Some(deleted) = jump_hosts.find(|host| host.deleted_at.is_some()) {
+        let name = deleted.name.clone();
+        return Err(RouteError::InTrash { name });
+    }
+    hosts.reverse();
+    error.map_or(Ok(hosts), Err)
+}
+
+/// Those over which a way to the Host can lead, or `None` for a new Host.
+pub(crate) fn jump_host_choices(contents: &Contents, id: Option<HostId>) -> Vec<&Host> {
+    let hosts = contents.hosts.iter();
+    let hosts = hosts.filter(|host| host.deleted_at.is_none());
+    let choices = hosts.filter(|host| {
+        let (way, error) = follow(contents, host);
+        error != Some(RouteError::Loop) && !way.iter().any(|host| Some(host.id) == id)
+    });
+    choices.collect()
+}
+
+/// What the user reads where a Jump Host may be.
+pub(crate) fn jump_host_name(contents: &Contents, id: HostId) -> String {
+    match contents.hosts.iter().find(|host| host.id == id) {
+        None => "Missing host".to_owned(),
+        Some(host) if host.deleted_at.is_some() => format!("{} (in the trash)", host.name),
+        Some(host) => host.name.clone(),
+    }
+}
+
+/// Names the Jump Hosts in the order of the way, also if nobody can take it. `None`
+/// for a direct connection.
+pub(crate) fn through(contents: &Contents, host: &Host) -> Option<String> {
+    let (hosts, _) = follow(contents, host);
+    let jump_hosts = hosts.iter().rev().filter_map(|host| host.jump_host);
+    let names: Vec<_> = jump_hosts.map(|id| jump_host_name(contents, id)).collect();
+    (!names.is_empty()).then(|| names.join(ARROW))
+}
+
+/// Between two Hosts on a way.
+pub(crate) const ARROW: &str = " → ";

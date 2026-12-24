@@ -7,8 +7,13 @@ use cryterm_vault::{
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
 use crate::{
-    KnownHosts, VaultState, hosts_area::HostsArea, identities::hosts_with_identity,
-    login_dialog::SavePlace, login_form::LoginChange, login_owner::LoginOwner,
+    KnownHosts, VaultState,
+    hosts_area::HostsArea,
+    identities::hosts_with_identity,
+    login_dialog::SavePlace,
+    login_form::LoginChange,
+    login_owner::LoginOwner,
+    route::{self, Obstacle, RouteError, Waypoint},
 };
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
@@ -45,13 +50,10 @@ pub struct Hosts {
 }
 
 /// Why nobody can log in to a Host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoAccess {
-    #[error("This host has no user to log in as.")]
     NoUser,
-    #[error("The key of this host is in the trash.")]
     KeyInTrash,
-    #[error("The identity of this host is in the trash.")]
     IdentityInTrash,
 }
 
@@ -157,11 +159,55 @@ impl Hosts {
             .unwrap_or_default()
     }
 
-    /// How to log in to the Host the next time, also if it is in the Trash itself.
-    pub(crate) fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
-        let login = self
-            .login(self.current(host, cx), cx)
-            .ok_or(NoAccess::IdentityInTrash)?;
+    /// The Jump Hosts in the order of the way, and then the Host as it is now.
+    pub fn route<'a>(&self, host: &'a Host, cx: &'a App) -> Result<Vec<&'a Host>, RouteError> {
+        let host = self.current(host, cx);
+        match self.contents(cx) {
+            Some(contents) => route::route(contents, host),
+            None => Ok(vec![host]),
+        }
+    }
+
+    /// The Hosts over which a way to this one can lead, or `None` for a new one. Leaves
+    /// out the Host itself and those whose way leads over it.
+    pub fn jump_host_choices<'a>(&self, id: Option<HostId>, cx: &'a App) -> Vec<&'a Host> {
+        let contents = self.contents(cx);
+        contents.map_or(Vec::new(), |contents| {
+            route::jump_host_choices(contents, id)
+        })
+    }
+
+    /// See [`route::through`].
+    pub(crate) fn through(&self, host: &Host, cx: &App) -> Option<String> {
+        route::through(self.contents(cx)?, host)
+    }
+
+    /// The way to the Host with all that is needed to log in, also if the Host is in
+    /// the Trash itself. There is no other way around an obstacle, least of all a
+    /// direct one.
+    pub(crate) fn way(&self, host: &Host, cx: &App) -> Result<Vec<Waypoint>, Obstacle> {
+        let hosts = self.route(host, cx).map_err(Obstacle::Route)?;
+        let way = hosts.into_iter().map(|stop| match self.access(stop, cx) {
+            Ok(login) => Ok(Waypoint {
+                host: stop.clone(),
+                login: login.clone(),
+            }),
+            Err(reason) => Err(Obstacle::Login {
+                jump_host: (stop.id != host.id).then(|| stop.name.clone()),
+                reason,
+            }),
+        });
+        way.collect()
+    }
+
+    /// Why nobody can connect to the Host.
+    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<Obstacle> {
+        self.way(host, cx).err()
+    }
+
+    /// How to log in to the Host.
+    fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
+        let login = self.login(host, cx).ok_or(NoAccess::IdentityInTrash)?;
         let mut keys = self.contents(cx).into_iter().flat_map(|c| &c.keys);
         let key = keys.find(|key| Some(key.id) == login.key);
         if login.user.is_empty() {
