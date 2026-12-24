@@ -532,7 +532,6 @@ async fn names_the_host_that_is_the_reason(cx: &mut TestAppContext) {
     assert!(details.starts_with(&place), "{details}");
 }
 
-/// The same with OpenSSH, and with a command that runs there.
 /// The one question that is open, with its text.
 fn question(window: &mut Window) -> (String, String) {
     let dialogs = window.elements(Role::AlertDialog);
@@ -546,16 +545,6 @@ fn question(window: &mut Window) -> (String, String) {
 fn can_connect(window: &mut Window, host: &VaultHost) -> bool {
     select(window, host);
     window.update(|window, _| window.find("connect").disabled() != Some(true))
-}
-
-/// Deletes for good what is selected in the Trash, or all of it, and returns the
-/// question.
-fn purge(window: &mut Window, button: &'static str) -> (String, String) {
-    window.click(button);
-    let question = question(window);
-    window.click("confirm-delete-for-good");
-    window.advance_clock(Duration::ZERO);
-    question
 }
 
 #[gpui_kit::test]
@@ -593,8 +582,8 @@ async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAp
 
     select(&mut window, &gateway);
     window.click("delete-host");
-    let text = "bastion connects through gateway. It cannot connect until it is restored or you \
-                choose another way.";
+    let text = "bastion connects through gateway. It cannot connect until gateway is restored or \
+                you choose another way.";
     let title = "Delete “gateway”?".to_owned();
     assert_eq!(question(&mut window), (title, text.to_owned()));
     // The keyboard starts at the button that changes nothing.
@@ -605,7 +594,7 @@ async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAp
     select(&mut window, &bastion);
     window.click("delete-host");
     let text = "db, cache, mail, web, wiki and 2 more connect through bastion. They cannot \
-                connect until it is restored or you choose another way.";
+                connect until bastion is restored or you choose another way.";
     let title = "Delete “bastion”?".to_owned();
     assert_eq!(question(&mut window), (title, text.to_owned()));
     window.click("confirm-delete-host");
@@ -628,7 +617,10 @@ async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAp
         change(&mut window, id, |host| host.jump_host = None);
     }
     window.click_area("Trash");
-    let (_, text) = purge(&mut window, "empty-trash");
+    window.click("empty-trash");
+    let (_, text) = question(&mut window);
+    window.click("confirm-delete-for-good");
+    window.advance_clock(Duration::ZERO);
     assert_eq!(
         text,
         "There is no way back, except from a backup. db and cache connect through bastion. They \
@@ -646,6 +638,7 @@ async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAp
     assert!(can_connect(&mut window, &db));
 }
 
+/// The same with OpenSSH, and with a command that runs there.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn runs_a_command_on_a_host_behind_two_others(cx: &mut TestAppContext) {

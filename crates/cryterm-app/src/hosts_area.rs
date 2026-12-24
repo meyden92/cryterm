@@ -479,8 +479,8 @@ impl HostsArea {
         let (id, name) = (host.id, host.name.clone());
         let hosts = self.context.hosts.clone();
         let dependents = hosts.read(cx).dependents(id, cx);
-        let remedy = "it is restored or you choose another way";
-        let cut_off = cut_off(&dependents, &name, remedy);
+        let remedy = format!("{name} is restored or you choose another way");
+        let cut_off = cut_off(&dependents, &name, &remedy);
         let title = format!("Delete “{name}”?");
         let notice = self.deleted_notice.clone();
         let delete = move |_: &mut Window, cx: &mut App| {
