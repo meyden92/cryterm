@@ -276,7 +276,7 @@ fn a_backup_replaces_only_what_cannot_be_a_vault() {
         // Its kind may be somewhere else.
         (
             "newer version",
-            with(&backup, 7, 3),
+            with(&backup, 7, 4),
             Some(VaultError::NewerVersion),
         ),
         ("older backup", backup.clone(), None),
@@ -413,7 +413,7 @@ fn a_backup_that_was_changed_is_not_opened() {
     };
     let last = bytes.len() - 1;
     for (name, changed, expected) in [
-        ("version", with(7, 3), VaultError::NewerVersion),
+        ("version", with(7, 4), VaultError::NewerVersion),
         ("unknown kind", with(9, 3), VaultError::Damaged),
         ("header", with(50, !bytes[50]), VaultError::Damaged),
         ("content", with(last, !bytes[last]), VaultError::Damaged),

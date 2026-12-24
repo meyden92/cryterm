@@ -1,9 +1,12 @@
-//! The Trash: every Host, Identity and SSH key with a `deleted_at`.
+//! The Trash: every entry with a `deleted_at`.
 
 use std::time::{Duration, SystemTime};
 
 use crate::{
-    contents::{Contents, HostId, HostLogin, IdentityId, KeyId, Login, logins_mut},
+    contents::{
+        Contents, HostId, HostLogin, IdentityId, KeyId, Login, PortForwardId, SnippetId,
+        WorkspaceId, logins_mut,
+    },
     history::EntryId,
 };
 
@@ -21,8 +24,8 @@ pub fn days_left_in_trash(deleted_at: SystemTime, now: SystemTime) -> u64 {
     left.as_nanos().div_ceil(DAY.as_nanos()) as u64
 }
 
-/// Restoring takes one thing out of the Trash as it was, but not the Identity
-/// and keys it uses. Purging deletes one for good, with its History and
+/// Restoring takes one thing out of the Trash as it was, but not the Hosts, the Identity
+/// and the keys it uses. Purging deletes one for good, with its History and
 /// Conflicts, whether it is in the Trash or not. An ID that does not exist
 /// changes nothing.
 impl Contents {
@@ -44,10 +47,32 @@ impl Contents {
         }
     }
 
+    pub fn restore_workspace(&mut self, id: WorkspaceId) {
+        for workspace in self.workspaces.iter_mut().filter(|w| w.id == id) {
+            workspace.deleted_at = None;
+        }
+    }
+
+    pub fn restore_port_forward(&mut self, id: PortForwardId) {
+        for port_forward in self.port_forwards.iter_mut().filter(|p| p.id == id) {
+            port_forward.deleted_at = None;
+        }
+    }
+
+    pub fn restore_snippet(&mut self, id: SnippetId) {
+        for snippet in self.snippets.iter_mut().filter(|s| s.id == id) {
+            snippet.deleted_at = None;
+        }
+    }
+
     /// Hosts reached through this one keep it as their Jump Host. Without it
     /// they would be connected to directly. The host keys of that way go with it.
+    /// Its Port Forwards keep it as well, until the user chooses another one.
+    ///
+    /// Workspaces lose its terminals, and one without any other is purged as well.
     pub fn purge_host(&mut self, id: HostId) {
         self.hosts.retain(|host| host.id != id);
+        self.drop_missing_hosts();
         self.known_hosts.retain(|known| known.jump_host != Some(id));
         self.forget(EntryId::Host(id));
     }
@@ -82,6 +107,22 @@ impl Contents {
         self.forget(EntryId::Key(id));
     }
 
+    pub fn purge_workspace(&mut self, id: WorkspaceId) {
+        self.workspaces.retain(|workspace| workspace.id != id);
+        self.forget(EntryId::Workspace(id));
+    }
+
+    pub fn purge_port_forward(&mut self, id: PortForwardId) {
+        self.port_forwards
+            .retain(|port_forward| port_forward.id != id);
+        self.forget(EntryId::PortForward(id));
+    }
+
+    pub fn purge_snippet(&mut self, id: SnippetId) {
+        self.snippets.retain(|snippet| snippet.id != id);
+        self.forget(EntryId::Snippet(id));
+    }
+
     /// Purges what has been in the Trash for more than 30 days. A deletion
     /// after `now` counts as a new one, but keeps its time: if the clock is
     /// wrong only now, that time is the right one.
@@ -102,6 +143,18 @@ impl Contents {
         let keys = self.keys.iter().filter(|key| expired(key.deleted_at));
         for id in keys.map(|key| key.id).collect::<Vec<_>>() {
             self.purge_key(id);
+        }
+        let workspaces = self.workspaces.iter().filter(|w| expired(w.deleted_at));
+        for id in workspaces.map(|w| w.id).collect::<Vec<_>>() {
+            self.purge_workspace(id);
+        }
+        let port_forwards = self.port_forwards.iter().filter(|p| expired(p.deleted_at));
+        for id in port_forwards.map(|p| p.id).collect::<Vec<_>>() {
+            self.purge_port_forward(id);
+        }
+        let snippets = self.snippets.iter().filter(|s| expired(s.deleted_at));
+        for id in snippets.map(|s| s.id).collect::<Vec<_>>() {
+            self.purge_snippet(id);
         }
     }
 }
