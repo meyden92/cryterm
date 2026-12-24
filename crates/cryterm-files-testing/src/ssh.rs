@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use russh::{
     Channel, ChannelId, ChannelOpenFailure, MethodKind,
-    server::{Auth, ChannelOpenHandle, Handler, Msg, Session},
+    server::{Auth, ChannelOpenHandle, Handler, Msg, Response, Session},
 };
 use tokio::net::TcpStream;
 
@@ -32,10 +32,43 @@ impl Handler for Connection {
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(match (user, password) {
-            (USER, password) if password == self.shared.password => Auth::Accept,
-            _ => rejected(),
+        if user != USER || password != self.shared.password {
+            return Ok(rejected());
+        }
+        Ok(match self.shared.behavior().code {
+            Some(_) => Auth::Reject {
+                proceed_with_methods: Some([MethodKind::KeyboardInteractive].as_slice().into()),
+                partial_success: true,
+            },
+            None => Auth::Accept,
         })
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(code) = self.shared.behavior().code else {
+            return Ok(rejected());
+        };
+        Ok(match response {
+            None => Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Verification code: ".into(), false)].into(),
+            },
+            Some(mut answers) => match answers.next() {
+                Some(answer) if answer[..] == *code.as_bytes() => Auth::Accept,
+                _ => rejected(),
+            },
+        })
+    }
+
+    async fn auth_succeeded(&mut self, _session: &mut Session) -> Result<(), Self::Error> {
+        self.shared.behavior().logins += 1;
+        Ok(())
     }
 
     async fn channel_open_session(

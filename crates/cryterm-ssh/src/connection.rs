@@ -41,8 +41,15 @@ pub(crate) struct Limits {
 /// The connection to a Host that has accepted the login.
 pub(crate) struct Connection {
     pub(crate) stop: Stop,
-    pub(crate) handle: Handle<Client>,
-    _lease: Lease,
+    pub(crate) handle: Arc<Handle<Client>>,
+    lease: Lease,
+}
+
+impl Connection {
+    /// Resolves once the connection is gone.
+    pub(crate) async fn lost(&mut self) {
+        self.lease.closed().await;
+    }
 }
 
 /// The first connection that is gone. Those after it ran through it.
@@ -51,13 +58,19 @@ pub(crate) fn broken(path: &[Connection]) -> Option<Stop> {
     broken.map(|connection| connection.stop)
 }
 
-/// Closes all connections, the last one first, because the others carry it. Returns
-/// whether the last Host has said goodbye itself.
+/// Closes all connections, the last one first, because the others carry it. Nobody else
+/// may use them any more. Returns whether the last Host has said goodbye itself.
 pub(crate) async fn leave(mut path: Vec<Connection>) -> bool {
     let mut said_goodbye = None;
     let goodbyes = async {
-        while let Some(Connection { handle, _lease, .. }) = path.pop() {
+        while let Some(Connection {
+            handle,
+            lease: _lease,
+            ..
+        }) = path.pop()
+        {
             let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            let handle = Arc::into_inner(handle).expect("nobody else uses it");
             // russh only ends without an error when the Host has said goodbye.
             let result = handle.await;
             said_goodbye.get_or_insert(result.is_ok());
@@ -184,8 +197,8 @@ async fn log_in_to(
     let handle = log_in(handle, hop.login, &owner, shared).await;
     Ok(Connection {
         stop,
-        handle: handle.map_err(|reason| (stop, reason))?,
-        _lease: lease,
+        handle: Arc::new(handle.map_err(|reason| (stop, reason))?),
+        lease,
     })
 }
 

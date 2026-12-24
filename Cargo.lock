@@ -1701,6 +1701,7 @@ name = "cryterm-ssh"
 version = "0.1.0"
 dependencies = [
  "cryterm-files-testing",
+ "futures-util",
  "getrandom 0.4.4",
  "hmac",
  "russh",

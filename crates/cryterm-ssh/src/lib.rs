@@ -9,6 +9,7 @@ mod agent;
 mod client;
 mod connection;
 mod file;
+mod files;
 mod host_key;
 mod host_text;
 mod key;
@@ -22,6 +23,7 @@ mod ssh_config;
 mod transport;
 
 pub use agent::{SignaturePrompt, SignaturePurpose};
+pub use files::{FilesEnd, FilesEvent, FilesEvents, FilesHandle, FilesOptions, open_files};
 pub use host_key::{HostKey, HostKeyPrompt, UnusableHostKey};
 pub use host_text::plain as plain_text;
 pub use key::{

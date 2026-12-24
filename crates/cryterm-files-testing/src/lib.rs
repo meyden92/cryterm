@@ -59,6 +59,9 @@ struct Behavior {
     delay: Duration,
     without_sftp: bool,
     without_replace: bool,
+    /// A second secret after the password.
+    code: Option<&'static str>,
+    logins: usize,
     /// Where to break, counted as `transferred` is.
     hang_up_at: Option<u64>,
     /// How many bytes of files have been read and written.
@@ -160,6 +163,16 @@ impl FileHost {
         let stream = Fragile::new(far, &self.shared);
         russh_sftp::server::run(stream, Sftp::new(Arc::clone(&self.shared))).await;
         RemoteFiles::over(near).await.expect("it speaks SFTP")
+    }
+
+    /// Wants this as well after the password.
+    pub fn ask_for_code(&self, code: &'static str) {
+        self.shared.behavior().code = Some(code);
+    }
+
+    /// How many logins it has accepted.
+    pub fn logins(&self) -> usize {
+        self.shared.behavior().logins
     }
 
     /// Lets it be a Jump Host to a port of this device.
