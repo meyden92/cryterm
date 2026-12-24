@@ -216,7 +216,8 @@ impl VaultState {
     }
 
     /// The key of the Vault has been replaced, or the locked Vault is about to go.
-    /// This is the only place that takes back what was kept to open it with that key.
+    /// Besides [`Self::lock_out`], this is the only place that takes back what was kept to
+    /// open it with that key.
     pub(super) fn discard_former_key(&mut self, cx: &mut Context<Self>) {
         self.discard_quick_unlock(cx);
         if self.stored_key.is_wanted && self.contents().is_some() {

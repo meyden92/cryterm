@@ -363,7 +363,7 @@ impl Vault {
 
     /// Whether a device that this one knows, and that has not been removed
     /// itself, has removed this one. Without this, the Sync Server could make
-    /// every device delete its Vault.
+    /// every device lock its Vault.
     pub fn accepts_removal(&self, notice: &RemovalNotice) -> bool {
         let Some((own_id, key)) = self.own_device() else {
             return false;

@@ -123,7 +123,12 @@ pub(crate) fn why_stopped(reason: Stopped) -> &'static str {
         }
         Stopped::UpdateApp => UPDATE_APP,
         Stopped::UpdateServer => UPDATE_SERVER,
-        Stopped::Removed { .. } => {
+        Stopped::Removed { verified: true } => {
+            "The sync has stopped, because another device of yours has removed this one. Turn off \
+             the sync here to keep the vault, or delete it. Until then, only the recovery code \
+             opens it."
+        }
+        Stopped::Removed { verified: false } => {
             "The sync has stopped. The server says that this device was removed, but no device of \
              yours has confirmed that. If you have removed it, delete the vault here."
         }

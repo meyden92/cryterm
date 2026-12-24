@@ -559,6 +559,36 @@ impl VaultState {
             .detach();
     }
 
+    /// Another device has proved that it has removed this one. From now on, only the
+    /// Recovery Code opens the Vault here: the Sync Server gives a removed device nothing
+    /// for signing in. Does nothing if that is the case already, and returns whether it has
+    /// locked.
+    pub(crate) fn lock_out(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.note_lock_out(true, cx) {
+            return false;
+        }
+        self.lock(cx);
+        self.discard_quick_unlock(cx);
+        // Switching it on again takes signing in.
+        self.dismiss_quick_unlock_offer(cx);
+        true
+    }
+
+    /// Returns whether that is news.
+    pub(crate) fn note_lock_out(&mut self, is_locked_out: bool, cx: &mut Context<Self>) -> bool {
+        let sync = self.contents().and_then(|contents| contents.sync.as_ref());
+        if sync.is_none_or(|sync| sync.is_locked_out == is_locked_out) {
+            return false;
+        }
+        let note = move |contents: &mut Contents| {
+            if let Some(sync) = &mut contents.sync {
+                sync.is_locked_out = is_locked_out;
+            }
+        };
+        self.change_silently(note, cx).detach();
+        true
+    }
+
     pub(crate) fn has_conflict(&self, entry: EntryId) -> bool {
         let contents = self.contents();
         contents.is_some_and(|contents| contents.conflicts_of(entry).next().is_some())
