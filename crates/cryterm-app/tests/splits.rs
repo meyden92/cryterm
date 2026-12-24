@@ -202,6 +202,46 @@ async fn puts_a_tab_and_the_one_it_is_dropped_on_together(cx: &mut TestAppContex
     window.wait_until("the host has it", |_| hosts[2].0.typed() == "to delta");
 }
 
+/// The hand often moves a little during a click, which is a drag that ends at once.
+#[gpui_kit::test]
+async fn keeps_a_tab_that_the_user_only_nudges(cx: &mut TestAppContext) {
+    let hosts = start("splits-nudge", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
+    log_in(&mut window);
+    let (vault, center) = (window.tab_bounds(0).center(), window.tab_bounds(1).center());
+    // Another tab was above it, but went nowhere.
+    window.start_dragging_tab(2);
+    window.move_dragged(center);
+    window.move_dragged(vault);
+    window.release_mouse();
+    window.drag(center, center);
+    window.press_mouse();
+    window.move_dragged(center + point(px(5.), px(0.)));
+    assert!(window.is_dragging());
+    window.release_mouse();
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+}
+
+/// The settings have no side panel, but the terminals will have one beside them.
+#[gpui_kit::test]
+async fn puts_a_tab_below_where_the_right_has_no_room(cx: &mut TestAppContext) {
+    let hosts = start("splits-onto-below", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[2].1, window, cx));
+    log_in(&mut window);
+    window.click_tab(0);
+    window.click_area("Settings");
+    window.resize(1000., 700.);
+    assert!(!window.is_there("side-panel"));
+    window.drag_tab_to(2, 1, 0.5);
+    assert_eq!(window.titles(), ["Vault", "atlas · harbor · delta"]);
+    let (harbor, delta) = (place(&mut window, "harbor"), place(&mut window, "delta"));
+    assert_eq!(harbor.bottom(), delta.top());
+    assert_eq!(harbor.size, delta.size);
+}
+
 #[gpui_kit::test]
 async fn sorts_tabs_that_are_dropped_on_an_edge_or_on_themselves(cx: &mut TestAppContext) {
     let hosts = start("splits-edge", ["atlas", "harbor"]);

@@ -143,9 +143,9 @@ pub struct AppWindow {
     is_still_typing: bool,
     /// The tab that was last scrolled into view, because it was shown.
     revealed: Option<EntityId>,
-    /// Where a dragged tab goes on the one below the pointer.
-    drop_place: TabDropPlace,
-    /// Where the tabs and the Areas are, beside the side panel.
+    /// Where the dragged tab goes on the one that the pointer has last moved over.
+    drop_place: Option<(EntityId, TabDropPlace)>,
+    /// Where the shown tab or Area is, together with its side panel.
     content_area: Bounds<Pixels>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
@@ -227,7 +227,7 @@ impl AppWindow {
             is_locked_by_hand: false,
             is_still_typing: false,
             revealed: None,
-            drop_place: TabDropPlace::Before,
+            drop_place: None,
             content_area: Bounds::default(),
             side_panel_open: true,
             _subscriptions: [
@@ -1221,11 +1221,13 @@ impl AppWindow {
             .prefix(Icon::new(IconName::Lock).size(tokens::FONT_SIZE_L))
             .on_click(self.show_on_click(None))
             .capture_any_mouse_down(leave_keyboard);
-        let drop_place = self.drop_place;
+        let app_window = cx.weak_entity();
         let drop_color = cx.theme().drop_target;
         let tabs = sessions.tabs().iter().enumerate().map(|(index, tab)| {
             let id = tab.entity_id();
             let (drag, below) = (TabDrag(tab.clone()), tab.clone());
+            let drop_place = self.drop_place.filter(|(over, _)| *over == id);
+            let app_window = app_window.clone();
             let group = SharedString::from(format!("tab-{index}"));
             let tab = tab.read(cx);
             let title = tab.title(cx);
@@ -1253,6 +1255,8 @@ impl AppWindow {
                 .tooltip(TruncatedText::tooltip("tab-title", title.clone()))
                 .on_click(self.show_on_click(Some(id)))
                 .on_drag(drag, move |_, _, _, cx| {
+                    // The one from an earlier drag does not count any more.
+                    let _ = app_window.update(cx, |app_window, _| app_window.drop_place = None);
                     let title = title.clone();
                     cx.new(|_| DragPreview(title))
                 })
@@ -1263,22 +1267,22 @@ impl AppWindow {
                     },
                 ))
                 .on_drop(cx.listener(move |app_window, drag, window, cx| {
-                    app_window.drop_tab(drag, index, window, cx);
+                    app_window.drop_tab(drag, id, window, cx);
                 }))
                 .group(group.clone())
                 // Shows where a dragged tab would go.
-                .child(
+                .children(drop_place.map(|(_, place)| {
                     div()
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .map(|mark| match drop_place {
+                        .map(|mark| match place {
                             TabDropPlace::Before => mark.left_0().w(px(2.)),
                             TabDropPlace::After => mark.right_0().w(px(2.)),
                             TabDropPlace::Into { .. } => mark.left_0().right_0(),
                         })
-                        .group_drag_over::<TabDrag>(group, move |mark| mark.bg(drop_color)),
-                )
+                        .group_drag_over::<TabDrag>(group, move |mark| mark.bg(drop_color))
+                }))
                 .capture_any_mouse_down(leave_keyboard)
                 .on_aux_click({
                     let close = self.close_on_click(id);
@@ -1418,8 +1422,14 @@ impl AppWindow {
         let TabDrag(dragged) = event.drag(cx);
         let from_center = position.x - bounds.center().x;
         let is_central = from_center.abs() < bounds.size.width / 4. && dragged != below;
+        let mut area = self.content_area;
+        if self.side_panel_open {
+            // The panel that every terminal has, also if the shown Area has none.
+            area.size.width -= tokens::SIDE_PANEL_WIDTH;
+        }
+        let over = below.entity_id();
         let below = below.read(cx);
-        let side = is_central.then(|| below.side_for(dragged.read(cx), self.content_area));
+        let side = is_central.then(|| below.side_for(dragged.read(cx), area));
         let place = match side.flatten() {
             Some(side) => TabDropPlace::Into {
                 beside: below.active().id(),
@@ -1428,22 +1438,32 @@ impl AppWindow {
             None if from_center > px(0.) => TabDropPlace::After,
             None => TabDropPlace::Before,
         };
+        let place = Some((over, place));
         if self.drop_place != place {
             self.drop_place = place;
             cx.notify();
         }
     }
 
-    /// Moves the dragged tab beside the one at `index` or into it.
+    /// Moves the dragged tab beside the one it is dropped on or into it.
     fn drop_tab(
-        &self,
+        &mut self,
         TabDrag(dragged): &TabDrag,
-        index: usize,
+        onto: EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The bar may have scrolled since the pointer moved.
+        let place = self.drop_place.take().filter(|(over, _)| *over == onto);
+        let Some((_, place)) = place else {
+            return;
+        };
         self.sessions.update(cx, |sessions, cx| {
-            let target = match self.drop_place {
+            let mut tabs = sessions.tabs().iter();
+            let Some(index) = tabs.position(|tab| tab.entity_id() == onto) else {
+                return;
+            };
+            let target = match place {
                 TabDropPlace::Before => index,
                 TabDropPlace::After => index + 1,
                 TabDropPlace::Into { beside, side } => {
@@ -1452,9 +1472,8 @@ impl AppWindow {
                         beside,
                         side,
                     };
-                    if let Some(onto) = sessions.tabs().get(index).cloned() {
-                        sessions.join_tabs(&onto, &dropped, window, cx);
-                    }
+                    let onto = sessions.tabs()[index].clone();
+                    sessions.join_tabs(&onto, &dropped, window, cx);
                     return;
                 }
             };
@@ -1707,16 +1726,10 @@ impl AppWindow {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .on_prepaint(move |area, _, cx| {
-                                app_window
-                                    .update(cx, |app_window, _| app_window.content_area = area);
-                            })
-                            .child(content),
-                    )
+                    .on_prepaint(move |area, _, cx| {
+                        app_window.update(cx, |app_window, _| app_window.content_area = area);
+                    })
+                    .child(div().flex_1().min_w_0().child(content))
                     .children(side_panel.filter(|_| self.side_panel_open)),
             )
             .into_any_element()

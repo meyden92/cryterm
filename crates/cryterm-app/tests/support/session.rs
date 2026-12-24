@@ -825,7 +825,7 @@ impl<'a> Window<'a> {
         tab.left() >= start && tab.right() <= width
     }
 
-    fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
+    pub fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
         let (bar, tab) = tab_ids(position);
         self.draw();
         self.update(|window, _| window.within(bar).find(tab).bounds())
