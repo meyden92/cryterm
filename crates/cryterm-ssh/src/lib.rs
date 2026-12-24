@@ -1,5 +1,5 @@
 //! An SSH session with a Host, over Jump Hosts if need be: a shell in a terminal, and
-//! nothing on screen.
+//! nothing on screen. Or a port forward, which needs neither.
 //! Also reads and writes the files of OpenSSH: keys, its config and known hosts.
 //!
 //! The crate knows no user interface. Its owner answers for the host key, what the
@@ -15,6 +15,7 @@ mod key;
 mod known_hosts;
 mod login;
 mod owner;
+mod port_forward;
 mod session;
 mod ssh_config;
 mod transport;
@@ -27,6 +28,10 @@ pub use key::{
 };
 pub use known_hosts::{KnownHostsEntry, KnownHostsFile, SkipReason, SkippedLine, read_known_hosts};
 pub use login::{HostPrompt, Login, LoginPrompt, LoginQuestion, PasswordReason};
+pub use port_forward::{
+    Activity, Endpoint, Failure, FailureReason, ForwardEnd, ForwardEvent, ForwardEvents,
+    ForwardHandle, ForwardOptions, ForwardRule, open_forward,
+};
 pub use russh::keys::PublicKey;
 pub use session::{
     EndReason, Hop, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,

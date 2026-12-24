@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "every test binary uses a part of it")]
 
+pub mod forward_host;
+
 use std::{
     fs,
     path::{Path, PathBuf},
