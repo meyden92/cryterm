@@ -359,6 +359,10 @@ async fn keeps_the_form_while_the_user_is_elsewhere(cx: &mut TestAppContext) {
     window.press("enter");
     window.press("escape");
     assert!(window.is_there("host-form-title"));
+    // Whatever the Area has shown last, the way leads to the keys of the user.
+    window.click_area("Keys");
+    window.click("show-known-keys");
+    window.click_area("Hosts");
     choose(&mut window, "choose-key", 1);
     assert_eq!(window.shown_area(), "Keys");
     window.click("new-key");

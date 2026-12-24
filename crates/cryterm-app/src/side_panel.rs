@@ -22,13 +22,14 @@ use crate::{
     conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
+    host_keys_view::{forget_question, host_key_details},
     hosts::key_name,
     hosts_area::HostsArea,
     identity_details::identity_details,
     key_details::key_details,
     keys_area::KeysArea,
     monitor_tile::monitor_tile,
-    question::{Question, answer, ask},
+    question::ask,
     running_time::live_for,
     session_tab::JUMP_HOST,
     tag_chip::tag_chip,
@@ -153,17 +154,7 @@ impl SidePanel {
         let context = self.context.clone();
         let (address, port) = (host.address.clone(), host.port);
         let ask_to_forget = move |window: &mut Window, cx: &mut App| {
-            let question = Question {
-                title: "Forget the host key?".into(),
-                description: format!(
-                    "The next time you connect to {address}, port {port}, CryTerm shows you the \
-                     key of the host and asks whether you trust it. Do this only if you know why \
-                     the host has another key, for example because it was reinstalled."
-                )
-                .into(),
-                details: None,
-                yes: || answer("Forget host key"),
-            };
+            let question = forget_question(&address, port);
             let known_hosts = context.hosts.read(cx).known_hosts();
             let address = address.clone();
             // If it fails, the window tells.
@@ -267,6 +258,9 @@ impl RenderOnce for SidePanel {
             .text_size(tokens::FONT_SIZE_M);
         if let Subject::Key(area) = &self.subject {
             let keys = area.read(cx);
+            if let Some(host_keys) = keys.host_keys() {
+                return panel.child(host_key_details(host_keys, cx));
+            }
             if let Some(form) = keys.form() {
                 return panel.child(form.clone());
             }

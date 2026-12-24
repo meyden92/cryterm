@@ -164,7 +164,7 @@ pub(crate) fn commands(app_window: &AppWindow, cx: &App) -> CommandGroup {
         .iter()
         .filter(|entry| (entry.is_offered)(app_window, cx));
     let entries = offered.map(|entry| Entry {
-        command: entry.command,
+        command: entry.command.clone(),
         title: entry.title.into(),
         keywords: Vec::new(),
         mark: Mark::Icon(entry.icon),
@@ -223,7 +223,7 @@ impl Entry {
         CommandItem::new()
             .label(title.clone())
             .keywords(keywords)
-            .action(Box::new(Run(command)))
+            .action(Box::new(Run(command.clone())))
             .child(move |_, cx| {
                 div()
                     .flex_1()

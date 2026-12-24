@@ -516,8 +516,21 @@ impl AppWindow {
             }
             Command::ShowArea(index) => self.show_area(index, window, cx),
             Command::ShowKeys => {
-                let (index, _) = self.find_area::<KeysArea>();
+                let (index, area) = self.find_area::<KeysArea>();
                 self.show_area(index, window, cx);
+                area.update(cx, KeysArea::show_my_keys);
+            }
+            Command::ShowHostKeys {
+                address,
+                port,
+                jump_host,
+            } => {
+                let (index, area) = self.find_area::<KeysArea>();
+                self.side_panel_open = true;
+                self.show_area(index, window, cx);
+                area.update(cx, |area, cx| {
+                    area.show_host_keys(&address, port, jump_host, window, cx);
+                });
             }
             Command::ShowIdentity(id) => {
                 let area = self.show_with_side_panel::<KeysArea>(window, cx);

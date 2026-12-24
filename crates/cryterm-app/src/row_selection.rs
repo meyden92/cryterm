@@ -17,7 +17,7 @@ impl<Id> Default for RowSelection<Id> {
     }
 }
 
-impl<Id: Copy + Eq + Hash> RowSelection<Id> {
+impl<Id: Clone + Eq + Hash> RowSelection<Id> {
     /// The keyboard stays with the row when the list changes.
     pub fn focus_handle(&mut self, id: Id, is_tab_stop: bool, cx: &App) -> FocusHandle {
         let focus = self.focus.entry(id).or_insert_with(|| cx.focus_handle());
@@ -37,7 +37,7 @@ impl<Id: Copy + Eq + Hash> RowSelection<Id> {
         let Some(row) = self.next_row(event, rows, window) else {
             return false;
         };
-        self.selected = Some(row);
+        self.selected = Some(row.clone());
         self.focus_handle(row, true, cx).focus(window, cx);
         true
     }
@@ -54,10 +54,11 @@ impl<Id: Copy + Eq + Hash> RowSelection<Id> {
             focus.is_some_and(|focus| focus.is_focused(window))
         };
         let row = rows.iter().position(is_focused)?;
-        match event.keystroke.key.as_str() {
-            "up" => Some(rows[row.saturating_sub(1)]),
-            "down" => Some(rows[(row + 1).min(rows.len() - 1)]),
-            _ => None,
-        }
+        let row = match event.keystroke.key.as_str() {
+            "up" => row.saturating_sub(1),
+            "down" => (row + 1).min(rows.len() - 1),
+            _ => return None,
+        };
+        Some(rows[row].clone())
     }
 }

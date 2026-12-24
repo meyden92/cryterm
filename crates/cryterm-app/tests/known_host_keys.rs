@@ -1,13 +1,19 @@
-//! Trusting and forgetting host keys, which the Vault keeps.
+//! Trusting, listing and forgetting host keys, which the Vault keeps.
 
 mod support;
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::{EndReason, HostKey};
 use cryterm_vault::{Contents, HostId, KnownHost, Password, Vault};
-use gpui_kit::{TestAppContext, px, test::TestWindowExt};
+use gpui_kit::{
+    Role, TestAppContext, px,
+    test::{ElementSnapshot, TestWindowExt},
+};
 use support::{
     generate_key,
     log::Log,
@@ -81,6 +87,295 @@ fn select(window: &mut Window, host: &VaultHost) {
     window.update(|window, cx| window.click(host_element_id(host.id), cx));
 }
 
+fn fingerprint(key: &str) -> String {
+    HostKey::from_openssh(key).unwrap().fingerprint()
+}
+
+fn show_host_keys(window: &mut Window) {
+    window.click_area("Keys");
+    window.click("show-known-keys");
+}
+
+fn rows(window: &mut Window) -> Vec<ElementSnapshot> {
+    let mut rows = window.elements(Role::ListBoxOption);
+    rows.retain(|row| row.path().contains(&"host-keys".into()));
+    rows
+}
+
+/// What the list shows, with one text for each cell.
+fn cells(window: &mut Window) -> Vec<[String; 5]> {
+    let columns = ["address", "through", "type", "fingerprint", "hosts"].map(|column| {
+        let mut cells = window.elements(Role::Label);
+        cells.retain(|cell| {
+            let path = cell.path();
+            path.contains(&"host-keys".into()) && path.last() == Some(&column.into())
+        });
+        cells
+    });
+    (0..rows(window).len())
+        .map(|row| {
+            columns
+                .each_ref()
+                .map(|cells| cells[row].label().unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// Addresses and ways of the rows that are shown.
+fn places(window: &mut Window) -> Vec<(String, String)> {
+    let cells = cells(window).into_iter();
+    cells
+        .map(|[address, through, ..]| (address, through))
+        .collect()
+}
+
+fn filter_by(window: &mut Window, text: &str) {
+    window.click("filter");
+    let is_mac = cfg!(target_os = "macos");
+    window.press(if is_mac { "cmd-a" } else { "ctrl-a" });
+    window.press("backspace");
+    window.input(text);
+}
+
+/// What the open question says below its title.
+fn description(window: &mut Window) -> String {
+    let dialog = window.elements(Role::AlertDialog).remove(0);
+    dialog.description().unwrap().to_owned()
+}
+
+/// The label of the row with this quality.
+fn row_that(
+    window: &mut Window,
+    is_meant: impl Fn(&ElementSnapshot) -> Option<bool>,
+) -> Option<String> {
+    let mut rows = rows(window).into_iter();
+    let row = rows.find(|row| is_meant(row) == Some(true))?;
+    row.label().map(str::to_owned)
+}
+
+#[gpui_kit::test]
+async fn lists_every_key_with_the_way_and_the_hosts(cx: &mut TestAppContext) {
+    let mut harbor = target("list", 22).named("Lighthouse");
+    harbor.address = "harbor.example.com".to_owned();
+    let [first, second, third] = ["list-1", "list-2", "list-3"].map(host_key);
+    let direct = known("Harbor.Example.com", 22, &[&first, &second]);
+    let through_harbor = KnownHost {
+        jump_host: Some(harbor.id),
+        ..known("harbor.example.com", 22, &[&third])
+    };
+    let through_nobody = KnownHost {
+        jump_host: Some(HostId::random()),
+        ..known("192.0.2.9", 2222, &[&first])
+    };
+    let unreadable = known("atlas.example.com", 22, &["ssh-ed25519 nonsense"]);
+    let all = vec![through_harbor, through_nobody, direct, unreadable];
+    let (mut window, dir) = open(&harbor, all, cx).await;
+    window.click_area("Keys");
+    assert!(window.is_there("import-files"));
+    window.click("show-known-keys");
+    let row = |cells: [&str; 5]| cells.map(str::to_owned);
+    let kind = "ssh-ed25519";
+    let [first, second, third] = [&first, &second, &third].map(|key| fingerprint(key));
+    let all = [
+        row(["192.0.2.9:2222", "Deleted host", kind, &first, "Not saved"]),
+        row([
+            "atlas.example.com",
+            "Direct",
+            "Unknown",
+            "Cannot be read",
+            "Not saved",
+        ]),
+        row(["Harbor.Example.com", "Direct", kind, &first, "Lighthouse"]),
+        row(["Harbor.Example.com", "Direct", kind, &second, "Lighthouse"]),
+        row([
+            "harbor.example.com",
+            "Lighthouse",
+            kind,
+            &third,
+            "Not saved",
+        ]),
+    ];
+    assert_eq!(cells(&mut window), all);
+
+    for (text, matches) in [
+        ("192.0.2.9", &all[..1]),
+        (":2222", &all[..1]),
+        (&second, &all[3..4]),
+        ("example direct", &all[1..4]),
+        // Both the name of a Host and of a Jump Host.
+        ("lighthouse", &all[2..]),
+        ("lighthouse direct", &all[2..4]),
+        ("harbor.example.com lighthouse not", &[]),
+        ("nobody", &[]),
+    ] {
+        filter_by(&mut window, text);
+        assert_eq!(cells(&mut window), matches, "{text}");
+        assert_eq!(window.is_there("no-host-key-match"), matches.is_empty());
+    }
+    window.click("clear-host-key-filter");
+    assert_eq!(cells(&mut window), all);
+
+    // The Host moves away, and its key stays.
+    window.click_area("Hosts");
+    select(&mut window, &harbor);
+    window.click("delete-host");
+    show_host_keys(&mut window);
+    let hosts = |window: &mut Window| {
+        let cells = cells(window).into_iter();
+        cells.map(|[.., hosts]| hosts).collect::<Vec<_>>()
+    };
+    assert_eq!(hosts(&mut window), ["Not saved"; 5]);
+
+    window.close();
+    cx.update(|cx| cx.clear_key_bindings());
+    let mut window = Window::start(dir.path(), cx).await;
+    window.unlock();
+    show_host_keys(&mut window);
+    assert_eq!(hosts(&mut window), ["Not saved"; 5]);
+}
+
+#[gpui_kit::test]
+async fn forgets_one_key_by_keyboard(cx: &mut TestAppContext) {
+    let mut atlas = target("one", 22);
+    atlas.address = "atlas.example.com".to_owned();
+    let [first, second] = ["one-1", "one-2"].map(host_key);
+    let entry = known("atlas.example.com", 22, &[&first, &second]);
+    let elsewhere = KnownHost {
+        jump_host: Some(HostId::random()),
+        ..known("atlas.example.com", 22, &[&second])
+    };
+    let other = known("harbor.example.com", 22, &[&first]);
+    let others = [elsewhere, other];
+    let all = [vec![entry], others.to_vec()].concat();
+    let (mut window, _dir) = open(&atlas, all, cx).await;
+    window.click_area("Keys");
+    window.focus("show-known-keys");
+    window.press("enter");
+    window.focus("filter");
+    window.input("atlas direct");
+    window.press("tab");
+    let label = format!(
+        "atlas.example.com, Direct, ssh-ed25519, {}",
+        fingerprint(&first)
+    );
+    assert_eq!(
+        row_that(&mut window, ElementSnapshot::focused).unwrap(),
+        label
+    );
+    window.press("down");
+    window.press("up");
+    window.press("down");
+    let is_selected = rows(&mut window)
+        .iter()
+        .map(ElementSnapshot::selected)
+        .collect::<Vec<_>>();
+    assert_eq!(is_selected, [Some(false), Some(true)]);
+    let details = window.label("host-key-details").unwrap();
+    assert!(details.contains(&fingerprint(&second)), "{details}");
+    window.focus("copy-fingerprint");
+    window.press("enter");
+    assert_eq!(window.copied(), Some(fingerprint(&second)));
+
+    window.focus("forget-key");
+    window.press("enter");
+    assert_eq!(window.dialogs(), ["Forget the host key?"]);
+    let text = description(&mut window);
+    assert!(text.contains("The other keys you trust"), "{text}");
+    window.press("escape");
+    assert_eq!(stored(&mut window)[0].keys.len(), 2);
+    window.click("forget-key");
+    window.click("answer-yes");
+    let left = known("atlas.example.com", 22, &[&first]);
+    assert!(stored(&mut window) == [vec![left], others.to_vec()].concat());
+    assert!(window.is_there("no-host-key-selected"));
+
+    // The last one takes the entry along.
+    filter_by(&mut window, "atlas direct");
+    window.press("enter");
+    window.click("forget-key");
+    let text = description(&mut window);
+    assert!(text.starts_with("The next time you connect"), "{text}");
+    window.click("answer-yes");
+    assert!(stored(&mut window) == others);
+    assert!(window.is_there("no-host-key-match"));
+
+    // Neither the filter nor the selection is left behind the lock screen.
+    filter_by(&mut window, "harbor");
+    window.press("enter");
+    assert!(window.is_there("host-key-details"));
+    window.press_lock();
+    window.unlock();
+    show_host_keys(&mut window);
+    assert_eq!(places(&mut window).len(), 2);
+    assert!(window.is_there("no-host-key-selected"));
+}
+
+#[gpui_kit::test]
+async fn forgets_a_key_that_cannot_be_read(cx: &mut TestAppContext) {
+    let good = host_key("beside");
+    let entry = known("atlas.example.com", 22, &["ssh-ed25519 nonsense", &good]);
+    let (mut window, _dir) = open(&target("beside", 22), vec![entry], cx).await;
+    show_host_keys(&mut window);
+    filter_by(&mut window, "cannot");
+    window.press("enter");
+    window.draw();
+    let is_disabled = window.update(|window, _| window.find("copy-fingerprint").disabled());
+    assert_eq!(is_disabled, Some(true));
+    window.click("forget-key");
+    window.click("answer-yes");
+    assert!(stored(&mut window) == [known("atlas.example.com", 22, &[&good])]);
+}
+
+#[gpui_kit::test]
+async fn tells_where_host_keys_come_from(cx: &mut TestAppContext) {
+    let (mut window, _dir) = open(&target("none", 22), Vec::new(), cx).await;
+    show_host_keys(&mut window);
+    assert!(window.is_there("no-host-keys"));
+    window.resize(880., 540.);
+    window.update(|window, _| {
+        let field = window.find("filter-field").bounds();
+        assert!(field.size.width >= px(200.));
+        assert!(field.right() < window.find("side-panel").bounds().left());
+    });
+}
+
+#[gpui_kit::test]
+async fn stays_usable_with_a_thousand_host_keys(cx: &mut TestAppContext) {
+    let key = host_key("thousand");
+    let all = (0..1000).map(|number| known(&format!("host-{number:04}.example"), 22, &[&key]));
+    let (mut window, _dir) = open(&target("many", 22), all.collect(), cx).await;
+    show_host_keys(&mut window);
+    window.click("filter");
+    window.press("down");
+    window.press("down");
+    let mut slowest = Duration::ZERO;
+    let mut step = |window: &mut Window, act: &dyn Fn(&mut Window)| {
+        let started = Instant::now();
+        act(window);
+        window.draw();
+        slowest = slowest.max(started.elapsed());
+    };
+    for number in 2..60 {
+        step(&mut window, &|window| window.press("down"));
+        let focused = row_that(&mut window, ElementSnapshot::focused);
+        let expected = format!(
+            "host-{number:04}.example, Direct, ssh-ed25519, {}",
+            fingerprint(&key)
+        );
+        assert_eq!(focused, Some(expected));
+    }
+    window.click("filter");
+    for letter in ["0", "9", "9", "9"] {
+        step(&mut window, &|window| window.input(letter));
+    }
+    assert_eq!(
+        places(&mut window),
+        [("host-0999.example".to_owned(), "Direct".to_owned())]
+    );
+    // Many times what an optimized build needs.
+    assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+}
+
 #[gpui_kit::test]
 async fn shows_the_known_keys_and_forgets_them_after_a_question(cx: &mut TestAppContext) {
     let mut atlas = target("panel", 2222);
@@ -99,7 +394,6 @@ async fn shows_the_known_keys_and_forgets_them_after_a_question(cx: &mut TestApp
     let all = [vec![own], others.to_vec()].concat();
     let (mut window, _dir) = open(&atlas, all.clone(), cx).await;
     select(&mut window, &atlas);
-    let fingerprint = |key: &str| HostKey::from_openssh(key).unwrap().fingerprint();
     let details = format!(
         "Key type: ssh-ed25519\nFingerprint: {}\nKey type: ssh-ed25519\nFingerprint: {}",
         fingerprint(&first),
@@ -271,6 +565,49 @@ async fn insists_on_the_stored_key_until_it_is_forgotten(cx: &mut TestAppContext
     window.click("accept-host-key");
     window.wait_for_state(SessionState::Connected);
     assert!(stored(&mut window) == [known("127.0.0.1", PORT, &[&host.host_key()])]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn leads_from_a_changed_key_to_the_known_one(cx: &mut TestAppContext) {
+    let host = TestHost::exclusive();
+    let atlas = host.target();
+    let old = host.host_key();
+    let behind_a_jump_host = KnownHost {
+        jump_host: Some(HostId::random()),
+        ..known("127.0.0.1", PORT, &[&old])
+    };
+    let others = vec![known("127.0.0.1", 22, &[&old]), behind_a_jump_host];
+    let entry = known("127.0.0.1", PORT, &[&old]);
+    let all = [others.clone(), vec![entry]].concat();
+    let (mut window, _dir) = open(&atlas, all, cx).await;
+    let fingerprint = host.fingerprint();
+    let _replaced = host.replace_host_key();
+    connect(&mut window, &atlas);
+    window.wait_for_end(EndReason::HostKeyChanged);
+    window.focus("show-host-keys");
+    window.press("enter");
+    assert_eq!(window.shown_area(), "Keys");
+    assert_eq!(rows(&mut window).len(), 3);
+    let expected = Some(format!(
+        "127.0.0.1:{PORT}, Direct, ssh-ed25519, {fingerprint}"
+    ));
+    assert_eq!(
+        row_that(&mut window, ElementSnapshot::selected),
+        expected.clone()
+    );
+    assert_eq!(row_that(&mut window, ElementSnapshot::focused), expected);
+    window.focus("forget-key");
+    window.press("enter");
+    window.click("answer-yes");
+    assert!(stored(&mut window) == others);
+
+    window.click_tab(1);
+    assert!(!window.asks_for_host_key());
+    window.click("reconnect");
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
 }
 
 #[gpui_kit::test]
