@@ -142,8 +142,11 @@ async fn a_new_installation_gets_the_vault(cx: &mut TestAppContext) {
     });
     assert_eq!(window.shown_tab(), "Vault");
     open_settings(&mut window);
+    // It may have joined before the other device had sent the host.
+    window.wait_until("the host has arrived", |window| {
+        shown_names(window) == ["atlas"]
+    });
     wait_until_up_to_date(&mut window);
-    assert_eq!(shown_names(&mut window), ["atlas"]);
 }
 
 /// What it has changed meanwhile is still there.

@@ -1,6 +1,9 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -10,10 +13,12 @@ use cryterm_terminal::{
 };
 use cryterm_ui::{terminal_themes, tokens};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
-    Size, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DevicePixels, ElementInputHandler,
+    Entity, Focusable, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, InputEvent, KeyDownEvent,
+    Keystroke, LineLayout, MouseButton, MouseDownEvent, NoopTextSystem, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, PlatformTextSystem, Point, Render, RenderGlyphParams, Result,
+    ScrollDelta, ScrollEvent, Size, TestAppContext, TestDispatcher, TextRenderingMode,
+    VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
     prelude::*,
     px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
@@ -1829,6 +1834,84 @@ async fn monitor_shows_the_theme_of_its_terminal(cx: &mut TestAppContext) {
     assert_eq!(filled(&terminal, red, cx)[1], [400., 0., 408., 9.]);
     let background = terminal_themes::GRUVBOX_LIGHT.background.to_hex();
     assert_eq!(filled(&terminal, background, cx)[1], [400., 0., 600., 304.]);
+}
+
+/// Fonts by the number in their name, and which of them text was laid out in.
+#[derive(Default)]
+struct NumberedFonts(Mutex<BTreeSet<usize>>);
+
+impl PlatformTextSystem for NumberedFonts {
+    fn font_id(&self, font: &Font) -> Result<FontId> {
+        let number = font.family.strip_prefix("Font ");
+        Ok(FontId(number.map_or(0, |number| number.parse().unwrap())))
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let used = runs.iter().map(|run| run.font_id.0);
+        self.0.lock().unwrap().extend(used);
+        NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        Ok(())
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, character: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font_id, character)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font_id, size)
+    }
+}
+
+#[test]
+fn a_terminal_and_its_monitor_have_the_chosen_font() {
+    let fonts = Arc::new(NumberedFonts::default());
+    let dispatcher = TestDispatcher::new(0);
+    let mut cx = TestAppContext::build_with_text_system(dispatcher, None, fonts.clone());
+    let foreground = cx.foreground_executor().clone();
+    let terminal = foreground.block_test(open_monitored(&mut cx));
+    for number in [1, 2] {
+        let settings = TerminalSettings {
+            font: format!("Font {number}").into(),
+            ..Default::default()
+        };
+        terminal.set(settings, &mut cx);
+        terminal.settle(&mut cx);
+        fonts.0.lock().unwrap().clear();
+        terminal.feed(format!("text {number}"), &mut cx);
+        terminal.settle(&mut cx);
+        assert_eq!(*fonts.0.lock().unwrap(), BTreeSet::from([number]));
+    }
 }
 
 #[gpui_kit::test]

@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cryterm_app::host_element_id;
 use cryterm_terminal::{self as terminal, TerminalSettings};
@@ -411,6 +411,45 @@ async fn keeps_what_another_device_changes_meanwhile(cx: &mut TestAppContext) {
     });
     window.advance_clock(Duration::ZERO);
     assert!(stored(&mut window, "own-merge") == expected);
+}
+
+#[gpui_kit::test]
+async fn treats_a_host_that_changes_behind_the_dialog_like_the_form_does(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let host = host("own-behind", port, own_theme(Theme::Nord));
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
+    window.resize(1200., 2000.);
+    let choose_dracula = |window: &mut Window| {
+        choose(window, "choose-theme", "dracula");
+        window.click("submit-form");
+        window.click("save-host");
+        window.advance_clock(Duration::ZERO);
+    };
+    edit(&mut window, &host);
+    window.click("change-terminal");
+    window.change_elsewhere(|contents| contents.hosts[0].terminal.theme = Some(Theme::OneDark));
+    choose_dracula(&mut window);
+    contents(&mut window, |contents| {
+        assert_eq!(contents.hosts[0].terminal, own_theme(Theme::Dracula));
+        assert_eq!(contents.conflicts.len(), 1);
+    });
+
+    edit(&mut window, &host);
+    window.click("change-terminal");
+    window.change_elsewhere(|contents| {
+        contents.hosts[0].deleted_at = Some(SystemTime::now());
+        contents.hosts[0].terminal = OwnTerminalSettings::default();
+    });
+    window.click("Bar");
+    choose_dracula(&mut window);
+    contents(&mut window, |contents| {
+        let [deleted, added] = &contents.hosts[..] else {
+            panic!("the host is not added again");
+        };
+        assert!(deleted.deleted_at.is_some() && added.deleted_at.is_none());
+        assert_eq!(added.terminal.theme, Some(Theme::Dracula));
+        assert_eq!(added.terminal.cursor.unwrap().shape, CursorShape::Bar);
+    });
 }
 
 /// All of it with the keyboard, in the smallest window.

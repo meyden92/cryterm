@@ -171,10 +171,55 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     assert!(!window.is_locked());
     assert!(window.is_there("host-form-title"));
 
+    // The settings have the keyboard at the question.
+    open_settings(&mut window);
+    record(&mut window, "new-session", "ctrl-shift-l");
+    window.press("tab");
+    window.press("enter");
+    assert_eq!(keys(&mut window, "new-session"), "Ctrl+Shift+L");
+    assert_eq!(keys(&mut window, "new-host"), "None");
+    record(&mut window, "new-host", "ctrl-shift-l");
+    click(&mut window, "new-host", "use-here");
+
     // Its own keys are not taken.
     open_settings(&mut window);
     record(&mut window, "new-host", "ctrl-shift-l");
     assert!(!window.is_there("use-here") && !window.is_there("recorder"));
+}
+
+/// Not even while the user still holds them.
+#[gpui_kit::test]
+async fn keeps_the_recorded_keys_from_the_commands_until_they_are_let_go(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = open(cx).await;
+    click(&mut window, "new-host", "change");
+    window.hold("ctrl-shift-l");
+    assert!(!window.is_locked());
+    assert!(window.is_there("use-here"));
+    click(&mut window, "new-host", "leave");
+    click(&mut window, "new-host", "change");
+    window.hold("f6");
+    assert_eq!(keys(&mut window, "new-host"), "F6");
+    assert_eq!(window.shown_area(), "Settings");
+
+    window.press("f6");
+    assert!(window.is_there("host-form-title"));
+    window.press("ctrl-shift-l");
+    assert!(window.is_locked());
+}
+
+#[gpui_kit::test]
+async fn asks_no_longer_once_another_device_has_settled_it(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = open(cx).await;
+    record(&mut window, "new-host", "ctrl-shift-l");
+    assert!(window.is_there("use-here"));
+    window.change_elsewhere(|contents| {
+        let own = &mut contents.shortcuts.other;
+        own.insert("lock".to_owned(), Some("f9".to_owned()));
+    });
+    assert!(!window.is_there("use-here"));
+    assert_eq!(keys(&mut window, "lock"), "F9");
 }
 
 #[gpui_kit::test]
@@ -206,7 +251,6 @@ async fn stops_recording_when_the_user_goes_elsewhere(cx: &mut TestAppContext) {
     assert!(window.palette().is_some());
 }
 
-/// The terminal gets keys that are no longer a shortcut, and loses those that are one.
 #[gpui_kit::test]
 async fn warns_about_keys_that_programs_use(cx: &mut TestAppContext) {
     run_on(OperatingSystem::Linux, cx);

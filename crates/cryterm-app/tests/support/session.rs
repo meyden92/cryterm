@@ -920,6 +920,19 @@ impl<'a> Window<'a> {
         self.press(keys);
     }
 
+    /// Holds a key down until it has repeated twice.
+    pub fn hold(&mut self, keys: &str) {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        for is_held in [false, true, true] {
+            self.dispatch(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        self.dispatch(KeyUpEvent { keystroke });
+    }
+
     pub fn press_shortcut(&mut self, letter: &str) {
         let keys = self.shortcut(letter);
         self.press(&keys);
