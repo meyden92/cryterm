@@ -184,10 +184,10 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 
 ## Backup
 
-A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
+A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys, the [terminal settings](#terminal-settings), your [keyboard shortcuts](#keyboard-shortcuts) and the trash, but not what applies to this device alone, such as when the vault locks. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
-- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host or an identity that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and what applies to this device alone stay, and sessions go on.
 - **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
 - **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
 
@@ -239,11 +239,22 @@ A change is sent half a second after the last one and appears on the other devic
 
 **Delete vault from server…** deletes the vault there for good, once you have typed `delete`. Every device keeps its own, which still opens as before, and offers to upload it again or to turn off the sync. If two devices upload theirs, the second one has to join the first.
 
-The settings are not synced. Restoring a backup into a synced vault replaces it on all devices.
+What applies to one device alone is not synced, such as when its vault locks. Restoring a backup into a synced vault replaces it on all devices.
+
+## Terminal settings
+
+Settings > Terminal chooses how terminals look: the theme, the font, its size and the cursor, and what Backspace sends. A preview shows it, and all open terminals change at once, without a new connection. The settings are in the vault, so they apply on all your devices.
+
+- **Theme** is one of eleven, dark and light ones. It only colors terminals, not the rest of the app.
+- **Font** offers those with a fixed width that are installed on this device, and JetBrains Mono, which is part of the app. On a device without the chosen font, JetBrains Mono takes its place there, and the choice stays.
+- **Backspace** sends `^?` by default. Choose `^H` for hosts that expect it. The host gets to know the character when the shell starts, so its line editing follows only with the next connection.
+- **A host can differ** in each of these values: "Change…" beside "Terminal" in its form. What it does not set itself follows the settings. A program in the terminal can still change the cursor and the colors itself.
 
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
+
+Settings > Keyboard shortcuts changes or removes every one, also for the commands that have none by default:
 
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
@@ -252,8 +263,12 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
+| Copy in the terminal | `⌘C` | `Ctrl+Shift+C` |
+| Paste in the terminal | `⌘V` | `Ctrl+Shift+V` |
 
-The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+A shortcut is a function key or a key together with `Cmd` or `Ctrl`, on Windows and Linux also with `Alt`. If the keys belong to another command, the app asks before it takes them away from there. Your shortcuts are in the vault and apply on all your devices, but those for macOS are separate from those for Windows and Linux. While the vault is locked, the default ones apply.
+
+The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
 Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 
@@ -326,7 +341,7 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect. So do `cellar` and `attic`, which are `hidden-host`: `cellar` leads through `atlas`, and `attic` through both. The others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect. So do `cellar` and `attic`, which are `hidden-host`: `cellar` leads through `atlas`, and `attic` through both. The others do not exist. `harbor` has a theme and a font size of its own. If the key cannot be used, the app prints the reason and ends with exit code 2.
 
 A vault that exists already stays as it is, and in a new one the examples are hosts like all others. To get them back, delete `.dev/data` and set up the vault again.
 

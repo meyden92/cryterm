@@ -355,6 +355,9 @@ async fn changes_a_host_only_when_the_form_is_saved(cx: &mut TestAppContext) {
     choose(&mut window, "choose-theme", "dracula");
     window.click("submit-form");
     assert_eq!(window.label("own-terminal").as_deref(), Some("Dracula"));
+    window.press_quit();
+    assert_eq!(window.dialogs().len(), 1, "the form is not saved");
+    window.press("escape");
     window.click("cancel-host");
     assert!(stored(&mut window, "own-cancel") == own_theme(Theme::Nord));
 
