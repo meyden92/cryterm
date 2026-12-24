@@ -33,11 +33,11 @@ const UNSAVED_PORT_FORWARD: &str = "What you have typed about the port forward i
 const COLUMNS: [ListColumn; 6] = [
     ListColumn {
         title: "Name",
-        share: 5.,
+        share: 4.,
     },
     ListColumn {
         title: "State",
-        share: 4.,
+        share: 5.,
     },
     ListColumn {
         title: "Kind",
@@ -45,7 +45,7 @@ const COLUMNS: [ListColumn; 6] = [
     },
     ListColumn {
         title: "Listens on",
-        share: 4.,
+        share: 5.,
     },
     ListColumn {
         title: "Destination",

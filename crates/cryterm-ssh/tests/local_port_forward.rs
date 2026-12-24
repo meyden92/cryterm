@@ -269,10 +269,14 @@ async fn goes_on_after_more_than_one_gibibyte() {
         let mut program = connect(port).await;
         tokio::spawn(async move { tokio::io::copy(&mut program, &mut tokio::io::sink()).await });
     }
-    while forward.handle.activity().received < 1200 * MIB as u64 {
-        assert!(!forward.handle.is_ended());
-        sleep(Duration::from_millis(50)).await;
-    }
+    let passing = async {
+        while forward.handle.activity().received < 1200 * MIB as u64 {
+            assert!(!forward.handle.is_ended());
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let passed = timeout(Duration::from_secs(90), passing).await;
+    passed.expect("it goes on");
 }
 
 #[tokio::test]

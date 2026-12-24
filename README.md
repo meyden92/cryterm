@@ -171,7 +171,7 @@ With "Reconnect automatically", a port forward that was running connects again w
 
 A running port forward only says that the host is there. Whether the destination answers shows when a program uses it: the side panel tells how many connections are open, how much has gone through since the start, and what went wrong last. The list shows a warning until another connection gets through. None of this is saved.
 
-A program that stops reading holds up the others of the same port forward. After 10 seconds, CryTerm closes its connection, unless it is the only one. In a remote port forward it does so in any case, because it cannot see there whether others are waiting.
+If more than 4 MB wait for a program that reads nothing for 10 seconds, it loses its connection, because it holds up the others of the same port forward. It may stay if it is the only one, except in a remote port forward, where CryTerm cannot see whether others are waiting.
 
 ## Trash
 
