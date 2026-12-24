@@ -3,7 +3,7 @@ use cryterm_vault::Snippet;
 use gpui_kit::{App, Div, Entity, Pixels, Window, component::button::Button, div, prelude::*, px};
 
 use crate::{
-    command_text::whole_command,
+    command_text::{FirstShown, whole_command},
     first_click::first_click,
     side_panel::{section, sections},
     snippets_area::SnippetsArea,
@@ -31,6 +31,7 @@ pub(crate) fn snippet_details(
         &format!("{:?}", snippet.id),
         &snippet.command,
         COMMAND_MAX_HEIGHT,
+        FirstShown::Start,
         window,
         cx,
     );

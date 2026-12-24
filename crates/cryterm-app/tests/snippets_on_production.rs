@@ -237,6 +237,35 @@ async fn takes_no_held_enter_for_an_answer(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn shows_the_line_that_the_snippet_goes_into(cx: &mut TestAppContext) {
+    let host = LoginHost::new("snippets-production-line", PASSWORD);
+    let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
+    select(&mut window, "load");
+    // Output without a line break at its end.
+    let mut line = "output ".repeat(100) + "$ rm";
+    host.write(&line);
+    window.wait_until("the terminal shows it", |window| {
+        window.screen().contains("$ rm")
+    });
+    for button in ["insert-snippet", "run-snippet"] {
+        window.click(button);
+        // The host can still show what was typed before.
+        host.write(" -rf");
+        line += " -rf";
+        window.wait_until("the dialog shows the line", |window| {
+            window.label("snippet-line").as_ref() == Some(&line)
+        });
+        assert_eq!(window.label("snippet-preview").unwrap(), "uptime");
+        let [text, shown] = window.update(|window, _| {
+            let text = window.within("snippet-line").find("command-text").bounds();
+            [text, window.find("snippet-line").bounds()]
+        });
+        assert!(text.top() < shown.top() && text.bottom() <= shown.bottom());
+        window.press("escape");
+    }
+}
+
+#[gpui_kit::test]
 async fn waits_for_the_answer_to_an_open_question(cx: &mut TestAppContext) {
     let host = LoginHost::new("snippets-production-question", PASSWORD);
     let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
@@ -301,12 +330,18 @@ async fn follows_a_mark_while_the_dialog_is_open(cx: &mut TestAppContext) {
     let mut window = open(&host, vec![snippet("logs", "tail [[file]]")], cx).await;
     let atlas = window.vault(|vault, _| vault.contents().unwrap().hosts[0].clone());
     mark(&mut window, atlas.id, false);
+    host.write("$ ");
+    window.wait_until("the prompt is there", |window| {
+        window.screen().contains('$')
+    });
     select(&mut window, "logs");
     window.click("run-snippet");
     window.input("a");
     assert_eq!(asks_about(&mut window), None);
+    assert_eq!(window.label("snippet-line"), None);
     window.advance_clock(TIME_TO_READ);
     mark(&mut window, atlas.id, true);
+    assert_eq!(window.label("snippet-line").as_deref(), Some("$"));
     assert_waits(&mut window, &host, "");
     mark(&mut window, atlas.id, false);
     window.press("enter");

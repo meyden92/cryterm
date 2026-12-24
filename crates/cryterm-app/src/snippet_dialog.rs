@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run, Sessions, TerminalPane,
-    command_text::whole_command,
+    command_text::{FirstShown, whole_command},
     fill,
     form_dialog::{DialogForm, open_form},
     hosts_choice::HostsChoice,
@@ -340,6 +340,16 @@ impl SnippetDialog {
         }
     }
 
+    /// What stands in the terminal where the Snippet goes, if that has to be confirmed.
+    /// It can hold a command that would run together with the Snippet.
+    fn line(&self, cx: &App) -> Option<String> {
+        let (SnippetUse::Insert(terminal) | SnippetUse::Run(terminal)) = &self.how else {
+            return None;
+        };
+        let line = terminal.terminal(cx).read(cx).command_line();
+        line.filter(|line| self.needs_confirmation() && !line.trim().is_empty())
+    }
+
     /// Tells which of the Hosts are marked as production and how to go on.
     fn confirmation(&self, window: &Window) -> Option<impl IntoElement + use<>> {
         if !self.needs_confirmation() {
@@ -412,11 +422,25 @@ impl Render for SnippetDialog {
         let obstacle = self
             .how
             .obstacle(&filled, self.context.sessions.read(cx), cx);
+        let line = self.line(cx).map(|line| {
+            let line = whole_command(
+                "snippet-line",
+                "line",
+                &line,
+                PREVIEW_MAX_HEIGHT,
+                // Output can stand before what the user has begun.
+                FirstShown::End,
+                window,
+                cx,
+            );
+            labelled("Goes into this line", line)
+        });
         let preview = whole_command(
             "snippet-preview",
             "preview",
             &filled,
             PREVIEW_MAX_HEIGHT,
+            FirstShown::Start,
             window,
             cx,
         );
@@ -427,6 +451,7 @@ impl Render for SnippetDialog {
             .text_size(tokens::FONT_SIZE_M)
             .children(self.reason.map(|text| hint("snippet-reason", text)))
             .children(values)
+            .children(line)
             .child(labelled("Preview", preview))
             .children(obstacle.map(|text| named_problem("snippet-obstacle", text)))
             .children(self.hosts.clone())

@@ -53,21 +53,33 @@ pub(crate) fn command_in_one_line(command: &str, cx: &App) -> impl IntoElement +
         .children(more)
 }
 
+/// Which part of a command shows at first if the box is too low for all of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstShown {
+    Start,
+    End,
+}
+
 /// The whole command in a box that is never higher than this. Takes the keyboard, so that
 /// what is selected can be copied, and the arrow keys scroll through it. `key` belongs to
-/// the shown Snippet, so that every other one begins at its top.
+/// the shown Snippet, so that every other one begins anew.
 pub(crate) fn whole_command(
     id: &'static str,
     key: &str,
     command: &str,
     max_height: Pixels,
+    first_shown: FirstShown,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let command = SharedString::from(command.to_owned());
     let state =
         window.use_keyed_state(SharedString::from(format!("command {key}")), cx, |_, cx| {
-            (cx.focus_handle().tab_stop(true), ScrollHandle::new())
+            let scroll = ScrollHandle::new();
+            if first_shown == FirstShown::End {
+                scroll.scroll_to_bottom();
+            }
+            (cx.focus_handle().tab_stop(true), scroll)
         });
     let (focus, scroll) = state.read(cx).clone();
     let is_focused = focus.is_focused(window);
@@ -78,10 +90,15 @@ pub(crate) fn whole_command(
         .track_scroll(&scroll)
         .px(tokens::SPACE_S)
         .py(tokens::SPACE_XS)
-        .child(SelectableText::new(
-            SharedString::from(format!("command text {key}")),
-            command.clone(),
-        ));
+        .child(
+            div()
+                .id("command-text")
+                .test_support()
+                .child(SelectableText::new(
+                    SharedString::from(format!("command text {key}")),
+                    command.clone(),
+                )),
+        );
     div()
         .id(id)
         .test_support()
