@@ -13,16 +13,16 @@ use gpui_kit::{
 use support::{
     files::{self, LEFT, RIGHT},
     login_host::LoginHost,
-    session::{Keys, PASSWORD as VAULT_PASSWORD, Window},
+    session::{PASSWORD as VAULT_PASSWORD, Window},
+    splits::SPLIT_RIGHT,
     vault_host::{VaultHost, VaultKey},
 };
 
 const PASSWORD: &str = "secret";
-const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
 
-/// A Host of this Group that nobody connects to.
-fn host(name: &str, group: Option<&str>) -> VaultHost {
-    let key = VaultKey::generate("production");
+/// A Host of this Group that nobody connects to, for the one test with this name.
+fn host(test: &str, name: &str, group: Option<&str>) -> VaultHost {
+    let key = VaultKey::generate(&format!("production-{test}"));
     let mut host = VaultHost::new("192.0.2.10", 22, "alice", key).named(name);
     host.group = group.map(str::to_owned);
     host
@@ -104,7 +104,7 @@ fn log_in(window: &mut Window) {
 
 #[gpui_kit::test]
 async fn marks_a_host_in_the_form_and_brings_the_old_state_back(cx: &mut TestAppContext) {
-    let atlas = host("atlas", None);
+    let atlas = host("mark", "atlas", None);
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     select(&mut window, &atlas);
     assert_eq!(marks_in(&mut window, Role::Complementary).len(), 0);
@@ -135,9 +135,9 @@ async fn marks_a_host_in_the_form_and_brings_the_old_state_back(cx: &mut TestApp
 #[gpui_kit::test]
 async fn marks_a_whole_group(cx: &mut TestAppContext) {
     let hosts = vec![
-        host("atlas", Some("Homelab")),
-        host("birch", Some("Homelab")),
-        host("mosel", Some("Studio")),
+        host("group", "atlas", Some("Homelab")),
+        host("group", "birch", Some("Homelab")),
+        host("group", "mosel", Some("Studio")),
     ];
     let mut window = Window::open_with(hosts, cx).await;
     let mark = "Mark all as production";
@@ -157,9 +157,9 @@ async fn marks_a_whole_group(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn finds_marked_hosts(cx: &mut TestAppContext) {
-    let mut atlas = host("atlas", None);
+    let mut atlas = host("filter", "atlas", None);
     atlas.is_production = true;
-    let mut window = Window::open_with(vec![atlas, host("birch", None)], cx).await;
+    let mut window = Window::open_with(vec![atlas, host("filter", "birch", None)], cx).await;
     window.click("filter");
     window.input("production");
     assert_eq!(options(&mut window, "hosts"), ["atlas, production"]);

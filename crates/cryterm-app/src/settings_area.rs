@@ -12,6 +12,7 @@ use crate::{
     global_terminal_settings::GlobalTerminalSettings,
     lock_settings::LockSettings,
     new_password_form::{NewPasswordForm, Purpose},
+    production_settings::ProductionSettings,
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
     recovery_code_settings::RecoveryCodeSettings,
@@ -31,7 +32,8 @@ struct Section {
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
 }
 
-const SYNC: &str = "Sync";
+pub const QUICK_UNLOCK: &str = "Quick Unlock";
+pub const SYNC: &str = "Sync";
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
@@ -66,7 +68,7 @@ const SECTIONS: &[Section] = &[
         },
     },
     Section {
-        title: "Quick Unlock",
+        title: QUICK_UNLOCK,
         hint: "Opens the vault with your fingerprint, also after a restart. If the vault has a \
                master password, CryTerm asks for it again after 14 days. Other programs of your \
                user account can ask for your fingerprint as well, so cancel every request that you \
@@ -137,6 +139,20 @@ const SECTIONS: &[Section] = &[
             cx.new(|cx| FilesSettings::new(vault, cx)).into()
         },
     },
+    Section {
+        title: "Production hosts",
+        hint: "Before a command that matches one of these patterns goes to a production host, \
+               CryTerm asks, and also before pasted text with a line break does. The words of a \
+               pattern have to be in the command in this order. “*” stands for any characters in a \
+               word, and alone for any number of words. This catches mistakes, but not what an \
+               alias or a script does. Your own patterns apply on all your devices.",
+        is_there: |_| true,
+        view: |context, window, cx| {
+            let vault = context.vault.clone();
+            cx.new(|cx| ProductionSettings::new(vault, window, cx))
+                .into()
+        },
+    },
 ];
 
 /// The Area with the settings of the app.
@@ -157,13 +173,13 @@ impl SettingsArea {
         }
     }
 
-    /// Scrolls to the section about the sync.
-    pub fn show_sync(&self, cx: &App) {
+    /// Scrolls to the section with this title, which this Vault must have.
+    pub fn show(&self, title: &str, cx: &App) {
         let vault = self.vault.read(cx);
         let mut sections = SECTIONS.iter().filter(|section| (section.is_there)(vault));
-        let position = sections.position(|section| section.title == SYNC);
+        let position = sections.position(|section| section.title == title);
         self.scroll
-            .scroll_to_top_of_item(position.expect("every Vault has this section"));
+            .scroll_to_top_of_item(position.expect("this Vault has the section"));
     }
 }
 

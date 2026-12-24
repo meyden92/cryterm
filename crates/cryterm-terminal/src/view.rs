@@ -79,6 +79,7 @@ pub struct TerminalView {
     /// The part of a line that the wheel has turned since the last whole one.
     scroll_remainder: f32,
     reported_size: TerminalSize,
+    output_length: u64,
     pending_report: Option<Task<()>>,
     blink: Entity<Blink>,
     /// The text of a preview.
@@ -111,6 +112,8 @@ impl TerminalView {
                 view.marked_text = None;
                 // The release of the button may go elsewhere.
                 view.selecting = None;
+                // Without the keyboard it may not be drawn, and then come back hidden.
+                view.restart_blinking(cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -125,6 +128,7 @@ impl TerminalView {
             selecting: None,
             scroll_remainder: 0.,
             reported_size: size,
+            output_length: 0,
             pending_report: None,
             blink: cx.new(|_| Blink::default()),
             preview: None,
@@ -157,6 +161,7 @@ impl TerminalView {
     /// Shows output of the program. A character or control sequence may be
     /// split across calls.
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.output_length += bytes.len() as u64;
         for event in self.terminal.feed(bytes) {
             match event {
                 TerminalEvent::Reply(bytes) => cx.emit(TerminalViewEvent::Reply(bytes)),
@@ -168,6 +173,12 @@ impl TerminalView {
         }
         self.restart_blinking(cx);
         cx.notify();
+    }
+
+    /// How many bytes [`Self::feed`] has shown. As long as it is the same, so is the
+    /// [history](Self::history).
+    pub fn output_length(&self) -> u64 {
+        self.output_length
     }
 
     /// Makes the view ready for another program, see [`Terminal::restart`].
@@ -253,6 +264,10 @@ impl TerminalView {
 
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    pub(crate) fn is_input_enabled(&self) -> bool {
+        self.input_enabled
     }
 
     pub(crate) fn blink(&self) -> &Entity<Blink> {

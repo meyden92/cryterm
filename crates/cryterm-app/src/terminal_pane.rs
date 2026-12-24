@@ -1,8 +1,8 @@
 use cryterm_terminal::{TerminalView, UserInput};
-use cryterm_vault::Host;
+use cryterm_vault::{Host, OpenTarget, SavedTerminal};
 use gpui_kit::{AnyView, App, Context, Entity, EntityId, SharedString, Subscription, Window};
 
-use crate::{SessionPane, SessionState, ShellPane};
+use crate::{SessionPane, SessionState, ShellPane, risky_input::Risk};
 
 /// What runs in a terminal that the user opens.
 #[derive(Clone, PartialEq)]
@@ -30,6 +30,21 @@ impl TerminalPane {
         match self {
             Self::Session(session) => session.read(cx).title(),
             Self::LocalShell(shell) => shell.read(cx).title(),
+        }
+    }
+
+    /// What a Workspace keeps of it.
+    pub(crate) fn saved(&self, cx: &App) -> SavedTerminal {
+        match self {
+            Self::Session(session) => SavedTerminal::Host(session.read(cx).saved_host(cx)),
+            Self::LocalShell(_) => SavedTerminal::LocalShell,
+        }
+    }
+
+    pub(crate) fn open_target(&self, cx: &App) -> OpenTarget {
+        match self {
+            Self::Session(session) => session.read(cx).open_target(),
+            Self::LocalShell(_) => OpenTarget::LocalShell,
         }
     }
 
@@ -125,10 +140,18 @@ impl TerminalPane {
         }
     }
 
-    /// Hands an input to what runs in the terminal.
-    pub fn send(&self, input: &UserInput, cx: &App) {
+    /// Why the user has to confirm an input before [`Self::send`].
+    pub(crate) fn risk_of(&self, input: &UserInput, cx: &App) -> Option<Risk> {
         match self {
-            Self::Session(session) => session.read(cx).send(input, cx),
+            Self::Session(session) => session.read(cx).risk_of(input, cx),
+            Self::LocalShell(_) => None,
+        }
+    }
+
+    /// Hands an input to what runs in the terminal.
+    pub(crate) fn send(&self, input: &UserInput, cx: &mut App) {
+        match self {
+            Self::Session(session) => session.update(cx, |session, cx| session.send(input, cx)),
             Self::LocalShell(shell) => shell.read(cx).send(input, cx),
         }
     }
@@ -158,9 +181,9 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn unlock(&self, cx: &mut App) {
+    pub(crate) fn unlock(&self, window: &mut Window, cx: &mut App) {
         match self {
-            Self::Session(session) => session.update(cx, |session, cx| session.unlock(cx)),
+            Self::Session(session) => session.update(cx, |session, cx| session.unlock(window, cx)),
             Self::LocalShell(shell) => shell.update(cx, |shell, cx| shell.unlock(cx)),
         }
     }

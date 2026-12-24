@@ -752,7 +752,7 @@ impl Contents {
 
     /// Takes the Hosts that no longer exist out of all layouts. A Workspace of which
     /// nothing is left is deleted for good.
-    pub(crate) fn drop_missing_hosts(&mut self) {
+    pub fn drop_missing_hosts(&mut self) {
         for mut workspace in mem::take(&mut self.workspaces) {
             match workspace
                 .layout

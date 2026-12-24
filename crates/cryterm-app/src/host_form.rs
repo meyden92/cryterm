@@ -611,7 +611,8 @@ impl HostForm {
                         cx.notify();
                     })),
             )
-            .child(hint("Shows “Production” wherever this host appears."))
+            .child(hint("Shows “Production” wherever this host appears, and asks before risky commands and pasted \
+                 lines go to it."))
     }
 }
 

@@ -94,7 +94,9 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
         },
         EntryValue::Workspace(_, value) => match value {
             WorkspaceValue::Name(name) => ("Name", name.clone()),
-            WorkspaceValue::Layout(layout) => ("Terminals", terminals_text(layout, contents)),
+            WorkspaceValue::Layout(layout) => {
+                ("Terminals", terminal_names(layout, contents).join(", "))
+            }
             WorkspaceValue::View(WorkspaceView::Split) => ("View", "All terminals".to_owned()),
             WorkspaceValue::View(WorkspaceView::Focus) => ("View", "Focus Mode".to_owned()),
             WorkspaceValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
@@ -142,12 +144,12 @@ fn yes_or_no(is_so: bool) -> String {
 }
 
 /// What the terminals connect to, from left to right and from top to bottom.
-fn terminals_text(layout: &Layout<SavedTerminal>, contents: &Contents) -> String {
+pub(crate) fn terminal_names(layout: &Layout<SavedTerminal>, contents: &Contents) -> Vec<String> {
     let names = layout.terminals().map(|terminal| match terminal {
         SavedTerminal::Host(id) => name_of_host(*id, contents).unwrap_or("deleted host".to_owned()),
         SavedTerminal::LocalShell => "local shell".to_owned(),
     });
-    names.collect::<Vec<_>>().join(", ")
+    names.collect()
 }
 
 /// Such as `Local: 127.0.0.1:5432 → db.internal:5432`.

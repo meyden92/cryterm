@@ -321,8 +321,8 @@ async fn offers_the_key_last_used_first(cx: &mut TestAppContext) {
     quick_connect(&mut window, &address);
     window.choose("password");
     assert_eq!(shown_login(&mut window).3, None);
-    // Every time in a new tab.
-    assert_eq!(window.titles().len(), 3);
+    // Every time in a new tab, besides the one from before the restart.
+    assert_eq!(window.titles().len(), 4);
 
     // A login to a saved Host is a use as well.
     window.sessions(|sessions, window, cx| sessions.open_another(&keys[0], window, cx));
@@ -381,7 +381,7 @@ async fn saves_the_host_while_its_session_goes_on(cx: &mut TestAppContext) {
 
     // The host key is known, although there is no Host for it.
     host.hang_up();
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::WaitingToReconnect);
     window.click("reconnect");
     window.wait_for_state(SessionState::AwaitingLogin);
     window.input(PASSWORD);

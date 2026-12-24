@@ -3,77 +3,20 @@
 mod support;
 
 use cryterm_app::{PaneTarget, SessionState};
-use cryterm_terminal::TerminalSize;
 use cryterm_vault::Side;
-use gpui_kit::{Bounds, Pixels, TestAppContext, point, px};
+use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, TestAppContext, point, px};
 use support::{
-    login_host::LoginHost,
-    session::{Keys, Window},
-    vault_host::VaultHost,
+    session::Window,
+    splits::{
+        PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, assert_hosts_know_the_sizes, log_in, names, open,
+        place, split, start,
+    },
+    test_host::TestHost,
 };
-
-const PASSWORD: &str = "secret";
-
-const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
-const SPLIT_BELOW: Keys = ("cmd-shift-d", "ctrl-shift-e");
-
-/// Hosts with these names that all take [`PASSWORD`].
-fn start<const N: usize>(test: &str, names: [&str; N]) -> [(LoginHost, VaultHost); N] {
-    names.map(|name| {
-        let host = LoginHost::new(&format!("splits-{test}-{name}"), PASSWORD);
-        let target = host.target(name);
-        (host, target)
-    })
-}
-
-async fn open<'a, const N: usize>(
-    hosts: &[(LoginHost, VaultHost); N],
-    cx: &'a mut TestAppContext,
-) -> Window<'a> {
-    let targets = hosts.iter().map(|(_, target)| target.clone());
-    let mut window = Window::open_with(targets.collect(), cx).await;
-    let first = &hosts[0].1;
-    window.sessions(|sessions, window, cx| sessions.open_another(first, window, cx));
-    log_in(&mut window);
-    window
-}
-
-/// Answers what the Host in the active terminal asks.
-fn log_in(window: &mut Window) {
-    window.look_at_shown();
-    window.wait_until("the host answers", |window| {
-        window.state() != SessionState::Connecting
-    });
-    if window.state() == SessionState::AwaitingHostKey {
-        window.click("accept-host-key");
-        window.wait_for_state(SessionState::AwaitingLogin);
-    }
-    window.input(PASSWORD);
-    window.press("enter");
-    window.wait_for_state(SessionState::Connected);
-}
-
-/// Presses the keys and connects the new terminal to this Host.
-fn split(window: &mut Window, keys: Keys, host: &str) {
-    window.press_keys(keys);
-    assert!(window.palette().is_some(), "{keys:?} offers nothing");
-    window.choose(host);
-    log_in(window);
-}
-
-fn names(window: &mut Window) -> Vec<String> {
-    window.panes().into_iter().map(|(name, _)| name).collect()
-}
-
-fn place(window: &mut Window, name: &str) -> Bounds<Pixels> {
-    let panes = window.panes();
-    let pane = panes.iter().find(|(other, _)| other == name);
-    pane.unwrap_or_else(|| panic!("no {name} in {panes:?}")).1
-}
 
 #[gpui_kit::test]
 async fn splits_a_tab_and_types_only_into_the_active_terminal(cx: &mut TestAppContext) {
-    let hosts = start("typing", ["atlas", "harbor", "delta"]);
+    let hosts = start("splits-typing", ["atlas", "harbor", "delta"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     split(&mut window, SPLIT_BELOW, "delta");
@@ -99,7 +42,7 @@ async fn splits_a_tab_and_types_only_into_the_active_terminal(cx: &mut TestAppCo
 /// The Host may have a Session already, and may also be typed in.
 #[gpui_kit::test]
 async fn offers_for_a_split_what_a_new_session_offers(cx: &mut TestAppContext) {
-    let hosts = start("offer", ["atlas"]);
+    let hosts = start("splits-offer", ["atlas"]);
     let mut window = open(&hosts, cx).await;
     window.press_keys(SPLIT_RIGHT);
     let offered = window.palette();
@@ -120,7 +63,7 @@ async fn offers_for_a_split_what_a_new_session_offers(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn tells_every_host_its_part_of_a_moved_divider(cx: &mut TestAppContext) {
-    let hosts = start("divider", ["atlas", "harbor"]);
+    let hosts = start("splits-divider", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     let before = place(&mut window, "atlas");
@@ -147,26 +90,53 @@ async fn tells_every_host_its_part_of_a_moved_divider(cx: &mut TestAppContext) {
     assert!((atlas.size.width - px(200.)).abs() < px(2.), "{atlas:?}");
 }
 
-/// The Hosts are those of the terminals in the tab, in the same order.
-fn assert_hosts_know_the_sizes<const N: usize>(
-    window: &mut Window,
-    hosts: &[(LoginHost, VaultHost); N],
-) {
-    let sizes = window.sessions(|sessions, _, cx| {
-        let terminals = sessions.terminals(cx);
-        let sizes = terminals.map(|terminal| terminal.terminal(cx).read(cx).size());
-        sizes.collect::<Vec<_>>()
+#[gpui_kit::test]
+async fn survives_that_a_dragged_divider_goes_away(cx: &mut TestAppContext) {
+    let hosts = start("splits-divider-gone", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    split(&mut window, SPLIT_RIGHT, "delta");
+    let harbor = place(&mut window, "harbor");
+    window.start_dragging(point(harbor.right(), harbor.center().y));
+    // Its shell may end just now.
+    window.press_shortcut("w");
+    window.move_dragged(harbor.center());
+    window.release_mouse();
+    assert_eq!(names(&mut window), ["atlas", "harbor"]);
+}
+
+/// ```text
+/// atlas | harbor | delta
+///                |======
+///                | gamma
+/// ```
+#[gpui_kit::test]
+async fn survives_a_moved_divider_right_after_a_terminal_goes(cx: &mut TestAppContext) {
+    let hosts = start("splits-divider-late", ["atlas", "harbor", "delta", "gamma"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    split(&mut window, SPLIT_RIGHT, "delta");
+    split(&mut window, SPLIT_BELOW, "gamma");
+    let delta = place(&mut window, "delta");
+    window.start_dragging(point(delta.center().x, delta.bottom()));
+    // Nothing is drawn in between.
+    window.sessions(|sessions, window, cx| {
+        let first = sessions.terminals(cx).next().unwrap().id();
+        sessions.close_terminal(first, window, cx);
+        let moved = MouseMoveEvent {
+            position: delta.center(),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
     });
-    for ((host, _), TerminalSize { columns, rows, .. }) in hosts.iter().zip(sizes) {
-        window.wait_until("the host knows its size", |_| {
-            host.size() == (columns.into(), rows.into())
-        });
-    }
+    window.release_mouse();
+    assert_eq!(names(&mut window), ["harbor", "delta", "gamma"]);
 }
 
 #[gpui_kit::test]
 async fn drops_a_tab_beside_a_terminal(cx: &mut TestAppContext) {
-    let hosts = start("drop", ["atlas", "harbor", "delta"]);
+    let hosts = start("splits-drop", ["atlas", "harbor", "delta"]);
     let mut window = open(&hosts, cx).await;
     for (_, target) in &hosts[1..] {
         window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
@@ -208,7 +178,7 @@ async fn drops_a_tab_beside_a_terminal(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn forgets_a_dragged_tab_when_the_vault_locks(cx: &mut TestAppContext) {
-    let hosts = start("lock", ["atlas", "harbor"]);
+    let hosts = start("splits-lock", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
     log_in(&mut window);
@@ -221,11 +191,41 @@ async fn forgets_a_dragged_tab_when_the_vault_locks(cx: &mut TestAppContext) {
     window.unlock();
     assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
     assert!(!window.is_there("drop-place"));
+    window.start_dragging_tab(1);
+    assert!(!window.is_there("drop-place"));
+    window.release_mouse();
+}
+
+/// The dialog of the terminal that leaves was in the way of the other question.
+#[gpui_kit::test]
+async fn asks_the_next_question_when_the_asking_terminal_goes(cx: &mut TestAppContext) {
+    let hosts = start("splits-next-question", ["atlas", "harbor"]);
+    let targets = hosts.iter().map(|(_, target)| target.clone());
+    let mut window = Window::open_with(targets.collect(), cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.sessions(|sessions, window, cx| {
+        let target = PaneTarget::Host(Box::new((*hosts[1].1).clone()));
+        sessions.split(Side::Right, target, window, cx);
+    });
+    window.look_at_pane(1);
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let asked = window.label("host-key").unwrap();
+    // Whatever closes it: nobody can click beside the dialog.
+    window.sessions(|sessions, window, cx| {
+        let tab = sessions.active().unwrap().read(cx);
+        let first = tab.terminals().next().unwrap().id();
+        sessions.close_terminal(first, window, cx);
+    });
+    window.wait_until("the other one asks", |window| {
+        window.label("host-key").is_some_and(|text| text != asked)
+    });
 }
 
 #[gpui_kit::test]
 async fn closes_one_terminal_after_the_other(cx: &mut TestAppContext) {
-    let hosts = start("close", ["atlas", "harbor", "delta"]);
+    let hosts = start("splits-close", ["atlas", "harbor", "delta"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     split(&mut window, SPLIT_BELOW, "delta");
@@ -244,7 +244,7 @@ async fn closes_one_terminal_after_the_other(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn asks_before_closing_a_tab_with_several_sessions(cx: &mut TestAppContext) {
-    let hosts = start("ask", ["atlas", "harbor"]);
+    let hosts = start("splits-ask", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     window.close_tab(1);
@@ -268,7 +268,7 @@ async fn asks_before_closing_a_tab_with_several_sessions(cx: &mut TestAppContext
 /// ```
 #[gpui_kit::test]
 async fn goes_to_the_neighbour_that_the_user_sees(cx: &mut TestAppContext) {
-    let hosts = start("arrows", ["atlas", "harbor", "delta", "echo"]);
+    let hosts = start("splits-arrows", ["atlas", "harbor", "delta", "echo"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     split(&mut window, SPLIT_BELOW, "delta");
@@ -294,7 +294,7 @@ async fn goes_to_the_neighbour_that_the_user_sees(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn keeps_nine_terminals_apart_in_the_smallest_window(cx: &mut TestAppContext) {
-    let hosts = start("nine", ["atlas"]);
+    let hosts = start("splits-nine", ["atlas"]);
     let mut window = open(&hosts, cx).await;
     window.resize(1600., 900.);
     let split = |window: &mut Window, side| {
@@ -338,7 +338,7 @@ async fn keeps_nine_terminals_apart_in_the_smallest_window(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 async fn asks_about_one_unknown_host_after_the_other(cx: &mut TestAppContext) {
-    let hosts = start("questions", ["atlas", "harbor"]);
+    let hosts = start("splits-questions", ["atlas", "harbor"]);
     let targets = hosts.iter().map(|(_, target)| target.clone());
     let mut window = Window::open_with(targets.collect(), cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
@@ -376,7 +376,7 @@ async fn asks_about_one_unknown_host_after_the_other(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn moves_a_terminal_to_a_tab_of_its_own(cx: &mut TestAppContext) {
-    let hosts = start("move", ["atlas", "harbor"]);
+    let hosts = start("splits-move", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
     split(&mut window, SPLIT_RIGHT, "harbor");
     window.click_in_pane("atlas", "terminal-menu");
@@ -390,4 +390,46 @@ async fn moves_a_terminal_to_a_tab_of_its_own(cx: &mut TestAppContext) {
     window.input("to atlas");
     window.wait_until("the host has it", |_| hosts[0].0.typed() == "to atlas");
     assert_eq!(hosts[1].0.typed(), "");
+}
+
+/// The keyboard opens the menu of any terminal without going there first.
+#[gpui_kit::test]
+async fn the_menu_is_about_its_own_terminal(cx: &mut TestAppContext) {
+    let hosts = start("splits-menu", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    window.focus_in_pane("atlas", "terminal-menu");
+    window.press("enter");
+    window.choose_in_menu("Close");
+    assert_eq!(names(&mut window), ["harbor"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn tells_two_real_shells_their_sizes(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let target = host.named("atlas");
+    let mut window = Window::connected_to(target, cx).await;
+    window.wait_for_size_on_host();
+    let alone = window.size();
+    window.press_keys(SPLIT_RIGHT);
+    window.choose("atlas");
+    window.look_at_shown();
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    let both = |window: &mut Window| {
+        for name in ["atlas", "atlas 2"] {
+            window.click_pane(name);
+            window.look_at_shown();
+            assert!(window.size().columns < alone.columns);
+            window.wait_for_size_on_host();
+        }
+    };
+    both(&mut window);
+    window.resize(1000., 600.);
+    both(&mut window);
+    window.press_shortcut("w");
+    window.look_at_shown();
+    window.wait_for_size_on_host();
+    assert!(window.size().columns > alone.columns / 2);
 }

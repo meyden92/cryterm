@@ -7,7 +7,7 @@ use cryterm_ssh::{
     UnusableHostKey, parse_private_key,
 };
 use cryterm_ui::DetailList;
-use cryterm_vault::{self as vault, Host, HostId, SecretText, VaultError};
+use cryterm_vault::{self as vault, Host, SecretText, VaultError};
 use gpui_kit::{
     App, Context, DismissEvent, Entity, EventEmitter, SharedString, Subscription, Task, Window,
     component::{
@@ -114,6 +114,7 @@ impl LoginWay {
         self.stop = 0;
         let place = self.find_way(&host, cx);
         let place = place.map(|()| ConnectionQueue::wait(start, cx));
+        let is_used = start == Start::ByHand;
         let way = cx.entity();
         let mut cx = cx.to_async();
         async move {
@@ -121,7 +122,15 @@ impl LoginWay {
             let place = place?.await;
             let logins = way.update(&mut cx, |way, cx| {
                 way.find_way(&host, cx)?;
-                Ok(way.read_logins(host.id, cx))
+                let logins = way.read_logins(cx);
+                // Only now, because the Vault does one after the other and writing takes
+                // longer.
+                if is_used {
+                    way.hosts
+                        .update(cx, |hosts, cx| hosts.mark_used(host.id, cx))
+                        .detach();
+                }
+                Ok(logins)
             })?;
             let mut read = Vec::new();
             for (stop, login) in logins.into_iter().enumerate() {
@@ -153,20 +162,10 @@ impl LoginWay {
     }
 
     /// Reads what the Hosts on the way need for their logins.
-    fn read_logins(
-        &self,
-        host: HostId,
-        cx: &mut Context<Self>,
-    ) -> Vec<Task<Result<Login, NoStart>>> {
+    fn read_logins(&self, cx: &mut Context<Self>) -> Vec<Task<Result<Login, NoStart>>> {
         let logins = self.way.iter();
         let logins = logins.map(|waypoint| read_login(&self.hosts, &waypoint.login, cx));
-        let logins = logins.collect();
-        // Only now, because the Vault does one after the other and writing takes
-        // longer.
-        self.hosts
-            .update(cx, |hosts, cx| hosts.mark_used(host, cx))
-            .detach();
-        logins
+        logins.collect()
     }
 
     /// There is a login for every Host on the way.
@@ -260,6 +259,13 @@ impl LoginWay {
             }),
         });
         self.review(window, cx);
+    }
+
+    /// A Host asks something, but nobody is there to answer. Whoever owns the connection
+    /// ends it. The Hosts before this one have accepted their passwords.
+    pub fn leave_unanswered(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(stop, cx);
+        self.refuse(window, cx);
     }
 
     /// Whether the connection goes on only after an answer of the user.

@@ -141,7 +141,8 @@ async fn shows_no_folder_of_a_place_that_was_left(cx: &mut TestAppContext) {
     let (_folder, host) = file_host();
     let (_other, second) = file_host();
     let hosts = [target(&host, "atlas"), target(&second, "harbor")];
-    let leave: [(bool, fn(&mut Window)); 2] = [
+    type Leave = fn(&mut Window);
+    let leave: [(bool, Leave); 2] = [
         (true, |window| window.open_file(RIGHT, "srv")),
         (false, |window| window.type_path(RIGHT, Path::new("/srv"))),
     ];

@@ -4,13 +4,13 @@
 use cryterm_ui::{
     Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, InstalledFonts, ListColumn,
     ListHeader, ListRow, LiveDot, MonitorTile, PathBar, ProductionMark, SectionHeading, TagChip,
-    TagRow, TransferRow, TruncatedText,
+    TagRow, TerminalList, TerminalRow, TransferRow, TruncatedText,
     terminal_themes::{self, TerminalColors},
     tokens::{self, Color},
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode,
-    Render, Role, SharedString, Window, WindowOptions,
+    Render, Role, ScrollHandle, SharedString, Window, WindowOptions,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, WindowExt,
@@ -55,20 +55,6 @@ const ANSI_NAMES: [&str; 16] = [
     "Bright magenta",
     "Bright cyan",
     "Bright white",
-];
-
-const TERMINAL_THEMES: [(&str, &TerminalColors); 11] = [
-    ("CryTerm", &terminal_themes::CRYTERM),
-    ("Dracula", &terminal_themes::DRACULA),
-    ("Nord", &terminal_themes::NORD),
-    ("Tokyo Night", &terminal_themes::TOKYO_NIGHT),
-    ("One Dark", &terminal_themes::ONE_DARK),
-    ("Gruvbox dark", &terminal_themes::GRUVBOX_DARK),
-    ("Gruvbox light", &terminal_themes::GRUVBOX_LIGHT),
-    ("Solarized dark", &terminal_themes::SOLARIZED_DARK),
-    ("Solarized light", &terminal_themes::SOLARIZED_LIGHT),
-    ("Catppuccin Mocha", &terminal_themes::CATPPUCCIN_MOCHA),
-    ("Catppuccin Latte", &terminal_themes::CATPPUCCIN_LATTE),
 ];
 
 const FONT_SIZES: [(&str, Pixels); 5] = [
@@ -137,6 +123,8 @@ struct Gallery {
     paths: [Entity<PathBar>; 3],
     card_focus: [FocusHandle; NAMES.len()],
     row_focus: [FocusHandle; NAMES.len()],
+    terminal_focus: [FocusHandle; NAMES.len()],
+    terminal_scroll: ScrollHandle,
 }
 
 fn section(title: &'static str) -> Div {
@@ -175,7 +163,7 @@ fn color(name: &'static str, color: Color) -> Div {
 }
 
 /// The colors of a theme in the order of [`ANSI_NAMES`], below text in its colors.
-fn terminal_theme(name: &'static str, colors: &TerminalColors) -> Div {
+fn terminal_theme(colors: &TerminalColors) -> Div {
     let swatches = |colors: &[Color]| {
         let swatches = colors.iter().map(|&color| {
             div()
@@ -200,7 +188,7 @@ fn terminal_theme(name: &'static str, colors: &TerminalColors) -> Div {
             div()
                 .flex()
                 .items_center()
-                .child(name)
+                .child(colors.name)
                 .child(
                     div()
                         .ml(tokens::SPACE_S)
@@ -271,6 +259,15 @@ fn monitor_tile(id: &'static str, index: usize) -> MonitorTile {
     MonitorTile::new((id, index), NAMES[index], "Live for 2 h 14 min", picture)
 }
 
+fn terminal_row(index: usize, focus: &FocusHandle) -> TerminalRow {
+    let state = ["Connected", "Waiting for your answer", "Reconnecting…"][index];
+    TerminalRow::new(("terminal", index), NAMES[index], state, focus)
+        .selected(index == 1)
+        .live(index == 0)
+        .needs_answer(index == 1)
+        .production(index == 2)
+}
+
 fn filter(
     text: &str,
     chips: &[&'static str],
@@ -327,7 +324,7 @@ impl Render for Gallery {
             .into_iter()
             .zip(tokens::ANSI)
             .map(|(name, value)| color(name, value));
-        let themes = TERMINAL_THEMES.map(|(name, colors)| terminal_theme(name, colors));
+        let themes = terminal_themes::ALL.map(terminal_theme);
         let fixed_width_fonts = self.fixed_width_fonts.iter().map(|family| {
             div()
                 .font_family(family.clone())
@@ -373,6 +370,8 @@ impl Render for Gallery {
         let rows = self.row_focus.iter().enumerate();
         let rows = rows.map(|(index, focus)| list_row(index, focus));
 
+        let terminals = self.terminal_focus.iter().enumerate();
+        let terminals = terminals.map(|(index, focus)| terminal_row(index, focus));
         let tiles = (0..NAMES.len()).map(|index| monitor_tile("tile", index));
         let compact = (0..NAMES.len()).map(|index| monitor_tile("compact-tile", index).compact());
         let tiles = tiles
@@ -566,6 +565,13 @@ impl Render for Gallery {
                         ),
                 )
                 .child(
+                    section("TerminalList").child(
+                        frame()
+                            .w(px(200.))
+                            .child(TerminalList::new(&self.terminal_scroll, terminals)),
+                    ),
+                )
+                .child(
                     section("TransferRow").child(
                         frame().id("transfers").role(Role::List).children([
                             TransferRow::new(
@@ -650,6 +656,8 @@ fn main() {
                         paths,
                         card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                         row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                        terminal_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                        terminal_scroll: ScrollHandle::new(),
                     }
                 })
             })

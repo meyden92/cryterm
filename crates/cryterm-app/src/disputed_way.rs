@@ -67,14 +67,13 @@ impl DisputedWay {
 }
 
 /// Lets the user decide. `on_decided` gets all values that they have read or chosen as
-/// those that apply, once these are in the Vault and unless it has locked since. If the
-/// other values cannot be written, the window tells, and it counts as declined.
+/// those that apply, once these are in the Vault. It gets `None` if they cancel, if the
+/// Vault has locked since, or if the other values cannot be written, which the window tells.
 pub(crate) fn ask_about(
     way: DisputedWay,
     words: WayWords,
     hosts: Entity<Hosts>,
-    on_decided: impl Fn(Rc<[EntryValue]>, &mut Window, &mut App) + 'static,
-    on_declined: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    on_decided: impl Fn(Option<Rc<[EntryValue]>>, &mut Window, &mut App) + 'static,
     sessions: Entity<Sessions>,
     window: &mut Window,
     cx: &mut App,
@@ -84,26 +83,20 @@ pub(crate) fn ask_about(
     let current: Rc<[_]> = way.current.into();
     let alternative = way.others.map(|others| {
         let (current, on_decided) = (current.clone(), on_decided.clone());
-        let on_declined = on_declined.clone();
         Alternative {
             button: move || Button::new("use-others").label(words.use_others),
             on_click: Rc::new(move |window, cx| {
-                let (others, hosts) = (others.clone(), hosts.clone());
-                let (on_decided, on_declined) = (on_decided.clone(), on_declined.clone());
-                use_others(others, &current, hosts, on_decided, on_declined, window, cx);
+                let (others, on_decided) = (others.clone(), on_decided.clone());
+                use_others(others, &current, hosts.clone(), on_decided, window, cx);
             }),
         }
     });
-    let on_yes = move |window: &mut Window, cx: &mut App| on_decided(current.clone(), window, cx);
-    question::open(
-        question,
-        alternative,
-        on_yes,
-        on_declined,
-        sessions,
-        window,
-        cx,
-    )
+    let decide = |values: Option<Rc<[EntryValue]>>| {
+        let on_decided = on_decided.clone();
+        move |window: &mut Window, cx: &mut App| on_decided(values.clone(), window, cx)
+    };
+    let (on_yes, on_no) = (decide(Some(current)), decide(None));
+    question::open(question, alternative, on_yes, on_no, sessions, window, cx)
 }
 
 /// `current` are all values that the user has read as those that apply.
@@ -111,8 +104,7 @@ fn use_others(
     others: Vec<Conflict>,
     current: &[EntryValue],
     hosts: Entity<Hosts>,
-    on_decided: Rc<impl Fn(Rc<[EntryValue]>, &mut Window, &mut App) + 'static>,
-    on_declined: impl Fn(&mut Window, &mut App) + 'static,
+    on_decided: Rc<impl Fn(Option<Rc<[EntryValue]>>, &mut Window, &mut App) + 'static>,
     window: &Window,
     cx: &mut App,
 ) {
@@ -123,12 +115,11 @@ fn use_others(
     let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
     window
         .spawn(cx, async move |cx| {
-            let written = written.await;
+            let is_written = written.await.is_ok();
             // Fails when the window is gone.
-            let _ = cx.update(|window, cx| match written {
-                Ok(_) if hosts.read(cx).is_open(cx) => on_decided(values, window, cx),
-                Ok(_) => {}
-                Err(_) => on_declined(window, cx),
+            let _ = cx.update(|window, cx| {
+                let is_decided = is_written && hosts.read(cx).is_open(cx);
+                on_decided(is_decided.then_some(values), window, cx);
             });
         })
         .detach();

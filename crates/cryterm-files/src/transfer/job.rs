@@ -44,8 +44,8 @@ pub(super) struct Job {
     incomplete: Vec<FilePath>,
     for_all: Mutex<Option<ExistsAnswer>>,
     places: Places,
-    /// Which file was the first to go to a place, by [`place_number`].
-    first: Mutex<HashMap<u64, usize>>,
+    /// Which file goes to a place, by [`place_number`]. `None` if several do.
+    comers: Mutex<HashMap<u64, Option<usize>>>,
     measure: Arc<Measure>,
     /// Whether what was read about the sources may be old.
     is_resumed: bool,
@@ -132,7 +132,7 @@ impl Job {
             incomplete: Vec::new(),
             for_all: Mutex::default(),
             places: Places::default(),
-            first: Mutex::default(),
+            comers: Mutex::default(),
             measure: Arc::default(),
             is_resumed: false,
         }
@@ -480,7 +480,10 @@ impl Job {
         let folder = folder.ok_or(FileError::NotFound)?;
         let name = file.path.name()?;
         let target = folder.child(&name)?;
-        self.first().entry(place_number(&target)).or_insert(index);
+        self.comers()
+            .entry(place_number(&target))
+            .and_modify(|goes_there| *goes_there = goes_there.filter(|it| *it == index))
+            .or_insert(Some(index));
         if answer.is_none() {
             // Nothing can be in the way in a folder that was not there before. If it is,
             // the copy cannot get its name, which is soon enough.
@@ -596,12 +599,12 @@ impl Job {
     /// have the same name, and then one of them would be lost.
     fn answer_for_all(&self, index: usize, target: &FilePath) -> Option<ExistsAnswer> {
         let answer = *self.for_all.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_first = self.first().get(&place_number(target)) == Some(&index);
-        answer.filter(|answer| is_first || *answer != ExistsAnswer::Replace)
+        let is_alone = self.comers().get(&place_number(target)) == Some(&Some(index));
+        answer.filter(|answer| is_alone || *answer != ExistsAnswer::Replace)
     }
 
-    fn first(&self) -> MutexGuard<'_, HashMap<u64, usize>> {
-        self.first.lock().unwrap_or_else(PoisonError::into_inner)
+    fn comers(&self) -> MutexGuard<'_, HashMap<u64, Option<usize>>> {
+        self.comers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn make_links(&mut self, from: &Files, to: &Files) -> Result<(), FileError> {

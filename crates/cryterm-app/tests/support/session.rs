@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -242,8 +243,9 @@ impl<'a> Window<'a> {
         self.start_dragging(from);
     }
 
-    /// The same with whatever is there.
+    /// The same for whatever is at this place.
     pub fn start_dragging(&mut self, from: Point<Pixels>) {
+        self.draw();
         let pressed_button = Some(MouseButton::Left);
         let down = MouseDownEvent {
             button: MouseButton::Left,
@@ -339,6 +341,26 @@ impl<'a> Window<'a> {
         });
     }
 
+    /// Presses a key without letting it go. The second time, the system repeats it.
+    pub fn key_down(&mut self, key: &str) {
+        let keystroke = self.keystroke(key);
+        self.dispatch(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        });
+    }
+
+    pub fn key_up(&mut self, key: &str) {
+        let keystroke = self.keystroke(key);
+        self.dispatch(KeyUpEvent { keystroke });
+    }
+
+    fn keystroke(&mut self, key: &str) -> Keystroke {
+        let system = self.update(|_, cx| cx.platform_info().os);
+        Keystroke::parse_with_os(key, system).unwrap()
+    }
+
     /// Whether something hangs on the pointer. GPUI draws it above everything
     /// else, but no element of the test shows it.
     pub fn is_dragging(&mut self) -> bool {
@@ -349,9 +371,10 @@ impl<'a> Window<'a> {
     /// window has not been drawn since. The text comes as a key as well as from
     /// the system, which still knows the terminal.
     pub fn press_lock_and_type_on(&mut self, text: &'static str) {
-        let terminal = self
-            .session()
-            .read_with(self.cx, |session, _| session.terminal().clone());
+        let terminal = self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.terminal(cx)
+        });
         self.draw();
         let os = self.update(|_, cx| cx.platform_info().os);
         let key_down = |keys: &str| KeyDownEvent {
@@ -686,6 +709,25 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Turns the wheel up by a few lines above this terminal.
+    pub fn scroll_pane(&mut self, name: &str) {
+        let id = self.pane_id(name);
+        let lines = ScrollDelta::Lines(point(0., 3.));
+        self.update(|window, cx| window.within(id).scroll("terminal", lines, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Moves the keyboard to an element of this terminal.
+    pub fn focus_in_pane(&mut self, name: &str, element: &'static str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| {
+            while window.within(id.clone()).find(element).focused() != Some(true) {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
+        });
+    }
+
     /// Clicks an element of this terminal.
     pub fn click_in_pane(&mut self, name: &str, element: &'static str) {
         let id = self.pane_id(name);
@@ -701,6 +743,15 @@ impl<'a> Window<'a> {
         let id = button.path().last().unwrap().clone();
         self.update(|window, cx| window.click(id, cx));
         self.cx.run_until_parked();
+    }
+
+    /// The labels of all signs that show who takes part in a Broadcast.
+    pub fn sign_labels(&mut self) -> Vec<String> {
+        self.draw();
+        self.update(|window, _| {
+            let signs = window.find_all("broadcast-sign").into_iter();
+            signs.map(|sign| sign.label().unwrap().to_owned()).collect()
+        })
     }
 
     pub fn choose_in_menu(&mut self, title: &str) {
@@ -957,6 +1008,11 @@ impl<'a> Window<'a> {
     }
 
     pub fn press(&mut self, key: &str) {
+        // As outside of tests, everything can react before the key is let go.
+        if self.keystroke(key).key == "enter" {
+            self.key_down(key);
+            return self.key_up(key);
+        }
         self.draw();
         self.update(|window, cx| window.press(key, cx));
         self.cx.run_until_parked();
@@ -969,6 +1025,19 @@ impl<'a> Window<'a> {
             _ => other,
         };
         self.press(keys);
+    }
+
+    /// Holds a key down until it has repeated twice.
+    pub fn hold(&mut self, keys: &'static str) {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        for is_held in [false, true, true] {
+            self.dispatch(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        self.dispatch(KeyUpEvent { keystroke });
     }
 
     pub fn press_shortcut(&mut self, letter: &str) {
@@ -1042,6 +1111,16 @@ impl<'a> Window<'a> {
         self.press("enter");
     }
 
+    /// Connects from the command palette to this port as `bob`, with the first key if
+    /// there are several.
+    pub fn quick_connect(&mut self, port: u16) {
+        self.choose(&format!("bob@127.0.0.1:{port}"));
+        if self.palette().is_some() {
+            self.press("enter");
+        }
+        self.look_at_shown();
+    }
+
     pub fn input(&mut self, text: &str) {
         self.draw();
         self.update(|window, cx| window.input(text, cx));
@@ -1080,6 +1159,17 @@ impl<'a> Window<'a> {
                 window.render_frame(cx);
             }
         });
+    }
+
+    /// Gives the keyboard to the row of the list where Tab stops.
+    pub fn focus_list(&mut self, list: &'static str) {
+        while !self
+            .tiles(list)
+            .iter()
+            .any(|row| row.focused() == Some(true))
+        {
+            self.update(|window, cx| window.focus_next(cx));
+        }
     }
 
     pub fn is_there(&mut self, id: &'static str) -> bool {
@@ -1302,6 +1392,39 @@ impl<'a> Window<'a> {
 
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
+        self.end();
+    }
+
+    /// Ends the app and starts it again. The Vault is locked then.
+    pub async fn restart(self) -> Self {
+        let (cx, data_dir) = self.end();
+        Self::start_again(cx, data_dir).await
+    }
+
+    /// Starts the app as if it had crashed at this moment.
+    pub async fn crash_and_restart(self) -> Self {
+        let copy = tempfile::tempdir().unwrap();
+        for entry in fs::read_dir(self.data_dir()).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+        let (cx, _) = self.end();
+        Self::start_again(cx, Some(copy)).await
+    }
+
+    /// The folder of the Vault, for a window that has one of its own.
+    pub fn data_dir(&self) -> &Path {
+        self._data_dir.as_ref().unwrap().path()
+    }
+
+    async fn start_again(cx: &'a mut TestAppContext, data_dir: Option<TempDir>) -> Self {
+        cx.update(|cx| cx.clear_key_bindings());
+        let mut window = Self::start(data_dir.as_ref().unwrap().path(), cx).await;
+        window._data_dir = data_dir;
+        window
+    }
+
+    fn end(self) -> (&'a mut TestAppContext, Option<TempDir>) {
         let Self {
             cx,
             handle,
@@ -1314,6 +1437,7 @@ impl<'a> Window<'a> {
         cx.update_window(handle.into(), |_, window, _| window.remove_window())
             .expect("the main window is open");
         cx.run_until_parked();
+        (cx, _data_dir)
     }
 
     pub fn update<R>(

@@ -32,6 +32,10 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Tells the state about the result of a job.
 type Finish = Box<dyn FnOnce(&mut VaultState, &mut Context<VaultState>) + Send>;
 
+/// Returns what still has to be written with the key.
+type BeforeLock = Box<dyn Fn(&mut App) -> LastWork>;
+pub(crate) type LastWork = Box<dyn FnOnce(&Vault) + Send>;
+
 pub enum VaultPhase {
     /// There is no Vault yet.
     Missing,
@@ -102,6 +106,8 @@ pub struct VaultState {
     /// The user has locked while the Vault was busy, which nobody can stop. It has to
     /// lock right after that.
     locked_while_busy: bool,
+    /// See [`Self::set_before_lock`].
+    before_lock: Option<BeforeLock>,
     finished: mpsc::UnboundedSender<Finish>,
 }
 
@@ -147,6 +153,7 @@ impl VaultState {
             stored_key: StoredKey::new(cx),
             quick_unlock: QuickUnlockState::default(),
             locked_while_busy: false,
+            before_lock: None,
             finished,
         };
         let find = |state: &mut Self, status, cx: &mut Context<Self>| {
@@ -553,10 +560,34 @@ impl VaultState {
             return;
         }
         self.code_to_show = None;
+        if let Some(before_lock) = &self.before_lock {
+            let work = before_lock(cx);
+            self.jobs.push(|vault| vault.as_ref().map_or((), work), cx);
+        }
         self.set_phase(VaultPhase::Locked(None), cx);
         cx.emit(VaultEvent::Locked);
         self.enqueue(|vault| *vault = None, |_, (), _| (), cx)
             .detach();
+    }
+
+    /// Every time the open Vault locks, this is called and its result runs before the key
+    /// is gone. It cannot access the state.
+    pub(crate) fn set_before_lock(&mut self, before_lock: impl Fn(&mut App) -> LastWork + 'static) {
+        self.before_lock = Some(Box::new(before_lock));
+    }
+
+    /// Reads or writes files beside the Vault, which changes nothing in it. `Missing` unless
+    /// the Vault is open.
+    pub(crate) fn work_beside<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Vault) -> R + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<R, VaultError>> {
+        if self.contents().is_none() {
+            return Task::ready(Err(VaultError::Missing));
+        }
+        let work = |vault: &mut Option<Vault>| vault.as_ref().ok_or(VaultError::Missing).map(work);
+        self.enqueue(work, |_, result, _| result, cx)
     }
 
     /// Another device has proved that it has removed this one. From now on, only the

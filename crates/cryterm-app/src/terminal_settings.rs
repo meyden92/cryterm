@@ -26,30 +26,29 @@ pub(crate) const THEMES: [Theme; 11] = [
     Theme::CatppuccinLatte,
 ];
 
-fn name_and_colors(theme: Theme) -> (&'static str, &'static TerminalColors) {
+fn colors(theme: Theme) -> &'static TerminalColors {
     match theme {
-        Theme::CryTerm => ("CryTerm", &terminal_themes::CRYTERM),
-        Theme::Dracula => ("Dracula", &terminal_themes::DRACULA),
-        Theme::Nord => ("Nord", &terminal_themes::NORD),
-        Theme::TokyoNight => ("Tokyo Night", &terminal_themes::TOKYO_NIGHT),
-        Theme::OneDark => ("One Dark", &terminal_themes::ONE_DARK),
-        Theme::GruvboxDark => ("Gruvbox Dark", &terminal_themes::GRUVBOX_DARK),
-        Theme::GruvboxLight => ("Gruvbox Light", &terminal_themes::GRUVBOX_LIGHT),
-        Theme::SolarizedDark => ("Solarized Dark", &terminal_themes::SOLARIZED_DARK),
-        Theme::SolarizedLight => ("Solarized Light", &terminal_themes::SOLARIZED_LIGHT),
-        Theme::CatppuccinMocha => ("Catppuccin Mocha", &terminal_themes::CATPPUCCIN_MOCHA),
-        Theme::CatppuccinLatte => ("Catppuccin Latte", &terminal_themes::CATPPUCCIN_LATTE),
+        Theme::CryTerm => &terminal_themes::CRYTERM,
+        Theme::Dracula => &terminal_themes::DRACULA,
+        Theme::Nord => &terminal_themes::NORD,
+        Theme::TokyoNight => &terminal_themes::TOKYO_NIGHT,
+        Theme::OneDark => &terminal_themes::ONE_DARK,
+        Theme::GruvboxDark => &terminal_themes::GRUVBOX_DARK,
+        Theme::GruvboxLight => &terminal_themes::GRUVBOX_LIGHT,
+        Theme::SolarizedDark => &terminal_themes::SOLARIZED_DARK,
+        Theme::SolarizedLight => &terminal_themes::SOLARIZED_LIGHT,
+        Theme::CatppuccinMocha => &terminal_themes::CATPPUCCIN_MOCHA,
+        Theme::CatppuccinLatte => &terminal_themes::CATPPUCCIN_LATTE,
     }
 }
 
 /// A font that is not installed on this device is replaced by CryTerm's own.
 pub(crate) fn for_terminal(settings: &TerminalSettings, cx: &App) -> terminal::TerminalSettings {
-    let (_, colors) = name_and_colors(settings.theme);
     let font = font_name(&settings.font);
     let is_installed = cx.global::<InstalledFonts>().has(font);
     let font = if is_installed { font } else { TERMINAL_FONT };
     terminal::TerminalSettings {
-        colors,
+        colors: colors(settings.theme),
         font: font.to_owned().into(),
         font_size: px(settings.font_size.get().into()),
         cursor: terminal::CursorStyle {
@@ -68,7 +67,7 @@ pub(crate) fn for_terminal(settings: &TerminalSettings, cx: &App) -> terminal::T
 }
 
 pub(crate) fn theme_name(theme: Theme) -> &'static str {
-    name_and_colors(theme).0
+    colors(theme).name
 }
 
 pub(crate) fn font_name(font: &TerminalFont) -> &str {

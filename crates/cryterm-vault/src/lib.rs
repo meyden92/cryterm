@@ -16,6 +16,7 @@ mod hex;
 mod history;
 mod layout;
 mod merge;
+mod open_tabs;
 mod secret;
 mod sync;
 mod terminal;
@@ -43,6 +44,7 @@ pub use history::{
 };
 pub use layout::{Layout, LayoutPart, Side, SplitAxis};
 pub use merge::{Merged, Resolution};
+pub use open_tabs::{OpenTab, OpenTabs, OpenTarget, OpenTerminal, OpenTerminalId};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
 pub use sync::{
     Base, Device, DeviceKeys, JoinSync, JoinedKey, PendingKey, RecoveryRecord, Removal,

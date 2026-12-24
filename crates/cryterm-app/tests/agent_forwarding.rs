@@ -488,3 +488,21 @@ async fn tells_that_the_host_forwards_no_agent(cx: &mut TestAppContext) {
     assert!(!window.is_there("forwarding-refused"));
     assert_eq!(window.state(), SessionState::Connected);
 }
+
+/// A new connection is a new Session, also if CryTerm has made it by itself.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_again_after_it_has_connected_by_itself(cx: &mut TestAppContext) {
+    let test_host = TestHost::exclusive();
+    let mut window = connected(&test_host, "by-itself", cx).await;
+    run(&mut window, 31, &format!("{LOG_IN} true"));
+    wait_for_question(&mut window, LOG_IN_QUESTION);
+    window.click("allow-key-request");
+    assert_eq!(wait_for_result(&mut window, 31), 0);
+    test_host.hang_up();
+    window.wait_for_state(SessionState::WaitingToReconnect);
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    run(&mut window, 32, &format!("{LOG_IN} true"));
+    wait_for_question(&mut window, LOG_IN_QUESTION);
+}

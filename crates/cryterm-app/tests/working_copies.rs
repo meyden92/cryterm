@@ -143,9 +143,11 @@ async fn asks_when_somebody_else_has_changed_the_file(cx: &mut TestAppContext) {
     window.click("keep-both-on-host");
     wait_for_content(&mut window, &folder, "nginx (2).conf", "mine");
     assert_eq!(read(&folder, "nginx.conf"), "of somebody else");
-    window.wait_until("it belongs to the new file", |window| {
+    let is_uploaded = |window: &mut Window| {
+        // There is more to do for it than the content.
         window.open_files() == ["nginx (2).conf, On atlas, Open"]
-    });
+    };
+    window.wait_until("it belongs to the new file", is_uploaded);
     window.wait_for_files(RIGHT, &["nginx (2).conf", "nginx.conf"]);
 
     fs::write(folder.path().join("nginx (2).conf"), "of somebody").unwrap();
@@ -155,6 +157,7 @@ async fn asks_when_somebody_else_has_changed_the_file(cx: &mut TestAppContext) {
     window.wait_until("it asks", |window| !window.dialogs().is_empty());
     window.click("replace-on-host");
     wait_for_content(&mut window, &folder, "nginx (2).conf", "mine again");
+    window.wait_until("the upload is over", is_uploaded);
 
     fs::remove_file(folder.path().join("nginx (2).conf")).unwrap();
     fs::write(&file, "mine forever").unwrap();

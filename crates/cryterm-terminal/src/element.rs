@@ -504,8 +504,10 @@ impl Element for TerminalElement {
             };
             let marked_text = view.marked_text();
             let cursor = terminal.cursor();
-            let blinks =
-                focused && window.is_window_active() && cursor.is_some_and(|cursor| cursor.blinks);
+            let blinks = focused
+                && window.is_window_active()
+                && view.is_input_enabled()
+                && cursor.is_some_and(|cursor| cursor.blinks);
             let is_shown = view.blink().update(cx, |blink, cx| {
                 if !blinks {
                     blink.restart();

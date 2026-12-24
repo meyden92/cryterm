@@ -18,12 +18,17 @@ assets::icon_assets!(
         GitMerge,
         Import,
         KeyRound,
+        LayoutDashboard,
         LayoutGrid,
+        LayoutPanelLeft,
         List,
         Lock,
         Power,
+        Radio,
+        RadioOff,
         RefreshCw,
         Rows2,
+        Save,
         Server,
         Trash
     ]

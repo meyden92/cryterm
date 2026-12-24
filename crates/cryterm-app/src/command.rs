@@ -1,11 +1,11 @@
-use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side};
+use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side, WorkspaceId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
 use crate::{
-    AppWindow, PaneTarget, QuickTarget, TerminalPane,
+    AppWindow, PaneTarget, QuickTarget, TerminalPane, risk_bar,
     shortcuts::{self, ActiveShortcuts},
 };
 
@@ -34,6 +34,15 @@ pub enum Command {
     MoveToNewTab,
     /// Activates the terminal on this side of the active one.
     GoToTerminal(Side),
+    /// Shows the active terminal large and the others as a list, or all of them again.
+    ToggleFocusMode,
+    /// Sends what the user enters in one terminal of the tab to all of them, or only there
+    /// again.
+    ToggleBroadcast,
+    /// Keeps the terminals of the shown tab in the Vault as a Workspace.
+    SaveWorkspace,
+    /// Shows the tab of this Workspace, or opens one with everything in it.
+    OpenWorkspace(WorkspaceId),
     /// Closes the active terminal, and with the last one its tab.
     CloseTerminal,
     /// Closes the shown tab, unless it is the Vault.
@@ -253,6 +262,48 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| has_neighbour(window, Side::Below, cx),
     },
     CommandEntry {
+        id: "toggle-focus-mode",
+        command: Command::ToggleFocusMode,
+        title: "Toggle focus mode",
+        icon: IconName::LayoutPanelLeft,
+        shortcut: Some(Shortcut {
+            mac: "cmd-shift-m",
+            other: "ctrl-shift-m",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).has_several())
+        },
+    },
+    CommandEntry {
+        id: "toggle-broadcast",
+        command: Command::ToggleBroadcast,
+        title: "Toggle broadcast",
+        icon: IconName::Radio,
+        shortcut: Some(Shortcut {
+            mac: "cmd-shift-i",
+            other: "ctrl-shift-i",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).can_broadcast(cx))
+        },
+    },
+    CommandEntry {
+        id: "save-workspace",
+        command: Command::SaveWorkspace,
+        title: "Save workspace",
+        icon: IconName::Save,
+        shortcut: Some(Shortcut {
+            mac: "cmd-s",
+            other: "ctrl-shift-s",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).can_be_saved(cx))
+        },
+    },
+    CommandEntry {
         id: "close-terminal",
         command: Command::CloseTerminal,
         title: "Close terminal",
@@ -321,6 +372,7 @@ fn has_neighbour(window: &AppWindow, side: Side, cx: &App) -> bool {
 /// one.
 pub(crate) fn init(cx: &mut App) {
     shortcuts::apply(Shortcuts::default(), cx);
+    risk_bar::init(cx);
     cx.on_action(|Run(command), cx| {
         let command = command.clone();
         // The window is not free before the action has been dispatched.

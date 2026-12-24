@@ -2,7 +2,9 @@ use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
-use cryterm_vault::{Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError};
+use cryterm_vault::{
+    Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError, WorkspaceView,
+};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Div,
     DragMoveEvent, ElementId, Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role,
@@ -25,7 +27,7 @@ use tokio::time::timeout;
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, FilesState, HostFiles, Hosts, Identities, PaneTarget,
     QuickTarget, Run, SecretClipboard, Sessions, Snippets, SyncEvent, SyncState, TerminalPane,
-    VaultEvent, VaultPhase, VaultState, WorkspaceTab,
+    VaultEvent, VaultPhase, VaultState, WorkspaceTab, Workspaces,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -37,11 +39,13 @@ use crate::{
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT, production_mark},
     keys_area::KeysArea,
     lock_screen::LockScreen,
+    open_tabs_keeper::OpenTabsKeeper,
     question,
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     runtime,
+    save_workspace::save_workspace,
     secret_clipboard::ClipboardProblem,
-    settings_area::SettingsArea,
+    settings_area::{self, SettingsArea},
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
@@ -94,6 +98,7 @@ pub struct AppWindow {
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
     snippets: Entity<Snippets>,
+    workspaces: Entity<Workspaces>,
     sessions: Entity<Sessions>,
     files: Entity<HostFiles>,
     transfers: Entity<Transfers>,
@@ -102,6 +107,7 @@ pub struct AppWindow {
     leftovers_stay: bool,
     /// How many go on and have stopped, and whether one asks, as the window shows it.
     shown_transfers: (usize, usize, bool),
+    open_tabs: Entity<OpenTabsKeeper>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -135,7 +141,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 11],
+    _subscriptions: [Subscription; 12],
 }
 
 impl AppWindow {
@@ -152,7 +158,9 @@ impl AppWindow {
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
-        let sessions = cx.new(|_| Sessions::new(hosts.clone()));
+        let workspaces = cx.new(|cx| Workspaces::new(vault.clone(), cx));
+        let sessions = cx.new(|_| Sessions::new(hosts.clone(), workspaces.clone()));
+        let open_tabs = cx.new(|cx| OpenTabsKeeper::new(vault.clone(), sessions.clone(), cx));
         let files = cx.new(|cx| HostFiles::new(hosts.clone(), sessions.clone(), cx));
         let transfers =
             cx.new(|cx| Transfers::new(files.clone(), hosts.clone(), sessions.clone(), window, cx));
@@ -181,6 +189,7 @@ impl AppWindow {
                 hosts: hosts.clone(),
                 identities: identities.clone(),
                 snippets: snippets.clone(),
+                workspaces: workspaces.clone(),
                 sessions: sessions.clone(),
                 files: files.clone(),
                 transfers: transfers.clone(),
@@ -209,6 +218,9 @@ impl AppWindow {
                     app_window.follow_vault(window, cx);
                 }),
                 cx.subscribe_in(&vault, window, Self::handle_vault_event),
+                cx.observe_in(&open_tabs, window, |app_window, _, window, cx| {
+                    app_window.follow_vault(window, cx);
+                }),
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
                 cx.observe(&sync_indicator, |_, _, cx| cx.notify()),
                 cx.observe_in(&sync, window, |app_window, _, window, cx| {
@@ -241,12 +253,14 @@ impl AppWindow {
             hosts,
             identities,
             snippets,
+            workspaces,
             sessions,
             files,
             transfers,
             working_copies,
             leftovers_stay: false,
             shown_transfers: (0, 0, false),
+            open_tabs,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -306,6 +320,8 @@ impl AppWindow {
             // device has replaced that by now.
             (VaultPhase::Open(_), Screen::NewRecoveryCode { .. })
                 if !self.vault.read(cx).is_usable() => {}
+            // They come back before the user can do anything.
+            (VaultPhase::Open(_), _) if !self.open_tabs.read(cx).has_read() => {}
             (VaultPhase::Open(_), _) => self.show_app(window, cx),
         }
     }
@@ -404,6 +420,8 @@ impl AppWindow {
         // Without a tab nothing has the keyboard, so that Tab begins from the
         // start.
         window.blur(cx);
+        self.open_tabs
+            .update(cx, |open_tabs, cx| open_tabs.restore(window, cx));
         self.sessions.update(cx, |sessions, cx| {
             sessions.unlock(window, cx);
         });
@@ -589,6 +607,7 @@ impl AppWindow {
                 let offer = command_palette::Offer {
                     groups: vec![
                         command_palette::sessions(self.sessions.read(cx), cx),
+                        command_palette::workspaces(self.workspaces.read(cx), cx),
                         command_palette::hosts(
                             self.hosts.read(cx),
                             |host| Command::Connect(host.id),
@@ -633,6 +652,31 @@ impl AppWindow {
                 if let Some(id) = tab.and_then(|tab| tab.neighbour(side, cx)) {
                     sessions.show_terminal(id, window, cx);
                 }
+            }),
+            Command::ToggleFocusMode => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| {
+                        let view = match tab.view() {
+                            WorkspaceView::Split => WorkspaceView::Focus,
+                            WorkspaceView::Focus => WorkspaceView::Split,
+                        };
+                        tab.set_view(view, cx);
+                    });
+                }
+            }
+            Command::ToggleBroadcast => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| tab.toggle_broadcast(window, cx));
+                }
+            }
+            Command::SaveWorkspace => {
+                let tab = self.sessions.read(cx).active().cloned();
+                if let Some(tab) = tab.filter(|tab| tab.read(cx).can_be_saved(cx)) {
+                    save_workspace(&tab, &self.context(), window, cx);
+                }
+            }
+            Command::OpenWorkspace(id) => self.sessions.update(cx, |sessions, cx| {
+                sessions.open_workspace(id, window, cx);
             }),
             Command::CloseTerminal => self.sessions.update(cx, |sessions, cx| {
                 if let Some(id) = sessions.active_terminal(cx).map(TerminalPane::id) {
@@ -1022,11 +1066,11 @@ impl AppWindow {
         area
     }
 
-    /// Shows the settings of the sync.
-    fn show_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the settings at the section with this title.
+    fn show_settings(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (index, settings) = self.find_area::<SettingsArea>();
         self.show_area(index, window, cx);
-        settings.read(cx).show_sync(cx);
+        settings.read(cx).show(section, cx);
         cx.notify();
     }
 
@@ -1078,6 +1122,7 @@ impl AppWindow {
                         .flex()
                         .items_center()
                         .gap(tokens::SPACE_XS)
+                        .when(tab.is_changed(cx), |suffix| suffix.child(changed_mark()))
                         .when(tab.is_production(cx), |suffix| {
                             suffix.child(ProductionMark::new("production").short())
                         })
@@ -1142,10 +1187,7 @@ impl AppWindow {
             .ghost()
             .small()
             .icon(IconName::PanelRight)
-            .tooltip(match Command::ToggleSidePanel.keys(cx) {
-                Some(keys) => format!("{action} ({})", Kbd::format(&keys)),
-                None => action.to_owned(),
-            })
+            .tooltip(with_keys(action, &Command::ToggleSidePanel, cx))
             .disabled(!has_side_panel)
             .on_click(cx.listener(|app_window, _, _, cx| app_window.toggle_side_panel(cx)));
         // In a bar of its own the Vault stays when the others scroll.
@@ -1164,7 +1206,7 @@ impl AppWindow {
             .ghost()
             .icon(IconName::Plus)
             .accessibility_label("New session")
-            .tooltip("New session")
+            .tooltip(with_keys("New session", &Command::NewSession, cx))
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Run(Command::NewSession)), cx);
             });
@@ -1312,6 +1354,7 @@ impl AppWindow {
             hosts: self.hosts.clone(),
             identities: self.identities.clone(),
             snippets: self.snippets.clone(),
+            workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
             files: self.files.clone(),
             transfers: self.transfers.clone(),
@@ -1345,7 +1388,7 @@ impl AppWindow {
                     item.text_color(Hsla::from(tokens::DANGER))
                 })
                 .on_click(cx.listener(|app_window, _, window, cx| {
-                    app_window.show_sync(window, cx);
+                    app_window.show_settings(settings_area::SYNC, window, cx);
                 }))
         });
         let top = SidebarMenu::new().children(areas(false));
@@ -1605,8 +1648,7 @@ impl AppWindow {
         }
         let show_settings =
             Button::new("show-quick-unlock").on_click(cx.listener(|app_window, _, window, cx| {
-                let (index, _) = app_window.find_area::<SettingsArea>();
-                app_window.show_area(index, window, cx);
+                app_window.show_settings(settings_area::QUICK_UNLOCK, window, cx);
             }));
         let dismiss = Button::new("dismiss-quick-unlock-notice").on_click(cx.listener(
             |app_window, _, _, cx| {
@@ -1719,6 +1761,14 @@ fn open_host(host: &Host, side: Option<Side>) -> Command {
     match side {
         Some(side) => Command::Split(side, PaneTarget::Host(Box::new(host.clone()))),
         None => Command::Connect(host.id),
+    }
+}
+
+/// A tooltip that also tells the shortcut of the command, if it has one.
+fn with_keys(text: &str, command: &Command, cx: &App) -> String {
+    match command.keys(cx) {
+        Some(keys) => format!("{text} ({})", Kbd::format(&keys)),
+        None => text.to_owned(),
     }
 }
 
@@ -1911,6 +1961,19 @@ fn needs_answer_mark(id: &'static str) -> impl IntoElement {
         .test_support()
         .aria_label("Needs an answer")
         .bg(Hsla::from(tokens::TEXT))
+}
+
+/// Tells that the Workspace of a tab is in the Vault in another way.
+fn changed_mark() -> impl IntoElement {
+    div()
+        .id("changed")
+        .test_support()
+        .role(Role::Image)
+        .aria_label("Changed since it was saved")
+        .flex_none()
+        .size(tokens::SPACE_XS)
+        .rounded_full()
+        .bg(Hsla::from(tokens::TEXT_MUTED))
 }
 
 /// Shows the state of the terminals beside the name of their tab, but first of all

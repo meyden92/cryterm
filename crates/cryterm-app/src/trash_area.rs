@@ -4,7 +4,8 @@ use cryterm_ui::{
     DetailList, EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
 use cryterm_vault::{
-    Contents, DAYS_IN_TRASH, EntryId, HostLogin, IdentityId, Login, days_left_in_trash,
+    Contents, DAYS_IN_TRASH, EntryId, HostId, HostLogin, IdentityId, Login, SavedTerminal,
+    Workspace, days_left_in_trash,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, Render, Role, SharedString,
@@ -21,8 +22,9 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, VaultState,
+    hosts::name_in_use,
     question::{Alternative, Question, answer, ask, ask_with_alternative},
-    route::cut_off,
+    route::{cut_off, name_list},
     row_selection::RowSelection,
 };
 
@@ -94,7 +96,7 @@ fn purge(ids: &[EntryId], contents: &mut Contents) {
 }
 
 /// What the entry needs and is in the Trash as well: its Identity and its keys,
-/// those of its Identity included.
+/// those of its Identity included, or its Hosts with all that these need.
 fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
     let key = |login: &Login| login.key.map(EntryId::Key);
     let identity = |id: IdentityId| {
@@ -103,27 +105,93 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
         let key = identity.and_then(|identity| key(&identity.login));
         [EntryId::Identity(id)].into_iter().chain(key).collect()
     };
+    let host = |id: HostId| {
+        let host = contents.hosts.iter().find(|host| host.id == id);
+        host.map_or_else(Vec::new, |host| {
+            let mut used: Vec<_> = match &host.login {
+                HostLogin::Own(login) => key(login).into_iter().collect(),
+                HostLogin::Identity(id) => identity(*id),
+            };
+            used.extend(host.forwarded_keys.iter().copied().map(EntryId::Key));
+            used
+        })
+    };
     let used: Vec<_> = match id {
-        // Without its Hosts, a Workspace or a Port Forward still tells which one is missing.
-        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => {
-            Vec::new()
-        }
+        // Without its Host, a Port Forward still tells which one is missing.
+        EntryId::Key(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => Vec::new(),
         EntryId::Identity(id) => identity(id),
-        EntryId::Host(id) => {
-            let host = contents.hosts.iter().find(|host| host.id == id);
-            host.map_or_else(Vec::new, |host| {
-                let mut used = match &host.login {
-                    HostLogin::Own(login) => key(login).into_iter().collect(),
-                    HostLogin::Identity(id) => identity(*id),
-                };
-                used.extend(host.forwarded_keys.iter().copied().map(EntryId::Key));
-                used
-            })
+        EntryId::Host(id) => host(id),
+        EntryId::Workspace(id) => {
+            let workspaces = contents.workspaces.iter();
+            let workspace = workspaces.filter(|workspace| workspace.id == id);
+            let hosts = workspace.flat_map(hosts_in);
+            hosts
+                .flat_map(|id| [EntryId::Host(id)].into_iter().chain(host(id)))
+                .collect()
         }
     };
     let mut entries = entries(contents);
     entries.retain(|entry| entry.id != id && used.contains(&entry.id));
     entries
+}
+
+/// The Hosts of a Workspace, one of them as often as it has a terminal.
+fn hosts_in(workspace: &Workspace) -> impl Iterator<Item = HostId> {
+    let terminals = workspace.layout.terminals();
+    terminals.filter_map(|terminal| match terminal {
+        SavedTerminal::Host(id) => Some(*id),
+        SavedTerminal::LocalShell => None,
+    })
+}
+
+/// Tells which Workspaces lose terminals, or are gone as well, when these entries are
+/// deleted for good. `None` if there are none.
+fn lost_in_workspaces(ids: &[EntryId], contents: &Contents) -> Option<String> {
+    let hosts = contents.hosts.iter();
+    let hosts: Vec<_> = hosts
+        .filter(|it| ids.contains(&EntryId::Host(it.id)))
+        .collect();
+    let is_lost = |id: HostId| hosts.iter().any(|host| host.id == id);
+    let workspaces = contents.workspaces.iter();
+    let concerned = workspaces.filter(|workspace| {
+        !ids.contains(&EntryId::Workspace(workspace.id)) && hosts_in(workspace).any(is_lost)
+    });
+    let (gone, smaller): (Vec<_>, Vec<_>) = concerned.partition(|workspace| {
+        workspace.layout.terminals().all(|terminal| match terminal {
+            SavedTerminal::Host(id) => is_lost(*id),
+            SavedTerminal::LocalShell => false,
+        })
+    });
+    let in_words = |workspaces: &[&Workspace]| {
+        let names = workspaces.iter();
+        let names: Vec<_> = names
+            .map(|it| name_in_use(&it.name, it.deleted_at))
+            .collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let list = name_list(&names)?;
+        Some(match workspaces.len() {
+            1 => (format!("The workspace {list}"), true),
+            _ => (format!("The workspaces {list}"), false),
+        })
+    };
+    let lost = match hosts.as_slice() {
+        [host] => host.name.as_str(),
+        _ => "hosts in the trash",
+    };
+    let smaller = in_words(&smaller).map(|(workspaces, is_one)| {
+        let lose = if is_one { "loses" } else { "lose" };
+        format!("{workspaces} {lose} {lost}.")
+    });
+    let (these, with) = match hosts.as_slice() {
+        [_] => ("this host", "it"),
+        _ => ("these hosts", "them"),
+    };
+    let gone = in_words(&gone).map(|(workspaces, is_one)| match is_one {
+        true => format!("{workspaces} only contains {these} and is deleted with {with}."),
+        false => format!("{workspaces} only contain {these} and are deleted with {with}."),
+    });
+    let sentences: Vec<_> = smaller.into_iter().chain(gone).collect();
+    (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
 /// Everything in the Trash, the newest first.
@@ -283,8 +351,10 @@ impl TrashArea {
         cx: &mut Context<Self>,
     ) {
         let mut description = "There is no way back, except from a backup.".to_owned();
-        if let Some(cut_off) = self.cut_off(&ids, cx) {
-            description = format!("{description} {cut_off}");
+        let contents = self.context.vault.read(cx).contents();
+        let lost = contents.and_then(|contents| lost_in_workspaces(&ids, contents));
+        for consequence in self.cut_off(&ids, cx).into_iter().chain(lost) {
+            description = format!("{description} {consequence}");
         }
         let question = Question {
             title: title.into(),

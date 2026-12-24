@@ -20,6 +20,7 @@ mod production_mark;
 mod section_heading;
 mod tag_chip;
 mod tag_row;
+mod terminal_list;
 pub mod terminal_themes;
 mod theme;
 pub mod tokens;
@@ -42,6 +43,7 @@ pub use production_mark::ProductionMark;
 pub use section_heading::SectionHeading;
 pub use tag_chip::TagChip;
 pub use tag_row::TagRow;
+pub use terminal_list::{TerminalList, TerminalRow};
 pub use transfer_row::TransferRow;
 pub use truncated_text::TruncatedText;
 

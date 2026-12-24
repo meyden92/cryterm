@@ -1,20 +1,21 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    HostFiles, Hosts, Identities, Sessions, Snippets, SyncState, VaultState, files_area::FilesArea,
-    hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea, transfers::Transfers,
-    trash_area::TrashArea, working_copies::WorkingCopies,
+    HostFiles, Hosts, Identities, Sessions, Snippets, SyncState, VaultState, Workspaces,
+    files_area::FilesArea, hosts_area::HostsArea, keys_area::KeysArea, settings_area::SettingsArea,
+    transfers::Transfers, trash_area::TrashArea, working_copies::WorkingCopies,
 };
 
-/// The Hosts, the Identities, the Snippets, the Sessions, the connections for
-/// files, the transfers, the Working Copies, the Vault and its sync, for the views of the Areas of
-/// the window and for the side panel.
+/// The Hosts, the Identities, the Snippets, the Workspaces, the Sessions, the connections for
+/// files, the transfers, the Working Copies, the Vault and its sync, for the views of the
+/// Areas of the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub identities: Entity<Identities>,
     #[expect(dead_code, reason = "the Area for them is still to come")]
     pub snippets: Entity<Snippets>,
+    pub workspaces: Entity<Workspaces>,
     pub sessions: Entity<Sessions>,
     pub files: Entity<HostFiles>,
     pub(crate) transfers: Entity<Transfers>,

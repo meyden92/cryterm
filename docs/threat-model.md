@@ -9,6 +9,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - The **Master Password** and the **Recovery Code**: each of them alone opens everything else.
 - The list of **Hosts** with addresses and user names: it shows an attacker where to go.
 - The trusted host keys: whoever can change them can pose as a **Host**.
+- What was written in the open terminals: it can hold secrets that a program has printed. It is kept on this device for the next start, as safe as the keys in the **Vault**, and in no **Backup** and on no **Sync Server**.
 
 ## Attackers
 
@@ -32,6 +33,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - A request for **Quick Unlock** that the user has not caused has to be cancelled, because the system does not tell reliably which program asks.
 - If a device is lost, every SSH key counts as stolen if the **Vault** was open there. Reporting it lost keeps newer changes from whoever has it, but does not replace the keys on the **Hosts**. See [ADR 0014](adr/0014-a-lost-device-costs-a-new-key.md).
 - A **Local Shell** can do everything the user can do on the computer. Locking the **Vault** hides it and keeps it from input, but the programs in it go on.
+- The question before a risky input on a **Production Host** catches mistakes and is no security boundary. It knows pasted lines and commands that match a pattern, but not what an alias or a script does, a command over several lines, what goes into a full screen program such as `tmux`, or an `ssh` from a **Local Shell** or another **Host**.
 - A **Snippet** is no place for a password. The app shows its command openly, also in the History and in a **Conflict**, and what it sends can end up in the shell history of the **Host**.
 - **Agent Forwarding** is only as safe as the **Host** it is turned on for. See [ADR 0007](adr/0007-cryterm-answers-forwarded-agent-requests.md).
 - A **Host** is not trusted with what it says about its files. CryTerm leaves out names that lead somewhere else, such as `../x`, never writes to where a link leads that the **Host** has sent, shows names as a single line without control characters, and takes over only the rights to read, write and execute. What is in a file the user has copied is up to the **Host**, so the program that opens it needs the same care as with a download.

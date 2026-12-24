@@ -211,17 +211,12 @@ impl HostFiles {
             return self.begin(host, accepted, window, cx);
         };
         let files = cx.entity();
-        let on_decided = move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+        let on_decided = move |accepted: Option<Rc<[_]>>, window: &mut Window, cx: &mut App| {
             files.update(cx, |files, cx| {
-                if let Some(host) = files.take_undecided(id) {
+                let host = files.take_undecided(id);
+                if let Some((host, accepted)) = host.zip(accepted) {
                     files.begin(host, Some(accepted), window, cx);
                 }
-            });
-        };
-        let files = cx.entity();
-        let on_declined = move |_: &mut Window, cx: &mut App| {
-            files.update(cx, |files, cx| {
-                files.take_undecided(id);
                 cx.notify();
             });
         };
@@ -230,7 +225,6 @@ impl HostFiles {
             WayWords::to_connect(),
             self.hosts.clone(),
             on_decided,
-            on_declined,
             self.sessions.clone(),
             window,
             cx,

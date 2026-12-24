@@ -10,6 +10,8 @@ use crate::tokens::{self, Color};
 /// The colors a terminal starts with. The program in it can change them.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TerminalColors {
+    /// What the theme is called.
+    pub name: &'static str,
     pub foreground: Color,
     pub background: Color,
     pub cursor: Color,
@@ -20,8 +22,24 @@ pub struct TerminalColors {
     pub ansi: [Color; 16],
 }
 
+/// All themes.
+pub const ALL: [&TerminalColors; 11] = [
+    &CRYTERM,
+    &DRACULA,
+    &NORD,
+    &TOKYO_NIGHT,
+    &ONE_DARK,
+    &GRUVBOX_DARK,
+    &GRUVBOX_LIGHT,
+    &SOLARIZED_DARK,
+    &SOLARIZED_LIGHT,
+    &CATPPUCCIN_MOCHA,
+    &CATPPUCCIN_LATTE,
+];
+
 /// The only theme that matches the app.
 pub const CRYTERM: TerminalColors = TerminalColors {
+    name: "CryTerm",
     foreground: tokens::TEXT,
     background: tokens::SURFACE,
     cursor: tokens::TEXT,
@@ -31,6 +49,7 @@ pub const CRYTERM: TerminalColors = TerminalColors {
 
 /// From `dracula/alacritty`.
 pub const DRACULA: TerminalColors = TerminalColors {
+    name: "Dracula",
     foreground: Color::hex(0xf8f8f2),
     background: Color::hex(0x282a36),
     cursor: Color::hex(0xf8f8f2),
@@ -57,6 +76,7 @@ pub const DRACULA: TerminalColors = TerminalColors {
 
 /// From `nordtheme/alacritty`.
 pub const NORD: TerminalColors = TerminalColors {
+    name: "Nord",
     foreground: Color::hex(0xd8dee9),
     background: Color::hex(0x2e3440),
     cursor: Color::hex(0xd8dee9),
@@ -83,6 +103,7 @@ pub const NORD: TerminalColors = TerminalColors {
 
 /// From `enkia/tokyo-night-vscode-theme`, its `terminal.*` colors.
 pub const TOKYO_NIGHT: TerminalColors = TerminalColors {
+    name: "Tokyo Night",
     foreground: Color::hex(0x787c99),
     background: Color::hex(0x16161e),
     cursor: Color::hex(0x787c99),
@@ -109,6 +130,7 @@ pub const TOKYO_NIGHT: TerminalColors = TerminalColors {
 
 /// From `atom/one-dark-syntax`, whose colors are written as HSL.
 pub const ONE_DARK: TerminalColors = TerminalColors {
+    name: "One Dark",
     foreground: Color::hex(0xabb2bf),
     background: Color::hex(0x282c34),
     cursor: Color::hex(0x528bff),
@@ -135,6 +157,7 @@ pub const ONE_DARK: TerminalColors = TerminalColors {
 
 /// From `morhetz/gruvbox`, `terminal_color_*` on the dark background.
 pub const GRUVBOX_DARK: TerminalColors = TerminalColors {
+    name: "Gruvbox Dark",
     foreground: Color::hex(0xebdbb2),
     background: Color::hex(0x282828),
     cursor: Color::hex(0xebdbb2),
@@ -161,6 +184,7 @@ pub const GRUVBOX_DARK: TerminalColors = TerminalColors {
 
 /// From `morhetz/gruvbox`, `terminal_color_*` on the light background.
 pub const GRUVBOX_LIGHT: TerminalColors = TerminalColors {
+    name: "Gruvbox Light",
     foreground: Color::hex(0x3c3836),
     background: Color::hex(0xfbf1c7),
     cursor: Color::hex(0x3c3836),
@@ -187,6 +211,7 @@ pub const GRUVBOX_LIGHT: TerminalColors = TerminalColors {
 
 /// From `altercation/solarized`, the table in its README.
 pub const SOLARIZED_DARK: TerminalColors = TerminalColors {
+    name: "Solarized Dark",
     foreground: Color::hex(0x839496),
     background: Color::hex(0x002b36),
     cursor: Color::hex(0x839496),
@@ -213,6 +238,7 @@ pub const SOLARIZED_DARK: TerminalColors = TerminalColors {
 
 /// From `altercation/solarized`, which swaps only the colors that are not in `ansi`.
 pub const SOLARIZED_LIGHT: TerminalColors = TerminalColors {
+    name: "Solarized Light",
     foreground: Color::hex(0x657b83),
     background: Color::hex(0xfdf6e3),
     cursor: Color::hex(0x657b83),
@@ -239,6 +265,7 @@ pub const SOLARIZED_LIGHT: TerminalColors = TerminalColors {
 
 /// From `catppuccin/palette`, `ansiColors`.
 pub const CATPPUCCIN_MOCHA: TerminalColors = TerminalColors {
+    name: "Catppuccin Mocha",
     foreground: Color::hex(0xcdd6f4),
     background: Color::hex(0x1e1e2e),
     cursor: Color::hex(0xcdd6f4),
@@ -265,6 +292,7 @@ pub const CATPPUCCIN_MOCHA: TerminalColors = TerminalColors {
 
 /// From `catppuccin/palette`, `ansiColors`.
 pub const CATPPUCCIN_LATTE: TerminalColors = TerminalColors {
+    name: "Catppuccin Latte",
     foreground: Color::hex(0x4c4f69),
     background: Color::hex(0xeff1f5),
     cursor: Color::hex(0x4c4f69),

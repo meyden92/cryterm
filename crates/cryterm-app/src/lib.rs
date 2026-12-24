@@ -72,10 +72,12 @@ mod new_password_form;
 mod open_backup_form;
 mod open_connections;
 mod open_files;
+mod open_tabs_keeper;
 mod output;
 mod panel_form;
 mod passphrase_form;
 mod permissions_form;
+mod production_settings;
 mod programs;
 mod question;
 mod quick_target;
@@ -86,11 +88,14 @@ mod recovery_code_settings;
 mod recovery_code_view;
 mod renaming;
 mod restore_form;
+mod risk_bar;
+mod risky_input;
 mod route;
 mod row_selection;
 mod running_time;
 mod runtime;
 mod save_key_form;
+mod save_workspace;
 mod secret_clipboard;
 mod session_pane;
 mod sessions;
@@ -124,7 +129,9 @@ mod upload_view;
 mod vault_form;
 mod vault_state;
 mod working_copies;
+mod workspace_details;
 mod workspace_tab;
+mod workspaces;
 
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
@@ -144,7 +151,7 @@ pub use quick_unlock::{
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
-pub use session_pane::{SessionPane, SessionState};
+pub use session_pane::{Need, SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use shell_pane::ShellPane;
 pub use snippets::Snippets;
@@ -152,6 +159,7 @@ pub use sync_state::{SyncEvent, SyncState};
 pub use terminal_pane::{PaneTarget, TerminalPane};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 pub use workspace_tab::WorkspaceTab;
+pub use workspaces::{Workspaces, workspace_element_id};
 
 use std::path::PathBuf;
 
@@ -176,6 +184,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
+        open_tabs_keeper::save_before_quitting(cx);
         shell_pane::end_all(cx);
         let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));

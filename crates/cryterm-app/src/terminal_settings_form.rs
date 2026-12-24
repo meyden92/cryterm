@@ -37,6 +37,25 @@ pub(crate) enum Scope {
     Host,
 }
 
+/// Radio buttons for a value. At a Host, the first one is to have none of its own.
+impl Scope {
+    /// The value that the button at this index stands for.
+    fn position(self, index: usize) -> Option<usize> {
+        match self {
+            Self::Global => Some(index),
+            Self::Host => index.checked_sub(1),
+        }
+    }
+
+    /// The button that stands for the value at this position.
+    fn index(self, position: Option<usize>) -> Option<usize> {
+        match self {
+            Self::Global => position,
+            Self::Host => Some(position.map_or(0, |position| position + 1)),
+        }
+    }
+}
+
 /// The user has chosen this value, and nothing else.
 pub(crate) struct Chosen(pub OwnTerminalSettings);
 
@@ -54,7 +73,8 @@ pub(crate) struct TerminalSettingsForm {
     font_size: Entity<InputState>,
     /// The installed fonts with a fixed width. Empty until they have been measured.
     families: Vec<SharedString>,
-    _measuring: Task<()>,
+    /// Begins when the form is first shown, because it loads every font.
+    measuring: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -131,7 +151,6 @@ impl TerminalSettingsForm {
                 .min(FontSize::MIN.into())
                 .max(FontSize::MAX.into())
         });
-        let measured = cx.global::<InstalledFonts>().fixed_width(cx);
         let mut form = Self {
             _subscriptions: [
                 cx.observe_in(&vault, window, |form, _, window, cx| {
@@ -168,18 +187,23 @@ impl TerminalSettingsForm {
             font,
             font_size,
             families: Vec::new(),
-            _measuring: cx.spawn_in(window, async move |form, cx| {
-                let families = measured.await;
-                // Fails when the window is gone.
-                let _ = form.update_in(cx, |form, window, cx| {
-                    form.families = families;
-                    form.refresh(window, cx);
-                });
-            }),
+            measuring: None,
         };
         form.refresh(window, cx);
         form.show_font_size(window, cx);
         form
+    }
+
+    fn measure_fonts(&self, window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        let measured = cx.global::<InstalledFonts>().fixed_width(cx);
+        cx.spawn_in(window, async move |form, cx| {
+            let families = measured.await;
+            // Fails when the window is gone.
+            let _ = form.update_in(cx, |form, window, cx| {
+                form.families = families;
+                form.refresh(window, cx);
+            });
+        })
     }
 
     pub fn chosen(&self) -> &OwnTerminalSettings {
@@ -304,19 +328,15 @@ impl TerminalSettingsForm {
     fn cursor_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         const SHAPES: [CursorShape; 3] =
             [CursorShape::Block, CursorShape::Bar, CursorShape::Underline];
-        let is_global = self.scope == Scope::Global;
+        let scope = self.scope;
         let own = self.own.cursor;
         let shapes = SHAPES.map(|shape| cursor_shape_name(shape).to_owned());
         let choice = self.radio_group("cursor", shapes, &cursor_name(self.global.cursor));
         let chosen = own.and_then(|own| SHAPES.iter().position(|shape| *shape == own.shape));
         let choice = choice
-            .selected_index(self.selected(chosen))
+            .selected_index(scope.index(chosen))
             .on_change(cx.listener(move |form, index: &usize, window, cx| {
-                let index = if is_global {
-                    Some(*index)
-                } else {
-                    index.checked_sub(1)
-                };
+                let index = scope.position(*index);
                 let blinks = form.settings().cursor.blinks;
                 let cursor = index.map(|index| CursorStyle {
                     shape: SHAPES[index],
@@ -341,19 +361,15 @@ impl TerminalSettingsForm {
 
     fn backspace_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         const KINDS: [Backspace; 2] = [Backspace::Delete, Backspace::ControlH];
-        let is_global = self.scope == Scope::Global;
+        let scope = self.scope;
         let kinds = KINDS.map(|kind| backspace_name(kind).to_owned());
         let choice = self.radio_group("backspace", kinds, backspace_name(self.global.backspace));
         let chosen = self.own.backspace;
         let chosen = chosen.and_then(|own| KINDS.iter().position(|kind| *kind == own));
         let choice = choice
-            .selected_index(self.selected(chosen))
+            .selected_index(scope.index(chosen))
             .on_change(cx.listener(move |form, index: &usize, window, cx| {
-                let index = if is_global {
-                    Some(*index)
-                } else {
-                    index.checked_sub(1)
-                };
+                let index = scope.position(*index);
                 form.choose(|own| own.backspace = index.map(|it| KINDS[it]), window, cx);
             }));
         labelled("Backspace sends", choice).child(
@@ -381,14 +397,6 @@ impl TerminalSettingsForm {
             .map(|name| Radio::new(SharedString::from(name.clone())).label(name));
         let radios = same.into_iter().chain(radios);
         radios.fold(RadioGroup::vertical(id), RadioGroup::child)
-    }
-
-    /// Which radio button stands for the value at this place, or for none.
-    fn selected(&self, position: Option<usize>) -> Option<usize> {
-        match (self.scope, position) {
-            (Scope::Global, position) => position,
-            (Scope::Host, position) => Some(position.map_or(0, |position| position + 1)),
-        }
     }
 }
 
@@ -422,7 +430,10 @@ const SAMPLE: &str = concat!(
 impl EventEmitter<Chosen> for TerminalSettingsForm {}
 
 impl Render for TerminalSettingsForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.measuring.is_none() {
+            self.measuring = Some(self.measure_fonts(window, cx));
+        }
         let preview = div()
             .h(PREVIEW_HEIGHT)
             .border_1()
