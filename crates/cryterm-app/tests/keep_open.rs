@@ -86,6 +86,7 @@ fn auto_lock(window: &mut Window) -> AutoLock {
 
 fn chosen(window: &mut Window) -> Vec<String> {
     let mut choices = window.elements(Role::RadioButton);
+    choices.retain(|choice| choice.path().contains(&"auto-lock".into()));
     choices.retain(|choice| choice.checked() == Some(true));
     let labels = choices.iter().map(|choice| choice.label().unwrap());
     labels.map(str::to_owned).collect()

@@ -288,6 +288,16 @@ impl Shell {
     }
 }
 
+/// Kills a group of processes unless it ends within a second.
+#[cfg(unix)]
+const KILL_LATER: &str = r#"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$@" || exit 0
+    sleep 0.1
+done
+kill -KILL "$@"
+"#;
+
 /// Hangs up, like closing the window of any terminal does.
 #[cfg(unix)]
 async fn end_process(
@@ -296,27 +306,38 @@ async fn end_process(
     terminal: Terminal,
     mut exited: oneshot::Receiver<ExitStatus>,
 ) {
+    let foreground = || {
+        let terminal = terminal.lock().expect("nothing panics with it");
+        terminal.process_group_leader().map(i64::from)
+    };
+    let id = id.map(i64::from);
+    let program = foreground().filter(|group| Some(*group) != id);
     let _ = killer.kill();
-    if timeout(GOODBYE_TIMEOUT, &mut exited).await.is_ok() {
-        return;
-    }
-    // The shell and what runs in it, each with all processes of its group.
-    let foreground = terminal
-        .lock()
-        .expect("nothing panics with it")
-        .process_group_leader();
-    let groups = [id.map(i64::from), foreground.map(i64::from)];
-    let groups = groups
+    let is_gone = timeout(GOODBYE_TIMEOUT, &mut exited).await.is_ok();
+    // The shell and what runs in it, each with all processes of its group. The program
+    // can outlive the shell and gets the same time to end.
+    let (script, groups) = match is_gone {
+        true => (KILL_LATER, [None, program]),
+        false => (r#"kill -KILL "$@""#, [id, foreground()]),
+    };
+    let groups: Vec<_> = groups
         .into_iter()
         .flatten()
-        .map(|group| format!("-{group}"));
+        .map(|group| format!("-{group}"))
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
     let mut kill = Command::new("/bin/sh");
-    kill.args(["-c", r#"kill -KILL "$@""#, "sh"]).args(groups);
+    kill.args(["-c", script, "sh"]).args(groups);
     let kill = spawn_blocking(move || kill.stderr(Stdio::null()).status());
-    if timeout(GOODBYE_TIMEOUT, async { (kill.await, exited.await) })
-        .await
-        .is_err()
-    {
+    let end = async {
+        let _ = kill.await;
+        if !is_gone {
+            let _ = exited.await;
+        }
+    };
+    if timeout(2 * GOODBYE_TIMEOUT, end).await.is_err() {
         tracing::error!("a local shell does not end");
     }
 }

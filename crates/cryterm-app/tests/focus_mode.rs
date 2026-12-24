@@ -10,12 +10,12 @@ use gpui_kit::{Role, TestAppContext, point, px};
 use support::{
     session::{Keys, Window},
     splits::{
-        SPLIT_BELOW, SPLIT_RIGHT, assert_hosts_know_the_sizes, names, open, place, split, start,
+        FOCUS_MODE, SPLIT_BELOW, SPLIT_RIGHT, assert_hosts_know_the_sizes, names, open, place,
+        split, start,
     },
     target,
 };
 
-const FOCUS_MODE: Keys = ("cmd-shift-m", "ctrl-shift-m");
 const UP: Keys = ("cmd-alt-up", "ctrl-shift-up");
 const DOWN: Keys = ("cmd-alt-down", "ctrl-shift-down");
 const LEFT: Keys = ("cmd-alt-left", "ctrl-shift-left");

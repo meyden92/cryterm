@@ -317,8 +317,8 @@ async fn offers_the_key_last_used_first(cx: &mut TestAppContext) {
     quick_connect(&mut window, &address);
     window.choose("password");
     assert_eq!(shown_login(&mut window).3, None);
-    // Every time in a new tab.
-    assert_eq!(window.titles().len(), 3);
+    // Every time in a new tab, besides the one from before the restart.
+    assert_eq!(window.titles().len(), 4);
 
     // A login to a saved Host is a use as well.
     window.sessions(|sessions, window, cx| sessions.open_another(&keys[0], window, cx));

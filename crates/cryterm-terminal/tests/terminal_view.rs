@@ -1,6 +1,9 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -10,10 +13,12 @@ use cryterm_terminal::{
 };
 use cryterm_ui::{terminal_themes, tokens};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
-    Size, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DevicePixels, ElementInputHandler,
+    Entity, Focusable, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, InputEvent, KeyDownEvent,
+    Keystroke, LineLayout, MouseButton, MouseDownEvent, NoopTextSystem, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, PlatformTextSystem, Point, Render, RenderGlyphParams, Result,
+    ScrollDelta, ScrollEvent, Size, TestAppContext, TestDispatcher, TextRenderingMode,
+    VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
     prelude::*,
     px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
@@ -1955,6 +1960,90 @@ async fn monitor_shows_the_theme_of_its_terminal(cx: &mut TestAppContext) {
     assert_eq!(filled(&terminal, background, cx)[1], [400., 0., 600., 304.]);
 }
 
+/// Fonts by the number in their name, which says how many times as wide they are, and
+/// which of them text was laid out in.
+#[derive(Default)]
+struct NumberedFonts(Mutex<BTreeSet<usize>>);
+
+impl PlatformTextSystem for NumberedFonts {
+    fn font_id(&self, font: &Font) -> Result<FontId> {
+        let number = font.family.strip_prefix("Font ");
+        Ok(FontId(number.map_or(0, |number| number.parse().unwrap())))
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let used = runs.iter().map(|run| run.font_id.0);
+        self.0.lock().unwrap().extend(used);
+        let mut line = NoopTextSystem.layout_line(text, font_size, runs);
+        line.width *= runs[0].font_id.0.max(1) as f32;
+        line
+    }
+
+    fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        Ok(())
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, character: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font_id, character)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font_id, size)
+    }
+}
+
+#[test]
+fn a_terminal_and_its_monitor_have_the_chosen_font() {
+    let fonts = Arc::new(NumberedFonts::default());
+    let dispatcher = TestDispatcher::new(0);
+    let mut cx = TestAppContext::build_with_text_system(dispatcher, None, fonts.clone());
+    let foreground = cx.foreground_executor().clone();
+    let terminal = foreground.block_test(open_monitored(&mut cx));
+    for (number, cell_width, columns) in [(1, 8., 50), (2, 17., 23)] {
+        fonts.0.lock().unwrap().clear();
+        let settings = TerminalSettings {
+            font: format!("Font {number}").into(),
+            ..Default::default()
+        };
+        terminal.set(settings, &mut cx);
+        terminal.feed(format!("\r{number}\x1b[48;2;1;2;3m \x1b[m"), &mut cx);
+        terminal.settle(&mut cx);
+        assert_eq!(*fonts.0.lock().unwrap(), BTreeSet::from([number]));
+        let size = terminal.view.read_with(&cx, |view, _| view.size());
+        assert_eq!(size.columns, columns);
+        let [left, _, right, _] = filled(&terminal, 0x010203, &mut cx)[0];
+        assert_eq!([left, right], [cell_width, 2. * cell_width]);
+    }
+}
+
 #[gpui_kit::test]
 async fn preview_looks_like_a_terminal_with_the_keyboard_but_takes_nothing(
     cx: &mut TestAppContext,
@@ -2079,8 +2168,15 @@ async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContex
     assert!(blinks("\x1b[?12h", cx));
     assert!(!blinks("\x1b[?12l", cx));
 
+    // A program that only asks does not want anything.
+    terminal.feed("\x1b[?12$p", cx);
     terminal.set(blinking(CursorShape::Block), cx);
-    assert!(!blinks("\x1b[2 q", cx));
+    assert!(blinks("", cx));
+    assert!(!blinks("\x1b[2 q\x1b[?12$p", cx));
+    assert!(
+        !blinks("\x1b[?12l", cx),
+        "the program still wants it steady"
+    );
     assert!(blinks("\x1b[0 q", cx));
     // What `endwin` of ncurses sends, so that every program ends with it.
     assert!(blinks("\x1b[?12l\x1b[?25h", cx));
@@ -2096,16 +2192,19 @@ async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContex
     assert!(!shows_cursor(&terminal, cx));
 }
 
-/// Shows a terminal and counts how often it is drawn.
+/// Shows a terminal, unless it is hidden, and counts how often it is drawn.
 struct CountingTerminal {
     terminal: Entity<TerminalView>,
+    is_hidden: bool,
     draws: Rc<Cell<usize>>,
 }
 
 impl Render for CountingTerminal {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.draws.set(self.draws.get() + 1);
-        self.terminal.clone()
+        div()
+            .size_full()
+            .children((!self.is_hidden).then(|| self.terminal.clone()))
     }
 }
 
@@ -2118,7 +2217,11 @@ async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestApp
             let draws = draws.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 let terminal = cx.new(|cx| TerminalView::new(window, cx));
-                cx.new(|_| CountingTerminal { terminal, draws })
+                cx.new(|_| CountingTerminal {
+                    terminal,
+                    is_hidden: false,
+                    draws,
+                })
             })
         })
         .await
@@ -2145,6 +2248,33 @@ async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestApp
     assert_eq!(draws_in_three_seconds(cx), 0, "it does not blink");
     terminal.set(blinking(CursorShape::Block), cx);
     assert_eq!(draws_in_three_seconds(cx), 6);
+    let set_input_enabled = |enabled, cx: &mut TestAppContext| {
+        let view = &terminal.view;
+        view.update(cx, |view, cx| view.set_input_enabled(enabled, cx));
+    };
+    set_input_enabled(false, cx);
+    assert_eq!(draws_in_three_seconds(cx), 0, "nobody can type");
+    set_input_enabled(true, cx);
+
+    // Like a tab that the user leaves and comes back to.
+    terminal.feed("\r", cx);
+    let show = |is_shown: bool, cx: &mut TestAppContext| {
+        terminal.update(cx, |view, window, cx| {
+            root.update(cx, |root, cx| {
+                root.is_hidden = !is_shown;
+                cx.notify();
+            });
+            match is_shown {
+                true => window.focus(&view.focus_handle(cx), cx),
+                false => window.blur(cx),
+            }
+        });
+        cx.run_until_parked();
+    };
+    show(false, cx);
+    wait(700, cx);
+    show(true, cx);
+    assert!(shows_cursor(&terminal, cx));
 
     terminal.update(cx, |_, window, cx| window.blur(cx));
     assert_eq!(draws_in_three_seconds(cx), 0, "without the keyboard");

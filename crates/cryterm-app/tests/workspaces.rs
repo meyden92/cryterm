@@ -14,14 +14,14 @@ use support::{
     login_host::LoginHost,
     session::{Keys, Window},
     splits::{
-        PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, log_in_once, names, place, split_known as split, start,
+        FOCUS_MODE, PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, log_in_once, names, place,
+        split_known as split, start,
     },
     sync::{TestSync, approver, wait_until_up_to_date},
     vault_host::VaultHost,
 };
 
 const SAVE: Keys = ("cmd-s", "ctrl-shift-s");
-const FOCUS_MODE: Keys = ("cmd-shift-m", "ctrl-shift-m");
 const CHANGED: Option<&str> = Some("Changed since it was saved");
 
 /// Opens the Vault with these Hosts and logs in to each of them once.
@@ -331,6 +331,56 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     window.click("answer-yes");
     assert_eq!(window.label("changed"), None);
     assert_eq!(contents(&mut window, |it| it.hosts.len()), 3);
+}
+
+#[gpui_kit::test]
+async fn leaves_out_a_host_that_goes_while_it_gets_its_name(cx: &mut TestAppContext) {
+    let hosts = start("workspaces-late", ["atlas", "harbor"]);
+    let mut window = known(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    window.press_keys(SAVE);
+    window.press("secondary-a");
+    window.input("project");
+    let [atlas, harbor] = hosts.each_ref().map(|(_, target)| target.id);
+    window.change_elsewhere(move |contents| contents.purge_host(harbor));
+    window.click("submit-form");
+    let saved = stored(&mut window);
+    assert!(
+        saved[0]
+            .layout
+            .terminals()
+            .eq(&[SavedTerminal::Host(atlas)])
+    );
+    window.close_tab(1);
+    window.click("answer-yes");
+    open(&mut window, &saved[0]);
+    assert_eq!(names(&mut window), ["atlas"]);
+}
+
+#[gpui_kit::test]
+async fn takes_the_new_id_of_its_host(cx: &mut TestAppContext) {
+    let hosts = start("workspaces-new-id", ["atlas"]);
+    let mut window = known(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    // That is what happens when this device joins a sync that has the same Host.
+    let id = HostId::random();
+    window.change_elsewhere(move |contents| {
+        let mut host = contents.hosts[0].clone();
+        contents.purge_host(host.id);
+        host.id = id;
+        contents.hosts.push(host);
+    });
+    save_as(&mut window, "project");
+    assert_eq!(window.dialogs(), [] as [&str; 0]);
+    let layout = &stored(&mut window)[0].layout;
+    assert!(layout.terminals().eq(&[SavedTerminal::Host(id)]));
+    assert_eq!(contents(&mut window, |it| it.hosts.len()), 1);
+    let host = window.sessions(|sessions, _, cx| {
+        let terminal = sessions.active_terminal(cx).unwrap();
+        terminal.session().unwrap().read(cx).host().id
+    });
+    assert_eq!(host, id);
 }
 
 #[gpui_kit::test]

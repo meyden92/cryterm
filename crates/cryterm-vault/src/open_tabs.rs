@@ -10,7 +10,7 @@
 //! Everything before the content is authenticated with it, together with the ID of the Vault
 //! and the name of the file. So none of them opens in the place of another.
 
-use std::path::Path;
+use std::{fs, path::Path};
 
 use cryterm_sync_protocol::VaultId;
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ impl Vault {
     }
 
     /// Encrypts everything again after the Vault has got another key or ID, so that the
-    /// former key opens nothing any more. A file for which that fails counts as none.
+    /// former key opens nothing any more. A file for which that fails is deleted.
     pub(crate) fn reseal_open_tabs(&self, former_id: VaultId, former_key: &VaultKey) {
         let histories = folder::histories(self.dir()).unwrap_or_else(|error| {
             tracing::warn!("the terminal histories do not get the new key: {error}");
@@ -137,6 +137,9 @@ impl Vault {
             });
             if let Err(error) = written {
                 tracing::warn!("a file of the open tabs does not get the new key: {error}");
+                if let Err(error) = fs::remove_file(self.dir().join(name)) {
+                    tracing::warn!("it cannot be deleted either: {error}");
+                }
             }
         }
     }

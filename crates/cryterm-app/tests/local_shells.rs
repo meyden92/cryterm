@@ -5,14 +5,15 @@ mod support;
 use std::time::{Duration, Instant};
 
 use cryterm_app::SessionState;
+use cryterm_terminal::{TerminalViewEvent, UserInput};
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
     session::{Keys, Window},
+    splits::SPLIT_RIGHT,
 };
 
 const NEW_SHELL: Keys = ("cmd-t", "ctrl-shift-t");
-const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
 const PASSWORD: &str = "secret";
 
 /// A shell that reads no startup files.
@@ -192,6 +193,20 @@ async fn closing_ends_a_stubborn_shell_with_its_program(cx: &mut TestAppContext)
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
+/// The shell ends right away, but what runs in it does not.
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn closing_ends_a_stubborn_program(cx: &mut TestAppContext) {
+    let mut window = open_shell(cx).await;
+    window.run_command("sh -c 'trap \"\" HUP; echo child=$$; exec sleep 600'");
+    window.wait_until("the program runs", |window| {
+        window.active_screen().contains("\nchild=")
+    });
+    let child = number(&mut window, "\nchild=");
+    window.press_close_tab();
+    window.wait_until("it is gone", |_| !is_alive(child));
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 async fn quitting_leaves_no_process_behind(cx: &mut TestAppContext) {
@@ -210,12 +225,41 @@ async fn quitting_leaves_no_process_behind(cx: &mut TestAppContext) {
 async fn goes_on_unseen_while_the_vault_is_locked(cx: &mut TestAppContext) {
     let mut window = open_shell(cx).await;
     run(&mut window, "echo before", "\nbefore");
+    let terminal = window.sessions(|sessions, _, cx| {
+        let terminal = sessions.active_terminal(cx).unwrap();
+        terminal.terminal(cx)
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let go_on = folder.path().join("go-on");
+    if cfg!(unix) {
+        let wait = format!("until [ -e {} ]; do sleep 0.05; done", go_on.display());
+        window.run_command(&format!("{wait}; echo mean''while"));
+    }
     window.press_lock();
     window.assert_only_the_lock_screen_is_there();
+    std::fs::write(&go_on, "").unwrap();
+    if cfg!(unix) {
+        window.wait_until("the program goes on", |window| {
+            let history = window.update(|_, cx| terminal.update(cx, |it, _| it.history()));
+            String::from_utf8_lossy(&history).contains("meanwhile")
+        });
+    }
+    window.update(|_, cx| {
+        terminal.update(cx, |_, cx| {
+            cx.emit(TerminalViewEvent::Input(UserInput::Text(
+                "echo un''seen\r".into(),
+            )));
+        });
+    });
+    window.settle();
     window.unlock();
     assert_eq!(state(&mut window), "Running");
     run(&mut window, "echo after", "\nafter");
-    assert!(window.active_screen().contains("\nbefore"));
+    let screen = window.active_screen();
+    assert!(
+        screen.contains("\nbefore") && !screen.contains("unseen"),
+        "{screen}"
+    );
 }
 
 /// With an SSH Session on its left.

@@ -16,15 +16,9 @@ use support::{
 /// Commands have buttons with the same ID elsewhere.
 const SECTION: &str = "Keyboard shortcuts";
 
-/// Shows the settings, with room for all of them.
-fn open_settings(window: &mut Window) {
-    window.resize(1200., 6000.);
-    window.click_area("Settings");
-}
-
 async fn open(cx: &mut TestAppContext) -> Window<'_> {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    open_settings(&mut window);
+    window.click_area("Settings");
     window
 }
 
@@ -171,10 +165,60 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     assert!(!window.is_locked());
     assert!(window.is_there("host-form-title"));
 
+    // The settings have the keyboard at the question.
+    window.click_area("Settings");
+    record(&mut window, "new-session", "ctrl-shift-l");
+    window.press("tab");
+    window.press("enter");
+    assert_eq!(keys(&mut window, "new-session"), "Ctrl+Shift+L");
+    assert_eq!(keys(&mut window, "new-host"), "None");
+    // It is still in the row, though the button that was pressed is gone.
+    window.press("tab");
+    window.press("enter");
+    assert!(window.is_there("recorder"));
+    window.press("escape");
+    record(&mut window, "new-host", "ctrl-shift-l");
+    click(&mut window, "new-host", "use-here");
+
     // Its own keys are not taken.
-    open_settings(&mut window);
+    window.click_area("Settings");
     record(&mut window, "new-host", "ctrl-shift-l");
     assert!(!window.is_there("use-here") && !window.is_there("recorder"));
+}
+
+/// Not even while the user still holds them.
+#[gpui_kit::test]
+async fn keeps_the_recorded_keys_from_the_commands_until_they_are_let_go(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = open(cx).await;
+    click(&mut window, "new-host", "change");
+    window.hold("ctrl-shift-l");
+    assert!(!window.is_locked());
+    assert!(window.is_there("use-here"));
+    click(&mut window, "new-host", "leave");
+    click(&mut window, "new-host", "change");
+    window.hold("f6");
+    assert_eq!(keys(&mut window, "new-host"), "F6");
+    assert_eq!(window.shown_area(), "Settings");
+
+    window.press("f6");
+    assert!(window.is_there("host-form-title"));
+    window.press("ctrl-shift-l");
+    assert!(window.is_locked());
+}
+
+#[gpui_kit::test]
+async fn asks_no_longer_once_another_device_has_settled_it(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = open(cx).await;
+    record(&mut window, "new-host", "ctrl-shift-l");
+    assert!(window.is_there("use-here"));
+    window.change_elsewhere(|contents| {
+        let own = &mut contents.shortcuts.other;
+        own.insert("lock".to_owned(), Some("f9".to_owned()));
+    });
+    assert!(!window.is_there("use-here"));
+    assert_eq!(keys(&mut window, "lock"), "F9");
 }
 
 #[gpui_kit::test]
@@ -187,7 +231,7 @@ async fn stops_recording_when_the_user_goes_elsewhere(cx: &mut TestAppContext) {
     assert!(window.palette().is_some());
     window.press("escape");
 
-    open_settings(&mut window);
+    window.click_area("Settings");
     click(&mut window, "new-host", "change");
     // The keys belong to the other command now.
     click(&mut window, "new-session", "change");
@@ -206,7 +250,6 @@ async fn stops_recording_when_the_user_goes_elsewhere(cx: &mut TestAppContext) {
     assert!(window.palette().is_some());
 }
 
-/// The terminal gets keys that are no longer a shortcut, and loses those that are one.
 #[gpui_kit::test]
 async fn warns_about_keys_that_programs_use(cx: &mut TestAppContext) {
     run_on(OperatingSystem::Linux, cx);
@@ -288,7 +331,7 @@ async fn applies_as_soon_as_the_vault_is_open(cx: &mut TestAppContext) {
     let dir = data_dir_with_vault();
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
-    open_settings(&mut window);
+    window.click_area("Settings");
     record(&mut window, "new-host", "f6");
     window.close();
     cx.update(|cx| cx.clear_key_bindings());
@@ -307,7 +350,7 @@ async fn everything_can_be_reached_without_a_shortcut(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let mut window = Window::open(target("no-shortcuts", port), cx).await;
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     for row in ["open-command-palette", "quit"] {
         click(&mut window, row, "remove");
     }

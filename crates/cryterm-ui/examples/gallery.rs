@@ -57,20 +57,6 @@ const ANSI_NAMES: [&str; 16] = [
     "Bright white",
 ];
 
-const TERMINAL_THEMES: [(&str, &TerminalColors); 11] = [
-    ("CryTerm", &terminal_themes::CRYTERM),
-    ("Dracula", &terminal_themes::DRACULA),
-    ("Nord", &terminal_themes::NORD),
-    ("Tokyo Night", &terminal_themes::TOKYO_NIGHT),
-    ("One Dark", &terminal_themes::ONE_DARK),
-    ("Gruvbox dark", &terminal_themes::GRUVBOX_DARK),
-    ("Gruvbox light", &terminal_themes::GRUVBOX_LIGHT),
-    ("Solarized dark", &terminal_themes::SOLARIZED_DARK),
-    ("Solarized light", &terminal_themes::SOLARIZED_LIGHT),
-    ("Catppuccin Mocha", &terminal_themes::CATPPUCCIN_MOCHA),
-    ("Catppuccin Latte", &terminal_themes::CATPPUCCIN_LATTE),
-];
-
 const FONT_SIZES: [(&str, Pixels); 5] = [
     ("FONT_SIZE_S", tokens::FONT_SIZE_S),
     ("FONT_SIZE_M", tokens::FONT_SIZE_M),
@@ -175,7 +161,7 @@ fn color(name: &'static str, color: Color) -> Div {
 }
 
 /// The colors of a theme in the order of [`ANSI_NAMES`], below text in its colors.
-fn terminal_theme(name: &'static str, colors: &TerminalColors) -> Div {
+fn terminal_theme(colors: &TerminalColors) -> Div {
     let swatches = |colors: &[Color]| {
         let swatches = colors.iter().map(|&color| {
             div()
@@ -200,7 +186,7 @@ fn terminal_theme(name: &'static str, colors: &TerminalColors) -> Div {
             div()
                 .flex()
                 .items_center()
-                .child(name)
+                .child(colors.name)
                 .child(
                     div()
                         .ml(tokens::SPACE_S)
@@ -326,7 +312,7 @@ impl Render for Gallery {
             .into_iter()
             .zip(tokens::ANSI)
             .map(|(name, value)| color(name, value));
-        let themes = TERMINAL_THEMES.map(|(name, colors)| terminal_theme(name, colors));
+        let themes = terminal_themes::ALL.map(terminal_theme);
         let fixed_width_fonts = self.fixed_width_fonts.iter().map(|family| {
             div()
                 .font_family(family.clone())

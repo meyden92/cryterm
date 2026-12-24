@@ -131,7 +131,7 @@ impl OpenTabsKeeper {
             restoring: Restoring::Waiting,
             terminals: HashMap::new(),
             open: no_tabs(),
-            saved: Some(no_tabs()),
+            saved: None,
             outcome: Outcome::default(),
             saving_tabs: Task::ready(()),
             tab_changes: Vec::new(),
@@ -176,8 +176,6 @@ impl OpenTabsKeeper {
         let former = former.take();
         self.restoring = Restoring::Done;
         if let Some(Former { tabs, histories }) = former {
-            // A crash may have left more behind than belongs to them.
-            self.saved = None;
             let show_history = |id, terminal: &mut TerminalView, cx: &mut Context<TerminalView>| {
                 if let Some(history) = histories.get(&id) {
                     terminal.show_history(history, cx);
@@ -192,6 +190,7 @@ impl OpenTabsKeeper {
             self.terminals = restored.collect();
         }
         self.follow(cx);
+        // A crash may have left more behind than belongs to them.
         self.save_tabs(cx);
     }
 
@@ -363,20 +362,21 @@ impl Unsaved {
 impl Outcome {
     /// Logs only the first of several failures, because the next attempt comes soon.
     fn note(&self, result: Result<(), VaultError>) {
+        let Err(error) = result else {
+            return;
+        };
         let mut failure = self.0.lock().unwrap();
-        match result {
-            Ok(()) => failure.is_logged = false,
-            Err(error) => {
-                failure.is_new = true;
-                if !mem::replace(&mut failure.is_logged, true) {
-                    tracing::error!("the open tabs are not saved: {error}");
-                }
-            }
+        failure.is_new = true;
+        if !mem::replace(&mut failure.is_logged, true) {
+            tracing::error!("the open tabs are not saved: {error}");
         }
     }
 
+    /// Whether something has failed since the last time.
     fn take_failure(&self) -> bool {
-        mem::take(&mut self.0.lock().unwrap().is_new)
+        let mut failure = self.0.lock().unwrap();
+        failure.is_logged &= failure.is_new;
+        mem::take(&mut failure.is_new)
     }
 }
 

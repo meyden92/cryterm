@@ -144,7 +144,6 @@ fn yes_or_no(is_so: bool) -> String {
 }
 
 /// What the terminals connect to, from left to right and from top to bottom.
-/// What the terminals connect to, in their order.
 pub(crate) fn terminal_names(layout: &Layout<SavedTerminal>, contents: &Contents) -> Vec<String> {
     let names = layout.terminals().map(|terminal| match terminal {
         SavedTerminal::Host(id) => name_of_host(*id, contents).unwrap_or("deleted host".to_owned()),

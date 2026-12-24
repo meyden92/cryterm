@@ -231,6 +231,12 @@ impl<'a> Window<'a> {
     /// Presses the mouse button on a tab and moves the tab, without letting go.
     pub fn start_dragging_tab(&mut self, position: usize) {
         let from = self.tab_bounds(position).center();
+        self.start_dragging(from);
+    }
+
+    /// The same for whatever is at this place.
+    pub fn start_dragging(&mut self, from: Point<Pixels>) {
+        self.draw();
         let pressed_button = Some(MouseButton::Left);
         let down = MouseDownEvent {
             button: MouseButton::Left,
@@ -324,6 +330,26 @@ impl<'a> Window<'a> {
         self.dispatch(KeyUpEvent {
             keystroke: Keystroke::parse(key).unwrap(),
         });
+    }
+
+    /// Presses a key without letting it go. The second time, the system repeats it.
+    pub fn key_down(&mut self, key: &'static str) {
+        let keystroke = self.keystroke(key);
+        self.dispatch(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        });
+    }
+
+    pub fn key_up(&mut self, key: &'static str) {
+        let keystroke = self.keystroke(key);
+        self.dispatch(KeyUpEvent { keystroke });
+    }
+
+    fn keystroke(&mut self, key: &str) -> Keystroke {
+        let system = self.update(|_, cx| cx.platform_info().os);
+        Keystroke::parse_with_os(key, system).unwrap()
     }
 
     /// Whether something hangs on the pointer. GPUI draws it above everything
@@ -670,6 +696,17 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Moves the keyboard to an element of this terminal.
+    pub fn focus_in_pane(&mut self, name: &str, element: &'static str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| {
+            while window.within(id.clone()).find(element).focused() != Some(true) {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
+        });
+    }
+
     /// Clicks an element of this terminal.
     pub fn click_in_pane(&mut self, name: &str, element: &'static str) {
         let id = self.pane_id(name);
@@ -772,6 +809,10 @@ impl<'a> Window<'a> {
 
     /// See [`Window::click_and_go_on`].
     pub fn click_area_and_go_on(&mut self, name: &str) {
+        if name == "Settings" {
+            // All sections are in view, so that the tests need not scroll.
+            self.resize(1280., 5000.);
+        }
         self.draw();
         self.update(|window, cx| {
             let item = window.within("navigation").find_by_label(name);
@@ -944,6 +985,19 @@ impl<'a> Window<'a> {
             _ => other,
         };
         self.press(keys);
+    }
+
+    /// Holds a key down until it has repeated twice.
+    pub fn hold(&mut self, keys: &'static str) {
+        let keystroke = Keystroke::parse(keys).unwrap();
+        for is_held in [false, true, true] {
+            self.dispatch(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        self.dispatch(KeyUpEvent { keystroke });
     }
 
     pub fn press_shortcut(&mut self, letter: &str) {

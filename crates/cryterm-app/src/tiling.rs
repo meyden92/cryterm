@@ -112,6 +112,10 @@ pub(crate) fn move_divider<T>(
     to: Pixels,
     length: Pixels,
 ) {
+    // The terminal behind the divider may be closed while the user drags it.
+    if after + 1 >= parts.len() {
+        return;
+    }
     let mut ends: Vec<_> = fractions(parts)
         .scan(0., |end, fraction| {
             *end += fraction;

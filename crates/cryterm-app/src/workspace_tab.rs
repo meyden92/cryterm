@@ -4,9 +4,9 @@ use cryterm_terminal::{TerminalViewEvent, UserInput};
 use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, Workspace, WorkspaceId, WorkspaceView};
 use gpui_kit::{
-    Along, Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId,
-    EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, Pixels, Render, Role, ScrollHandle,
-    SharedString, Size, Subscription, TestSupportExt, Window,
+    Along, Anchor, AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity,
+    EntityId, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render,
+    Role, ScrollHandle, SharedString, Size, Subscription, TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::{
     Command, Run, TerminalPane, Workspaces,
-    risk_bar::{RiskBar, RiskQuestion},
+    risk_bar::{Answer, RiskBar, RiskQuestion},
     risky_input::Risk,
     row_selection::RowSelection,
     tab_drag::TabDrag,
@@ -82,6 +82,9 @@ pub struct WorkspaceTab {
     layout: Layout<TerminalPane>,
     /// The terminal that has the keyboard as long as the tab is shown.
     active: EntityId,
+    /// The active one when the user last pressed the mouse, which may make another one
+    /// active.
+    active_before_press: EntityId,
     view: WorkspaceView,
     /// The Workspace that the tab belongs to. The user may have deleted it since.
     saved_as: Option<WorkspaceId>,
@@ -91,8 +94,9 @@ pub struct WorkspaceTab {
     area: Bounds<Pixels>,
     /// What waits for the answer to this question.
     held: Option<(Held, Entity<RiskBar>)>,
-    /// Whether nothing was entered since the last answer.
-    has_answered: bool,
+    /// The key of the last answer while it is still down. Repeated, it would go to the
+    /// terminal.
+    answered_with: Option<&'static str>,
     /// The terminals that get what the user enters in one of them. None while Broadcast
     /// is off, and otherwise at least two.
     participants: HashSet<EntityId>,
@@ -121,6 +125,7 @@ impl WorkspaceTab {
         let followed = followed.map(|terminal| Self::follow(terminal, window, cx));
         Self {
             active,
+            active_before_press: active,
             followed: followed.collect(),
             layout,
             view: WorkspaceView::Split,
@@ -128,7 +133,7 @@ impl WorkspaceTab {
             workspaces,
             area: Bounds::default(),
             held: None,
-            has_answered: false,
+            answered_with: None,
             participants: HashSet::new(),
             drop_place: None,
             rows: RowSelection::default(),
@@ -180,12 +185,14 @@ impl WorkspaceTab {
         if self.held.is_some() {
             return self.focus(window, cx);
         }
-        // The keys of the answer may still be down.
-        let is_held = matches!(input, UserInput::Key(event) if event.is_held);
-        if self.has_answered && is_held {
+        let key = match input {
+            UserInput::Key(event) => Some(event.keystroke.key.as_str()),
+            _ => None,
+        };
+        if self.answered_with.is_some() && key == self.answered_with {
             return;
         }
-        self.has_answered = false;
+        let enter_is_down = key == Some("enter");
         // The user has chosen the terminal for it.
         let is_snippet = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
         let to = self
@@ -203,7 +210,8 @@ impl WorkspaceTab {
         match risks.into_iter().reduce(Risk::and) {
             Some(risk) => {
                 let question = RiskQuestion::Input(risk, hosts);
-                self.hold_back(Held::Input(to, input.clone()), question, window, cx);
+                let held = Held::Input(to, input.clone());
+                self.hold_back(held, question, enter_is_down, window, cx);
             }
             None => {
                 for terminal in to {
@@ -217,23 +225,24 @@ impl WorkspaceTab {
         &mut self,
         held: Held,
         question: RiskQuestion,
+        enter_is_down: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let tab = cx.weak_entity();
-        let on_answer = move |confirmed, window: &mut Window, cx: &mut App| {
+        let on_answer = move |answer: Answer, window: &mut Window, cx: &mut App| {
             // Fails when the tab is gone.
-            let _ = tab.update(cx, |tab, cx| tab.answer(confirmed, window, cx));
+            let _ = tab.update(cx, |tab, cx| tab.answer(&answer, window, cx));
         };
-        let bar = cx.new(|cx| RiskBar::new(question, on_answer, window, cx));
+        let bar = cx.new(|cx| RiskBar::new(question, enter_is_down, on_answer, window, cx));
         self.held = Some((held, bar));
         cx.notify();
     }
 
-    fn answer(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.discard_held(window, cx);
-        self.has_answered = true;
-        match held.filter(|_| confirmed) {
+        self.answered_with = answer.key;
+        match held.filter(|_| answer.is_yes) {
             Some(Held::Input(terminals, input)) => {
                 for terminal in terminals {
                     terminal.send(&input, cx);
@@ -303,7 +312,7 @@ impl WorkspaceTab {
             true => self.broadcast_to(&terminals, cx),
             false => {
                 let question = RiskQuestion::Broadcast(production);
-                self.hold_back(Held::Broadcast(terminals), question, window, cx);
+                self.hold_back(Held::Broadcast(terminals), question, false, window, cx);
             }
         }
     }
@@ -529,6 +538,7 @@ impl WorkspaceTab {
         let layout = self.layout.clone();
         self.layout = layout.without(|terminal| terminal.id() == id)?;
         self.discard_held(window, cx);
+        self.drop_place = None;
         self.followed.retain(|followed| followed.id != id);
         self.set_takes_part(id, false, cx);
         if self.active == id {
@@ -555,6 +565,7 @@ impl WorkspaceTab {
             self.focus(window, cx);
         } else {
             self.discard_held(window, cx);
+            self.drop_place = None;
         }
         for terminal in self.layout.terminals() {
             terminal.set_shown(shown, window, cx);
@@ -834,9 +845,13 @@ impl WorkspaceTab {
             .accessibility_label(label.clone())
             .tooltip(label)
             .disabled(!terminal.is_live(cx))
-            .on_click(cx.listener(move |tab, _, window, cx| {
+            .on_click(cx.listener(move |tab, click, window, cx| {
                 tab.discard_held(window, cx);
                 tab.set_takes_part(id, !takes_part, cx);
+                // Whoever takes out a terminal does not want to type there next.
+                if let ClickEvent::Mouse(_) = click {
+                    tab.activate(tab.active_before_press, window, cx);
+                }
                 tab.focus(window, cx);
             }))
     }
@@ -879,14 +894,15 @@ impl WorkspaceTab {
         is_alone: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let tab = cx.weak_entity();
+        let (tab, id) = (cx.weak_entity(), terminal.id());
         let menu = Button::new("terminal-menu")
             .ghost()
             .small()
             .icon(IconName::Ellipsis)
             .accessibility_label(format!("Menu for {}", terminal.title(cx)))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                // The press on the button has made its terminal the active one.
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                // All of it is about the active one. The keyboard opens the menu of any.
+                let _ = tab.update(cx, |tab, cx| tab.activate(id, window, cx));
                 let can_split = |side| {
                     let tab = tab.upgrade();
                     tab.is_some_and(|tab| tab.read(cx).can_split(side))
@@ -1014,6 +1030,14 @@ impl Render for WorkspaceTab {
         let broadcast = self.is_broadcasting().then(|| self.broadcast_bar(cx));
         div()
             .size_full()
+            .capture_any_mouse_down(cx.listener(|tab, _, _, _| {
+                tab.active_before_press = tab.active;
+            }))
+            .capture_key_up(cx.listener(|tab, event: &KeyUpEvent, _, _| {
+                if tab.answered_with == Some(event.keystroke.key.as_str()) {
+                    tab.answered_with = None;
+                }
+            }))
             .flex()
             .flex_col()
             .children(broadcast)

@@ -37,6 +37,25 @@ pub(crate) enum Scope {
     Host,
 }
 
+/// Radio buttons for a value. At a Host, the first one is to have none of its own.
+impl Scope {
+    /// The value that the button at this index stands for.
+    fn position(self, index: usize) -> Option<usize> {
+        match self {
+            Self::Global => Some(index),
+            Self::Host => index.checked_sub(1),
+        }
+    }
+
+    /// The button that stands for the value at this position.
+    fn index(self, position: Option<usize>) -> Option<usize> {
+        match self {
+            Self::Global => position,
+            Self::Host => Some(position.map_or(0, |position| position + 1)),
+        }
+    }
+}
+
 /// The user has chosen this value, and nothing else.
 pub(crate) struct Chosen(pub OwnTerminalSettings);
 
@@ -309,19 +328,15 @@ impl TerminalSettingsForm {
     fn cursor_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         const SHAPES: [CursorShape; 3] =
             [CursorShape::Block, CursorShape::Bar, CursorShape::Underline];
-        let is_global = self.scope == Scope::Global;
+        let scope = self.scope;
         let own = self.own.cursor;
         let shapes = SHAPES.map(|shape| cursor_shape_name(shape).to_owned());
         let choice = self.radio_group("cursor", shapes, &cursor_name(self.global.cursor));
         let chosen = own.and_then(|own| SHAPES.iter().position(|shape| *shape == own.shape));
         let choice = choice
-            .selected_index(self.selected(chosen))
+            .selected_index(scope.index(chosen))
             .on_change(cx.listener(move |form, index: &usize, window, cx| {
-                let index = if is_global {
-                    Some(*index)
-                } else {
-                    index.checked_sub(1)
-                };
+                let index = scope.position(*index);
                 let blinks = form.settings().cursor.blinks;
                 let cursor = index.map(|index| CursorStyle {
                     shape: SHAPES[index],
@@ -346,19 +361,15 @@ impl TerminalSettingsForm {
 
     fn backspace_choice(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         const KINDS: [Backspace; 2] = [Backspace::Delete, Backspace::ControlH];
-        let is_global = self.scope == Scope::Global;
+        let scope = self.scope;
         let kinds = KINDS.map(|kind| backspace_name(kind).to_owned());
         let choice = self.radio_group("backspace", kinds, backspace_name(self.global.backspace));
         let chosen = self.own.backspace;
         let chosen = chosen.and_then(|own| KINDS.iter().position(|kind| *kind == own));
         let choice = choice
-            .selected_index(self.selected(chosen))
+            .selected_index(scope.index(chosen))
             .on_change(cx.listener(move |form, index: &usize, window, cx| {
-                let index = if is_global {
-                    Some(*index)
-                } else {
-                    index.checked_sub(1)
-                };
+                let index = scope.position(*index);
                 form.choose(|own| own.backspace = index.map(|it| KINDS[it]), window, cx);
             }));
         labelled("Backspace sends", choice).child(
@@ -386,14 +397,6 @@ impl TerminalSettingsForm {
             .map(|name| Radio::new(SharedString::from(name.clone())).label(name));
         let radios = same.into_iter().chain(radios);
         radios.fold(RadioGroup::vertical(id), RadioGroup::child)
-    }
-
-    /// Which radio button stands for the value at this place, or for none.
-    fn selected(&self, position: Option<usize>) -> Option<usize> {
-        match (self.scope, position) {
-            (Scope::Global, position) => position,
-            (Scope::Host, position) => Some(position.map_or(0, |position| position + 1)),
-        }
     }
 }
 

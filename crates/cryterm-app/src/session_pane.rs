@@ -127,6 +127,8 @@ struct Return {
     reason: SharedString,
     /// When the next attempt begins. `None` during one, and while the Vault is locked.
     due: Option<Instant>,
+    /// Whether the user has begun this attempt, and so can be asked.
+    is_by_hand: bool,
 }
 
 /// The user wants to connect again. Whoever owns the terminal does that with
@@ -187,7 +189,6 @@ pub struct SessionPane {
     /// Set as long as the session is connected.
     running: Option<Running>,
     /// Set from a lost connection on until the session is connected again or gives up.
-    /// An attempt that the user begins takes it away.
     coming_back: Option<Return>,
     backoff: Backoff,
     snippet: SnippetToRun,
@@ -225,7 +226,14 @@ impl SessionPane {
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
-            pane.is_unsaved &= !pane.hosts.read(cx).is_known(pane.host.id, cx);
+            let hosts = pane.hosts.read(cx);
+            pane.is_unsaved &= !hosts.is_known(pane.host.id, cx);
+            // It gets another ID when this device joins a sync that has the same Host.
+            if !pane.is_unsaved
+                && let Some(id) = hosts.saved_as(&pane.host, cx)
+            {
+                pane.host.id = id;
+            }
             pane.follow_terminal_settings(cx);
             pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
@@ -305,8 +313,8 @@ impl SessionPane {
 
     /// Whether nothing connects to the Host before it is restored from the Trash.
     fn is_kept_back(&self, cx: &App) -> bool {
-        let host = self.hosts.read(cx).current(&self.host, cx);
-        self.state == SessionState::NotBegun && host.deleted_at.is_some()
+        let host = self.hosts.read(cx).find(self.host.id, cx);
+        self.state == SessionState::NotBegun && host.is_some_and(|host| host.deleted_at.is_some())
     }
 
     /// Connects as if the user had begun it, if the Host is not in the Trash and there is
@@ -332,6 +340,7 @@ impl SessionPane {
             self.coming_back = Some(Return {
                 reason: "The session ended with the app.".into(),
                 due: None,
+                is_by_hand: false,
             });
             self.connect_by_itself(window, cx);
         }
@@ -357,9 +366,10 @@ impl SessionPane {
         (!names.is_empty()).then(|| names.join(ARROW))
     }
 
-    /// Whether the user counts the Host as one now, whatever it was at the beginning.
+    /// Whether the user counts the Host as one now, whatever it was at the beginning. One
+    /// that is gone from the Vault stays what it was.
     pub(crate) fn is_production(&self, cx: &App) -> bool {
-        self.hosts.read(cx).is_production(self.host.id, cx)
+        self.hosts.read(cx).current(&self.host, cx).is_production
     }
 
     /// The name of the terminal, by which the Sessions of a Host can be told apart.
@@ -474,6 +484,12 @@ impl SessionPane {
         self.session_events = Task::ready(());
     }
 
+    /// Whether nobody watches the attempt.
+    fn goes_by_itself(&self) -> bool {
+        let coming_back = self.coming_back.as_ref();
+        coming_back.is_some_and(|coming_back| !coming_back.is_by_hand)
+    }
+
     /// The session is over and does not come back by itself.
     fn give_up(&mut self, state: SessionState) {
         self.coming_back = None;
@@ -555,7 +571,11 @@ impl SessionPane {
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.host = self.hosts.read(cx).current(&self.host, cx).clone();
-        self.coming_back = None;
+        // If it fails, the attempts go on.
+        if let Some(coming_back) = &mut self.coming_back {
+            coming_back.due = None;
+            coming_back.is_by_hand = true;
+        }
         self.snippet = SnippetToRun::None;
         self.connect(Start::ByHand, window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
@@ -588,7 +608,11 @@ impl SessionPane {
         self.state = SessionState::WaitingToReconnect;
         let now = cx.background_executor().now();
         let due = (!self.locked).then(|| now + self.backoff.next_wait());
-        self.coming_back = Some(Return { reason, due });
+        self.coming_back = Some(Return {
+            reason,
+            due,
+            is_by_hand: false,
+        });
         let Some(due) = due else {
             return;
         };
@@ -678,10 +702,10 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionEvent::HostKey { stop, .. } if self.coming_back.is_some() => {
+            SessionEvent::HostKey { stop, .. } if self.goes_by_itself() => {
                 self.leave_to_user(stop, Need::HostKey, window, cx);
             }
-            SessionEvent::LoginQuestion { stop, prompt } if self.coming_back.is_some() => {
+            SessionEvent::LoginQuestion { stop, prompt } if self.goes_by_itself() => {
                 let need = match prompt.question() {
                     LoginQuestion::Password(_) => Need::Password,
                     LoginQuestion::FromHost { .. } => Need::Answer,
@@ -980,7 +1004,7 @@ impl Render for SessionPane {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ReconnectRequested))),
                 )
         });
-        let coming_back = self.coming_back.as_ref().map(|Return { reason, due }| {
+        let coming_back = self.coming_back.as_ref().map(|Return { reason, due, .. }| {
             let now = cx.background_executor().now();
             let next = match due {
                 Some(due) => {

@@ -5,8 +5,8 @@ use std::{rc::Rc, time::Instant};
 
 use cryterm_ui::{ProductionMark, tokens};
 use gpui_kit::{
-    App, Context, FocusHandle, Hsla, IntoElement, KeyBinding, KeyDownEvent, OperatingSystem,
-    Render, Role, SharedString, TestSupportExt, Window, actions,
+    App, Context, FocusHandle, Hsla, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
+    OperatingSystem, Render, Role, SharedString, TestSupportExt, Window, actions,
     component::{ActiveTheme, Sizable, button::Button, kbd::Kbd},
     div,
     prelude::*,
@@ -38,7 +38,14 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
-type OnAnswer = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+/// What the user has decided.
+pub(crate) struct Answer {
+    pub is_yes: bool,
+    /// The key with which they did. It is still down.
+    pub key: Option<&'static str>,
+}
+
+type OnAnswer = Rc<dyn Fn(Answer, &mut Window, &mut App)>;
 
 /// What a bar asks about, with the names of the production Hosts that it is about.
 pub(crate) enum RiskQuestion {
@@ -54,14 +61,17 @@ pub(crate) struct RiskBar {
     on_answer: OnAnswer,
     focus: FocusHandle,
     since: Instant,
+    /// The Enter that this is about is still down. Repeated together with Ctrl, it
+    /// would confirm itself.
+    enter_is_down: bool,
 }
 
 impl RiskBar {
-    /// Takes the keyboard. `on_answer` gets whether the user has confirmed it, and has to
-    /// take the bar away.
+    /// Takes the keyboard. `on_answer` has to take the bar away.
     pub fn new(
         question: RiskQuestion,
-        on_answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+        enter_is_down: bool,
+        on_answer: impl Fn(Answer, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -72,6 +82,7 @@ impl RiskBar {
             on_answer: Rc::new(on_answer),
             focus,
             since: cx.background_executor().now(),
+            enter_is_down,
         }
     }
 
@@ -123,12 +134,13 @@ impl Render for RiskBar {
         label.extend(shown.iter().map(|line| line.to_string()));
         label.extend(more.clone());
         label.push(rule.to_string());
-        let answer = |confirmed| {
+        let answer = |is_yes, key| {
             let on_answer = self.on_answer.clone();
-            move |window: &mut Window, cx: &mut App| on_answer(confirmed, window, cx)
+            move |window: &mut Window, cx: &mut App| on_answer(Answer { is_yes, key }, window, cx)
         };
-        let (confirm, discard, escape) = (answer(true), answer(false), answer(false));
-        let confirm_by_key = confirm.clone();
+        let (confirm, discard) = (answer(true, None), answer(false, None));
+        let (confirm_by_key, escape) = (answer(true, Some("enter")), answer(false, Some("escape")));
+        let enter_is_down = self.enter_is_down;
         let since = self.since;
         let lines = shown.iter().map(|line| {
             let line = line.clone();
@@ -141,7 +153,17 @@ impl Render for RiskBar {
             .key_context(KEY_CONTEXT)
             .role(Role::Alert)
             .aria_label(label.join("\n"))
-            .on_action(move |_: &ConfirmRisky, window, cx| confirm_by_key(window, cx))
+            .capture_key_up(cx.listener(|bar, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "enter" {
+                    bar.enter_is_down = false;
+                    cx.notify();
+                }
+            }))
+            .on_action(move |_: &ConfirmRisky, window, cx| {
+                if !enter_is_down {
+                    confirm_by_key(window, cx);
+                }
+            })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     cx.stop_propagation();

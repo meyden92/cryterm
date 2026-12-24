@@ -80,7 +80,13 @@ Settings > Production hosts lists all patterns that come with the app, and there
 
 A [snippet](#snippets) needs the same confirmation there, whether you insert it or run it and whatever it does. On several hosts, you confirm it once for all of them. If a host is marked only while it is still connecting, the snippet does not run there, and its terminal says so.
 
-This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice what an alias or a script does, what you type into a full screen program such as `vim`, or an `ssh` to a production host from a [local shell](#local-shells) or from another host.
+This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice:
+
+- what an alias, a script or a shortcut of the shell such as `!!` does
+- a command over several lines, of which it only checks the one with the cursor
+- a command from the history of the shell or completed with Tab, if you press Enter before the host has shown it
+- what you type or paste into a full screen program such as `vim`, which includes everything inside `tmux` and `screen`
+- an `ssh` to a production host from a [local shell](#local-shells) or from another host
 
 ### Quick connect
 
@@ -345,10 +351,10 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
 | Open a local shell | `⌘T` | `Ctrl+Shift+T` |
-| Split right, split below | `⌘D`, `⌘⇧D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
-| Go to the terminal on that side | `⌘⌥` with an arrow key | `Ctrl+Shift` with an arrow key |
-| Show one terminal large, or all of them again | `⌘⇧M` | `Ctrl+Shift+M` |
-| Type into all terminals of the tab, or only into one again | `⌘⇧I` | `Ctrl+Shift+I` |
+| Split right, split below | `⌘D`, `⇧⌘D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
+| Go to the terminal on that side | `⌥⌘` with an arrow key | `Ctrl+Shift` with an arrow key |
+| Show one terminal large, or all of them again | `⇧⌘M` | `Ctrl+Shift+M` |
+| Type into all terminals of the tab, or only into one again | `⇧⌘I` | `Ctrl+Shift+I` |
 | Save the tab as a workspace | `⌘S` | `Ctrl+Shift+S` |
 | Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |

@@ -186,10 +186,8 @@ pub fn shown_names(window: &mut Window) -> Vec<String> {
     window.vault(|vault, _| host_names(vault.contents().unwrap()))
 }
 
-/// Opens the settings, where everything is in reach without scrolling.
 pub fn open_settings(window: &mut Window) {
     window.click_area("Settings");
-    window.resize(1280., 2000.);
 }
 
 /// Signs in at the server until it is clear that the Vault is there already.

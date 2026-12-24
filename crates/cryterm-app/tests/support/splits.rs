@@ -15,6 +15,9 @@ pub const PASSWORD: &str = "secret";
 pub const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
 pub const SPLIT_BELOW: Keys = ("cmd-shift-d", "ctrl-shift-e");
 
+pub const BROADCAST: Keys = ("cmd-shift-i", "ctrl-shift-i");
+pub const FOCUS_MODE: Keys = ("cmd-shift-m", "ctrl-shift-m");
+
 /// Hosts with these names that all take [`PASSWORD`].
 pub fn start<const N: usize>(test: &str, names: [&str; N]) -> [(LoginHost, VaultHost); N] {
     names.map(|name| {

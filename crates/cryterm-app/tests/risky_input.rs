@@ -7,7 +7,8 @@ use gpui_kit::{KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
 use support::{
     log::Log,
     login_host::LoginHost,
-    session::{Keys, PASSWORD as VAULT_PASSWORD, Window},
+    session::{PASSWORD as VAULT_PASSWORD, Window},
+    splits::SPLIT_RIGHT,
     test_host::TestHost,
     vault_host::VaultHost,
 };
@@ -15,7 +16,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 const PASSWORD: &str = "secret";
 const CONFIRM: &str = "secondary-enter";
-const SPLIT_RIGHT: Keys = ("cmd-d", "ctrl-shift-d");
 const TIME_TO_READ: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn production(mut host: VaultHost) -> VaultHost {
@@ -214,6 +214,37 @@ async fn sends_a_command_once_and_only_when_confirmed(cx: &mut TestAppContext) {
     assert_typed(&mut window, &host, "\rx\r");
 }
 
+/// Not every system tells which keys are repeated.
+#[gpui_kit::test]
+async fn takes_keys_that_stay_down_for_no_answer(cx: &mut TestAppContext) {
+    let host = LoginHost::new("risky-held", PASSWORD);
+    let mut window = connected(production(host.target("atlas")), cx).await;
+    show_line(&mut window, &host, "$ reboot");
+    for _ in 0..4 {
+        window.key_down(CONFIRM);
+    }
+    assert_asks(&mut window);
+    window.key_up(CONFIRM);
+    for _ in 0..4 {
+        window.key_down(CONFIRM);
+        window.key_down("enter");
+    }
+    assert_eq!(question(&mut window), None);
+    assert_typed(&mut window, &host, "\r");
+    window.key_up("enter");
+
+    window.press("enter");
+    for _ in 0..4 {
+        window.key_down("escape");
+    }
+    assert_eq!(question(&mut window), None);
+    window.key_up("escape");
+    assert_typed(&mut window, &host, "\r");
+    // From now on, they are keys like any other.
+    window.press("escape");
+    assert_typed(&mut window, &host, "\r\x1b");
+}
+
 #[gpui_kit::test]
 async fn asks_about_typed_text_that_the_host_has_not_shown(cx: &mut TestAppContext) {
     let log = Log::default();
@@ -247,6 +278,12 @@ async fn asks_about_typed_text_that_the_host_has_not_shown(cx: &mut TestAppConte
         assert_eq!(question(&mut window), None, "after {key}");
         window.input("reboot");
     }
+    // Some shells run the line with this one.
+    window.press("ctrl-u");
+    window.input("reboot");
+    window.press("ctrl-o");
+    assert_asks(&mut window);
+    window.press("escape");
     // A pasted word counts as well.
     window.press("ctrl-u");
     window.paste("reboot".to_owned());
@@ -357,7 +394,6 @@ async fn follows_the_mark_and_the_own_patterns(cx: &mut TestAppContext) {
 async fn changes_the_own_patterns_in_the_settings(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
-    window.resize(1200., 6000.);
     let built_in = window.label("Containers").unwrap();
     assert!(built_in.contains("docker compose * down"), "{built_in}");
     let own = |window: &mut Window| {

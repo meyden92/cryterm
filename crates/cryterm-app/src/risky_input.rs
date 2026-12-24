@@ -161,8 +161,9 @@ impl Typed {
             UserInput::Run(_) => return self.clear(),
             UserInput::Text(_) | UserInput::Paste(_) | UserInput::Insert(_) => "",
         };
-        // Ctrl+C and Ctrl+U.
-        let clears = matches!(key, "up" | "down" | "escape") || matches!(bytes, [0x03 | 0x15]);
+        // Ctrl+C, Ctrl+U and Ctrl+O, with which some shells run the line.
+        let clears =
+            matches!(key, "up" | "down" | "escape") || matches!(bytes, [0x03 | 0x15 | 0x0f]);
         if clears {
             return self.clear();
         }
@@ -205,7 +206,10 @@ impl Typed {
             // The user has confirmed the Snippet before.
             UserInput::Insert(_) | UserInput::Run(_) => None,
             UserInput::Key(_) | UserInput::Text(_) => {
-                if !bytes.contains(&b'\r') && !bytes.contains(&b'\n') {
+                if !bytes
+                    .iter()
+                    .any(|byte| matches!(byte, b'\r' | b'\n' | 0x0f))
+                {
                     return None;
                 }
                 let new = str::from_utf8(bytes).unwrap_or_default();
