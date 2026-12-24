@@ -197,7 +197,7 @@ async fn a_lost_device_cannot_keep_its_access_by_being_faster_every_time() {
     assert_eq!(lost.stopped().await, PROVED);
 }
 
-/// It would only have to say so to make every device delete its Vault.
+/// It would only have to say so to lock every device out of its Vault.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]
 async fn the_server_alone_cannot_prove_a_removal() {

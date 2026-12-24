@@ -212,11 +212,19 @@ impl Vault {
     }
 
     /// Also answers `WrongSecret` if the content was changed but kept its length.
-    /// [`Vault::unlock`] tells that apart.
+    /// [`Vault::unlock`] tells that apart. The key of a device that is locked out counts as
+    /// wrong too.
     pub fn unlock_with_key(dir: &Path, key: &VaultKey) -> Result<Self, VaultError> {
         let lock = folder::lock(dir)?;
         let file = folder::read(dir)?;
-        let contents = file.decrypt(key).ok_or(VaultError::WrongSecret)??;
+        let contents: Contents = file.decrypt(key).ok_or(VaultError::WrongSecret)??;
+        if contents
+            .sync
+            .as_ref()
+            .is_some_and(|sync| sync.is_locked_out)
+        {
+            return Err(VaultError::WrongSecret);
+        }
         let key = VaultKey::from_bytes(key.as_bytes());
         Ok(Self::open(dir, lock, file, key, contents))
     }
@@ -819,6 +827,7 @@ impl Contents {
             base: None,
             sent: None,
             pending_key: None,
+            is_locked_out: false,
         });
         header
     }

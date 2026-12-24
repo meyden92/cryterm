@@ -73,6 +73,8 @@ pub(crate) struct LockScreen {
     too_short: bool,
     /// A form has set a new Master Password, but the Vault was locked right after that.
     has_new_password: bool,
+    /// Another device has removed this one, which has locked the Vault.
+    was_removed: bool,
     own_question: OwnQuestion,
     _subscriptions: [Subscription; 4],
 }
@@ -83,6 +85,7 @@ impl LockScreen {
         vault: Entity<VaultState>,
         sessions: Entity<Sessions>,
         is_locked_by_hand: bool,
+        was_removed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -135,6 +138,7 @@ impl LockScreen {
             focus_handle: cx.focus_handle(),
             too_short: false,
             has_new_password: false,
+            was_removed,
             own_question: match is_locked_by_hand {
                 true => OwnQuestion::AfterReturn,
                 false => OwnQuestion::Due,
@@ -349,6 +353,11 @@ impl LockScreen {
                 "The new master password is set. Unlock the vault with it to see the new \
                  recovery code.",
             ))
+        });
+        let form = form.when(self.was_removed, |form| {
+            let text = "Another device of yours has removed this one. Only the recovery code \
+                        opens the vault here now.";
+            form.child(named_problem("was-removed", text))
         });
         let form = match is_synced {
             true => self.sign_in_parts(form, cx),

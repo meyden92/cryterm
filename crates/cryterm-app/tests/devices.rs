@@ -5,14 +5,18 @@ mod support;
 
 use cryterm_app::SessionState;
 use cryterm_sync::Stopped;
-use cryterm_sync_protocol::DeviceId;
+use cryterm_sync_protocol::{DeviceId, DeviceState};
 use cryterm_sync_testing::TestDevice;
-use cryterm_vault::{Contents, RemovalKind, VaultStatus, status};
+use cryterm_vault::{Contents, RecoveryCode, RemovalKind, Vault, VaultStatus, status};
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
-    session::Window,
-    sync::{TestSync, approver, choose, open_settings, wait_for_rows, wait_until_up_to_date},
+    quick_unlock::TestQuickUnlock,
+    session::{PASSWORD, Window, confirm_recovery_code},
+    sync::{
+        TestSync, approver, choose, open_settings, shown_names, wait_for_rows,
+        wait_until_up_to_date,
+    },
     vault_host,
 };
 
@@ -124,18 +128,27 @@ async fn removes_a_device_and_one_that_the_vault_does_not_know(cx: &mut TestAppC
     assert_eq!(sync.run(first.stopped()), PROVED);
 }
 
+fn unlock_with(window: &mut Window, code: &RecoveryCode) {
+    window.click("use-recovery-code");
+    window.input(&code.groups().join(" "));
+    window.press("enter");
+    window.wait_until("the vault is open", |window| !window.is_locked());
+}
+
+/// Whoever has a stolen one could have removed it, so nothing is deleted.
 #[gpui_kit::test]
 #[ignore = "needs Docker"]
-async fn a_removed_device_deletes_its_vault(cx: &mut TestAppContext) {
+async fn only_the_recovery_code_opens_the_vault_of_a_removed_device(cx: &mut TestAppContext) {
     let sync = TestSync::start();
-    let first = sync.first_device();
+    let code = RecoveryCode::random();
+    let mut first = sync.first_device_with(&code);
     let host = LoginHost::new("devices", "correct horse");
     let target = host.target("devices");
     let add = first.with_vault(|vault| -> Box<dyn FnOnce(&mut Contents)> {
         Box::new(vault_host::add(vec![target.clone()], |it| vault.seal(it)))
     });
     first.change(add);
-    let (device, store) = sync.another_device(&first);
+    let (mut device, store) = sync.another_device(&first);
     let vault = first.with_vault(|vault| vault.id());
     let mut window = approver(&device, &store, cx).await;
     window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
@@ -147,13 +160,112 @@ async fn a_removed_device_deletes_its_vault(cx: &mut TestAppContext) {
     window.press("enter");
     window.wait_for_state(SessionState::Connected);
 
+    // Whoever has the device now may not be the one who has entered the code.
+    sync.go_offline(&mut device);
+    window.press_lock();
+    unlock_with(&mut window, &code);
     first.change(|contents| contents.mark_removed(device.id(), RemovalKind::Removed));
-    window.wait_until("the setup tells why", |window| {
+    sync.run(first.wait_for_devices(|devices| {
+        let mut devices = devices.iter();
+        devices.any(|it| it.id == device.id() && it.state == DeviceState::Removed)
+    }));
+    sync.go_online(&mut device);
+    window.wait_until("the lock screen tells why", |window| {
         window.is_there("was-removed")
     });
-    assert!(matches!(status(device.dir()), Ok(VaultStatus::Missing)));
+    window.assert_only_the_lock_screen_is_there();
     window.sessions(|sessions, _, _| assert!(sessions.tabs().is_empty()));
     window.wait_until("the key is gone", |_| store.key(vault).is_none());
+    window.click("sign-in-to-unlock");
+    sync.sign_in(&mut window);
+    window.wait_until("signing in does not help", |window| {
+        window.problem().is_some()
+    });
+    window.assert_only_the_lock_screen_is_there();
+
+    let stays_open = |window: &mut Window| {
+        unlock_with(window, &code);
+        open_settings(window);
+        window.wait_until("the sync has stopped", |window| {
+            window.is_there("delete-removed")
+        });
+        window.settle();
+        assert!(!window.is_locked());
+    };
+    stays_open(&mut window);
+    window.wait_until("the key is there", |_| store.key(vault).is_some());
+    window.close();
+    let mut window = Window::start_with_key_store(device.dir(), &store, cx).await;
+    window.wait_until("the key does not help", |_| store.key(vault).is_none());
+    window.assert_only_the_lock_screen_is_there();
+    stays_open(&mut window);
+    window.click("turn-off-sync");
+    window.input(PASSWORD);
+    window.press("enter");
+    window.input(PASSWORD);
+    window.press("enter");
+    window.wait_until("there is a new recovery code", |window| {
+        window.is_there("recovery-code")
+    });
+    confirm_recovery_code(&mut window);
+    window.wait_until("the sync is off", |window| window.is_there("turn-on-sync"));
+    assert!(!window.is_there("still-known"));
+    window.press_lock();
+    window.unlock();
+    assert_eq!(shown_names(&mut window), ["devices"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn a_removed_device_that_has_its_access_back_opens_as_before(cx: &mut TestAppContext) {
+    let mut sync = TestSync::start();
+    let code = RecoveryCode::random();
+    let mut first = sync.first_device_with(&code);
+    let (device, store) = sync.another_device(&first);
+    let vault = first.with_vault(|vault| vault.id());
+    let before = sync.snapshot();
+    let mut window = approver(&device, &store, cx).await;
+    first.change(|contents| contents.mark_removed(device.id(), RemovalKind::Removed));
+    window.wait_until("the vault is locked", |window| {
+        window.is_there("was-removed")
+    });
+    // It would remove the device again.
+    sync.run(first.crash());
+
+    sync.roll_back_to(&before);
+    unlock_with(&mut window, &code);
+    open_settings(&mut window);
+    wait_until_up_to_date(&mut window);
+    window.wait_until("the key is there", |_| store.key(vault).is_some());
+    window.settle();
+    window.close();
+    approver(&device, &store, cx).await;
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn a_finger_no_longer_opens_the_vault_of_a_removed_device(cx: &mut TestAppContext) {
+    let sync = TestSync::start();
+    let first = sync.first_device();
+    let (device, store) = sync.another_device(&first);
+    let key = store.key(first.with_vault(|vault| vault.id())).unwrap();
+    let quick_unlock = TestQuickUnlock::default();
+    quick_unlock.switch_on(&Vault::unlock_with_key(device.dir(), &key).unwrap());
+    let mut window = Window::start_with_quick_unlock(device.dir(), &quick_unlock, cx).await;
+    window.wait_until("it asks for the finger", |_| quick_unlock.is_asking());
+    quick_unlock.confirm();
+    window.wait_until("the vault is open", |window| !window.is_locked());
+
+    first.change(|contents| contents.mark_removed(device.id(), RemovalKind::Removed));
+    window.wait_until("the lock screen tells why", |window| {
+        window.is_there("was-removed")
+    });
+    assert!(!window.is_there("quick-unlock"));
+    window.close();
+    let mut window = Window::start_with_quick_unlock(device.dir(), &quick_unlock, cx).await;
+    window.settle();
+    assert!(window.is_there("sign-in-to-unlock"));
+    assert!(!window.is_there("quick-unlock"));
 }
 
 /// The sync has stopped before the user finds out who is in the way.
@@ -207,7 +319,7 @@ async fn a_removed_device_loses_its_access_although_the_sync_has_stopped(cx: &mu
     });
 }
 
-/// It would only have to say so to make every device delete its Vault.
+/// It would only have to say so to lock every device out of its Vault.
 #[gpui_kit::test]
 #[ignore = "needs Docker"]
 async fn the_claim_of_the_server_deletes_nothing(cx: &mut TestAppContext) {

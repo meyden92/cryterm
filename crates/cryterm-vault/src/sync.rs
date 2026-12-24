@@ -91,6 +91,9 @@ pub struct SyncRecord {
     pub sent: Option<Shared>,
     /// A new key that the Sync Server may not have accepted yet.
     pub pending_key: Option<PendingKey>,
+    /// Another device has removed this one, so only the Recovery Code opens the Vault here.
+    #[serde(default)]
+    pub is_locked_out: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

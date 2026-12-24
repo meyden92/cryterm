@@ -197,7 +197,6 @@ impl SyncSettings {
                 .on_click(cx.listener(|settings, _, _, cx| {
                     settings.sync.update(cx, SyncState::try_again);
                 })),
-            // Only what another device has proved deletes the Vault by itself.
             Stopped::Removed { .. } => Button::new("delete-removed")
                 .label("Delete the vault here…")
                 .on_click(cx.listener(|settings, _, window, cx| {
