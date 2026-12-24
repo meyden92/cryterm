@@ -402,9 +402,12 @@ async fn resumes_after_the_connection_was_lost(cx: &mut TestAppContext) {
     write_large(from.path(), &["one", "two"]);
     let host = FileHost::start(there.path(), PASSWORD);
     let mut window = show_with_host(from.path(), &host, PASSWORD, cx).await;
-    host.hang_up_after(LARGE as u64);
+    host.delay(Duration::from_millis(100));
     copy(&mut window, "one");
     copy(&mut window, "two");
+    window.wait_until("both have begun", |_| parts(there.path()).len() == 2);
+    host.hang_up_after(LARGE as u64);
+    host.delay(Duration::ZERO);
     window.wait_until("both have stopped", |window| {
         let transfers = window.transfers();
         transfers

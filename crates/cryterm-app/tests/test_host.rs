@@ -1804,8 +1804,8 @@ async fn stays_usable_with_monitors_of_ten_sessions(cx: &mut TestAppContext) {
         },
         // An idle one.
         |window| {
-            window.click_tile("also-live", 4);
-            assert_eq!(window.shown_tab(), "atlas 5");
+            window.click_tile("also-live", 2);
+            assert_eq!(window.shown_tab(), "atlas 3");
         },
     ];
     for (index, action) in actions.into_iter().enumerate() {
