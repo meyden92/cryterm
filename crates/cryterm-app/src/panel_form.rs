@@ -1,7 +1,9 @@
 //! What the forms in the side panel are made of.
 
 use cryterm_ui::{SectionHeading, tokens};
-use gpui_kit::{Div, IntoElement, component::scroll::ScrollableElement, div, prelude::*};
+use gpui_kit::{
+    Div, IntoElement, SharedString, component::scroll::ScrollableElement, div, prelude::*,
+};
 
 use crate::vault_form::named_problem;
 
@@ -14,7 +16,7 @@ pub(crate) fn save_label(is_gone: bool) -> &'static str {
 }
 
 /// A field with its name above.
-pub(crate) fn labelled(label: &'static str, field: impl IntoElement) -> Div {
+pub(crate) fn labelled(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -23,7 +25,7 @@ pub(crate) fn labelled(label: &'static str, field: impl IntoElement) -> Div {
             div()
                 .text_size(tokens::FONT_SIZE_S)
                 .text_color(tokens::TEXT_MUTED)
-                .child(label),
+                .child(label.into()),
         )
         .child(field)
 }

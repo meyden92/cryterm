@@ -3,13 +3,13 @@ use std::{fmt, ops::Range, time::Duration};
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt,
-    TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
+    Focusable, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task,
+    TestSupportExt, TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
-    Terminal, TerminalEvent, TerminalSettings, TerminalSize,
+    HeldKey, Terminal, TerminalEvent, TerminalSettings, TerminalSize,
     blink::Blink,
     element::{TerminalElement, cell_size},
     keys::{
@@ -25,6 +25,8 @@ const RESIZE_INTERVAL: Duration = Duration::from_millis(50);
 /// How often the view scrolls while the pointer selects beyond its edge.
 const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
+const LINE_BREAKS: [char; 2] = ['\r', '\n'];
+
 /// What the user has entered. Which bytes stand for it depends on the program that
 /// gets it, see [`TerminalView::bytes_for`].
 #[derive(Clone, PartialEq, Eq)]
@@ -34,6 +36,10 @@ pub enum UserInput {
     Text(String),
     /// Text of the clipboard, with everything it contains.
     Paste(String),
+    /// A Snippet that must not run by itself.
+    Insert(String),
+    /// A Snippet that runs at once, several lines as one block.
+    Run(String),
 }
 
 /// Leaves out what was entered, because it can be a password.
@@ -43,6 +49,8 @@ impl fmt::Debug for UserInput {
             Self::Key(_) => "Key",
             Self::Text(_) => "Text",
             Self::Paste(_) => "Paste",
+            Self::Insert(_) => "Insert",
+            Self::Run(_) => "Run",
         })
     }
 }
@@ -70,6 +78,8 @@ pub struct TerminalView {
     terminal: Terminal,
     focus_handle: FocusHandle,
     input_enabled: bool,
+    /// What it ignores until the key is released.
+    held_key: HeldKey,
     /// Text of a dead key or input method that is not finished yet.
     marked_text: Option<String>,
     /// The top left corner of the first cell in the window.
@@ -110,8 +120,9 @@ impl TerminalView {
             cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus_handle, window, |view, _, cx| {
                 view.marked_text = None;
-                // The release of the button may go elsewhere.
+                // The release of the button or the key may go elsewhere.
                 view.selecting = None;
+                view.held_key = HeldKey::default();
                 // Without the keyboard it may not be drawn, and then come back hidden.
                 view.restart_blinking(cx);
                 cx.notify();
@@ -122,6 +133,7 @@ impl TerminalView {
             terminal: Terminal::new(size),
             focus_handle,
             input_enabled: true,
+            held_key: HeldKey::default(),
             marked_text: None,
             origin: Point::default(),
             cell_size: Size::default(),
@@ -194,6 +206,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    pub fn is_input_enabled(&self) -> bool {
+        self.input_enabled
+    }
+
     /// What the program in this terminal expects for `input`, if anything.
     pub fn bytes_for(&self, input: &UserInput, cx: &App) -> Option<Vec<u8>> {
         let bytes = match input {
@@ -209,8 +225,33 @@ impl TerminalView {
             }
             UserInput::Text(text) => text.as_bytes().to_vec(),
             UserInput::Paste(text) => self.terminal.paste_bytes(text),
+            UserInput::Insert(text) if self.can_insert(text) => {
+                self.terminal.paste_bytes(without_line_end(text))
+            }
+            UserInput::Insert(_) => return None,
+            UserInput::Run(text) => self.terminal.run_bytes(without_line_end(text)),
         };
         (!bytes.is_empty()).then_some(bytes)
+    }
+
+    /// Whether the text can be inserted without the program running a part of it.
+    pub fn can_insert(&self, text: &str) -> bool {
+        !without_line_end(text).contains(LINE_BREAKS) || self.terminal.takes_framed_paste()
+    }
+
+    /// Enters it as if the user had typed it here. Nothing happens while input is
+    /// disabled.
+    pub fn enter(&mut self, input: UserInput, cx: &mut Context<Self>) {
+        if self.input_enabled && self.bytes_for(&input, cx).is_some() {
+            self.prepare_for_input(cx);
+            cx.emit(TerminalViewEvent::Input(input));
+        }
+    }
+
+    /// Ignores Enter until the key is released. For whoever gives the terminal the
+    /// keyboard while Enter is down: repeated, it would run what was only inserted.
+    pub fn ignore_enter_until_released(&mut self) {
+        self.held_key = HeldKey::new("enter");
     }
 
     /// The size of the terminal, which may be ahead of the last
@@ -264,10 +305,6 @@ impl TerminalView {
 
     pub(crate) fn terminal(&self) -> &Terminal {
         &self.terminal
-    }
-
-    pub(crate) fn is_input_enabled(&self) -> bool {
-        self.input_enabled
     }
 
     pub(crate) fn blink(&self) -> &Entity<Blink> {
@@ -332,6 +369,10 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.held_key.repeats(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if let Some(pages) = pages_to_scroll(&event.keystroke)
             && !self.terminal.on_alternate_screen()
         {
@@ -346,7 +387,7 @@ impl TerminalView {
         // Any other key is left to the platform.
         if self.bytes_for(&input, cx).is_some() {
             cx.stop_propagation();
-            self.send_input(input, cx);
+            self.enter(input, cx);
         }
     }
 
@@ -483,7 +524,7 @@ impl TerminalView {
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.send_input(UserInput::Paste(text), cx);
+            self.enter(UserInput::Paste(text), cx);
         }
     }
 
@@ -491,14 +532,6 @@ impl TerminalView {
         self.terminal.scroll(lines);
         self.select_to_pointer(cx);
         cx.notify();
-    }
-
-    /// Passes on what the user has entered.
-    fn send_input(&mut self, input: UserInput, cx: &mut Context<Self>) {
-        if self.input_enabled && self.bytes_for(&input, cx).is_some() {
-            self.prepare_for_input(cx);
-            cx.emit(TerminalViewEvent::Input(input));
-        }
     }
 
     /// Brings the place where input appears into view and ends the selection.
@@ -513,6 +546,11 @@ impl TerminalView {
     fn restart_blinking(&self, cx: &mut Context<Self>) {
         self.blink.update(cx, |blink, _| blink.restart());
     }
+}
+
+/// The text of a Snippet without what would run it at its end.
+fn without_line_end(text: &str) -> &str {
+    text.trim_end_matches(LINE_BREAKS)
 }
 
 /// How many cells fit into an area, and how many pixels they cover.
@@ -564,6 +602,9 @@ impl Render for TerminalView {
                 KEY_CONTEXT
             })
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|view, event: &KeyUpEvent, _, _| {
+                view.held_key.release(event);
+            }))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -614,7 +655,7 @@ impl EntityInputHandler for TerminalView {
     /// Ends the composition and accepts its text.
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.marked_text.take() {
-            self.send_input(UserInput::Text(text), cx);
+            self.enter(UserInput::Text(text), cx);
             cx.notify();
         }
     }
@@ -627,7 +668,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.marked_text = None;
-        self.send_input(UserInput::Text(text.to_owned()), cx);
+        self.enter(UserInput::Text(text.to_owned()), cx);
         cx.notify();
     }
 

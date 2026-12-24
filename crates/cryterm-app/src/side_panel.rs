@@ -8,8 +8,8 @@ use gpui_kit::{
     ScrollHandle, SharedString, TestSupportExt, Window,
     base::SelectableText,
     component::{
-        Disableable, ThemeStyled,
-        button::{Button, ButtonVariants},
+        Disableable, Selectable, Sizable, ThemeStyled,
+        button::{Button, ButtonGroup, ButtonVariants},
         scroll::ScrollableElement,
     },
     div, point,
@@ -33,6 +33,9 @@ use crate::{
     port_forward_details::port_forward_details,
     question::ask,
     running_time::live_for,
+    snippet_details::snippet_details,
+    snippets_area::SnippetsArea,
+    snippets_panel::SnippetsPanel,
     tag_chip::tag_chip,
     workspace_details::workspace_details,
 };
@@ -50,25 +53,75 @@ pub enum Subject {
     Key(Entity<KeysArea>),
     /// The Port Forward that is selected there, if there is one, or the form for one.
     PortForward(Entity<ForwardingArea>),
+    /// The Snippet that is selected there, if there is one, or the form for one.
+    Snippet(Entity<SnippetsArea>),
 }
 
-/// Shows the details of a Host, an Identity, a key or a Port Forward beside the content of the window.
+/// Shows the details of a Host, an Identity, a key, a Port Forward or a Snippet beside the content of the
+/// window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
     subject: Subject,
+    /// The other half of the panel, which there is only beside a terminal.
+    snippets: Option<Entity<SnippetsPanel>>,
 }
 
 impl SidePanel {
     pub fn new(context: AreaContext, subject: Subject) -> Self {
-        Self { context, subject }
+        Self {
+            context,
+            subject,
+            snippets: None,
+        }
+    }
+
+    /// Lets the user switch to the Snippets.
+    pub(crate) fn with_snippets(mut self, snippets: Entity<SnippetsPanel>) -> Self {
+        self.snippets = Some(snippets);
+        self
+    }
+
+    /// The buttons for the two halves, if there are two.
+    fn switch(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let snippets = self.snippets.as_ref()?;
+        let shows_snippets = snippets.read(cx).is_shown();
+        let button = |id, name, leads_to_snippets| {
+            let snippets = snippets.clone();
+            Button::new(id)
+                .small()
+                .flex_1()
+                .label(name)
+                .selected(shows_snippets == leads_to_snippets)
+                .on_click(move |_, _, cx| {
+                    snippets.update(cx, |it, cx| it.set_shown(leads_to_snippets, cx));
+                })
+        };
+        let subject = match self.subject {
+            Subject::Shell(_) => "Shell",
+            _ => "Host",
+        };
+        let buttons = ButtonGroup::new("side-panel-buttons")
+            .w_full()
+            .child(button("show-subject", subject, false))
+            .child(button("show-snippets", "Snippets", true));
+        let switch = div()
+            .id("side-panel-switch")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Content of the side panel")
+            .flex_shrink_0()
+            .child(buttons);
+        Some(switch)
     }
 
     pub(crate) fn host(&self, cx: &App) -> Option<Host> {
         match &self.subject {
             Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
             Subject::Session(pane) => Some(pane.read(cx).host().clone()),
-            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => None,
+            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) | Subject::Snippet(_) => {
+                None
+            }
         }
     }
 
@@ -79,7 +132,9 @@ impl SidePanel {
             Subject::Session(pane) => {
                 (pane.read(cx).state() == SessionState::Connected).then(|| pane.clone())
             }
-            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => None,
+            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) | Subject::Snippet(_) => {
+                None
+            }
         }
     }
 
@@ -102,7 +157,9 @@ impl SidePanel {
         let shown = match &self.subject {
             Subject::Session(shown) => Some(shown),
             Subject::Shell(_) => None,
-            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => return None,
+            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) | Subject::Snippet(_) => {
+                return None;
+            }
         };
         let sessions = &self.context.sessions;
         let others = sessions
@@ -141,9 +198,11 @@ impl SidePanel {
         let tags = host.tags.iter().enumerate();
         let chips = tags.map(|(index, tag)| match &self.subject {
             Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
-            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => {
-                TagChip::new(("tag", index), tag.clone()).into_any_element()
-            }
+            Subject::Session(_)
+            | Subject::Shell(_)
+            | Subject::Key(_)
+            | Subject::PortForward(_)
+            | Subject::Snippet(_) => TagChip::new(("tag", index), tag.clone()).into_any_element(),
         });
         let list = div()
             .id("host-tags")
@@ -199,7 +258,10 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(pane) => pane.read(cx).can_connect(cx),
-                Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => false,
+                Subject::Shell(_)
+                | Subject::Key(_)
+                | Subject::PortForward(_)
+                | Subject::Snippet(_) => false,
             };
             if can_connect {
                 let connect = Button::new("connect")
@@ -277,7 +339,12 @@ impl RenderOnce for SidePanel {
             .border_l_1()
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
-            .text_size(tokens::FONT_SIZE_M);
+            .text_size(tokens::FONT_SIZE_M)
+            .children(self.switch(cx));
+        let snippets = self.snippets.as_ref();
+        if let Some(snippets) = snippets.filter(|it| it.read(cx).is_shown()) {
+            return panel.child(snippets.clone());
+        }
         if let Subject::Key(area) = &self.subject {
             let keys = area.read(cx);
             if let Some(host_keys) = keys.host_keys() {
@@ -315,6 +382,25 @@ impl RenderOnce for SidePanel {
             let entry = EntryId::PortForward(forward.id);
             let details = port_forward_details(forward, area, &self.context, cx);
             return panel.child(self.about_entry(entry, details, window, cx));
+        }
+        if let Subject::Snippet(area) = &self.subject {
+            let snippets = area.read(cx);
+            if let Some(form) = snippets.form() {
+                return panel.child(form.clone());
+            }
+            let Some(snippet) = snippets.selected_snippet(cx).cloned() else {
+                return panel.child(EmptyState::new(
+                    "no-snippet-selected",
+                    "Nothing selected",
+                    "Select a snippet to see its details.",
+                ));
+            };
+            let entry = EntryId::Snippet(snippet.id);
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
+            let history = history(entry, &self.context.vault, window, cx);
+            let details = snippet_details(&snippet, area, window, cx);
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
         }
         if let Subject::Shell(pane) = &self.subject {
             let shell = pane.read(cx);
@@ -408,9 +494,11 @@ impl RenderOnce for SidePanel {
         };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
-            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => {
-                None
-            }
+            Subject::Session(_)
+            | Subject::Shell(_)
+            | Subject::Key(_)
+            | Subject::PortForward(_)
+            | Subject::Snippet(_) => None,
         };
         // Beside a connected Session the other ones need the space, and there is
         // nothing to decide about its key.
@@ -571,7 +659,7 @@ pub(crate) fn sections() -> Div {
 }
 
 /// Takes what is left of the height of the panel and scrolls what is higher.
-fn scrolling<I: Into<ElementId>, C: IntoElement>(id: I, content: C) -> impl IntoElement {
+pub(crate) fn scrolling(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()
@@ -658,7 +746,12 @@ fn note(
     Some(section("note-heading", "Note").child(note))
 }
 
-fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+pub(crate) fn scroll_by_key(
+    scroll: &ScrollHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let line = window.line_height();
     let page = scroll.bounds().size.height;
     let top = -scroll.offset().y;
@@ -677,8 +770,8 @@ fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Windo
     cx.stop_propagation();
 }
 
-/// A part of what the panel tells about a Host.
-fn section(heading: &'static str, title: &'static str) -> Div {
+/// A part of what the panel tells.
+pub(crate) fn section(heading: &'static str, title: &'static str) -> Div {
     div()
         .flex()
         .flex_shrink_0()

@@ -15,7 +15,7 @@ use cryterm_app::{
     Sessions, StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
-use cryterm_terminal::TerminalSize;
+use cryterm_terminal::{TerminalSize, UserInput};
 use cryterm_vault::{Contents, Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations, ElementId,
@@ -1100,9 +1100,42 @@ impl<'a> Window<'a> {
         self.look_at_shown();
     }
 
+    /// Presses Enter for so long that it repeats before it is released. Only macOS is sure
+    /// to mark the repetition. Unlike with [`Self::press`], the app reacts before that.
+    pub fn hold_enter(&mut self) {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let os = self.update(|_, cx| cx.platform_info().os);
+        let down = |is_held| KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let events = [
+            down(false).to_platform_input(),
+            down(os == OperatingSystem::Mac).to_platform_input(),
+            KeyUpEvent {
+                keystroke: keystroke.clone(),
+            }
+            .to_platform_input(),
+        ];
+        for event in events {
+            self.update(|window, cx| window.dispatch_event(event, cx));
+            self.settle();
+        }
+    }
+
     pub fn input(&mut self, text: &str) {
         self.draw();
         self.update(|window, cx| window.input(text, cx));
+    }
+
+    /// Hands a Snippet to the terminal.
+    pub fn enter(&mut self, input: UserInput) {
+        let terminal = self
+            .session()
+            .read_with(self.cx, |session, _| session.terminal().clone());
+        terminal.update(self.cx, |terminal, cx| terminal.enter(input, cx));
+        self.cx.run_until_parked();
     }
 
     /// Types a command and presses Enter.
