@@ -10,8 +10,10 @@ mod files;
 mod name;
 mod path;
 mod tree;
+mod working_copy;
 
 pub use cryterm_ssh::EntryKind;
 pub use error::{FileError, Problem};
 pub use files::{Entry, Files, FolderContents, ModeChange};
 pub use path::FilePath;
+pub use working_copy::{CopyState, WorkingCopy, WorkingCopyFolder, is_run_when_opened};

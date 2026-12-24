@@ -9,6 +9,7 @@ cryterm-ssh = { path = "../cryterm-ssh" }
 dirs.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tracing.workspace = true
@@ -16,7 +17,6 @@ trash.workspace = true
 
 [dev-dependencies]
 cryterm-files-testing = { path = "../cryterm-files-testing" }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]

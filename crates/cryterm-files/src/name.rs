@@ -32,24 +32,43 @@ pub(crate) fn bytes_of_name(path: &Path) -> Result<Vec<u8>, FileError> {
     Ok(name.as_encoded_bytes().to_vec())
 }
 
+/// What no name can contain on Windows.
+fn is_forbidden(character: char) -> bool {
+    character < ' '
+        || matches!(
+            character,
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+        )
+}
+
 /// Whether Windows can have such a file. It would take some of the others for a device or
 /// for a path, and changes those that end with a dot or a space.
 #[cfg_attr(
-    not(any(windows, test)),
+    all(target_os = "linux", not(test)),
     expect(dead_code, reason = "for Windows only")
 )]
 pub(crate) fn is_windows_name(name: &str) -> bool {
-    let is_forbidden = |character: char| {
-        character < ' '
-            || matches!(
-                character,
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-            )
-    };
     is_name(name.as_bytes())
         && !name.contains(is_forbidden)
         && !name.ends_with(['.', ' '])
         && !is_windows_device(name)
+}
+
+/// The same name, changed until Windows can have it.
+#[cfg_attr(
+    all(target_os = "linux", not(test)),
+    expect(dead_code, reason = "for Windows only")
+)]
+pub(crate) fn windows_name_for(name: &str) -> String {
+    let mut name = name.replace(is_forbidden, "_");
+    if name.ends_with(['.', ' ']) {
+        name.pop();
+        name.push('_');
+    }
+    match is_windows_device(&name) {
+        true => format!("_{name}"),
+        false => name,
+    }
 }
 
 /// Such as `CON`, also with an extension and in any case.
@@ -68,6 +87,22 @@ fn is_windows_device(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_name_for_windows() {
+        for (name, expected) in [
+            ("nginx.conf", "nginx.conf"),
+            ("a:b\\c", "a_b_c"),
+            ("CON", "_CON"),
+            ("con.txt", "_con.txt"),
+            ("x. .", "x. _"),
+            ("..", "._"),
+        ] {
+            let found = windows_name_for(name);
+            assert_eq!(found, expected);
+            assert!(is_windows_name(&found), "{found}");
+        }
+    }
 
     #[test]
     fn knows_what_windows_cannot_have() {
