@@ -98,6 +98,9 @@ impl VaultState {
                 }
                 // It may have been locked since the call.
                 if state.contents().is_some() {
+                    if has_new_key {
+                        state.code_to_show = contents.unconfirmed_recovery_code.clone();
+                    }
                     state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                     cx.emit(VaultEvent::Changed);
                 }

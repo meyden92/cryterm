@@ -6,8 +6,8 @@ use std::path::Path;
 
 use cryterm_sync_protocol::{KeyChange, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret};
 use cryterm_vault::{
-    Contents, DeviceId, JoinedKey, OlderState, Protection, RecoveryCode, RemovalKind, SealedError,
-    Vault, VaultError, VaultKey,
+    Contents, DeviceId, EntryValue, HostValue, JoinedKey, OlderState, Protection, RecoveryCode,
+    RemovalKind, SealedError, Vault, VaultError, VaultKey,
 };
 use support::{create, fill_with_sync, join_sync};
 
@@ -247,8 +247,10 @@ fn a_new_key_can_be_asked_for_at_any_time() {
     let older = own.take_over(&stored).unwrap();
     let again = own.vault.prepare_key_change(older).unwrap().unwrap();
     own.vault.request_new_key().unwrap();
+    let key = own.vault.key().clone();
     own.key_changed(&again, 10);
     assert_eq!(own.vault.generation(), Some(change.generation));
+    assert_eq!(own.vault.key().as_bytes(), key.as_bytes());
     let next = own.new_key().unwrap();
     assert_ne!(next.generation, change.generation);
     assert_eq!(
@@ -322,6 +324,140 @@ fn an_earlier_key_is_replaced_by_the_own_one() {
         Ok(None)
     );
     assert_eq!(port(&other.vault), 2022);
+}
+
+/// A lost device may have got the key that the first attempt would have brought.
+#[test]
+fn a_former_attempt_does_not_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other, thief], _, _) = devices(dir.path());
+    own.vault.request_new_key().unwrap();
+    let former = own.new_key().unwrap();
+    own.reports_lost(thief.id());
+    let change = own.new_key().unwrap();
+    own.key_changed(&change, 9);
+    let code = own.vault.contents().unconfirmed_recovery_code.clone();
+    assert_eq!(
+        other.take_over(&accepted(&change, 9, &other.vault)),
+        Ok(None)
+    );
+
+    for device in [&mut own, &mut other] {
+        let stored = accepted(&former, 10, &device.vault);
+        assert!(stored.wrap.is_some());
+        let older = device.take_over(&stored).unwrap();
+        assert!(older.unwrap().has_older_key);
+        assert_eq!(device.vault.generation(), Some(change.generation));
+        let again = device.vault.prepare_key_change(older).unwrap().unwrap();
+        assert_eq!(again.generation, change.generation);
+        assert_eq!(again.recovery_proof_hash, change.recovery_proof_hash);
+    }
+    assert!(own.vault.contents().unconfirmed_recovery_code == code);
+}
+
+/// The server got an old backup after the first change, which only the other device has.
+#[test]
+fn two_new_keys_of_which_none_is_later_end_in_a_third() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other], _, _) = devices(dir.path());
+    let [_, theirs] = [&mut own, &mut other].map(|device| {
+        device.vault.request_new_key().unwrap();
+        let change = device.new_key().unwrap();
+        device.key_changed(&change, 9);
+        change
+    });
+    other.change(|contents| contents.hosts[0].port = 2022);
+    let push = other.vault.prepare_push(None).unwrap().unwrap();
+    other.vault.pushed(StateId([10; 16])).unwrap();
+    let stored = StoredVault {
+        sealed: push.sealed,
+        ..accepted(&theirs, 10, &own.vault)
+    };
+
+    let older = own.take_over(&stored).unwrap();
+    let third = own.vault.prepare_key_change(older).unwrap().unwrap();
+    assert_eq!(third.expected, stored.state);
+    assert!(third.generation.number > theirs.generation.number);
+    own.key_changed(&third, 11);
+    assert_eq!(
+        other.take_over(&accepted(&third, 11, &other.vault)),
+        Ok(None)
+    );
+    assert_eq!(other.vault.generation(), Some(third.generation));
+    // Here the change has not been read, so the user has to choose.
+    let conflicts = &other.vault.contents().conflicts;
+    assert!(
+        conflicts.iter().any(|conflict| {
+            matches!(conflict.other, EntryValue::Host(_, HostValue::Port(2022)))
+        })
+    );
+}
+
+/// Another device that still has the former key has let this one in once more.
+#[test]
+fn joining_again_brings_no_earlier_key_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other, thief], old_code, old) = devices(dir.path());
+    own.reports_lost(thief.id());
+    let change = own.new_key().unwrap();
+    own.key_changed(&change, 9);
+
+    let joined = JoinedKey {
+        vault_id: other.vault.id(),
+        generation: other.vault.generation().unwrap(),
+        key: VaultKey::from_bytes(other.vault.key().as_bytes()),
+    };
+    let join = own.vault.contents().join_again(&own.vault.protection());
+    own.vault.join_sync(join.unwrap(), joined).unwrap();
+    assert_eq!(own.vault.generation(), Some(change.generation));
+    let older = own.take_over(&old).unwrap();
+    let again = own.vault.prepare_key_change(older).unwrap().unwrap();
+    assert!(again.wraps.iter().all(|(device, _)| *device != thief.id()));
+    own.key_changed(&again, 10);
+    // The user gets to see the one that applies now.
+    let code = own.vault.contents().unconfirmed_recovery_code.clone();
+    assert_eq!(
+        other.take_over(&accepted(&again, 10, &other.vault)),
+        Ok(None)
+    );
+    assert!(lost(&other.vault).contains(&thief.id()));
+    drop(other);
+    let folder = dir.path().join("1");
+    let error = Vault::unlock_with_recovery_code(&folder, &old_code).unwrap_err();
+    assert_eq!(error, VaultError::WrongSecret);
+    Vault::unlock_with_recovery_code(&folder, &code.unwrap()).unwrap();
+}
+
+/// The server has lost this device before it could get the new key.
+#[test]
+fn a_new_key_is_still_wanted_after_joining_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own], _, _) = devices(dir.path());
+    let register_again = |own: &mut Device| {
+        let join = join_sync("again");
+        own.vault.register_again(join.keys, join.token).unwrap();
+    };
+    own.vault.request_new_key().unwrap();
+    register_again(&mut own);
+    let change = own.new_key().unwrap();
+
+    // Here it had got it, and only the answer was lost.
+    let pending = own.vault.contents().sync.clone().unwrap().pending_key;
+    let pending = pending.unwrap();
+    let joined = JoinedKey {
+        vault_id: own.vault.id(),
+        generation: change.generation,
+        key: pending.key,
+    };
+    let join = own.vault.contents().join_again(&own.vault.protection());
+    own.vault.join_sync(join.unwrap(), joined).unwrap();
+    assert_eq!(own.vault.generation(), Some(change.generation));
+    let contents = own.vault.contents();
+    assert!(contents.sync.as_ref().unwrap().pending_key.is_none());
+    assert!(contents.unconfirmed_recovery_code == Some(pending.recovery_code.clone()));
+    register_again(&mut own);
+    let code = &own.vault.contents().unconfirmed_recovery_code;
+    assert!(*code == Some(pending.recovery_code));
 }
 
 #[test]

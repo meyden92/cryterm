@@ -3,6 +3,8 @@
 
 use cryterm_sync_protocol::{DeviceId, KeyChange, KeyGeneration, KeyWrap, StateId, StoredVault};
 
+use zeroize::Zeroizing;
+
 use super::{Relation, Vault, VaultError, new_key};
 use crate::{
     contents::Contents,
@@ -38,9 +40,14 @@ impl Vault {
         self.write(self.header.clone(), self.key.clone(), contents)
     }
 
-    fn next_key(&self) -> Result<(JoinedKey, PendingKey), VaultError> {
-        let generation = self.generation().ok_or(VaultError::WrongKind)?;
-        let next = new_key(self.id(), generation.number + 1);
+    pub(super) fn next_key(&self) -> Result<(JoinedKey, PendingKey), VaultError> {
+        let own = self.generation().ok_or(VaultError::WrongKind)?;
+        let sync = self.contents.sync.as_ref();
+        let pending = sync.and_then(|sync| sync.pending_key.as_ref());
+        // Above every one that the Sync Server has got before, or it could pass that off as
+        // the latest.
+        let last = pending.map_or(own.number, |it| it.generation.number.max(own.number));
+        let next = new_key(self.id(), last + 1);
         let pending = PendingKey {
             key: next.key.clone(),
             generation: next.generation,
@@ -141,7 +148,7 @@ impl Vault {
         self.settle(header, joined.key, contents, state)
     }
 
-    fn joined(&self) -> Result<JoinedKey, VaultError> {
+    pub(super) fn joined(&self) -> Result<JoinedKey, VaultError> {
         Ok(JoinedKey {
             vault_id: self.id(),
             generation: self.generation().ok_or(VaultError::WrongKind)?,
@@ -151,8 +158,8 @@ impl Vault {
 
     fn wrap(&self, joined: &JoinedKey, device: &Device) -> Option<KeyWrap> {
         let (sender, private_key) = self.own_device()?;
-        let mut plaintext = file::key_context(joined.vault_id, joined.generation);
-        plaintext.extend(joined.key.as_bytes());
+        let context = file::key_context(joined.vault_id, joined.generation);
+        let plaintext = Zeroizing::new([&*context, joined.key.as_bytes()].concat());
         Some(KeyWrap {
             sender,
             sealed: private_key.seal_to(&device.public_key, NEW_KEY, &plaintext)?,
@@ -182,6 +189,12 @@ impl Vault {
         let (joined, shared) = match self.open_stored(stored) {
             Ok(Some(opened)) => opened,
             Ok(None) => {
+                let own = self.generation().map(|own| own.number);
+                if own == Some(stored.generation.number) {
+                    // Two devices have changed the key, and in between the server got an old
+                    // backup. Neither key would win over the other.
+                    self.request_new_key()?;
+                }
                 return Ok(Ok(Some(OlderState {
                     state: stored.state,
                     has_older_key: true,
@@ -194,12 +207,13 @@ impl Vault {
             true => self.with_key(&joined)?,
             false => (self.header.clone(), self.contents.clone()),
         };
-        if has_new_key {
-            // The one here belongs to the former key.
+        // The one here belongs to the former key, or is missing after joining once more.
+        let has_new_record = has_new_key || contents.recovery.is_none();
+        if has_new_record {
             contents.recovery.clone_from(&shared.recovery);
         }
         if self.relation(&shared) == Relation::Ancestor {
-            if has_new_key {
+            if has_new_record {
                 self.write(header, joined.key, contents)?;
             }
             return Ok(Ok(Some(OlderState {
@@ -215,8 +229,8 @@ impl Vault {
         }
     }
 
-    /// `None` if it has an earlier key than this Vault. Whoever got only that one could
-    /// have written it.
+    /// `None` if it has another key that is not later than that of this Vault. Whoever got
+    /// only that one could have written it.
     fn open_stored(
         &self,
         stored: &StoredVault,
@@ -227,16 +241,12 @@ impl Vault {
             return Err(SealedError::OtherKey);
         }
         let generation = stored.generation;
-        if generation.number < own.generation.number {
-            return Ok(None);
-        }
-        let sync = self.contents.sync.as_ref();
-        let pending = sync.and_then(|sync| sync.pending_key.as_ref());
         let key = if generation == own.generation {
             Some(own.key)
-        } else if let Some(pending) = pending.filter(|it| it.generation == generation) {
-            Some(pending.key.clone())
+        } else if generation.number <= own.generation.number {
+            return Ok(None);
         } else {
+            // Also one that this device has made, if the answer was lost.
             let wrap = stored.wrap.as_ref();
             wrap.and_then(|wrap| self.unwrap(wrap, generation))
         };

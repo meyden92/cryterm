@@ -352,8 +352,11 @@ impl Vault {
         join: JoinSync,
         recovery_code: &RecoveryCode,
     ) -> Result<(), VaultError> {
-        let last_number = self.generation().map_or(0, |last| last.number);
-        let joined = new_key(self.id(), last_number + 1);
+        let joined = match self.next_key() {
+            Ok((joined, _)) => joined,
+            // It has not been synced yet.
+            Err(_) => new_key(self.id(), 1),
+        };
         self.sync_with(join, joined, Some(recovery_code))
     }
 
@@ -401,6 +404,16 @@ impl Vault {
             // The one for a new key comes from the Sync Server.
             if self.generation() == Some(joined.generation) {
                 contents.recovery = envelope;
+                contents
+                    .unconfirmed_recovery_code
+                    .clone_from(&self.contents.unconfirmed_recovery_code);
+            }
+            match former.pending_key {
+                // Only the answer was lost.
+                Some(made_here) if made_here.generation == joined.generation => {
+                    contents.unconfirmed_recovery_code = Some(made_here.recovery_code);
+                }
+                pending => sync.pending_key = pending,
             }
         }
         if let Some(former) = former_device {
@@ -418,8 +431,21 @@ impl Vault {
 
     /// Puts this device into the sync of a Vault whose key it has got from another
     /// device or with the Recovery Code. What is in this Vault stays.
+    ///
+    /// So does its key, if that of the others is not a later one of the same Vault, such as
+    /// after an old backup of the Sync Server: somebody with a lost device may have it. The
+    /// next one is on its way then, because the others may have a Recovery Code of their own.
     pub fn join_sync(&mut self, join: JoinSync, joined: JoinedKey) -> Result<(), VaultError> {
-        self.sync_with(join, joined, None)
+        let is_later = |own: KeyGeneration| {
+            joined.vault_id != self.id()
+                || joined.generation == own
+                || joined.generation.number > own.number
+        };
+        if self.generation().is_none_or(is_later) {
+            return self.sync_with(join, joined, None);
+        }
+        self.sync_with(join, self.joined()?, None)?;
+        self.request_new_key()
     }
 
     /// The same for a device that has no Vault yet. Like [`Vault::create`], it never
@@ -442,11 +468,7 @@ impl Vault {
     ) -> Result<(), VaultError> {
         let known = self.contents.join_again(&self.protection());
         let known = known.ok_or(VaultError::WrongKind)?;
-        let joined = JoinedKey {
-            vault_id: self.id(),
-            generation: self.generation().ok_or(VaultError::WrongKind)?,
-            key: self.key.clone(),
-        };
+        let joined = self.joined()?;
         self.join_sync(
             JoinSync {
                 keys,
