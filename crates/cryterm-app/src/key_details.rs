@@ -1,28 +1,16 @@
-use cryterm_ui::{DetailList, EmptyState, SectionHeading, tokens};
-use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, IntoElement, component::button::Button, div, prelude::*,
-};
+use cryterm_ui::{DetailList, SectionHeading, tokens};
+use cryterm_vault::SshKey;
+use gpui_kit::{App, ClipboardItem, Div, Entity, component::button::Button, div, prelude::*};
 
-use crate::keys_area::KeysArea;
+use crate::{keys_area::KeysArea, side_panel::sections};
 
 /// What the side panel shows about the selected key.
-pub(crate) fn key_details(area: &Entity<KeysArea>, cx: &App) -> AnyElement {
-    let Some(key) = area.read(cx).selected_key(cx) else {
-        return EmptyState::new(
-            "no-key-selected",
-            "Nothing selected",
-            "Select an identity or a key to see its details.",
-        )
-        .into_any_element();
-    };
+pub(crate) fn key_details(key: &SshKey, area: &Entity<KeysArea>, cx: &App) -> Div {
     let public_key = key.public_key.clone();
     let export = area.read(cx).export().clone();
     let (id, name) = (key.id, key.name.clone());
     let save = export.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(tokens::SPACE_L)
+    sections()
         .child(SectionHeading::new("side-panel-key", key.name.clone()))
         .child(
             DetailList::new("key-details")
@@ -77,5 +65,4 @@ pub(crate) fn key_details(area: &Entity<KeysArea>, cx: &App) -> AnyElement {
                     }
                 })),
         )
-        .into_any_element()
 }
