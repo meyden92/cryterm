@@ -8,19 +8,21 @@ mod support;
 use std::{
     collections::BTreeMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use cryterm_sync_protocol::{Blob, DeviceId, StateId, StoredVault, UnlockSecret};
 use cryterm_vault::{
-    AutoLock, Backup, Contents, Device, EntryId, HostLogin, KdfCost, KnownHost, RecoveryCode,
-    Removal, RemovalKind, Settings, Vault, VaultKey,
+    AutoLock, Backspace, Backup, Contents, CursorShape, CursorStyle, Device, EntryId, EntryValue,
+    FontSize, ForwardRule, HostLogin, KdfCost, KnownHost, Layout, OwnTerminalSettings,
+    RecoveryCode, Removal, RemovalKind, SavedTerminal, Settings, Shortcuts, SnippetValue,
+    TerminalFont, TerminalSettings, Theme, Vault, VaultKey, WorkspaceView,
 };
 use sha2::{Digest, Sha256};
 use support::{
-    EXAMPLE_CODE, OTHER_PASSWORD, PAST_PASSWORD, SYNCED_PASSWORD, password,
-    passwords_beside_the_entries, time,
+    EXAMPLE_CODE, OTHER_PASSWORD, PAST_PASSWORD, SYNCED_PASSWORD, endpoint, nested_layout,
+    password, passwords_beside_the_entries, time,
 };
 
 const VERSION_1: &[u8] = include_bytes!("data/version-1.cryterm");
@@ -43,12 +45,29 @@ const BACKUP_VERSION_2: &str = concat!(
 );
 const BACKUP_VERSION_2_PASSWORD: &str = "example password of backup version 2";
 
+const VERSION_3: &[u8] = include_bytes!("data/version-3.cryterm");
+const VERSION_3_PASSWORD: &str = "example password of version 3";
+const VERSION_3_RECOVERY_CODE: &str = "NK1J-C669-AYRQ-J7C7-0FGH-2KVB-T3CZ-1WKJ";
+
+const SYNCED_VERSION_3: &[u8] = include_bytes!("data/version-3-synced.cryterm");
+const SYNCED_VERSION_3_SECRET: [u8; 32] = [13; 32];
+const SYNCED_VERSION_3_RECOVERY_CODE: &str = "EXAM-P1E0-0F0A-SYNC-ED0V-A01T-FR0M-V003";
+/// The same Vault as the Sync Server has it.
+const SEALED_VERSION_3: &[u8] = include_bytes!("data/version-3-synced.sealed-vault");
+
+const BACKUP_VERSION_3: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/version-3.cryterm-backup"
+);
+const BACKUP_VERSION_3_PASSWORD: &str = "example password of backup version 3";
+
 const BACKUP_VERSION_1: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/data/version-1.cryterm-backup"
 );
 const BACKUP_VERSION_1_PASSWORD: &str = "example password of backup version 1";
 
+/// The entries that every example file has.
 fn assert_contents_of_version_1(vault: &Vault) {
     let text = |secret| vault.unseal(secret).unwrap().as_str().to_owned();
     let contents = vault.contents();
@@ -117,6 +136,135 @@ fn assert_contents_of_version_1(vault: &Vault) {
     assert_eq!(contents.known_hosts, [known_host]);
 }
 
+/// What is new in version 3, as long as nobody has used it.
+fn assert_nothing_of_version_3(contents: &Contents) {
+    assert!(contents.workspaces.is_empty());
+    assert!(contents.port_forwards.is_empty());
+    assert!(contents.snippets.is_empty());
+    assert!(contents.risky_patterns.is_empty());
+    assert!(contents.terminal == TerminalSettings::default());
+    assert!(contents.shortcuts == Shortcuts::default());
+    for host in &contents.hosts {
+        assert!(!host.is_production);
+        assert!(host.terminal == OwnTerminalSettings::default());
+    }
+}
+
+fn assert_entries_of_version_3(contents: &Contents) {
+    let [gatehouse, boathouse] = contents.hosts.as_slice() else {
+        panic!("{} hosts", contents.hosts.len());
+    };
+    assert!(gatehouse.is_production && !boathouse.is_production);
+    let own = OwnTerminalSettings {
+        theme: Some(Theme::GruvboxLight),
+        font: Some(TerminalFont::JetBrainsMono),
+        font_size: FontSize::new(20),
+        cursor: Some(CursorStyle {
+            shape: CursorShape::Underline,
+            blinks: false,
+        }),
+        backspace: Some(Backspace::Delete),
+    };
+    assert!(gatehouse.terminal == own);
+    assert!(boathouse.terminal == OwnTerminalSettings::default());
+
+    let [watch, old_watch] = contents.workspaces.as_slice() else {
+        panic!("{} workspaces", contents.workspaces.len());
+    };
+    assert_eq!(watch.name, "harbor watch");
+    assert!(watch.layout == nested_layout(gatehouse.id, boathouse.id));
+    assert!(watch.view == WorkspaceView::Focus);
+    assert_eq!(watch.deleted_at, None);
+    assert_eq!(old_watch.name, "old harbor watch");
+    assert!(old_watch.layout == Layout::Terminal(SavedTerminal::LocalShell));
+    assert!(old_watch.view == WorkspaceView::Split);
+    assert_eq!(old_watch.deleted_at, Some(time(11)));
+
+    let rules = [
+        ForwardRule::Local {
+            bind: endpoint("127.0.0.1", 5432),
+            destination: endpoint("db.example", 5433),
+        },
+        ForwardRule::Remote {
+            bind: endpoint("0.0.0.0", 8080),
+            destination: endpoint("localhost", 3000),
+        },
+        ForwardRule::Dynamic {
+            bind: endpoint("127.0.0.1", 1080),
+        },
+    ];
+    let expected = [
+        ("harbor database", boathouse.id, true, None),
+        ("harbor preview", gatehouse.id, false, None),
+        ("harbor proxy", gatehouse.id, true, Some(time(12))),
+    ];
+    assert_eq!(contents.port_forwards.len(), 3);
+    let expected = expected.into_iter().zip(rules);
+    for (port_forward, (details, rule)) in contents.port_forwards.iter().zip(expected) {
+        let (name, host, reconnects, deleted_at) = details;
+        assert_eq!(port_forward.name, name);
+        assert_eq!(port_forward.host, host);
+        assert_eq!(port_forward.reconnects, reconnects);
+        assert_eq!(port_forward.deleted_at, deleted_at);
+        assert!(port_forward.rule == rule, "{name}");
+    }
+
+    let [log, old_log] = contents.snippets.as_slice() else {
+        panic!("{} snippets", contents.snippets.len());
+    };
+    assert_eq!(log.name, "harbor log");
+    assert_eq!(log.command, "cd /srv/harbor\ntail -n [[lines]] harbor.log");
+    assert_eq!(log.group.as_deref(), Some("harbor group"));
+    let defaults = BTreeMap::from([("lines".to_owned(), "100".to_owned())]);
+    assert_eq!(log.defaults, defaults);
+    assert_eq!(log.deleted_at, None);
+    assert_eq!(old_log.name, "old harbor log");
+    assert_eq!(old_log.command, "invented command");
+    assert_eq!(old_log.group, None);
+    assert!(old_log.defaults.is_empty());
+    assert_eq!(old_log.deleted_at, Some(time(13)));
+
+    let patterns = ["harborctl stop", "invented pattern"];
+    assert_eq!(contents.risky_patterns, patterns);
+    let terminal = TerminalSettings {
+        theme: Theme::Nord,
+        font: TerminalFont::Installed("invented font".to_owned()),
+        font_size: FontSize::new(11).unwrap(),
+        cursor: CursorStyle {
+            shape: CursorShape::Bar,
+            blinks: true,
+        },
+        backspace: Backspace::ControlH,
+    };
+    assert!(contents.terminal == terminal);
+    let changed = (
+        "invented_command".to_owned(),
+        Some("cmd-shift-i".to_owned()),
+    );
+    assert_eq!(contents.shortcuts.mac, BTreeMap::from([changed]));
+    let removed = ("invented_command".to_owned(), None);
+    assert_eq!(contents.shortcuts.other, BTreeMap::from([removed]));
+
+    // The identity has a change and a Conflict since version 2.
+    let entries = [
+        EntryId::Identity(contents.identities[0].id),
+        EntryId::Workspace(watch.id),
+        EntryId::PortForward(contents.port_forwards[0].id),
+        EntryId::Snippet(log.id),
+    ];
+    let changed = contents.history.iter().map(|change| change.before.entry());
+    assert!(changed.eq(entries));
+    let conflicts = contents.conflicts.iter();
+    assert!(conflicts.map(|it| it.other.entry()).eq(entries));
+    let command = |value: &EntryValue| match value {
+        EntryValue::Snippet(_, SnippetValue::Command(command)) => command.clone(),
+        _ => panic!("not a command"),
+    };
+    let (change, conflict) = (&contents.history[3], &contents.conflicts[3]);
+    assert_eq!(command(&change.before), "past harbor command");
+    assert_eq!(command(&conflict.other), "other harbor command");
+}
+
 fn assert_settings_of_version_1(vault: &Vault) {
     let settings = Settings {
         auto_lock: AutoLock::AfterMinutes(25),
@@ -132,6 +280,7 @@ fn opens_a_vault_of_version_1() {
     fs::write(dir.path().join("vault.cryterm"), VERSION_1).unwrap();
     let vault = Vault::unlock(dir.path(), &password(VERSION_1_PASSWORD)).unwrap();
     assert_contents_of_version_1(&vault);
+    assert_nothing_of_version_3(vault.contents());
     assert_settings_of_version_1(&vault);
     drop(vault);
 
@@ -191,6 +340,7 @@ fn opens_a_vault_of_version_2() {
     let vault = Vault::unlock(dir.path(), &password(VERSION_2_PASSWORD)).unwrap();
     // The entries are the same as in version 1.
     assert_contents_of_version_1(&vault);
+    assert_nothing_of_version_3(vault.contents());
     assert_settings_of_version_1(&vault);
     assert_past_of_version_2(&vault);
     let [past, other, synced] = [PAST_PASSWORD, OTHER_PASSWORD, SYNCED_PASSWORD];
@@ -244,6 +394,7 @@ fn opens_a_synced_vault_of_version_2() {
     let secret = UnlockSecret::new(SYNCED_VERSION_2_SECRET);
     let vault = Vault::unlock_with_secret(dir.path(), &secret).unwrap();
     assert_contents_of_version_1(&vault);
+    assert_nothing_of_version_3(vault.contents());
     assert_settings_of_version_1(&vault);
     let contents = vault.contents();
     let [device] = contents.devices.as_slice() else {
@@ -414,5 +565,94 @@ fn refuses_a_field_it_does_not_know() {
             serde_json::from_value::<Contents>(newer).is_err(),
             "{place}"
         );
+    }
+}
+
+#[test]
+fn opens_a_vault_of_version_3() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.cryterm"), VERSION_3).unwrap();
+    let vault = Vault::unlock(dir.path(), &password(VERSION_3_PASSWORD)).unwrap();
+    assert_contents_of_version_1(&vault);
+    let contents = vault.contents();
+    assert_entries_of_version_3(contents);
+    let settings = Settings {
+        auto_lock: AutoLock::AfterMinutes(25),
+        password_entered_at: time(7),
+        programs: BTreeMap::from([("conf".to_owned(), PathBuf::from("/invented/editor"))]),
+    };
+    assert_eq!(contents.settings, settings);
+    let base = contents.sync.as_ref().unwrap().base.as_ref().unwrap();
+    assert!(base.shared.workspaces == contents.workspaces);
+    assert!(base.shared.port_forwards == contents.port_forwards);
+    assert!(base.shared.snippets == contents.snippets);
+    drop(vault);
+
+    let code = RecoveryCode::parse(VERSION_3_RECOVERY_CODE).unwrap();
+    Vault::reset_password(dir.path(), &code, &password("another password")).unwrap();
+}
+
+#[test]
+fn opens_a_synced_vault_of_version_3() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.cryterm"), SYNCED_VERSION_3).unwrap();
+    let secret = UnlockSecret::new(SYNCED_VERSION_3_SECRET);
+    let vault = Vault::unlock_with_secret(dir.path(), &secret).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert_entries_of_version_3(vault.contents());
+
+    let upload = vault.new_upload().unwrap();
+    let stored = StoredVault {
+        state: StateId([1; 16]),
+        vault_id: upload.vault_id,
+        generation: upload.generation,
+        sealed: Blob(SEALED_VERSION_3.to_vec()),
+        wrap: None,
+    };
+    assert!(vault.open_shared(&stored).unwrap() == vault.contents().shared());
+    drop(vault);
+    let code = RecoveryCode::parse(SYNCED_VERSION_3_RECOVERY_CODE).unwrap();
+    Vault::unlock_with_recovery_code(dir.path(), &code).unwrap();
+}
+
+#[test]
+fn restores_a_backup_of_version_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_password = password(BACKUP_VERSION_3_PASSWORD);
+    let backup = Backup::open(BACKUP_VERSION_3.as_ref(), &backup_password).unwrap();
+    let new_password = password("another password");
+    let (vault, _) =
+        Vault::create_from_backup(dir.path(), backup, &new_password, KdfCost::MINIMUM).unwrap();
+    assert_contents_of_version_1(&vault);
+    assert_entries_of_version_3(vault.contents());
+    assert!(vault.contents().settings.programs.is_empty());
+}
+
+/// Even if the Vault it goes into had them.
+#[test]
+fn an_older_backup_brings_no_entries_of_version_3() {
+    for (path, backup_password) in [
+        (BACKUP_VERSION_1, BACKUP_VERSION_1_PASSWORD),
+        (BACKUP_VERSION_2, BACKUP_VERSION_2_PASSWORD),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Backup::open(path.as_ref(), &password(backup_password)).unwrap();
+        let new_password = password("another password");
+        let new = dir.path().join("new");
+        let (new, _) =
+            Vault::create_from_backup(&new, open(), &new_password, KdfCost::MINIMUM).unwrap();
+        assert_nothing_of_version_3(new.contents());
+
+        let (mut existing, _) = support::create(&dir.path().join("existing"));
+        support::fill_with_sync(&mut existing);
+        existing.restore(open()).unwrap();
+        let contents = existing.contents();
+        assert!(contents.workspaces.is_empty());
+        assert!(contents.port_forwards.is_empty());
+        assert!(contents.snippets.is_empty());
+        // The Backup says nothing about these, so what the user has chosen stays.
+        assert!(contents.terminal == support::terminal_settings());
+        assert!(contents.shortcuts == support::shortcuts());
+        assert_eq!(contents.settings.programs.len(), 1);
     }
 }

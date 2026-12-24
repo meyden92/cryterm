@@ -19,21 +19,13 @@ use tokio::{
 };
 
 use crate::{
-    ApprovalRequest, Connection, SyncError, Unreachable,
+    ApprovalRequest, Backoff, Connection, SyncError, Unreachable,
     devices::{fetch_devices, own_id, removal_notice, remove_device},
     surroundings::Surroundings,
 };
 
 /// How long the user has to change nothing before a change is sent.
 const SEND_DELAY: Duration = Duration::from_millis(500);
-
-/// How long to wait before connecting again. Doubles with every failure.
-const FIRST_WAIT: Duration = Duration::from_secs(1);
-const LONGEST_WAIT: Duration = Duration::from_secs(60);
-
-/// How long a connection has to last to count as one that works. Something on the way
-/// may accept every connection and drop it at once.
-const STEADY: Duration = Duration::from_secs(10);
 
 /// Whoever starts over on another device deletes the Vault on the Sync Server, and its
 /// successor is there after this time.
@@ -103,7 +95,7 @@ pub async fn synchronize(
         status,
         approvals,
         devices,
-        wait: FIRST_WAIT,
+        backoff: Backoff::new(),
         connected_at: None,
         older: None,
     };
@@ -111,7 +103,7 @@ pub async fn synchronize(
         select! {
             reason = sync.run_until_stopped(&mut changed) => return reason,
             // Connects anew, and does not wait for it any longer.
-            () = surroundings.changed() => sync.wait = FIRST_WAIT,
+            () = surroundings.changed() => sync.backoff = Backoff::new(),
         }
     }
 }
@@ -135,8 +127,7 @@ struct Synchronizer<V> {
     approvals: mpsc::Sender<ApprovalRequest>,
     /// What the Sync Server knows of the devices, once it has told.
     devices: watch::Sender<Vec<DeviceInfo>>,
-    /// How long to wait after the next failure.
-    wait: Duration,
+    backoff: Backoff,
     /// When this connection had exchanged everything for the first time.
     connected_at: Option<Instant>,
     /// What the Sync Server has, if that is an older state than what is here.
@@ -160,15 +151,10 @@ impl<V: SyncedVault> Synchronizer<V> {
                     self.status.send_replace(SyncStatus::NotSaved(error));
                 }
             }
-            let connected_at = self.connected_at.take();
-            if connected_at.is_some_and(|at| at.elapsed() > STEADY) {
-                self.wait = FIRST_WAIT;
+            if let Some(connected_at) = self.connected_at.take() {
+                self.backoff.connected_for(connected_at.elapsed());
             }
-            // Otherwise all devices would come back at the same moment.
-            let random = getrandom::u32().expect("the operating system has randomness");
-            let share = f64::from(random) / f64::from(u32::MAX);
-            sleep(self.wait.mul_f64(0.5 + share / 2.)).await;
-            self.wait = (self.wait * 2).min(LONGEST_WAIT);
+            sleep(self.backoff.next_wait()).await;
         }
     }
 

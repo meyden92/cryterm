@@ -3,6 +3,7 @@
 //! runtime of the caller, and logs neither addresses nor secrets.
 
 mod approval;
+mod backoff;
 mod connection;
 mod devices;
 mod error;
@@ -16,6 +17,7 @@ pub use approval::{
     APPROVAL_LIFETIME, ApprovalQuestion, ApprovalRequest, EndOfApproval, JoinQuestion, approve,
     is_open, join,
 };
+pub use backoff::Backoff;
 pub use connection::{Connection, Events};
 pub use devices::{list_devices, remove_unknown_device, sign_off};
 pub use error::{SyncError, Unreachable};
