@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, QuickTarget, Run, SecretClipboard,
-    SessionState, Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
+    SessionState, Sessions, Snippets, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
@@ -79,6 +79,7 @@ pub struct AppWindow {
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
     identities: Entity<Identities>,
+    snippets: Entity<Snippets>,
     sessions: Entity<Sessions>,
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
@@ -119,6 +120,7 @@ impl AppWindow {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
+        let snippets = cx.new(|cx| Snippets::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
         let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
@@ -140,6 +142,7 @@ impl AppWindow {
             let context = AreaContext {
                 hosts: hosts.clone(),
                 identities: identities.clone(),
+                snippets: snippets.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
                 sync: sync.clone(),
@@ -183,6 +186,7 @@ impl AppWindow {
             sync_indicator,
             hosts,
             identities,
+            snippets,
             sessions,
             sync,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
@@ -457,7 +461,7 @@ impl AppWindow {
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).is_asking());
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let form_is_open = window.has_active_dialog(cx) && self.palette.is_none() && !tab_asks;
         if form_is_open && command != Command::Quit {
             return;
@@ -971,6 +975,7 @@ impl AppWindow {
         AreaContext {
             hosts: self.hosts.clone(),
             identities: self.identities.clone(),
+            snippets: self.snippets.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
             sync: self.sync.clone(),
@@ -1062,7 +1067,9 @@ impl AppWindow {
     /// What the window shows while the Vault is open.
     fn app(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.sessions.read(cx).active().cloned();
-        let asking = active.as_ref().is_some_and(|tab| tab.read(cx).is_asking());
+        let asking = active
+            .as_ref()
+            .is_some_and(|tab| tab.read(cx).is_asking(cx));
         let other_dialog = self.palette.is_some() || self.close_question.is_some();
         let content = match active {
             Some(tab) => tab.into_any_element(),

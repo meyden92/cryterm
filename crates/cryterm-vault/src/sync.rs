@@ -11,13 +11,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, SshKey, reseal, sealed_secrets_mut},
+    contents::{
+        Contents, Host, Identity, KnownHost, PortForward, Snippet, SshKey, Workspace, reseal,
+        sealed_secrets_mut,
+    },
     crypto::SealedSecret,
     crypto::{random, recovery_proof},
     device_key::DevicePrivateKey,
     hex, hide_in_debug,
     history::{Change, Conflict},
     secret::{RecoveryCode, VaultKey},
+    terminal::{Shortcuts, TerminalSettings},
     vault::VaultError,
 };
 
@@ -147,14 +151,26 @@ pub struct JoinedKey {
 }
 
 /// The part of [`Contents`] that all devices share. It says nothing about when
-/// an entry was last used.
+/// an entry was last used. The fields with a default came with version 3.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shared {
     pub hosts: Vec<Host>,
     pub identities: Vec<Identity>,
     pub keys: Vec<SshKey>,
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    #[serde(default)]
+    pub port_forwards: Vec<PortForward>,
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
     pub known_hosts: Vec<KnownHost>,
+    #[serde(default)]
+    pub risky_patterns: Vec<String>,
+    #[serde(default)]
+    pub terminal: TerminalSettings,
+    #[serde(default)]
+    pub shortcuts: Shortcuts,
     pub devices: Vec<Device>,
     pub conflicts: Vec<Conflict>,
     pub history: Vec<Change>,
@@ -248,7 +264,13 @@ impl Contents {
             hosts,
             identities,
             keys,
+            workspaces,
+            port_forwards,
+            snippets,
             known_hosts,
+            risky_patterns,
+            terminal,
+            shortcuts,
             settings: _,
             devices,
             conflicts,
@@ -262,7 +284,13 @@ impl Contents {
             hosts: hosts.clone(),
             identities: identities.clone(),
             keys: keys.clone(),
+            workspaces: workspaces.clone(),
+            port_forwards: port_forwards.clone(),
+            snippets: snippets.clone(),
             known_hosts: known_hosts.clone(),
+            risky_patterns: risky_patterns.clone(),
+            terminal: terminal.clone(),
+            shortcuts: shortcuts.clone(),
             devices: devices.clone(),
             conflicts: conflicts.clone(),
             history: history.clone(),
@@ -283,7 +311,13 @@ impl Contents {
             hosts,
             identities,
             keys,
+            workspaces,
+            port_forwards,
+            snippets,
             known_hosts,
+            risky_patterns,
+            terminal,
+            shortcuts,
             devices,
             conflicts,
             history,
@@ -292,7 +326,13 @@ impl Contents {
         let old_hosts = std::mem::replace(&mut self.hosts, hosts);
         let old_keys = std::mem::replace(&mut self.keys, keys);
         self.identities = identities;
+        self.workspaces = workspaces;
+        self.port_forwards = port_forwards;
+        self.snippets = snippets;
         self.known_hosts = known_hosts;
+        self.risky_patterns = risky_patterns;
+        self.terminal = terminal;
+        self.shortcuts = shortcuts;
         self.devices = devices;
         self.conflicts = conflicts;
         self.history = history;

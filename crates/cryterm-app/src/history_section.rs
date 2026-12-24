@@ -4,8 +4,10 @@ use std::time::SystemTime;
 
 use cryterm_ui::{SectionHeading, TruncatedText, tokens};
 use cryterm_vault::{
-    Change, ChangeId, Contents, DeviceId, EntryId, EntryValue, HostLogin, HostValue, IdentityValue,
-    KeyId, KeyValue, Login, MissingReference,
+    Backspace, Change, ChangeId, Contents, CursorShape, CursorStyle, DeviceId, Endpoint, EntryId,
+    EntryValue, ForwardRule, HostId, HostLogin, HostValue, IdentityValue, KeyId, KeyValue, Layout,
+    Login, MissingReference, PortForwardValue, SavedTerminal, SnippetValue, TerminalFont, Theme,
+    WorkspaceValue, WorkspaceView,
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription,
@@ -25,6 +27,10 @@ const SHOWN_AT_FIRST: usize = 3;
 
 /// Stands where a key was named that was deleted for good.
 const DELETED_KEY: &str = "deleted key";
+const DELETED_HOST: &str = "Deleted host";
+
+/// Stands where a Host has no value of its own.
+const SAME_AS_IN_SETTINGS: &str = "Same as in settings";
 
 /// The value of one detail of an entry, in words for the user.
 pub(crate) struct ValueText {
@@ -62,10 +68,20 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
             HostValue::Notes(notes) => ("Notes", or(notes, "None")),
             HostValue::JumpHost(None) => ("Jump host", "None".to_owned()),
             HostValue::JumpHost(Some(id)) => {
-                let host = contents.hosts.iter().find(|known| known.id == *id);
-                let name = host.map(|host| name_in_use(&host.name, host.deleted_at));
-                ("Jump host", name.unwrap_or("Deleted host".to_owned()))
+                let name = name_of_host(*id, contents);
+                ("Jump host", name.unwrap_or(DELETED_HOST.to_owned()))
             }
+            HostValue::IsProduction(is_production) => {
+                ("Production host", yes_or_no(*is_production))
+            }
+            HostValue::Theme(theme) => ("Theme", own(theme.map(theme_name))),
+            HostValue::Font(font) => ("Font", own(font.as_ref().map(font_name))),
+            HostValue::FontSize(size) => {
+                let size = size.map(|size| format!("{} px", size.get()));
+                ("Font size", own(size.as_deref()))
+            }
+            HostValue::Cursor(cursor) => ("Cursor", own(cursor.map(cursor_text).as_deref())),
+            HostValue::Backspace(backspace) => ("Backspace", own(backspace.map(backspace_text))),
             HostValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
         },
         EntryValue::Identity(_, value) => match value {
@@ -77,8 +93,121 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
             KeyValue::Name(name) => ("Name", name.clone()),
             KeyValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
         },
+        EntryValue::Workspace(_, value) => match value {
+            WorkspaceValue::Name(name) => ("Name", name.clone()),
+            WorkspaceValue::Layout(layout) => ("Terminals", terminals_text(layout, contents)),
+            WorkspaceValue::View(WorkspaceView::Split) => ("View", "All terminals".to_owned()),
+            WorkspaceValue::View(WorkspaceView::Focus) => ("View", "Focus Mode".to_owned()),
+            WorkspaceValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
+        },
+        EntryValue::PortForward(_, value) => match value {
+            PortForwardValue::Name(name) => ("Name", or(name, "None")),
+            PortForwardValue::Host(id) => {
+                let name = name_of_host(*id, contents);
+                ("Host", name.unwrap_or(DELETED_HOST.to_owned()))
+            }
+            PortForwardValue::Rule(rule) => ("Rule", rule_text(rule)),
+            PortForwardValue::Reconnects(reconnects) => {
+                ("Reconnect automatically", yes_or_no(*reconnects))
+            }
+            PortForwardValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
+        },
+        EntryValue::Snippet(_, value) => match value {
+            SnippetValue::Name(name) => ("Name", name.clone()),
+            SnippetValue::Command(command) => ("Command", command.clone()),
+            SnippetValue::Group(group) => ("Group", or(group.as_deref().unwrap_or(""), "None")),
+            SnippetValue::Defaults(defaults) => {
+                let defaults = defaults
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {value}"));
+                let defaults = defaults.collect::<Vec<_>>().join(", ");
+                ("Default values", or(&defaults, "None"))
+            }
+            SnippetValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
+        },
     };
     ValueText { detail, value }
+}
+
+/// What a Host has of its own.
+fn own(value: Option<&str>) -> String {
+    value.unwrap_or(SAME_AS_IN_SETTINGS).to_owned()
+}
+
+fn yes_or_no(is_so: bool) -> String {
+    let text = match is_so {
+        true => "Yes",
+        false => "No",
+    };
+    text.to_owned()
+}
+
+fn theme_name(theme: Theme) -> &'static str {
+    match theme {
+        Theme::CryTerm => "CryTerm",
+        Theme::Dracula => "Dracula",
+        Theme::Nord => "Nord",
+        Theme::TokyoNight => "Tokyo Night",
+        Theme::OneDark => "One Dark",
+        Theme::GruvboxDark => "Gruvbox Dark",
+        Theme::GruvboxLight => "Gruvbox Light",
+        Theme::SolarizedDark => "Solarized Dark",
+        Theme::SolarizedLight => "Solarized Light",
+        Theme::CatppuccinMocha => "Catppuccin Mocha",
+        Theme::CatppuccinLatte => "Catppuccin Latte",
+    }
+}
+
+fn font_name(font: &TerminalFont) -> &str {
+    match font {
+        TerminalFont::JetBrainsMono => "JetBrains Mono",
+        TerminalFont::Installed(name) => name,
+    }
+}
+
+fn cursor_text(cursor: CursorStyle) -> String {
+    let shape = match cursor.shape {
+        CursorShape::Block => "Block",
+        CursorShape::Bar => "Bar",
+        CursorShape::Underline => "Underline",
+    };
+    match cursor.blinks {
+        true => format!("{shape}, blinking"),
+        false => shape.to_owned(),
+    }
+}
+
+fn backspace_text(backspace: Backspace) -> &'static str {
+    match backspace {
+        Backspace::Delete => "Delete (^?)",
+        Backspace::ControlH => "Control-H (^H)",
+    }
+}
+
+/// What the terminals connect to, from left to right and from top to bottom.
+fn terminals_text(layout: &Layout<SavedTerminal>, contents: &Contents) -> String {
+    let names = layout.terminals().map(|terminal| match terminal {
+        SavedTerminal::Host(id) => name_of_host(*id, contents).unwrap_or("deleted host".to_owned()),
+        SavedTerminal::LocalShell => "local shell".to_owned(),
+    });
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Such as `Local: 127.0.0.1:5432 → db.internal:5432`.
+pub(crate) fn rule_text(rule: &ForwardRule) -> String {
+    let endpoint = |Endpoint { address, port }: &Endpoint| match address.contains(':') {
+        true => format!("[{address}]:{port}"),
+        false => format!("{address}:{port}"),
+    };
+    match rule {
+        ForwardRule::Local { bind, destination } => {
+            format!("Local: {} → {}", endpoint(bind), endpoint(destination))
+        }
+        ForwardRule::Remote { bind, destination } => {
+            format!("Remote: {} → {}", endpoint(bind), endpoint(destination))
+        }
+        ForwardRule::Dynamic { bind } => format!("Dynamic: {}", endpoint(bind)),
+    }
 }
 
 fn trash_text(is_in_trash: bool) -> String {
@@ -113,15 +242,9 @@ fn name_of_key(id: KeyId, contents: &Contents) -> Option<String> {
     Some(name_in_use(&key.name, key.deleted_at))
 }
 
-/// Since when the entry was in the Trash. `None` if the change was about something
-/// else.
-fn deletion_before(change: &Change) -> Option<Option<SystemTime>> {
-    match change.before {
-        EntryValue::Host(_, HostValue::DeletedAt(at))
-        | EntryValue::Identity(_, IdentityValue::DeletedAt(at))
-        | EntryValue::Key(_, KeyValue::DeletedAt(at)) => Some(at),
-        _ => None,
-    }
+fn name_of_host(id: HostId, contents: &Contents) -> Option<String> {
+    let host = contents.hosts.iter().find(|host| host.id == id)?;
+    Some(name_in_use(&host.name, host.deleted_at))
 }
 
 /// Whether two logins differ in nothing but the password.
@@ -144,6 +267,7 @@ pub(crate) fn why_not(missing: MissingReference) -> &'static str {
     match missing {
         MissingReference::Key => "Its key was deleted for good.",
         MissingReference::Identity => "Its identity was deleted for good.",
+        MissingReference::Host => "One of its hosts was deleted for good.",
     }
 }
 
@@ -238,7 +362,7 @@ impl HistorySection {
 
     fn row(change: &Change, contents: &Contents, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = change.id;
-        let deletion = deletion_before(change);
+        let deletion = change.before.deleted_at();
         let after = login_of(&change.before).and_then(|_| contents.value_after(change));
         let is_password = after.is_some_and(|after| is_other_password(&change.before, &after));
         let text = match deletion {
@@ -340,5 +464,127 @@ impl Render for HistorySection {
             .child(SectionHeading::new("history-heading", "History").nested())
             .child(list)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use cryterm_vault::{
+        KdfCost, LayoutPart, Password, PortForwardId, SnippetId, SplitAxis, Vault, WorkspaceId,
+    };
+
+    use super::*;
+
+    fn assert_text(value: &EntryValue, contents: &Contents, detail: &str, expected: &str) {
+        let text = describe(value, contents);
+        assert_eq!((text.detail, text.value.as_str()), (detail, expected));
+    }
+
+    /// No Host is in the Vault.
+    #[test]
+    fn puts_the_entries_without_a_side_panel_into_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = Password::new("invented password").unwrap();
+        let (vault, _) = Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+        let contents = vault.contents();
+
+        let part = |terminal| LayoutPart {
+            share: 500,
+            layout: Layout::Terminal(terminal),
+        };
+        let layout = Layout::Split {
+            axis: SplitAxis::Horizontal,
+            parts: vec![
+                part(SavedTerminal::LocalShell),
+                part(SavedTerminal::Host(HostId::random())),
+            ],
+        };
+        let workspace = |value| EntryValue::Workspace(WorkspaceId::random(), value);
+        for (value, detail, text) in [
+            (
+                WorkspaceValue::Layout(layout),
+                "Terminals",
+                "local shell, deleted host",
+            ),
+            (
+                WorkspaceValue::View(WorkspaceView::Focus),
+                "View",
+                "Focus Mode",
+            ),
+            (
+                WorkspaceValue::DeletedAt(Some(SystemTime::now())),
+                "Trash",
+                "In the trash",
+            ),
+        ] {
+            assert_text(&workspace(value), contents, detail, text);
+        }
+
+        let endpoint = |address: &str, port| Endpoint {
+            address: address.to_owned(),
+            port,
+        };
+        let port_forward = |value| EntryValue::PortForward(PortForwardId::random(), value);
+        let local = ForwardRule::Local {
+            bind: endpoint("127.0.0.1", 5432),
+            destination: endpoint("db.internal", 5432),
+        };
+        let remote = ForwardRule::Remote {
+            bind: endpoint("::1", 8080),
+            destination: endpoint("localhost", 3000),
+        };
+        let dynamic = ForwardRule::Dynamic {
+            bind: endpoint("127.0.0.1", 1080),
+        };
+        for (value, detail, text) in [
+            (
+                PortForwardValue::Rule(local),
+                "Rule",
+                "Local: 127.0.0.1:5432 → db.internal:5432",
+            ),
+            (
+                PortForwardValue::Rule(remote),
+                "Rule",
+                "Remote: [::1]:8080 → localhost:3000",
+            ),
+            (
+                PortForwardValue::Rule(dynamic),
+                "Rule",
+                "Dynamic: 127.0.0.1:1080",
+            ),
+            (
+                PortForwardValue::Reconnects(true),
+                "Reconnect automatically",
+                "Yes",
+            ),
+        ] {
+            assert_text(&port_forward(value), contents, detail, text);
+        }
+
+        let snippet = |value| EntryValue::Snippet(SnippetId::random(), value);
+        let defaults = [("lines", "100"), ("container", "web")];
+        let defaults = defaults.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        for (value, detail, text) in [
+            (
+                SnippetValue::Command("cd /srv\nls".to_owned()),
+                "Command",
+                "cd /srv\nls",
+            ),
+            (SnippetValue::Group(None), "Group", "None"),
+            (
+                SnippetValue::Defaults(defaults.into()),
+                "Default values",
+                "container = web, lines = 100",
+            ),
+            (
+                SnippetValue::Defaults(BTreeMap::new()),
+                "Default values",
+                "None",
+            ),
+        ] {
+            assert_text(&snippet(value), contents, detail, text);
+        }
     }
 }

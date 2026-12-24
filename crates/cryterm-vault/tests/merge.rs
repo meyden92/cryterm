@@ -6,12 +6,15 @@ use std::{fs, time::SystemTime};
 
 use cryterm_sync_protocol::{Blob, DeviceId};
 use cryterm_vault::{
-    CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Contents, Device, DevicePrivateKey,
-    EntryId, EntryValue, Host, HostId, HostLogin, HostValue, IdentityId, IdentityValue, KeyId,
-    KeyValue, KnownHost, Login, Merged, MissingReference, RecoveryRecord, Removal, RemovalKind,
-    Resolution, SealedSecret, SecretText, Shared, Vault, VaultError, VaultKey,
+    Backspace, CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Contents, CursorShape,
+    CursorStyle, Device, DevicePrivateKey, EntryId, EntryValue, FontSize, ForwardRule, Host,
+    HostId, HostLogin, HostValue, IdentityId, IdentityValue, KeyId, KeyValue, KnownHost, Layout,
+    Login, Merged, MissingReference, OwnTerminalSettings, PortForwardValue, RecoveryRecord,
+    Removal, RemovalKind, Resolution, SavedTerminal, SealedSecret, SecretText, Shared, Side,
+    Snippet, SnippetId, SnippetValue, SplitAxis, TerminalFont, TerminalSettings, Theme, Vault,
+    VaultError, VaultKey, WorkspaceValue, WorkspaceView,
 };
-use support::{create, time};
+use support::{create, endpoint, nested_layout, split, time};
 use tempfile::TempDir;
 
 const THIS_DEVICE: DeviceId = DeviceId([1; 16]);
@@ -84,6 +87,8 @@ fn a_host(address: &str, user: &str) -> Host {
         tags: Vec::new(),
         notes: String::new(),
         jump_host: None,
+        is_production: false,
+        terminal: OwnTerminalSettings::default(),
         last_used: None,
         deleted_at: None,
     }
@@ -115,7 +120,19 @@ fn every_other_detail_keeps_the_value_of_the_server_and_the_own_as_a_conflict() 
         fn(&mut Contents, &str),
         Box<dyn Fn(&str) -> EntryValue + 'a>,
     );
-    let cases: [Case; 10] = [
+    let (workspace, port_forward) = (base.workspaces[0].id, base.port_forwards[0].id);
+    let snippet = base.snippets[0].id;
+    let layout = |text: &str| nested_layout(base.hosts[usize::from(text == "own")].id, host);
+    let font = |text: &str| TerminalFont::Installed(text.to_owned());
+    let size = |text: &str| FontSize::new(text.len() as u8 + FontSize::MIN);
+    let shape = |text: &str| CursorStyle {
+        shape: match text {
+            "own" => CursorShape::Block,
+            _ => CursorShape::Bar,
+        },
+        blinks: true,
+    };
+    let cases: [Case; 21] = [
         (
             |contents, text| contents.hosts[0].name = text.to_owned(),
             Box::new(|text| in_host(HostValue::Name(text.to_owned()))),
@@ -161,6 +178,91 @@ fn every_other_detail_keeps_the_value_of_the_server_and_the_own_as_a_conflict() 
         (
             |contents, text| contents.keys[0].name = text.to_owned(),
             Box::new(|text| EntryValue::Key(key, KeyValue::Name(text.to_owned()))),
+        ),
+        (
+            |contents, text| {
+                contents.hosts[0].terminal.font = Some(TerminalFont::Installed(text.to_owned()));
+            },
+            Box::new(|text| in_host(HostValue::Font(Some(font(text))))),
+        ),
+        (
+            |contents, text| {
+                contents.hosts[0].terminal.font_size =
+                    FontSize::new(text.len() as u8 + FontSize::MIN);
+            },
+            Box::new(|text| in_host(HostValue::FontSize(size(text)))),
+        ),
+        (
+            |contents, text| {
+                let shape = match text {
+                    "own" => CursorShape::Block,
+                    _ => CursorShape::Bar,
+                };
+                contents.hosts[0].terminal.cursor = Some(CursorStyle {
+                    shape,
+                    blinks: true,
+                });
+            },
+            Box::new(|text| in_host(HostValue::Cursor(Some(shape(text))))),
+        ),
+        (
+            |contents, text| {
+                contents.hosts[0].terminal.theme = (text == "own").then_some(Theme::Dracula);
+            },
+            Box::new(|text| {
+                let theme = (text == "own").then_some(Theme::Dracula);
+                in_host(HostValue::Theme(theme))
+            }),
+        ),
+        (
+            |contents, text| contents.workspaces[0].name = text.to_owned(),
+            Box::new(|text| {
+                EntryValue::Workspace(workspace, WorkspaceValue::Name(text.to_owned()))
+            }),
+        ),
+        (
+            |contents, text| {
+                let first = contents.hosts[usize::from(text == "own")].id;
+                contents.workspaces[0].layout = nested_layout(first, contents.hosts[0].id);
+            },
+            Box::new(|text| EntryValue::Workspace(workspace, WorkspaceValue::Layout(layout(text)))),
+        ),
+        (
+            |contents, text| contents.port_forwards[0].name = text.to_owned(),
+            Box::new(|text| {
+                EntryValue::PortForward(port_forward, PortForwardValue::Name(text.to_owned()))
+            }),
+        ),
+        (
+            |contents, text| {
+                contents.port_forwards[0].rule = ForwardRule::Dynamic {
+                    bind: endpoint(text, 1080),
+                };
+            },
+            Box::new(|text| {
+                let bind = endpoint(text, 1080);
+                let rule = PortForwardValue::Rule(ForwardRule::Dynamic { bind });
+                EntryValue::PortForward(port_forward, rule)
+            }),
+        ),
+        (
+            |contents, text| contents.snippets[0].command = text.to_owned(),
+            Box::new(|text| EntryValue::Snippet(snippet, SnippetValue::Command(text.to_owned()))),
+        ),
+        (
+            |contents, text| contents.snippets[0].group = Some(text.to_owned()),
+            Box::new(|text| {
+                EntryValue::Snippet(snippet, SnippetValue::Group(Some(text.to_owned())))
+            }),
+        ),
+        (
+            |contents, text| {
+                contents.snippets[0].defaults = [(text.to_owned(), String::new())].into();
+            },
+            Box::new(|text| {
+                let defaults = [(text.to_owned(), String::new())].into();
+                EntryValue::Snippet(snippet, SnippetValue::Defaults(defaults))
+            }),
         ),
     ];
     for (index, (change, value)) in cases.into_iter().enumerate() {
@@ -1120,7 +1222,7 @@ impl Synced {
     /// something typed.
     fn step(&mut self, random: &mut Random, text: &str) -> (Option<EntryId>, Typed) {
         let host = random.below(self.vault.contents().hosts.len().max(1));
-        let what = random.below(12);
+        let what = random.below(17);
         let sealed = seal(&self.vault, "the same password");
         let vault = &mut self.vault;
         vault
@@ -1149,6 +1251,32 @@ impl Synced {
                         };
                         identity.name = text;
                         return (Some(EntryId::Identity(identity.id)), Typed::Yes);
+                    }
+                    12 => {
+                        contents.workspaces[0].name = text;
+                        let id = contents.workspaces[0].id;
+                        return (Some(EntryId::Workspace(id)), Typed::Yes);
+                    }
+                    13 => {
+                        contents.snippets[0].command = text;
+                        let id = contents.snippets[0].id;
+                        return (Some(EntryId::Snippet(id)), Typed::Yes);
+                    }
+                    14 => {
+                        let new = Layout::Terminal(SavedTerminal::Host(id));
+                        let is_shell = |terminal: &_| *terminal == SavedTerminal::LocalShell;
+                        contents.workspaces[0]
+                            .layout
+                            .insert(is_shell, Side::Left, new);
+                        return (None, Typed::No);
+                    }
+                    15 => {
+                        contents.port_forwards[0].host = id;
+                        return (None, Typed::No);
+                    }
+                    16 => {
+                        contents.terminal.font = TerminalFont::Installed(text);
+                        return (None, Typed::No);
                     }
                     5 => {
                         let new = a_host(&text, "bosun");
@@ -1187,6 +1315,18 @@ fn deletion(shared: &Shared, entry: EntryId) -> Option<Option<SystemTime>> {
         EntryId::Host(id) => hosts.iter().find(|e| e.id == id).map(|e| e.deleted_at),
         EntryId::Identity(id) => identities.iter().find(|e| e.id == id).map(|e| e.deleted_at),
         EntryId::Key(id) => keys.iter().find(|e| e.id == id).map(|e| e.deleted_at),
+        EntryId::Workspace(id) => {
+            let mut workspaces = shared.workspaces.iter();
+            workspaces.find(|e| e.id == id).map(|e| e.deleted_at)
+        }
+        EntryId::PortForward(id) => {
+            let mut port_forwards = shared.port_forwards.iter();
+            port_forwards.find(|e| e.id == id).map(|e| e.deleted_at)
+        }
+        EntryId::Snippet(id) => {
+            let mut snippets = shared.snippets.iter();
+            snippets.find(|e| e.id == id).map(|e| e.deleted_at)
+        }
     }
 }
 
@@ -1266,6 +1406,11 @@ fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
         for device in &devices {
             assert!(device.vault.contents().shared() == server, "seed {seed}");
         }
+        for terminal in server.workspaces.iter().flat_map(|w| w.layout.terminals()) {
+            if let SavedTerminal::Host(id) = terminal {
+                assert!(exists(&server, EntryId::Host(*id)), "seed {seed}");
+            }
+        }
         let json = serde_json::to_string(&server).unwrap();
         let contents = devices[0].vault.contents();
         for (entry, text) in typed {
@@ -1276,4 +1421,318 @@ fn all_devices_end_up_the_same_and_nothing_typed_is_lost() {
             );
         }
     }
+}
+
+#[test]
+fn global_values_come_together_one_by_one_without_a_conflict() {
+    let (_dir, vault, mut base) = setup();
+    base.terminal = TerminalSettings::default();
+    let own = changed(&base, |contents| {
+        contents.terminal.theme = Theme::Nord;
+        contents.terminal.font_size = FontSize::new(20).unwrap();
+        contents.terminal.backspace = Backspace::ControlH;
+    });
+    let blinking = CursorStyle {
+        shape: CursorShape::Bar,
+        blinks: true,
+    };
+    let server = changed(&base, |contents| {
+        contents.terminal.font_size = FontSize::new(9).unwrap();
+        contents.terminal.cursor = blinking;
+        contents.terminal.backspace = Backspace::ControlH;
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    let expected = TerminalSettings {
+        theme: Theme::Nord,
+        font_size: FontSize::new(9).unwrap(),
+        cursor: blinking,
+        backspace: Backspace::ControlH,
+        ..TerminalSettings::default()
+    };
+    assert_eq!(merged.terminal, expected);
+    assert!(merged.conflicts.is_empty() && merged.history.is_empty());
+
+    // Without a common state, whatever is not the default has been chosen.
+    let merged = merge_shared(&vault, None, &own.shared(), &server.shared()).shared;
+    assert_eq!(merged.terminal, expected);
+}
+
+#[test]
+fn shortcuts_come_together_command_by_command() {
+    let (_dir, vault, mut base) = setup();
+    let shortcuts = |all: &[(&str, Option<&str>)]| {
+        let all = all.iter();
+        all.map(|(id, keys)| ((*id).to_owned(), keys.map(str::to_owned)))
+            .collect()
+    };
+    base.shortcuts.mac = shortcuts(&[
+        ("reset here", Some("f1")),
+        ("reset there", Some("f2")),
+        ("both", Some("f3")),
+    ]);
+    base.shortcuts.other = shortcuts(&[]);
+    let own = changed(&base, |contents| {
+        contents.shortcuts.mac = shortcuts(&[
+            ("reset there", Some("f2")),
+            ("both", None),
+            ("new here", Some("f5")),
+        ]);
+        contents.shortcuts.other = shortcuts(&[("only on the others", None)]);
+    });
+    let server = changed(&base, |contents| {
+        contents.shortcuts.mac = shortcuts(&[
+            ("reset here", Some("f1")),
+            ("both", Some("f4")),
+            // The same keys for something else.
+            ("new there", Some("f5")),
+        ]);
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    let expected = [
+        ("both", Some("f4")),
+        ("new here", Some("f5")),
+        ("new there", Some("f5")),
+    ];
+    assert!(merged.shortcuts.mac == shortcuts(&expected));
+    assert!(merged.shortcuts.other == own.shortcuts.other);
+    assert!(merged.conflicts.is_empty());
+}
+
+#[test]
+fn risky_patterns_take_and_lose_what_either_side_adds_and_removes() {
+    let (_dir, vault, mut base) = setup();
+    let texts = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    base.risky_patterns = texts(&["a", "b", "c"]);
+    let own = changed(&base, |contents| {
+        contents.risky_patterns = texts(&["b", "c", "own"]);
+    });
+    let server = changed(&base, |contents| {
+        contents.risky_patterns = texts(&["a", "b", "server"]);
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    assert_eq!(merged.risky_patterns, ["b", "server", "own"]);
+}
+
+#[test]
+fn different_details_of_the_new_kinds_come_together() {
+    let (_dir, vault, base) = setup();
+    let first = base.hosts[0].id;
+    let own = changed(&base, |contents| {
+        contents.workspaces[0].name = "own".to_owned();
+        contents.port_forwards[0].name = "own".to_owned();
+        contents.snippets[0].command = "own".to_owned();
+        contents.hosts[0].is_production = false;
+    });
+    let server = changed(&base, |contents| {
+        contents.workspaces[0].layout = nested_layout(first, first);
+        contents.workspaces[0].view = WorkspaceView::Split;
+        contents.port_forwards[0].host = first;
+        contents.port_forwards[0].reconnects = false;
+        contents.snippets[0].defaults.clear();
+        contents.hosts[0].terminal.backspace = None;
+    });
+    let merged = merge(&vault, &base, &own, &server);
+    let mut expected = server;
+    expected.workspaces[0].name = "own".to_owned();
+    expected.port_forwards[0].name = "own".to_owned();
+    expected.snippets[0].command = "own".to_owned();
+    expected.hosts[0].is_production = false;
+    assert!(merged.shared() == expected.shared());
+}
+
+/// Typed in on two devices, whose Hosts have other IDs.
+#[test]
+fn without_a_common_state_the_same_entries_of_the_new_kinds_become_one() {
+    let (_dir, vault, mut own) = setup();
+    let (_other_dir, _, mut server) = setup();
+    server.keys[0].private_key = seal(&vault, "the same");
+    for contents in [&mut own, &mut server] {
+        contents.identities[0].login.password = None;
+        contents.hosts[1].login = HostLogin::Own(login("ferryman"));
+    }
+    let [host, other] = [0, 1].map(|index| own.hosts[index].id);
+    let (workspace, port_forward) = (own.workspaces[0].id, own.port_forwards[0].id);
+    let past = [
+        EntryValue::Workspace(
+            workspace,
+            WorkspaceValue::Layout(nested_layout(other, host)),
+        ),
+        EntryValue::PortForward(port_forward, PortForwardValue::Host(host)),
+        EntryValue::Snippet(own.snippets[0].id, SnippetValue::Command("past".to_owned())),
+    ];
+    own.history = Vec::from(past.clone().map(|before| Change {
+        before,
+        ..a_change(host, 1)
+    }));
+    own.conflicts = Vec::from(past.map(|other| Conflict {
+        other,
+        ..a_conflict(host, 1)
+    }));
+    // The same name is not enough.
+    own.snippets.push(Snippet {
+        id: SnippetId::random(),
+        command: "another command".to_owned(),
+        ..own.snippets[0].clone()
+    });
+    let merged = merge_shared(&vault, None, &own.shared(), &server.shared()).shared;
+
+    assert!(merged.workspaces == server.workspaces);
+    assert!(merged.port_forwards == server.port_forwards);
+    assert!(merged.snippets[..2] == server.snippets[..]);
+    assert!(merged.snippets[2..] == own.snippets[2..]);
+    let [host, other] = [0, 1].map(|index| server.hosts[index].id);
+    let (workspace, port_forward) = (server.workspaces[0].id, server.port_forwards[0].id);
+    let past = [
+        EntryValue::Workspace(
+            workspace,
+            WorkspaceValue::Layout(nested_layout(other, host)),
+        ),
+        EntryValue::PortForward(port_forward, PortForwardValue::Host(host)),
+        EntryValue::Snippet(
+            server.snippets[0].id,
+            SnippetValue::Command("past".to_owned()),
+        ),
+    ];
+    assert!(merged.history.iter().map(|change| &change.before).eq(&past));
+    let conflicts = merged.conflicts.iter();
+    assert!(conflicts.map(|conflict| &conflict.other).eq(&past));
+}
+
+/// Used anew by a Workspace or a Port Forward.
+#[test]
+fn a_purged_host_stays_only_for_whoever_has_just_begun_to_use_it() {
+    let (_dir, vault, mut base) = setup();
+    let host = a_host("new.example", "bosun");
+    let id = host.id;
+    base.hosts.push(host);
+    let purged = changed(&base, |contents| contents.purge_host(id));
+    let uses: [fn(&mut Contents, HostId); 2] = [
+        |contents, id| {
+            contents.workspaces[0].layout = nested_layout(id, contents.hosts[0].id);
+        },
+        |contents, id| contents.port_forwards[0].host = id,
+    ];
+    for used in uses {
+        let used = changed(&base, |contents| used(contents, id));
+        for (own, server) in [(&purged, &used), (&used, &purged)] {
+            let merged = merge(&vault, &base, own, server);
+            assert!(merged.hosts.iter().any(|host| host.id == id));
+            assert!(merged.workspaces == used.workspaces);
+            assert!(merged.port_forwards == used.port_forwards);
+        }
+        // Whoever has used it for long loses it.
+        let renamed = changed(&used, |contents| {
+            contents.workspaces[0].name = "renamed".to_owned();
+            contents.port_forwards[0].name = "renamed".to_owned();
+        });
+        let purged = changed(&used, |contents| contents.purge_host(id));
+        for (own, server) in [(&purged, &renamed), (&renamed, &purged)] {
+            let merged = merge(&vault, &used, own, server);
+            assert!(merged.hosts.iter().all(|host| host.id != id));
+            assert_eq!(merged.workspaces[0].name, "renamed");
+            assert!(merged.workspaces[0].layout == purged.workspaces[0].layout);
+            // It keeps saying which one is missing.
+            assert!(merged.port_forwards == renamed.port_forwards);
+        }
+    }
+}
+
+/// What the Host was in is not lost with it on the other device.
+#[test]
+fn a_purged_host_that_stays_keeps_its_place_in_workspaces() {
+    let (_dir, vault, mut base) = setup();
+    let [kept, other] = [0, 1].map(|index| base.hosts[index].id);
+    let only = |id| Layout::Terminal(SavedTerminal::Host(id));
+    base.workspaces[0].layout = split(SplitAxis::Vertical, [(300, only(kept)), (700, only(other))]);
+    base.workspaces[1].layout = only(kept);
+    let purged = changed(&base, |contents| contents.purge_host(kept));
+    assert_eq!(purged.workspaces.len(), 1);
+    let edited = changed(&base, |contents| {
+        contents.hosts[0].notes = "still needed".to_owned();
+    });
+    for (own, server) in [(&purged, &edited), (&edited, &purged)] {
+        let merged = merge(&vault, &base, own, server);
+        assert!(merged.hosts.iter().any(|host| host.id == kept));
+        assert_eq!(merged.workspaces.len(), 2);
+        for workspace in &base.workspaces {
+            assert!(merged.workspaces.contains(workspace));
+        }
+    }
+
+    // A layout that was changed after that stays as it is.
+    let rearranged = changed(&purged, |contents| {
+        contents.workspaces[0].layout = Layout::Terminal(SavedTerminal::LocalShell);
+    });
+    let merged = merge(&vault, &base, &rearranged, &edited);
+    assert_eq!(merged.workspaces[0].layout, rearranged.workspaces[0].layout);
+}
+
+/// One Host stays for each device, and nobody needs the third one.
+#[test]
+fn only_the_hosts_that_stay_come_back_into_a_workspace() {
+    let (_dir, vault, mut base) = setup();
+    base.hosts.push(a_host("new.example", "bosun"));
+    let [first, both, last] = [0, 1, 2].map(|index| base.hosts[index].id);
+    let only = |id| Layout::Terminal(SavedTerminal::Host(id));
+    let (shell, wall) = (
+        Layout::Terminal(SavedTerminal::LocalShell),
+        split(
+            SplitAxis::Vertical,
+            [
+                (500, only(last)),
+                (500, Layout::Terminal(SavedTerminal::LocalShell)),
+            ],
+        ),
+    );
+    base.workspaces[0].layout = split(
+        SplitAxis::Horizontal,
+        [
+            (250, only(first)),
+            (500, only(both)),
+            (100, shell),
+            (150, wall),
+        ],
+    );
+    let device = |purged: [HostId; 2], needed: HostId| {
+        changed(&base, |contents| {
+            for id in purged {
+                contents.purge_host(id);
+            }
+            let mut hosts = contents.hosts.iter_mut();
+            let needed = hosts.find(|host| host.id == needed).unwrap();
+            needed.notes = "still needed".to_owned();
+        })
+    };
+    let one = device([first, both], last);
+    let other = device([both, last], first);
+    let expected = base.workspaces[0].layout.clone();
+    let expected = expected.without(|terminal| *terminal == SavedTerminal::Host(both));
+    for (own, server) in [(&one, &other), (&other, &one)] {
+        let merged = merge(&vault, &base, own, server);
+        assert_eq!(Some(&merged.workspaces[0].layout), expected.as_ref());
+    }
+}
+
+#[test]
+fn an_edited_layout_loses_the_hosts_that_were_deleted_for_good() {
+    let (_dir, _vault, mut shown) = setup();
+    let [first, second] = [0, 1].map(|index| shown.hosts[index].id);
+    let only = |id| Layout::Terminal(SavedTerminal::Host(id));
+    shown.workspaces[0].layout = only(first);
+    let mut contents = changed(&shown, |contents| contents.purge_host(second));
+    let mut edited = shown.workspaces[0].clone();
+    edited.layout = split(
+        SplitAxis::Vertical,
+        [(500, only(first)), (500, only(second))],
+    );
+    contents.apply_edit(&shown.workspaces[0], edited.clone());
+    assert_eq!(contents.workspaces[0].layout, only(first));
+
+    // Nothing is left of it.
+    let mut contents = changed(&shown, |contents| contents.purge_host(first));
+    let before = contents.clone();
+    edited.layout = only(first);
+    edited.name = "typed".to_owned();
+    contents.apply_edit(&shown.workspaces[0], edited);
+    assert!(contents == before);
 }

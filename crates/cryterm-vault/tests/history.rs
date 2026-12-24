@@ -8,8 +8,9 @@ use std::{
 };
 
 use cryterm_vault::{
-    AutoLock, CHANGES_PER_ENTRY, ChangeId, Contents, EntryId, EntryValue, HostLogin, HostValue,
-    IdentityValue, KeyValue, Login, MissingReference, SecretText, Vault,
+    AutoLock, Backspace, CHANGES_PER_ENTRY, ChangeId, Contents, EntryId, EntryValue, HostLogin,
+    HostValue, IdentityValue, KeyValue, Layout, Login, MissingReference, PortForwardValue,
+    SavedTerminal, SecretText, SnippetValue, Theme, Vault, WorkspaceValue, WorkspaceView,
 };
 use support::{
     HOST_PASSWORD, IDENTITY_PASSWORD, OTHER_PASSWORD, PAST_PASSWORD, SYNCED_PASSWORD, contents,
@@ -37,7 +38,37 @@ fn login(user: &str) -> Login {
     }
 }
 
-/// Changes one detail after the other and brings each back.
+/// What changes a detail, and the value before.
+type Step = (fn(&mut Contents), EntryValue);
+
+/// Makes one change after the other and brings back what was before each.
+fn assert_kept_and_brought_back(vault: &mut Vault, steps: impl IntoIterator<Item = Step>) {
+    let before = vault.contents().clone();
+    let deleted_at = before.keys[0].deleted_at;
+    for (step, (change, value)) in steps.into_iter().enumerate() {
+        let history = vault.contents().history.clone();
+        let start = SystemTime::now();
+        vault.change(change).unwrap();
+        let newest = vault.contents().history.last().unwrap().clone();
+        assert!(newest.before == value, "step {step}");
+        assert_eq!(newest.device, None);
+        assert!((start..=SystemTime::now()).contains(&newest.at));
+
+        vault
+            .change(|contents| contents.bring_back(newest.id))
+            .unwrap()
+            .unwrap();
+        // That is a change as well.
+        assert_eq!(vault.contents().history.len(), history.len() + 2);
+        let mut after = vault.contents().clone();
+        after.history.clear();
+        // Is now the time of being brought back.
+        assert!(after.keys[0].deleted_at.is_some());
+        after.keys[0].deleted_at = deleted_at;
+        assert!(after == before, "step {step}");
+    }
+}
+
 #[test]
 fn every_detail_of_an_entry_is_kept_and_can_be_brought_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -49,7 +80,6 @@ fn every_detail_of_an_entry_is_kept_and_can_be_brought_back() {
     let of_second = |value| EntryValue::Host(second.id, value);
     let of_identity = |value| EntryValue::Identity(identity.id, value);
     let of_key = |value| EntryValue::Key(key.id, value);
-    type Step = (fn(&mut Contents), EntryValue);
     let steps: [Step; 15] = [
         (
             |contents| contents.hosts[0].name = "tower".to_owned(),
@@ -112,28 +142,115 @@ fn every_detail_of_an_entry_is_kept_and_can_be_brought_back() {
             of_key(KeyValue::DeletedAt(key.deleted_at)),
         ),
     ];
-    for (step, (change, value)) in steps.into_iter().enumerate() {
-        let history = vault.contents().history.clone();
-        let start = SystemTime::now();
-        vault.change(change).unwrap();
-        let newest = vault.contents().history.last().unwrap().clone();
-        assert!(newest.before == value, "step {step}");
-        assert_eq!(newest.device, None);
-        assert!((start..=SystemTime::now()).contains(&newest.at));
+    assert_kept_and_brought_back(&mut vault, steps);
+}
 
-        vault
-            .change(|contents| contents.bring_back(newest.id))
-            .unwrap()
-            .unwrap();
-        // That is a change as well.
-        assert_eq!(vault.contents().history.len(), history.len() + 2);
-        let mut after = vault.contents().clone();
-        after.history.clear();
-        // Is now the time of being brought back.
-        assert!(after.keys[0].deleted_at.is_some());
-        after.keys[0].deleted_at = key.deleted_at;
-        assert!(after == before, "step {step}");
-    }
+/// The same for what came with version 3.
+#[test]
+fn every_new_detail_is_kept_and_can_be_brought_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = filled(dir.path());
+    let before = vault.contents().clone();
+    let (first, second) = (&before.hosts[0], &before.hosts[1]);
+    let host = |value| EntryValue::Host(first.id, value);
+    let of_second = |value| EntryValue::Host(second.id, value);
+    let own = &first.terminal;
+    let (workspace, snippet) = (&before.workspaces[0], &before.snippets[0]);
+    let port_forward = &before.port_forwards[0];
+    let of_workspace = |value| EntryValue::Workspace(workspace.id, value);
+    let of_port_forward = |value| EntryValue::PortForward(port_forward.id, value);
+    let of_snippet = |value| EntryValue::Snippet(snippet.id, value);
+    let steps: [Step; 21] = [
+        (
+            |contents| contents.hosts[0].is_production = false,
+            host(HostValue::IsProduction(true)),
+        ),
+        (
+            |contents| contents.hosts[0].terminal.theme = None,
+            host(HostValue::Theme(own.theme)),
+        ),
+        (
+            |contents| contents.hosts[0].terminal.font = None,
+            host(HostValue::Font(own.font.clone())),
+        ),
+        (
+            |contents| contents.hosts[0].terminal.font_size = None,
+            host(HostValue::FontSize(own.font_size)),
+        ),
+        (
+            |contents| contents.hosts[0].terminal.cursor = None,
+            host(HostValue::Cursor(own.cursor)),
+        ),
+        (
+            |contents| contents.hosts[0].terminal.backspace = Some(Backspace::ControlH),
+            host(HostValue::Backspace(own.backspace)),
+        ),
+        (
+            |contents| contents.hosts[1].terminal.theme = Some(Theme::Nord),
+            of_second(HostValue::Theme(None)),
+        ),
+        (
+            |contents| contents.workspaces[0].name.clear(),
+            of_workspace(WorkspaceValue::Name(workspace.name.clone())),
+        ),
+        (
+            |contents| {
+                contents.workspaces[0].layout = Layout::Terminal(SavedTerminal::LocalShell);
+            },
+            of_workspace(WorkspaceValue::Layout(workspace.layout.clone())),
+        ),
+        (
+            |contents| contents.workspaces[0].view = WorkspaceView::Split,
+            of_workspace(WorkspaceValue::View(workspace.view)),
+        ),
+        (
+            |contents| contents.workspaces[0].deleted_at = Some(SystemTime::UNIX_EPOCH),
+            of_workspace(WorkspaceValue::DeletedAt(None)),
+        ),
+        (
+            |contents| contents.port_forwards[0].name.clear(),
+            of_port_forward(PortForwardValue::Name(port_forward.name.clone())),
+        ),
+        (
+            |contents| contents.port_forwards[0].host = contents.hosts[0].id,
+            of_port_forward(PortForwardValue::Host(port_forward.host)),
+        ),
+        (
+            |contents| {
+                contents.port_forwards[0].rule = contents.port_forwards[1].rule.clone();
+            },
+            of_port_forward(PortForwardValue::Rule(port_forward.rule.clone())),
+        ),
+        (
+            |contents| contents.port_forwards[0].reconnects = false,
+            of_port_forward(PortForwardValue::Reconnects(true)),
+        ),
+        (
+            |contents| contents.port_forwards[0].deleted_at = Some(SystemTime::UNIX_EPOCH),
+            of_port_forward(PortForwardValue::DeletedAt(None)),
+        ),
+        (
+            |contents| contents.snippets[0].name.clear(),
+            of_snippet(SnippetValue::Name(snippet.name.clone())),
+        ),
+        (
+            |contents| contents.snippets[0].command.clear(),
+            of_snippet(SnippetValue::Command(snippet.command.clone())),
+        ),
+        (
+            |contents| contents.snippets[0].group = None,
+            of_snippet(SnippetValue::Group(snippet.group.clone())),
+        ),
+        (
+            |contents| contents.snippets[0].defaults.clear(),
+            of_snippet(SnippetValue::Defaults(snippet.defaults.clone())),
+        ),
+        (
+            |contents| contents.snippets[0].deleted_at = Some(SystemTime::UNIX_EPOCH),
+            of_snippet(SnippetValue::DeletedAt(None)),
+        ),
+    ];
+    assert_kept_and_brought_back(&mut vault, steps);
 }
 
 #[test]
@@ -233,7 +350,7 @@ fn nothing_is_brought_back_that_refers_to_what_is_gone() {
         MissingReference,
     );
     let purge_key: fn(&mut Contents) = |contents| contents.purge_key(contents.keys[0].id);
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
         (
             |contents| contents.hosts[0].login = HostLogin::Own(login("stoker")),
             |contents| contents.purge_identity(contents.identities[0].id),
@@ -257,6 +374,14 @@ fn nothing_is_brought_back_that_refers_to_what_is_gone() {
             |value| matches!(value, EntryValue::Identity(_, IdentityValue::Login(_))),
             MissingReference::Key,
         ),
+        (
+            |contents| {
+                contents.workspaces[0].layout = Layout::Terminal(SavedTerminal::LocalShell);
+            },
+            |contents| contents.purge_host(contents.hosts[0].id),
+            |value| matches!(value, EntryValue::Workspace(_, WorkspaceValue::Layout(_))),
+            MissingReference::Host,
+        ),
     ];
     for (change, purge, value, missing) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -274,6 +399,22 @@ fn nothing_is_brought_back_that_refers_to_what_is_gone() {
         assert_eq!(result, Ok(Err(missing)));
         assert!(*vault.contents() == before);
     }
+}
+
+/// It says which Host is missing until the user chooses another one.
+#[test]
+fn the_host_of_a_port_forward_is_brought_back_even_if_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = filled(dir.path());
+    let host = vault.contents().port_forwards[0].host;
+    vault
+        .change(|contents| contents.port_forwards[0].host = contents.hosts[0].id)
+        .unwrap();
+    let id = vault.contents().history[0].id;
+    vault.change(|contents| contents.purge_host(host)).unwrap();
+    let result = vault.change(|contents| contents.bring_back(id));
+    assert_eq!(result, Ok(Ok(())));
+    assert_eq!(vault.contents().port_forwards[0].host, host);
 }
 
 /// A Host behind it keeps naming it, or it would be connected to directly.
@@ -346,6 +487,11 @@ fn nothing_is_left_of_what_is_purged() {
         EntryId::Identity(contents.identities[0].id),
         EntryId::Key(contents.keys[0].id),
     ];
+    let new_kinds = [
+        EntryId::Workspace(contents.workspaces[0].id),
+        EntryId::PortForward(contents.port_forwards[0].id),
+        EntryId::Snippet(contents.snippets[0].id),
+    ];
     let left = |vault: &Vault| {
         entries.map(|entry| {
             let contents = vault.contents();
@@ -375,6 +521,26 @@ fn nothing_is_left_of_what_is_purged() {
         [(true, 0), (false, 0), (false, 0), (false, 0)]
     );
     assert!(passwords_beside_the_entries(&vault).is_empty());
+
+    for entry in new_kinds {
+        let is_left = |vault: &Vault| {
+            let contents = vault.contents();
+            (
+                contents.history_of(entry).count() > 0,
+                contents.conflicts_of(entry).count() > 0,
+            )
+        };
+        assert_eq!(is_left(&vault), (true, true), "{entry:?}");
+        vault
+            .change(|contents| match entry {
+                EntryId::Workspace(id) => contents.purge_workspace(id),
+                EntryId::PortForward(id) => contents.purge_port_forward(id),
+                EntryId::Snippet(id) => contents.purge_snippet(id),
+                _ => {}
+            })
+            .unwrap();
+        assert_eq!(is_left(&vault), (false, false), "{entry:?}");
+    }
 }
 
 #[test]

@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -41,10 +42,32 @@ pub struct LoginHost {
     key: VaultKey,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    logins: Arc<Mutex<Logins>>,
+    /// Whether the Host answers those who want to log in.
+    answers: watch::Sender<bool>,
     /// Every new value ends the connections of the moment.
     hang_up: watch::Sender<()>,
     /// The Host lives in it.
     _runtime: Runtime,
+}
+
+/// The connections that have come.
+#[derive(Default)]
+struct Logins {
+    count: usize,
+    /// Those that are open and have not logged in yet.
+    unfinished: BTreeSet<usize>,
+    /// How many of these there were at most.
+    most: usize,
+}
+
+impl Logins {
+    fn begin(&mut self) -> usize {
+        self.count += 1;
+        self.unfinished.insert(self.count);
+        self.most = self.most.max(self.unfinished.len());
+        self.count
+    }
 }
 
 #[derive(Clone)]
@@ -56,6 +79,10 @@ struct Handler {
     neighbours: Option<Neighbours>,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    logins: Arc<Mutex<Logins>>,
+    /// Which one it is among them.
+    connection: usize,
+    answers: watch::Receiver<bool>,
 }
 
 impl LoginHost {
@@ -101,12 +128,17 @@ impl LoginHost {
         });
         let received = Arc::default();
         let typed = Arc::default();
+        let logins = Arc::<Mutex<Logins>>::default();
+        let answers = watch::Sender::new(true);
         let handler = Handler {
             password,
             second,
             neighbours,
             received: Arc::clone(&received),
             typed: Arc::clone(&typed),
+            logins: Arc::clone(&logins),
+            connection: 0,
+            answers: answers.subscribe(),
         };
         let hang_up = watch::Sender::new(());
         let sender = hang_up.clone();
@@ -114,7 +146,13 @@ impl LoginHost {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let (mut near, far) = tokio::io::duplex(1024);
-                tokio::spawn(server::run_stream(config.clone(), far, handler.clone()));
+                let logins = Arc::clone(&handler.logins);
+                let connection = logins.lock().unwrap().begin();
+                let handler = Handler {
+                    connection,
+                    ..handler.clone()
+                };
+                tokio::spawn(server::run_stream(config.clone(), far, handler));
                 let mut hang_up = sender.subscribe();
                 tokio::spawn(async move {
                     tokio::select! {
@@ -122,6 +160,7 @@ impl LoginHost {
                         _ = tokio::io::copy_bidirectional(&mut stream, &mut near) => {}
                         _ = hang_up.changed() => {}
                     }
+                    logins.lock().unwrap().unfinished.remove(&connection);
                 });
             }
         });
@@ -130,6 +169,8 @@ impl LoginHost {
             key: VaultKey::generate(&format!("{name}-key")),
             received,
             typed,
+            logins,
+            answers,
             hang_up,
             _runtime: runtime,
         }
@@ -161,6 +202,26 @@ impl LoginHost {
         String::from_utf8(self.typed.lock().unwrap().clone()).unwrap()
     }
 
+    /// How many connections have come so far.
+    pub fn connections(&self) -> usize {
+        self.logins.lock().unwrap().count
+    }
+
+    /// How many connections are open that have not logged in yet.
+    pub fn unfinished_logins(&self) -> usize {
+        self.logins.lock().unwrap().unfinished.len()
+    }
+
+    /// How many of these there have been at the same time.
+    pub fn most_unfinished_logins(&self) -> usize {
+        self.logins.lock().unwrap().most
+    }
+
+    /// Whether it answers those who want to log in, or lets them wait.
+    pub fn set_answers(&self, answers: bool) {
+        self.answers.send_replace(answers);
+    }
+
     /// Ends every connection.
     pub fn hang_up(&self) {
         self.hang_up.send_replace(());
@@ -174,10 +235,20 @@ fn rejects(method: MethodKind, partial_success: bool) -> Auth {
     }
 }
 
+impl Handler {
+    fn accept(&self) -> Auth {
+        let mut logins = self.logins.lock().unwrap();
+        logins.unfinished.remove(&self.connection);
+        Auth::Accept
+    }
+}
+
 impl server::Handler for Handler {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        // Fails when the Host is gone.
+        let _ = self.answers.wait_for(|answers| *answers).await;
         Ok(rejects(MethodKind::Password, false))
     }
 
@@ -195,7 +266,7 @@ impl server::Handler for Handler {
         let mut received = self.received.lock().unwrap();
         received.push(format!("{user}:{password}"));
         Ok(match (password == self.password, self.second) {
-            (true, None) => Auth::Accept,
+            (true, None) => self.accept(),
             (true, Some(_)) => rejects(MethodKind::KeyboardInteractive, true),
             (false, _) => rejects(MethodKind::Password, false),
         })
@@ -214,7 +285,7 @@ impl server::Handler for Handler {
                 answers.first().map(String::as_str) == self.second.map(|(_, answer)| answer);
             self.received.lock().unwrap().extend(answers);
             if is_right {
-                return Ok(Auth::Accept);
+                return Ok(self.accept());
             }
         }
         Ok(Auth::Partial {

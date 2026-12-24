@@ -27,11 +27,6 @@ pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
-/// How many bytes to read ahead at most while a write waits. Has to be more than a Host
-/// may send before it hears from this side, which are the receive windows of its
-/// channels, also those to the agent, and what the packets add to them.
-const READ_AHEAD_OF_WRITE: usize = 4 * 1024 * 1024;
-
 /// The connection russh runs on. It fails in two cases in which russh, whose
 /// task cannot be aborted, would otherwise wait for a silent Host forever:
 /// when the [`Lease`] is gone, and when nothing could be written for a while.
@@ -46,12 +41,18 @@ pub(crate) struct Transport {
     lease: oneshot::Receiver<Infallible>,
     released: bool,
     write_timeout: Duration,
+    /// How many bytes to read ahead at most while a write waits.
+    read_ahead: usize,
     /// Runs while a write is waiting.
     write_deadline: Option<Pin<Box<Sleep>>>,
 }
 
 impl Transport {
-    pub(crate) fn new(stream: impl Stream + 'static, write_timeout: Duration) -> (Self, Lease) {
+    pub(crate) fn new(
+        stream: impl Stream + 'static,
+        write_timeout: Duration,
+        read_ahead: usize,
+    ) -> (Self, Lease) {
         let (lease, receiver) = oneshot::channel();
         let transport = Self {
             connection: SharedConnection(Arc::new(Mutex::new(Connection {
@@ -62,6 +63,7 @@ impl Transport {
             lease: receiver,
             released: false,
             write_timeout,
+            read_ahead,
             write_deadline: None,
         };
         (transport, lease)
@@ -96,7 +98,7 @@ impl Transport {
         let written = match write(Pin::new(&mut *connection.stream), cx) {
             Poll::Ready(result) => Poll::Ready(result.map(Some)),
             Poll::Pending => {
-                let hung_up = connection.poll_read_ahead(cx, READ_AHEAD_OF_WRITE);
+                let hung_up = connection.poll_read_ahead(cx, self.read_ahead);
                 hung_up.map(|()| Ok(None))
             }
         };
@@ -217,7 +219,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let stream = TcpStream::connect(address).await.unwrap();
         let (mut host, _) = listener.accept().await.unwrap();
-        let (mut transport, _lease) = Transport::new(stream, Duration::from_secs(20));
+        let (mut transport, _lease) = Transport::new(stream, Duration::from_secs(20), READ_AHEAD);
         let connection = transport.connection();
 
         let sent: Vec<u8> = (0..READ_AHEAD * 4)
@@ -285,7 +287,7 @@ mod tests {
             waiting: None,
             sent: Some(b"exit status"),
         };
-        let (mut transport, _lease) = Transport::new(full, Duration::from_secs(20));
+        let (mut transport, _lease) = Transport::new(full, Duration::from_secs(20), READ_AHEAD);
         for input in [&b"a long input"[..], b"short"] {
             let written = timeout(Duration::from_secs(1), transport.write_all(input)).await;
             written.expect("the write does not wait").unwrap();
@@ -303,7 +305,7 @@ mod tests {
             waiting: None,
             sent: None,
         };
-        let (mut transport, lease) = Transport::new(full, Duration::from_secs(20));
+        let (mut transport, lease) = Transport::new(full, Duration::from_secs(20), READ_AHEAD);
         let hanging_up = tokio::spawn(async move { transport.shutdown().await });
         tokio::task::yield_now().await;
         assert!(!hanging_up.is_finished());

@@ -9,12 +9,13 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, SshKey},
+    contents::{Contents, Host, Identity, KnownHost, PortForward, Snippet, SshKey, Workspace},
     crypto::KdfCost,
     file::{self, Header, Kind, VaultFile},
     folder, hide_in_debug,
     history::{Change, Conflict},
     secret::{Password, VaultKey},
+    terminal::{Shortcuts, TerminalSettings},
     vault::{VaultError, not_written},
 };
 
@@ -32,7 +33,7 @@ pub struct Backup {
 ///
 /// Like those of [`Contents`], the names of the fields are part of the file
 /// format, and any new one needs a new format version. The fields with a
-/// default came with version 2.
+/// default came with version 2, or with version 3 where it says so.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BackupContents {
@@ -40,7 +41,25 @@ struct BackupContents {
     hosts: Vec<Host>,
     identities: Vec<Identity>,
     keys: Vec<SshKey>,
+    /// Since version 3.
+    #[serde(default)]
+    workspaces: Vec<Workspace>,
+    /// Since version 3.
+    #[serde(default)]
+    port_forwards: Vec<PortForward>,
+    /// Since version 3.
+    #[serde(default)]
+    snippets: Vec<Snippet>,
     known_hosts: Vec<KnownHost>,
+    /// Since version 3. An older Backup leaves what applies.
+    #[serde(default)]
+    risky_patterns: Option<Vec<String>>,
+    /// Since version 3. An older Backup leaves what applies.
+    #[serde(default)]
+    terminal: Option<TerminalSettings>,
+    /// Since version 3. An older Backup leaves what applies.
+    #[serde(default)]
+    shortcuts: Option<Shortcuts>,
     #[serde(default)]
     conflicts: Vec<Conflict>,
     #[serde(default)]
@@ -89,7 +108,13 @@ impl Backup {
             hosts: self.contents.hosts,
             identities: self.contents.identities,
             keys: self.contents.keys,
+            workspaces: self.contents.workspaces,
+            port_forwards: self.contents.port_forwards,
+            snippets: self.contents.snippets,
             known_hosts: self.contents.known_hosts,
+            risky_patterns: self.contents.risky_patterns.unwrap_or(rest.risky_patterns),
+            terminal: self.contents.terminal.unwrap_or(rest.terminal),
+            shortcuts: self.contents.shortcuts.unwrap_or(rest.shortcuts),
             conflicts: self.contents.conflicts,
             history: self.contents.history,
             ..Contents::empty()
@@ -139,7 +164,13 @@ impl PreparedBackup {
             hosts,
             identities,
             keys,
+            workspaces,
+            port_forwards,
+            snippets,
             known_hosts,
+            risky_patterns,
+            terminal,
+            shortcuts,
             settings: _,
             devices: _,
             conflicts,
@@ -154,7 +185,13 @@ impl PreparedBackup {
             hosts,
             identities,
             keys,
+            workspaces,
+            port_forwards,
+            snippets,
             known_hosts,
+            risky_patterns: Some(risky_patterns),
+            terminal: Some(terminal),
+            shortcuts: Some(shortcuts),
             conflicts,
             history,
         };
@@ -309,7 +346,13 @@ mod tests {
             hosts: Vec::new(),
             identities: Vec::new(),
             keys: resealed.keys,
+            workspaces: Vec::new(),
+            port_forwards: Vec::new(),
+            snippets: Vec::new(),
             known_hosts: Vec::new(),
+            risky_patterns: None,
+            terminal: None,
+            shortcuts: None,
             conflicts: Vec::new(),
             history: Vec::new(),
         };

@@ -115,8 +115,8 @@ async fn a_removal_is_brought_to_its_end() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker"]
 async fn a_lost_device_cannot_keep_its_access_by_blocking_the_sync() {
-    // The version comes first.
-    for (position, stops) in [(0, true), (100, false)] {
+    // The version comes first, in two bytes.
+    for (position, stops) in [(1, true), (100, false)] {
         let (_provider, server) = server().await;
         let mut first = TestDevice::first(&server).await;
         let mut lost = TestDevice::another(&first).await;
