@@ -125,7 +125,6 @@ pub fn key_from_recovery_code(code: &RecoveryCode, salt: &[u8; SALT_LENGTH]) -> 
     derive(code.as_bytes(), Some(salt), "cryterm recovery code")
 }
 
-/// The key for the content of the file.
 /// For the envelope that a device opens after signing in.
 pub fn key_from_unlock_secret(secret: &UnlockSecret) -> Key {
     derive(secret.expose(), None, "cryterm unlock secret")
@@ -142,6 +141,7 @@ pub fn sealed_vault_key(key: &VaultKey) -> Key {
     derive(key.as_bytes(), None, "cryterm sealed vault")
 }
 
+/// The key for the content of the file.
 pub fn contents_key(key: &VaultKey) -> Key {
     derive(key.as_bytes(), None, "cryterm contents")
 }

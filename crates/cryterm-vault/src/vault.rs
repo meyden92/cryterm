@@ -239,7 +239,7 @@ impl Vault {
         self.header.vault_id
     }
 
-    /// Opens this Vault until the Master Password changes.
+    /// Opens this Vault until it gets another one, as with a new Master Password.
     pub fn key(&self) -> &VaultKey {
         &self.key
     }
@@ -266,12 +266,12 @@ impl Vault {
     /// What the change does to the entries goes into their History.
     ///
     /// `WrongSecret` if the change adds a secret that another Vault sealed, or
-    /// this one before its Master Password changed.
+    /// this one with an earlier key.
     pub fn change<T>(&mut self, change: impl FnOnce(&mut Contents) -> T) -> Result<T, VaultError> {
         let mut contents = self.contents.clone();
         let result = change(&mut contents);
-        // A secret that does not open would keep the Master Password from ever
-        // being changed or reset again.
+        // A secret that does not open would keep the Vault from ever getting
+        // another key.
         let known: HashSet<&SealedSecret> = self
             .contents
             .sealed_secrets_mut()
@@ -295,7 +295,7 @@ impl Vault {
         key: VaultKey,
         contents: Contents,
     ) -> Result<(), VaultError> {
-        header.take_recovery(contents.recovery.as_ref());
+        header.take_recovery(contents.recovery.as_ref())?;
         match self.is_old_version {
             true => folder::replace(&self.dir, &header, &key, &contents)?,
             false => folder::write(&self.dir, &header, &key, &contents)?,
@@ -311,6 +311,7 @@ impl Vault {
     /// Code open the Vault afterwards, and nothing that opened it before.
     ///
     /// The user has to have confirmed that they have written down the code.
+    /// `TooLargeToSync` if the Sync Server would not take the Vault.
     pub fn enable_sync(
         &mut self,
         join: JoinSync,
@@ -330,6 +331,13 @@ impl Vault {
         let mut contents = self.contents.clone();
         contents.reseal(&self.key, &joined.key)?;
         let header = contents.join_sync(join, &joined, recovery_code);
+        // Before the Vault gives up its password for a sync that never works.
+        file::seal_shared(
+            &contents.shared(),
+            &joined.key,
+            joined.vault_id,
+            joined.generation,
+        )?;
         self.write(header, joined.key, contents)
     }
 
@@ -369,7 +377,7 @@ impl Vault {
         let lock = lock_without_vault(dir)?;
         let mut contents = Contents::empty();
         let mut header = contents.join_sync(join, &joined, recovery_code);
-        header.take_recovery(contents.recovery.as_ref());
+        header.take_recovery(contents.recovery.as_ref())?;
         folder::write(dir, &header, &joined.key, &contents)?;
         Ok(Self {
             dir: dir.to_owned(),
@@ -474,8 +482,7 @@ impl Vault {
         SealedSecret::seal(&self.key, secret)
     }
 
-    /// `Damaged` if another Vault sealed it, or this one before its Master
-    /// Password changed.
+    /// `Damaged` if another Vault sealed it, or this one with an earlier key.
     pub fn unseal(&self, sealed: &SealedSecret) -> Result<SecretText, VaultError> {
         sealed.unseal(&self.key).ok_or(VaultError::Damaged)
     }
