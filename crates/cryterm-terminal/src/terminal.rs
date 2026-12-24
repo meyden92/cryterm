@@ -326,11 +326,32 @@ impl Terminal {
             .map(|character| if character == '\n' { '\r' } else { character })
             .filter(|&character| matches!(character, '\t' | '\r') || !character.is_control())
             .collect();
-        if !text.is_empty() && self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+        if !text.is_empty() && self.takes_framed_paste() {
             format!("\x1b[200~{text}\x1b[201~").into_bytes()
         } else {
             text.into_bytes()
         }
+    }
+
+    /// Whether the program wants to tell pasted text apart from typed text. A shell
+    /// that does runs none of its lines by itself.
+    pub(crate) fn takes_framed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// The bytes that let a shell run the text. It reads all lines before it runs the
+    /// first one, which would otherwise get the others as its input.
+    pub(crate) fn run_bytes(&self, text: &str) -> Vec<u8> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let has_lines = text.contains(['\r', '\n']);
+        let mut bytes = match has_lines && !self.takes_framed_paste() {
+            true => self.paste_bytes(&format!("{{\n{text}\n}}")),
+            false => self.paste_bytes(text),
+        };
+        bytes.push(b'\r');
+        bytes
     }
 
     /// The visible lines, separated by `\n`, without spaces at their ends.

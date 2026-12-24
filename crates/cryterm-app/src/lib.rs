@@ -94,6 +94,7 @@ mod tiling;
 mod trash_area;
 mod turn_on_sync;
 mod upload_view;
+mod variables;
 mod vault_form;
 mod vault_state;
 mod workspace_tab;
@@ -115,6 +116,7 @@ pub use session_pane::{SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use sync_state::{SyncEvent, SyncState};
 pub use terminal_pane::{PaneTarget, TerminalPane};
+pub use variables::{fill, variables};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 pub use workspace_tab::WorkspaceTab;
 

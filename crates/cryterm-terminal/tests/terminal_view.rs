@@ -581,13 +581,116 @@ async fn translates_the_same_input_for_the_program_in_each_terminal(cx: &mut Tes
     );
 }
 
+/// Runs `enter` for each input and compares what the program gets.
+fn assert_entered(terminal: &Fixture, inputs: &[(UserInput, &str)], cx: &mut TestAppContext) {
+    for (input, bytes) in inputs {
+        let entered = input.clone();
+        terminal.view.update(cx, |view, cx| view.enter(entered, cx));
+        cx.run_until_parked();
+        assert_eq!(terminal.sent(), *bytes, "{input:?} {bytes:?}");
+    }
+}
+
+#[gpui_kit::test]
+async fn inserts_a_snippet_without_running_it(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let insert = |text: &str| UserInput::Insert(text.to_owned());
+    let one_line = "echo \"Äpfel 🍏\"\t$HOME";
+    let several = "one\n\ttwo\r\nthree\n\n";
+    assert_entered(
+        &terminal,
+        &[
+            (insert(one_line), one_line),
+            (insert("ls\n\r\n"), "ls"),
+            // The shell would run the first lines.
+            (insert(several), ""),
+            (insert("\nls"), ""),
+            (insert("\n"), ""),
+        ],
+        cx,
+    );
+    let can_insert = |text: &str, cx: &mut TestAppContext| {
+        terminal.view.read_with(cx, |view, _| view.can_insert(text))
+    };
+    assert!(can_insert("ls\n", cx));
+    assert!(!can_insert(several, cx));
+
+    terminal.feed("\x1b[?2004h", cx);
+    assert!(can_insert(several, cx));
+    assert_entered(
+        &terminal,
+        &[
+            (insert("ls\n"), "\x1b[200~ls\x1b[201~"),
+            (insert(several), "\x1b[200~one\r\ttwo\rthree\x1b[201~"),
+            // Cannot end the frame.
+            (insert("a\x1b[201~\nb"), "\x1b[200~a[201~\rb\x1b[201~"),
+            (insert("\n"), ""),
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+async fn runs_a_snippet_as_one_block(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let run = |text: &str| UserInput::Run(text.to_owned());
+    assert_entered(
+        &terminal,
+        &[
+            (run("ls\n"), "ls\r"),
+            (run("read a\r\necho $a\n"), "{\rread a\recho $a\r}\r"),
+            (run("\n"), ""),
+        ],
+        cx,
+    );
+    terminal.feed("\x1b[?2004h", cx);
+    assert_entered(
+        &terminal,
+        &[
+            (run("ls"), "\x1b[200~ls\x1b[201~\r"),
+            (
+                run("read a\necho $a\n"),
+                "\x1b[200~read a\recho $a\x1b[201~\r",
+            ),
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+async fn never_makes_up_for_a_snippet_while_input_was_disabled(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let enable = |enabled, cx: &mut TestAppContext| {
+        terminal
+            .view
+            .update(cx, |view, cx| view.set_input_enabled(enabled, cx));
+    };
+    let inputs = [
+        (UserInput::Insert("one".into()), ""),
+        (UserInput::Run("two".into()), ""),
+    ];
+    enable(false, cx);
+    assert_entered(&terminal, &inputs, cx);
+    enable(true, cx);
+    terminal.settle(cx);
+    assert_eq!(terminal.sent(), "");
+}
+
 /// `{:?}` of an event may end up in a log.
 #[gpui_kit::test]
 async fn keeps_what_was_entered_out_of_debug_output(cx: &mut TestAppContext) {
     let terminal = Fixture::open(cx).await;
     compose(&terminal, cx, |input, cx| input.commit_text("hunter2", cx));
+    for input in [UserInput::Insert, UserInput::Run] {
+        let input = input("hunter2".into());
+        terminal.view.update(cx, |view, cx| view.enter(input, cx));
+    }
+    cx.run_until_parked();
     let events = terminal.events.take();
-    assert_eq!(format!("{events:?}"), "[Input(Text)]");
+    assert_eq!(
+        format!("{events:?}"),
+        "[Input(Text), Input(Insert), Input(Run)]"
+    );
 }
 
 #[gpui_kit::test]
