@@ -6,6 +6,7 @@
 mod assets;
 mod card;
 mod choice;
+mod conflict_mark;
 mod detail_list;
 mod empty_state;
 mod filter_field;
@@ -20,6 +21,7 @@ mod truncated_text;
 
 pub use assets::Assets;
 pub use card::Card;
+pub use conflict_mark::ConflictMark;
 pub use detail_list::DetailList;
 pub use empty_state::EmptyState;
 pub use filter_field::{FilterField, FilterFieldEvent};

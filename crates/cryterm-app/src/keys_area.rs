@@ -5,7 +5,7 @@ use cryterm_ui::{
     DetailList, EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
 use cryterm_vault::{
-    Contents, Host, Identity, IdentityId, KeyId, Login, SecretText, SshKey, VaultError,
+    Contents, EntryId, Host, Identity, IdentityId, KeyId, Login, SecretText, SshKey, VaultError,
 };
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Div, Entity, IntoElement, KeyDownEvent,
@@ -27,6 +27,7 @@ use crate::{
     deleted_notice::DeletedNotice,
     form_dialog::open_form,
     hosts::key_name,
+    hosts_area::{label_with_marks, name_with_marks},
     identity_details::host_names,
     identity_form::{IdentityForm, IdentityFormEvent},
     key_export::{ExportEvent, KeyExport},
@@ -390,15 +391,26 @@ impl KeysArea {
         let Some(key) = self.selected_key(cx) else {
             return;
         };
-        let (id, name) = (key.id, key.name.clone());
+        let shown = key.clone();
+        let (id, name) = (shown.id, shown.name.clone());
         let title = format!("Rename “{name}”");
         let vault = self.context.vault.clone();
+        let watched = vault.clone();
         let form = cx.new(|cx| {
             let on_name = move |name, _: &mut Window, cx: &mut App| {
-                let rename = move |key: &mut SshKey| key.name = name;
-                vault.update(cx, |vault, cx| change_key(vault, id, rename, cx).detach());
+                let shown = shown.clone();
+                let rename = move |contents: &mut Contents| rename_key(shown, name, contents);
+                vault.update(cx, |vault, cx| vault.change(rename, cx).detach());
             };
-            NameForm::new(name, on_name, window, cx)
+            let is_gone = move |cx: &App| {
+                let mut keys = watched
+                    .read(cx)
+                    .contents()
+                    .into_iter()
+                    .flat_map(|c| &c.keys);
+                !keys.any(|key| key.id == id && key.deleted_at.is_none())
+            };
+            NameForm::new(name, on_name, window, cx).watching(is_gone)
         });
         let sessions = self.context.sessions.clone();
         open_form(title, ("Rename", "Cancel"), form, sessions, window, cx);
@@ -683,9 +695,14 @@ impl KeysArea {
     ) -> ListRow {
         let is_tab_stop = self.tab_stop(cx) == Some(selection);
         let focus = self.rows.focus_handle(selection, is_tab_stop, cx);
-        ListRow::new(id, name.clone(), &focus, columns)
+        let entry = match selection {
+            KeysSelection::Key(id) => EntryId::Key(id),
+            KeysSelection::Identity(id) => EntryId::Identity(id),
+        };
+        let has_conflict = self.context.vault.read(cx).has_conflict(entry);
+        ListRow::new(id, label_with_marks(&name, has_conflict), &focus, columns)
             .selected(self.selected() == Some(selection))
-            .child(TruncatedText::new("name", name))
+            .child(name_with_marks(name, false, has_conflict))
             .on_click(cx.listener(move |area, _, window, cx| {
                 area.go_to(Next::Select(selection), window, cx);
             }))
@@ -780,6 +797,30 @@ fn change_key(
         }
     };
     vault.change(change, cx)
+}
+
+/// Gives the key that the user was `shown` another name. If it was deleted since,
+/// it comes back.
+fn rename_key(shown: SshKey, name: String, contents: &mut Contents) {
+    let mut keys = contents.keys.iter_mut();
+    match keys.find(|key| key.fingerprint == shown.fingerprint) {
+        Some(key) if key.deleted_at.is_some() || key.id != shown.id => {
+            key.deleted_at = None;
+            key.name = name;
+        }
+        Some(_) => {
+            let edited = SshKey {
+                name,
+                ..shown.clone()
+            };
+            contents.apply_edit(&shown, edited);
+        }
+        None => contents.keys.push(SshKey {
+            id: KeyId::random(),
+            name,
+            ..shown
+        }),
+    }
 }
 
 /// The Hosts that log in with the key or may forward it, without those in the

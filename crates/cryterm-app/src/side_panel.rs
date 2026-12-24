@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run, SMALLEST_WINDOW, SessionState, SessionTab,
+    conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
     hosts::key_name,
@@ -256,8 +257,10 @@ impl RenderOnce for SidePanel {
                     "Select an identity or a key to see its details.",
                 ));
             };
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
             let history = history(entry, &self.context.vault, window, cx);
-            return panel.child(scrolling(scroll_id(entry), details.child(history)));
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -286,7 +289,9 @@ impl RenderOnce for SidePanel {
         // it as it was when the Session began.
         let history = matches!(self.subject, Subject::Host(_)).then(|| {
             let entry = EntryId::Host(host.id);
-            (entry, history(entry, &self.context.vault, window, cx))
+            let vault = &self.context.vault;
+            let conflicts = conflicts(entry, vault, window, cx);
+            (entry, conflicts, history(entry, vault, window, cx))
         });
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
@@ -404,9 +409,11 @@ impl RenderOnce for SidePanel {
         ];
         let parts = parts.into_iter().flatten();
         match history {
-            Some((entry, history)) => panel.child(scrolling(
+            Some((entry, conflicts, history)) => panel.child(scrolling(
                 scroll_id(entry),
-                sections().children(parts).child(history),
+                div()
+                    .child(conflicts)
+                    .child(sections().children(parts).child(history)),
             )),
             None => panel.children(parts).children(also_live),
         }

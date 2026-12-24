@@ -134,7 +134,7 @@ impl EntryValue {
     }
 
     /// Whether both are the same detail of the same entry.
-    pub(crate) fn is_same_detail(&self, other: &Self) -> bool {
+    pub fn is_same_detail(&self, other: &Self) -> bool {
         self.entry() == other.entry()
             && match (self, other) {
                 (Self::Host(_, own), Self::Host(_, other)) => {
@@ -448,11 +448,17 @@ impl Contents {
         if let Some(next) = later.find(|value| is_same_detail(value)) {
             return Some(next.clone());
         }
-        let entry = change.before.entry();
+        self.current_value(&change.before)
+    }
+
+    /// What applies now for the detail that `value` is about. `None` if its entry
+    /// does not exist.
+    pub fn current_value(&self, value: &EntryValue) -> Option<EntryValue> {
+        let entry = value.entry();
         let now = values_of(&self.hosts, entry)
             .or_else(|| values_of(&self.identities, entry))
             .or_else(|| values_of(&self.keys, entry))?;
-        now.into_iter().find(is_same_detail)
+        now.into_iter().find(|now| now.is_same_detail(value))
     }
 
     /// Whether everything that the value refers to still exists, as

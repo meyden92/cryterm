@@ -8,6 +8,7 @@ use crate::{
     hosts::{leave_out_missing_key, name_in_use},
     keys_area::KeysArea,
     login_form::LoginChange,
+    login_owner::LoginOwner,
 };
 
 /// All Identities in the open Vault that the user can choose from, which leaves
@@ -78,21 +79,48 @@ impl Identities {
         self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
+    /// See [`Hosts::update`](crate::Hosts::update).
     pub(crate) fn update(
         &self,
-        id: IdentityId,
+        mut shown: Identity,
         update: impl FnOnce(&mut Identity) + Send + 'static,
         login: LoginChange,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let update = move |vault: &mut Vault| {
             let login = login.seal(vault);
-            vault.change(update_identity(id, |identity| {
-                update(identity);
-                login.apply(&mut identity.login);
-            }))
+            let owner = LoginOwner::Identity(shown.id);
+            login.take_over_password(owner, &mut shown.login, vault);
+            let mut edited = shown.clone();
+            update(&mut edited);
+            login.apply(&mut edited.login);
+            vault.change(|contents| contents.apply_edit(&shown, edited))
         };
         self.vault.update(cx, |vault, cx| vault.edit(update, cx))
+    }
+
+    /// The same if the Identity is gone meanwhile: makes a new one with this ID.
+    pub(crate) fn add_again(
+        &self,
+        mut shown: Identity,
+        id: IdentityId,
+        update: impl FnOnce(&mut Identity) + Send + 'static,
+        login: LoginChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let add = move |vault: &mut Vault| {
+            let login = login.seal(vault);
+            let owner = LoginOwner::Identity(shown.id);
+            login.take_over_password(owner, &mut shown.login, vault);
+            let mut identity = Identity { id, ..shown };
+            update(&mut identity);
+            login.apply(&mut identity.login);
+            vault.change(|contents| {
+                leave_out_missing_key(&mut identity.login, contents);
+                contents.identities.push(identity);
+            })
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(add, cx))
     }
 
     /// Moves it to the Trash. The Hosts keep it, but nobody can log in to them
