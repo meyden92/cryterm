@@ -18,7 +18,7 @@ use crate::{
     file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
-    sync::{Base, Device, JoinSync, JoinedKey, Shared, SyncRecord},
+    sync::{Base, Device, DeviceKeys, JoinSync, JoinedKey, Shared, SyncRecord},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -74,13 +74,6 @@ pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
 pub fn delete(dir: &Path) -> Result<(), VaultError> {
     let _lock = folder::lock(dir)?;
     folder::delete(dir).map_err(not_written)
-}
-
-/// What becomes the synced Vault of a device that joins.
-pub enum Existing {
-    Vault(Box<Vault>),
-    /// A folder without a Vault, or none yet.
-    Folder(PathBuf),
 }
 
 /// The open Vault.
@@ -367,7 +360,19 @@ impl Vault {
     ) -> Result<(), VaultError> {
         let mut contents = self.contents.clone();
         contents.reseal(&self.key, &joined.key)?;
+        let is_known = joined.vault_id == self.id() && self.device() == Some(join.keys.id);
+        let former = contents.sync.take().filter(|_| is_known);
+        let envelope = contents.recovery.take();
         let header = contents.join_sync(join, &joined, recovery_code);
+        // Otherwise everything that has changed since would become a Conflict.
+        if let (Some(former), Some(sync)) = (former, &mut contents.sync) {
+            sync.base = former.base;
+            sync.sent = former.sent;
+            // The one for a new key comes from the Sync Server.
+            if self.generation() == Some(joined.generation) {
+                contents.recovery = envelope;
+            }
+        }
         // Before the Vault gives up its password for a sync that never works.
         file::seal_shared(
             &contents.shared(),
@@ -379,19 +384,39 @@ impl Vault {
     }
 
     /// Puts this device into the sync of a Vault whose key it has got from another
-    /// device or with the Recovery Code. What is in the existing Vault stays.
-    pub fn join_sync(
-        existing: Existing,
+    /// device or with the Recovery Code. What is in this Vault stays.
+    pub fn join_sync(&mut self, join: JoinSync, joined: JoinedKey) -> Result<(), VaultError> {
+        self.sync_with(join, joined, None)
+    }
+
+    /// The same for a device that has no Vault yet. Like [`Vault::create`], it never
+    /// replaces a Vault.
+    pub fn create_joined(
+        dir: &Path,
         join: JoinSync,
         joined: JoinedKey,
     ) -> Result<Self, VaultError> {
-        match existing {
-            Existing::Vault(mut vault) => {
-                vault.sync_with(join, joined, None)?;
-                Ok(*vault)
-            }
-            Existing::Folder(dir) => Self::write_synced(&dir, join, joined, None),
-        }
+        Self::write_synced(dir, join, joined, None)
+    }
+
+    /// What this device needs to join once more, because it lacks the key that the
+    /// Vault on the Sync Server has now. `None` if the Vault is not synced.
+    pub fn join_again(&self) -> Option<JoinSync> {
+        let Protection::SignIn { server, device } = self.protection() else {
+            return None;
+        };
+        let sync = self.contents.sync.as_ref()?;
+        let mut devices = self.contents.devices.iter();
+        Some(JoinSync {
+            server,
+            device_name: devices.find(|known| known.id == device)?.name.clone(),
+            keys: DeviceKeys {
+                id: device,
+                private_key: sync.private_key.clone(),
+                unlock_secret: sync.unlock_secret.clone(),
+            },
+            token: sync.token.clone(),
+        })
     }
 
     /// Creates an empty Vault that is synced from the beginning. Like
@@ -636,7 +661,7 @@ impl Vault {
     }
 }
 
-hide_in_debug!(Vault, Existing);
+hide_in_debug!(Vault);
 
 fn new_key(vault_id: VaultId, number: u32) -> JoinedKey {
     let generation = KeyGeneration {
@@ -666,15 +691,17 @@ impl Contents {
             token,
         } = join;
         let header = Header::for_synced_vault(joined, server, keys.id, &keys.unlock_secret);
-        self.devices.retain(|device| device.id != keys.id);
-        self.devices.push(Device {
-            id: keys.id,
-            name: device_name,
-            public_key: keys.private_key.public_key(),
-            added_at: SystemTime::now(),
-            pushes: 0,
-            removed: None,
-        });
+        // One that joins again counts on.
+        if self.devices.iter().all(|device| device.id != keys.id) {
+            self.devices.push(Device {
+                id: keys.id,
+                name: device_name,
+                public_key: keys.private_key.public_key(),
+                added_at: SystemTime::now(),
+                pushes: 0,
+                removed: None,
+            });
+        }
         self.recovery = recovery_code.map(|code| code.record(joined));
         self.unconfirmed_recovery_code = None;
         self.sync = Some(SyncRecord {

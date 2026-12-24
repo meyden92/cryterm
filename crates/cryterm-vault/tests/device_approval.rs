@@ -7,8 +7,8 @@ use std::path::Path;
 
 use cryterm_sync_protocol::{Blob, DeviceId, RemovalNotice};
 use cryterm_vault::{
-    ApprovalError, Approver, DeviceKeys, Existing, JoinedKey, Newcomer, RecoveryCode, Removal,
-    RemovalKind, Vault, VaultError, VaultKey,
+    ApprovalError, Approver, DeviceKeys, JoinedKey, Newcomer, RecoveryCode, Removal, RemovalKind,
+    Vault, VaultError, VaultKey,
 };
 use support::{create, join_sync, time};
 
@@ -239,8 +239,8 @@ fn only_a_known_device_that_is_still_there_can_remove_another() {
     let join = join_sync("second computer");
     let (joined, _) = approve(&first, &join.keys, |_, message| message).unwrap();
     let (id, public_key) = (join.keys.id, join.keys.private_key.public_key());
-    let folder = Existing::Folder(dir.path().join("second"));
-    let mut second = Vault::join_sync(folder, join, joined).unwrap();
+    let folder = dir.path().join("second");
+    let mut second = Vault::create_joined(&folder, join, joined).unwrap();
     let sender = first.contents().devices[0].clone();
     let own = second.contents().devices[0].clone();
     assert_eq!(own.id, id);

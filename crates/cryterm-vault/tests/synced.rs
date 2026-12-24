@@ -12,7 +12,7 @@ use cryterm_sync_protocol::{
     UnlockSecret, VaultId,
 };
 use cryterm_vault::{
-    AutoLock, Contents, EntryValue, Existing, HostLogin, HostValue, JoinSync, KdfCost, Protection,
+    AutoLock, Contents, EntryValue, HostLogin, HostValue, JoinSync, JoinedKey, KdfCost, Protection,
     RecoveryCode, Relation, SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
 };
 use sha2::{Digest, Sha256};
@@ -229,14 +229,16 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
     let (mut own, _) = create(&dir.path().join("own"));
     fill_with_sync(&mut own);
     let before = own.contents().clone();
-    let empty = dir.path().join("empty");
-    for (existing, folder) in [
-        (Existing::Vault(Box::new(own)), "own"),
-        (Existing::Folder(empty), "empty"),
-    ] {
+    for (existing, folder) in [(Some(own), "own"), (None, "empty")] {
         let join = join_sync("second computer");
         let secret = join.keys.unlock_secret.clone();
-        let mut vault = Vault::join_sync(existing, join, joined()).unwrap();
+        let mut vault = match existing {
+            Some(mut own) => {
+                own.join_sync(join, joined()).unwrap();
+                own
+            }
+            None => Vault::create_joined(&dir.path().join(folder), join, joined()).unwrap(),
+        };
         assert_eq!(vault.id(), first.id());
         assert_eq!(vault.key().as_bytes(), first.key().as_bytes());
         let contents = vault.contents();
@@ -273,10 +275,56 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
         assert_eq!(error, VaultError::WrongSecret);
     }
 
-    let folder = Existing::Folder(dir.path().join("first"));
     drop(first);
-    let error = Vault::join_sync(folder, join_sync("third"), joined()).unwrap_err();
+    let folder = dir.path().join("first");
+    let error = Vault::create_joined(&folder, join_sync("third"), joined()).unwrap_err();
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
+}
+
+/// The other devices have changed the key while this one was away.
+#[test]
+fn a_device_that_joins_again_goes_on_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(&dir.path().join("own"));
+    let upload = vault.prepare_upload().unwrap();
+    let server = vault.open_shared(&stored(&upload)).unwrap();
+    vault.accept(StateId([1; 16]), server.clone()).unwrap();
+    let joined = |number, key: [u8; 32]| JoinedKey {
+        vault_id: upload.vault_id,
+        generation: KeyGeneration {
+            number,
+            id: [9; 16],
+        },
+        key: VaultKey::from_bytes(&key),
+    };
+    let folder = dir.path().join("other");
+    let first_key = joined(1, *vault.key().as_bytes());
+    let mut other = Vault::create_joined(&folder, join_sync("other"), first_key).unwrap();
+    other.accept(StateId([1; 16]), server).unwrap();
+    let join = other.join_again().unwrap();
+    other.join_sync(join, joined(2, [8; 32])).unwrap();
+    let new_state = changed_elsewhere(&other.contents().shared(), |server| {
+        server.hosts[1].name = "ferry".to_owned();
+        server.recovery = vault.contents().recovery.clone();
+        server.recovery.as_mut().unwrap().proof_hash = [7; 32];
+    });
+
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    let (own, conflicts) = (pushes(&vault), vault.contents().conflicts.len());
+    let join = vault.join_again().unwrap();
+    vault.join_sync(join, joined(2, [8; 32])).unwrap();
+    assert!(vault.contents().recovery.is_none());
+    vault.accept(StateId([2; 16]), new_state).unwrap();
+    let contents = vault.contents();
+    assert_eq!(port(&vault), 2022);
+    assert_eq!(contents.hosts[1].name, "ferry");
+    assert_eq!(contents.conflicts.len(), conflicts);
+    assert_eq!(contents.recovery.as_ref().unwrap().proof_hash, [7; 32]);
+    vault.prepare_push(None).unwrap().unwrap();
+    let mut devices = vault.contents().devices.iter();
+    assert!(devices.any(|device| device.pushes == own + 1));
 }
 
 #[test]
@@ -558,8 +606,6 @@ fn debug_shows_nothing_of_what_joins() {
     let join: JoinSync = join_sync("harbor computer");
     assert_eq!(format!("{:?}", join.keys), "DeviceKeys");
     assert_eq!(format!("{join:?}"), "JoinSync");
-    let existing = Existing::Folder("harbor".into());
-    assert_eq!(format!("{existing:?}"), "Existing");
 }
 
 /// What another device would send for this change.

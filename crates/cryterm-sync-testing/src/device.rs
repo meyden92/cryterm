@@ -8,7 +8,7 @@ use std::{
 use cryterm_sync::{SignIn, SignInFor, Stopped, SyncStatus, SyncedVault, synchronize};
 use cryterm_sync_protocol::{DeviceId, ServerAddress, SignedIn, UnlockSecret};
 use cryterm_vault::{
-    Contents, DeviceKeys, Existing, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
+    Contents, DeviceKeys, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
 };
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -95,7 +95,7 @@ impl TestDevice {
             .await
             .expect("the tables exist");
         let mut device = Self::open(network, join, |dir, join| {
-            Vault::join_sync(Existing::Folder(dir.to_owned()), join, joined)
+            Vault::create_joined(dir, join, joined)
         });
         device.start();
         device.wait_until_up_to_date().await;
