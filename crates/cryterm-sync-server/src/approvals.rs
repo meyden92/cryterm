@@ -18,7 +18,7 @@ use tokio::{pin, time::Instant, time::timeout_at};
 
 use crate::{
     SyncServer,
-    access::{Approved, NotRemoved, PathDevice},
+    access::{Approved, NotRemoved, PathDevice, UserId},
     body::Body,
     devices,
     refusal::{Refusal, in_time},
@@ -112,20 +112,27 @@ pub async fn send(
     in_time(async {
         let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
-        // The answer to the first try can have been lost.
-        let latest: Option<(i32, [u8; 16], Vec<u8>)> = sqlx::query_as(
-            "SELECT sequence, sender, body FROM approval_messages
-             WHERE device_id = $1 ORDER BY sequence DESC LIMIT 1",
+        // The answer to the first try can have been lost, and the other device can
+        // have replied already.
+        let is_repeated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM approval_messages
+             WHERE device_id = $1 AND sequence = $2 AND sender = $3 AND body = $4)",
         )
         .bind(device.0)
-        .fetch_optional(&mut *transaction)
+        .bind(sequence)
+        .bind(sender.device.0)
+        .bind(&message.body.0)
+        .fetch_one(&mut *transaction)
         .await?;
-        let next = latest.as_ref().map_or(1, |(sequence, ..)| sequence + 1);
-        if latest
-            .is_some_and(|latest| latest == (sequence, sender.device.0, message.body.0.clone()))
-        {
+        if is_repeated {
             return Ok(());
         }
+        let next: i32 = sqlx::query_scalar(
+            "SELECT coalesce(max(sequence), 0) + 1 FROM approval_messages WHERE device_id = $1",
+        )
+        .bind(device.0)
+        .fetch_one(&mut *transaction)
+        .await?;
         if approval.is_finished {
             return Err(Refusal(ErrorCode::NotFound));
         }
@@ -277,31 +284,58 @@ pub async fn approve(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The new devices of a user that nobody has answered yet, apart from `except`.
+pub async fn open(
+    server: &SyncServer,
+    user: UserId,
+    except: DeviceId,
+) -> Result<Vec<DeviceId>, Refusal> {
+    let devices: Vec<[u8; 16]> = sqlx::query_scalar(
+        "SELECT device_id FROM approvals
+         WHERE user_id = $1 AND device_id <> $2 AND approver IS NULL
+             AND started_at >= now() - interval '10 minutes'",
+    )
+    .bind(user.0)
+    .bind(except.0)
+    .fetch_all(server.pool())
+    .await?;
+    Ok(devices.into_iter().map(DeviceId).collect())
+}
+
 /// `DELETE /approvals/{device}`: the new device gives up, or an approved one
-/// declines.
+/// declines. A new device that gives up after it has been approved loses the access
+/// again.
 pub async fn end(
     State(server): State<SyncServer>,
     sender: NotRemoved,
     PathDevice(device): PathDevice,
 ) -> Result<StatusCode, Refusal> {
-    in_time(async {
+    let had_access = in_time(async {
         let (mut transaction, sender) = sender.begin(&server).await?;
         let approval = find(&mut transaction, &sender, device).await?;
         // The new device may not have fetched the last message yet.
         if approval.is_finished && sender.device != device {
             return Err(Refusal(ErrorCode::NotFound));
         }
+        if approval.is_finished {
+            sqlx::query("UPDATE devices SET state = 'waiting' WHERE id = $1")
+                .bind(device.0)
+                .execute(&mut *transaction)
+                .await?;
+        }
         sqlx::query("DELETE FROM approvals WHERE device_id = $1")
             .bind(device.0)
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
-        Ok(())
+        Ok(approval.is_finished)
     })
     .await?;
-    let event = Event::Approval { device };
-    server
-        .events()
-        .publish_to_others(sender.user, sender.device, event);
+    let events = server.events();
+    events.publish_to_others(sender.user, sender.device, Event::Approval { device });
+    if had_access {
+        events.disconnect_device(device);
+        events.publish_to_others(sender.user, sender.device, Event::Devices);
+    }
     Ok(StatusCode::NO_CONTENT)
 }

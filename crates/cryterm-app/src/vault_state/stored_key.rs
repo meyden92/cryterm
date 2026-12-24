@@ -228,6 +228,14 @@ impl VaultState {
         }
     }
 
+    /// The open Vault has got the ID of another one. The store keeps its keys by ID, so
+    /// the new key would not take the place of the old one.
+    pub(super) fn delete_key_of_former_id(&mut self, cx: &mut Context<Self>) {
+        let is_wanted = self.stored_key.is_wanted;
+        self.delete_key(KeyProblem::LeftBehind, cx);
+        self.stored_key.is_wanted = is_wanted;
+    }
+
     /// Nobody may open the Vault with the key any more until the user has unlocked
     /// it.
     pub(super) fn delete_key_for_locking(&mut self, cx: &mut Context<Self>) {

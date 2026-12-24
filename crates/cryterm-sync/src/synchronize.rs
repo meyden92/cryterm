@@ -6,8 +6,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{DeviceId, ErrorCode, Event, Pushed, StateId, StoredVault};
-use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
+use cryterm_sync_protocol::{
+    DeviceInfo, DeviceState, ErrorCode, Event, KeyChange, KeyChanged, OwnDevice, Push, Pushed,
+    StoredVault,
+};
+use cryterm_vault::{OlderState, Protection, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
     select,
@@ -15,7 +18,11 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use crate::{Connection, SyncError, Unreachable, surroundings::Surroundings};
+use crate::{
+    ApprovalRequest, Connection, SyncError, Unreachable,
+    devices::{fetch_devices, own_id, removal_notice, remove_device},
+    surroundings::Surroundings,
+};
 
 /// How long the user has to change nothing before a change is sent.
 const SEND_DELAY: Duration = Duration::from_millis(500);
@@ -27,6 +34,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// How long a connection has to last to count as one that works. Something on the way
 /// may accept every connection and drop it at once.
 const STEADY: Duration = Duration::from_secs(10);
+
+/// Whoever starts over on another device deletes the Vault on the Sync Server, and its
+/// successor is there after this time.
+const REPLACEMENT_TIME: Duration = Duration::from_secs(5);
 
 /// Access to the open Vault.
 pub trait SyncedVault: Clone + Send + Sync + 'static {
@@ -55,11 +66,15 @@ pub enum SyncStatus {
 /// Why the sync cannot go on without the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// The Sign-in Service no longer lets the user in, or the Sync Server does
-    /// not know the device any more.
+    /// The Sign-in Service no longer lets the user in.
     SignedOut,
+    /// The Sync Server does not know the device any more, such as after an old backup.
+    UnknownDevice,
     /// The device has no access to the Vault on the Sync Server, or not its key.
-    NeedsApproval,
+    NeedsApproval {
+        /// The Vault there is not the one that is here.
+        is_other: bool,
+    },
     UpdateApp,
     UpdateServer,
     /// `verified` if a device that this one knows has proved it.
@@ -68,12 +83,6 @@ pub enum Stopped {
     },
     VaultDeleted,
     TooLarge,
-}
-
-/// Another device of the user waits for its Device Approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ApprovalRequest {
-    pub device: DeviceId,
 }
 
 /// Exchanges the changes of the open Vault with the Sync Server, and creates the
@@ -86,15 +95,17 @@ pub async fn synchronize(
     mut changed: watch::Receiver<()>,
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
+    devices: watch::Sender<Vec<DeviceInfo>>,
 ) -> Stopped {
     let surroundings = Surroundings::new();
     let mut sync = Synchronizer {
         vault,
         status,
         approvals,
+        devices,
         wait: FIRST_WAIT,
         connected_at: None,
-        ancestor: None,
+        older: None,
     };
     loop {
         select! {
@@ -112,16 +123,24 @@ enum Failure {
     Stopped(Stopped),
 }
 
+/// What the Sync Server lacks.
+enum Outgoing {
+    KeyChange(KeyChange),
+    Push(Push),
+}
+
 struct Synchronizer<V> {
     vault: V,
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
+    /// What the Sync Server knows of the devices, once it has told.
+    devices: watch::Sender<Vec<DeviceInfo>>,
     /// How long to wait after the next failure.
     wait: Duration,
     /// When this connection had exchanged everything for the first time.
     connected_at: Option<Instant>,
     /// What the Sync Server has, if that is an older state than what is here.
-    ancestor: Option<StateId>,
+    older: Option<OlderState>,
 }
 
 impl<V: SyncedVault> Synchronizer<V> {
@@ -129,6 +148,10 @@ impl<V: SyncedVault> Synchronizer<V> {
     async fn run_until_stopped(&mut self, changed: &mut watch::Receiver<()>) -> Stopped {
         loop {
             let Err(failure) = self.stay_connected(changed).await;
+            let failure = match failure {
+                Failure::Stopped(Stopped::Removed { .. }) => self.check_removal().await,
+                failure => failure,
+            };
             match failure {
                 Failure::Stopped(reason) => return reason,
                 Failure::Unreachable(reason) => self.set_offline(reason),
@@ -163,7 +186,7 @@ impl<V: SyncedVault> Synchronizer<V> {
             events => events?,
         };
         self.fetch(&connection).await?;
-        self.push(&connection).await?;
+        self.finish(&connection).await?;
 
         let mut push_at = None;
         loop {
@@ -180,7 +203,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                     Event::Approval { device } => {
                         let _ = self.approvals.send(ApprovalRequest { device }).await;
                     }
-                    Event::Devices => {}
+                    Event::Devices => self.follow_devices(&connection).await?,
                 },
                 Ok(()) = changed.changed() => {
                     push_at = Some(Instant::now() + SEND_DELAY);
@@ -188,7 +211,7 @@ impl<V: SyncedVault> Synchronizer<V> {
                 }
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.push(&connection).await?;
+                    self.finish(&connection).await?;
                 }
             }
         }
@@ -204,21 +227,43 @@ impl<V: SyncedVault> Synchronizer<V> {
             let is_first = contents.recovery.is_some() && sync.is_some_and(|it| it.base.is_none());
             is_first.then(|| vault.prepare_upload()).transpose()
         });
-        let upload = upload.await?;
-        let upload = upload.ok_or(Failure::Stopped(Stopped::NeedsApproval))?;
+        let Some(upload) = upload.await? else {
+            return Err(Failure::Stopped(self.why_no_access(connection).await?));
+        };
         self.status.send_replace(SyncStatus::Syncing);
         // The state can be older than this upload, if the answer to an earlier one
         // was lost. So it is fetched like any other.
-        let _: Pushed = connection
-            .send(Method::POST, "/vault", Some(&upload))
-            .await?;
-        Ok(())
+        match connection.send(Method::POST, "/vault", Some(&upload)).await {
+            Err(SyncError::Refused(ErrorCode::VaultExists)) => {
+                Err(Failure::Stopped(self.why_no_access(connection).await?))
+            }
+            pushed => {
+                let _: Pushed = pushed?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn why_no_access(&self, connection: &Connection) -> Result<Stopped, Failure> {
+        let ask = || connection.send(Method::GET, "/device", None::<&()>);
+        let mut device: OwnDevice = ask().await?;
+        if device.vault.is_none() {
+            sleep(REPLACEMENT_TIME).await;
+            device = ask().await?;
+        }
+        let own = self.run(|vault| Ok(vault.id())).await?;
+        Ok(match device.vault {
+            None => Stopped::VaultDeleted,
+            Some(vault) => Stopped::NeedsApproval {
+                is_other: vault != own,
+            },
+        })
     }
 
     /// Merges the latest state of the Sync Server into the Vault, unless that is an
     /// older one.
     async fn fetch(&mut self, connection: &Connection) -> Result<(), Failure> {
-        self.ancestor = None;
+        self.older = None;
         let base = self.run(|vault| {
             let sync = vault.contents().sync.as_ref();
             Ok(sync.and_then(|sync| Some(sync.base.as_ref()?.state)))
@@ -232,35 +277,46 @@ impl<V: SyncedVault> Synchronizer<V> {
             return Ok(());
         };
         self.status.send_replace(SyncStatus::Syncing);
-        let ancestor = self.run(move |vault| {
-            let server = match vault.open_shared(&stored) {
-                Ok(server) => server,
-                Err(error) => return Ok(Err(error)),
-            };
-            if vault.relation(&server) == Relation::Ancestor {
-                return Ok(Ok(Some(stored.state)));
-            }
-            match vault.accept(stored.state, server) {
-                Ok(()) => Ok(Ok(None)),
-                // Not of the file here, but of what has come.
-                Err(VaultError::Damaged) => Ok(Err(SealedError::Damaged)),
-                Err(error) => Err(error),
-            }
-        });
-        self.ancestor = ancestor.await??;
+        self.older = self.run(move |vault| vault.take_over(&stored)).await??;
         Ok(())
     }
 
     /// Sends what the Sync Server lacks. After that, both have the same.
     async fn push(&mut self, connection: &Connection) -> Result<(), Failure> {
         loop {
-            let ancestor = self.ancestor.take();
-            let push = self.run(move |vault| vault.prepare_push(ancestor));
-            let Some(push) = push.await? else { break };
+            let older = self.older.take();
+            // Both at once: a device that the user reports as lost in between would go out
+            // without the new key that this costs.
+            let outgoing = self.run(move |vault| {
+                if let Some(key_change) = vault.prepare_key_change(older)? {
+                    return Ok(Some(Outgoing::KeyChange(key_change)));
+                }
+                let push = vault.prepare_push(older.map(|older| older.state))?;
+                Ok(push.map(Outgoing::Push))
+            });
+            let Some(outgoing) = outgoing.await? else {
+                break;
+            };
             self.status.send_replace(SyncStatus::Syncing);
-            match connection.send(Method::PUT, "/vault", Some(&push)).await {
-                Ok(Pushed { state }) => {
-                    self.run(move |vault| vault.pushed(state)).await?;
+            let pushed = match outgoing {
+                Outgoing::KeyChange(key_change) => {
+                    let sent = connection.send(Method::POST, "/vault/key", Some(&key_change));
+                    let generation = key_change.generation;
+                    let changed = |KeyChanged { state, .. }| (state, Some(generation));
+                    sent.await.map(changed)
+                }
+                Outgoing::Push(push) => {
+                    let sent = connection.send(Method::PUT, "/vault", Some(&push));
+                    sent.await.map(|Pushed { state }| (state, None))
+                }
+            };
+            match pushed {
+                Ok((state, new_key)) => {
+                    let settle = move |vault: &mut Vault| match new_key {
+                        Some(generation) => vault.key_changed(generation, state),
+                        None => vault.pushed(state),
+                    };
+                    self.run(settle).await?;
                     break;
                 }
                 // Another device was faster.
@@ -268,10 +324,66 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Err(error) => return Err(error.into()),
             }
         }
+        Ok(())
+    }
+
+    /// Leaves nothing to do on the Sync Server. Whoever quits the app waits for that, so a
+    /// removed device has lost its access by then.
+    async fn finish(&mut self, connection: &Connection) -> Result<(), Failure> {
+        self.push(connection).await?;
+        self.follow_devices(connection).await?;
         self.connected_at.get_or_insert_with(Instant::now);
         let at = SystemTime::now();
         self.status.send_replace(SyncStatus::UpToDate { at });
         Ok(())
+    }
+
+    /// Takes the access from every device that counts as removed in the Vault. Usually that
+    /// was just now, but something may have come in between, or the server has got an old
+    /// backup.
+    async fn follow_devices(&self, connection: &Connection) -> Result<(), Failure> {
+        let known = fetch_devices(connection).await?;
+        self.devices.send_replace(known.clone());
+        let notices = self.run(move |vault| {
+            let own = own_id(vault)?;
+            let removed = |id| {
+                let mut devices = vault.contents().devices.iter();
+                devices.any(|device| device.id == id && device.removed.is_some())
+            };
+            let left = known.iter().filter(|device| {
+                // It learns from the server that it has been removed itself.
+                device.id != own && device.state != DeviceState::Removed && removed(device.id)
+            });
+            left.map(|device| Ok((device.id, removal_notice(vault, device.id)?)))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        for (removed, notice) in notices.await? {
+            remove_device(connection, removed, &notice).await?;
+            self.devices.send_modify(|devices| {
+                for device in devices.iter_mut().filter(|device| device.id == removed) {
+                    device.state = DeviceState::Removed;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// The Sync Server says that this device was removed. Whether another device has really
+    /// done that decides about the Vault here.
+    async fn check_removal(&self) -> Failure {
+        let check = async || -> Result<bool, Failure> {
+            let connection = self.run(connect).await??;
+            let own: OwnDevice = connection.send(Method::GET, "/device", None::<&()>).await?;
+            let accepts = move |vault: &mut Vault| {
+                let notice = own.notice.as_ref();
+                Ok(notice.is_some_and(|notice| vault.accepts_removal(notice)))
+            };
+            self.run(accepts).await
+        };
+        match check().await {
+            Ok(verified) => Failure::Stopped(Stopped::Removed { verified }),
+            Err(failure) => failure,
+        }
     }
 
     async fn run<T: Send + 'static>(
@@ -299,7 +411,7 @@ impl<V: SyncedVault> Synchronizer<V> {
 }
 
 /// Here, because it may read the certificates of the system, which blocks.
-fn connect(vault: &mut Vault) -> Result<Result<Connection, SyncError>, VaultError> {
+pub fn connect(vault: &mut Vault) -> Result<Result<Connection, SyncError>, VaultError> {
     let sync = vault.contents().sync.as_ref();
     match (vault.protection(), sync) {
         (Protection::SignIn { server, .. }, Some(sync)) => {
@@ -315,16 +427,13 @@ impl From<SyncError> for Failure {
             SyncError::Unreachable(reason) => return Self::Unreachable(reason),
             SyncError::UpdateApp => Stopped::UpdateApp,
             SyncError::UpdateServer => Stopped::UpdateServer,
-            SyncError::Refused(ErrorCode::SignedOut | ErrorCode::UnknownDevice) => {
-                Stopped::SignedOut
-            }
-            SyncError::Refused(ErrorCode::NotApproved | ErrorCode::VaultExists) => {
-                Stopped::NeedsApproval
-            }
+            SyncError::Refused(ErrorCode::SignedOut) => Stopped::SignedOut,
+            SyncError::Refused(ErrorCode::UnknownDevice) => Stopped::UnknownDevice,
             SyncError::Refused(ErrorCode::Removed) => Stopped::Removed { verified: false },
             SyncError::Refused(ErrorCode::NoVault) => Stopped::VaultDeleted,
             SyncError::Refused(ErrorCode::TooLarge) => Stopped::TooLarge,
-            // Such as a network that shows a page of its own until one signs in.
+            // Such as a network that shows a page of its own until one signs in. A device
+            // that has just lost its access learns why when it connects again.
             _ => return Self::Unreachable(Unreachable::ServerProblem),
         })
     }
@@ -333,7 +442,7 @@ impl From<SyncError> for Failure {
 impl From<SealedError> for Failure {
     fn from(error: SealedError) -> Self {
         match error {
-            SealedError::OtherKey => Self::Stopped(Stopped::NeedsApproval),
+            SealedError::OtherKey => Self::Stopped(Stopped::NeedsApproval { is_other: false }),
             SealedError::NewerVersion => Self::Stopped(Stopped::UpdateApp),
             SealedError::Damaged => Self::Unreachable(Unreachable::ServerProblem),
         }

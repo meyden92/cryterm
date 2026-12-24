@@ -1,6 +1,8 @@
 //! The CryTerm desktop app.
 
 mod app_window;
+mod approval_dialog;
+mod approval_texts;
 mod areas;
 mod auto_locker;
 mod background;
@@ -13,6 +15,8 @@ mod command_palette;
 mod conflict_section;
 mod delete_key_dialog;
 mod deleted_notice;
+mod deletion_form;
+mod devices_section;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
@@ -40,12 +44,14 @@ mod key_store;
 mod keys_area;
 mod known_hosts;
 mod last_used;
+mod leave_sync;
 mod lock_screen;
 mod lock_settings;
 pub mod logging;
 mod login_dialog;
 mod login_form;
 mod login_owner;
+mod lost_secrets;
 mod monitor_tile;
 mod name_form;
 mod new_password_form;
@@ -56,6 +62,7 @@ mod question;
 mod quick_unlock;
 mod quick_unlock_settings;
 mod recovery_code_form;
+mod recovery_code_settings;
 mod recovery_code_view;
 mod renaming;
 mod restore_form;
@@ -81,6 +88,7 @@ mod tag_chip;
 mod tags_field;
 mod trash_area;
 mod turn_on_sync;
+mod upload_view;
 mod vault_form;
 mod vault_state;
 

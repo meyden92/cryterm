@@ -54,6 +54,9 @@ const NONCE: &str = "cryterm approval nonce";
 const KEY: &str = "cryterm approval key";
 const REMOVAL: &str = "cryterm removal notice";
 
+/// In characters. A computer name has at most 63.
+const LONGEST_DEVICE_NAME: usize = 64;
+
 /// Why a Device Approval has ended. A new one may only begin when the user asks
 /// for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -275,7 +278,9 @@ impl Approver {
         // Its message is part of the number, and that is all it is for.
         let _nonce: [u8; 32] = take(&mut rest)?;
         let device_name = str::from_utf8(rest).map_err(|_| ApprovalError::Tampered)?;
-        let device_name = device_name.to_owned();
+        // Whoever has signed in chooses it, and it must not push the number away.
+        let visible = device_name.chars().filter(|char| !char.is_control());
+        let device_name = visible.take(LONGEST_DEVICE_NAME).collect();
         let answer = self::message(4, &[self.nonce.as_slice()]);
         self.messages.extend([message.clone(), answer.clone()]);
         let compared = ApproverCompared {
@@ -366,7 +371,7 @@ impl Vault {
         let mut devices = self.contents().devices.iter();
         devices
             .find(|device| device.id == notice.sender && device.removed.is_none())
-            .and_then(|sender| key.open_from(&sender.public_key, REMOVAL, &notice.sealed))
+            .and_then(|sender| key.open_from(sender.genuine_key()?, REMOVAL, &notice.sealed))
             .is_some_and(|removed| *removed == own_id.0)
     }
 }
