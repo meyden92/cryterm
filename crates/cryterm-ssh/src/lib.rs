@@ -24,7 +24,7 @@ pub use key::{
     KeyError, PrivateKey, generate_private_key, load_private_key, parse_private_key,
     private_key_fingerprint, private_key_text, read_key_file, write_private_key,
 };
-pub use known_hosts::{KnownHostsFile, read_known_hosts};
+pub use known_hosts::{KnownHostsEntry, KnownHostsFile, SkipReason, SkippedLine, read_known_hosts};
 pub use login::{HostPrompt, Login, LoginPrompt, LoginQuestion, PasswordReason};
 pub use russh::keys::PublicKey;
 pub use session::{
