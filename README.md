@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. The app connects to one host, which it gets as start arguments, and shows its shell in a tab. The vault, in the first tab, shows its hosts by group and connects to them, but none can be added yet: only [development builds](#example-hosts) have examples to show. The other areas say what they will be for. Nothing is stored or synced: the app forgets which host keys were trusted when it closes. Users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys and shows each shell in a tab. Deleted hosts and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. Nothing is synced: users can sign in to the sync server with their devices and store an encrypted vault there, but the app does not use it yet.
 
 ## Download a test build
 
@@ -28,45 +28,150 @@ The builds are not signed, so macOS and Windows warn before the first start:
 | Crate | Contents |
 | :-- | :-- |
 | `crates/cryterm-app` | The desktop app: a library with the main window, and the `cryterm` binary |
-| `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell |
+| `crates/cryterm-quick-unlock` | The fingerprint check of macOS: seals a key so that only the user's finger opens it again. The only crate with `unsafe` code, because it calls the system |
+| `crates/cryterm-ssh` | The SSH session: connects, checks the host key, logs in with a key and carries the bytes of a shell. Also reads and writes the files of OpenSSH |
 | `crates/cryterm-terminal` | The terminal: its state, the view that draws it and turns keys into input, and the monitor that shows it small |
 | `crates/cryterm-ui` | The look of the app: colors, sizes, fonts, icons, theme and shared components |
+| `crates/cryterm-vault` | The vault: the encrypted file, what is in it, and opening and changing it with the master password or the recovery code. Also writes, checks and restores backups |
 | `crates/cryterm-sync` | The app's side of the sync server: checks its address, signs in through the browser and keeps the connection |
 | `crates/cryterm-sync-server` | The sync server: a library with its HTTP interface, and the `cryterm-sync-server` binary |
 | `crates/cryterm-sync-protocol` | What the app and the sync server say to each other: types and limits |
 | `crates/cryterm-sync-testing` | Sync servers for tests, each with a database of its own, and a sign-in service that asks for no password |
 
-## Connect to a host
+## Hosts
 
-```sh
-cryterm --host 192.0.2.10 --user alice --identity ~/.ssh/id_ed25519
-```
+The area "Hosts" holds the hosts in the vault:
 
-| Argument | Meaning |
+- **New host** and **Edit** open a form in the side panel. A host needs an address and a user, and to connect also one of the [SSH keys](#ssh-keys) in the vault. Without a name it is called by its address. Enter saves, Escape gives up.
+- **Import** takes over hosts from an [SSH config](#import-from-an-ssh-config).
+- **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
+- **Delete** moves a host to the [trash](#trash). Its open sessions go on.
+
+Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
+
+Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". It keeps the key in the vault and from then on insists on it for this address and port, whichever host in the vault uses them. If it cannot save your answer, it does not log in.
+
+If a host shows another key, the app does not log in and offers no way around it: someone may be intercepting the connection. If you know that the host was reinstalled, choose "Forget host key" in the side panel. The app then asks again at the next connection. The side panel also shows the type and fingerprint of the trusted keys, in the area "Hosts" and beside a session that is not connected.
+
+The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
+
+### Import from an SSH config
+
+"Import" reads `~/.ssh/config`, or another file you choose, and shows the hosts it names with their address, user, port and key file. Includes and defaults from patterns such as `Host *` count, the patterns themselves do not become hosts. Nothing is taken over before you choose "Import … hosts":
+
+- Hosts that are in the vault already, with the same address, port and user, are marked and not chosen, and neither is a host without a user. "Group" puts all chosen hosts into one group.
+- The first key file that exists comes along. Hosts that share a file share the key, and the app asks for its passphrase once, or not at all if the key is in the vault already. If you skip it, or the key cannot be read, the host comes without a key.
+- Host keys from the `known_hosts` beside the config count as trusted, so the first connection does not ask about them. Revoked keys and certificate authorities are left out. Keys that you have confirmed before stay: if the file has another one of the same type for an address, that one is left out, and the app says so.
+- `ProxyJump`, `ProxyCommand`, `HostKeyAlias`, `UserKnownHostsFile` and `Match` are not supported. The preview and the summary say so for the hosts they concern, and the host key of a host behind a proxy, with a `HostKeyAlias` or with a `UserKnownHostsFile` is not taken over.
+
+Everything is written to the vault at once. If the vault locks before that, nothing is imported. The app only reads the files and never changes them.
+
+## SSH keys
+
+The area "Keys" holds the SSH keys in the vault:
+
+- **Import files** and **Paste key** take private keys in OpenSSH format: Ed25519, ECDSA or RSA. If a key has a passphrase, the app asks for it once and does not keep it. "Skip" leaves out only this key. macOS hides `~/.ssh` in its file dialog until you press `⇧⌘.`.
+- **New key** makes an Ed25519 key. "Copy public key" copies what belongs into `~/.ssh/authorized_keys` on a host.
+- **Copy private key** copies the private key as text once you confirm it. The app clears the clipboard after 30 seconds, when it locks and when it quits, unless something else has been copied since.
+- **Save as file…** writes the private key in OpenSSH format, protected with a passphrase if you enter one. Without one the file is not encrypted. On macOS and Linux only your user can read the file, on Windows the rights of the folder apply.
+- **Delete** moves a key to the [trash](#trash) and names the hosts and identities that use it before. Importing the same key again brings it back.
+
+Importing changes no files. Once a pasted key is saved, the app takes it out of the clipboard, unless something else has been copied since.
+
+## Trash
+
+"Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds what was deleted for 30 days:
+
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, the app asks whether that comes back too. Without its key, nobody can log in to a host.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address.
+
+What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
+
+## Where the vault is stored
+
+The vault is a single encrypted file, `vault.cryterm`, in the data folder of the user:
+
+| System | Folder |
 | :-- | :-- |
-| `--host` | Host name or IP address |
-| `--port` | Port of the SSH server, `22` by default |
-| `--user` | User name on the host |
-| `--identity` | Private key in OpenSSH format: Ed25519, ECDSA or RSA, without a passphrase |
+| macOS | `~/Library/Application Support/CryTerm` |
+| Windows | `%APPDATA%\CryTerm` |
+| Linux | `$XDG_DATA_HOME/CryTerm`, by default `~/.local/share/CryTerm` |
 
-Without arguments the app opens the empty vault. If something is missing or the key cannot be used, it prints the reason and ends with exit code 2.
+On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault.
 
-Before the first login the app shows the fingerprint of the host key and logs in only after "Trust and connect". Until it closes, it insists on that key.
+Development builds use the folder in the environment variable `CRYTERM_DATA_DIR` instead, if it is set. `just dev` sets it to `.dev/data`, which Git ignores, so that your own vault stays untouched. `just run` does not. Release builds ignore the variable.
+
+The master password or the recovery code opens the file. If both are lost, nobody can read it any more.
+
+- **Change the master password** under Settings > Master password. This needs the current one.
+- **Forgot your password?** on the lock screen sets a new master password with the recovery code.
+- **Restore a backup** in the setup and on the lock screen makes a new vault from a [backup](#backup).
+- **Start over** on the lock screen deletes the vault for good and begins with the setup. It also works if the file is damaged.
+
+With every new master password there is a new recovery code, and the old one stops working. The app shows it until you have typed a part of it back. If the vault locks before that, it comes back after the next unlocking.
+
+"Copy" puts the recovery code in the clipboard and asks clipboard histories to leave it out. The app takes it away again after 30 seconds, when the vault locks and when the app quits, unless something else has been copied since.
+
+The [threat model](docs/threat-model.md) says what this protects against and where the protection ends.
+
+## Backup
+
+A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, trusted host keys and the trash, but not the settings. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
+
+- **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
+- **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings stay, and sessions go on.
+- **Restore a backup** in the setup makes a vault from the backup on a new device, with a new master password and a new recovery code.
+- **Restore a backup** on the lock screen does the same and takes the place of the vault that is there, also if that one is damaged. It ends all sessions. The old file stays beside the new one as `vault.cryterm.<number>.old` until you have unlocked the new vault for the first time.
+
+In the setup and on the lock screen, the app lets go of a backup that you have opened when you lock, when the computer goes to sleep and after 10 minutes without input. Begin again then.
+
+Keep a backup on another device or drive, because beside the vault it is lost together with it. A drive that is pulled out while the app writes may keep a file `cryterm-backup.<letters>.tmp`. It is encrypted as well and can be deleted.
+
+A newer version of CryTerm restores old backups. An older one refuses a backup of a newer version and asks for an update.
 
 ## Keyboard shortcuts
 
-They work everywhere in the app, also in the terminal.
+They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
 
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
 | Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
+| Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
 The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly.
+Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+
+## Locking
+
+Locking hides everything behind the lock screen and closes the command palette, forms and dialogs. Connected sessions go on, those still connecting end. Settings > Lock the vault chooses when the vault locks by itself:
+
+- **After inactivity**, the default: after 10 minutes without a key press or a movement of the mouse in CryTerm, or another time from 1 to 60 minutes, and when the computer goes to sleep. What a host writes does not count.
+- **When CryTerm quits**: it stays open until then, also while the computer sleeps.
+- **Only when I lock it**: it stays open, also after a restart of CryTerm or the computer, until you lock it yourself.
+
+With the first two, the vault is locked after every start. For the last one, CryTerm puts the key of the vault into the credential store of the system: the login keychain on macOS, the Credential Manager on Windows, or the Secret Service on Linux, such as GNOME Keyring or KDE Wallet. **The vault is then only as safe as your user account and the disk encryption of the device.** Without a credential store, this choice is not available. CryTerm never puts the key into a file instead.
+
+If you lock the vault yourself, the key is deleted, and the vault stays locked, also after a restart. After the next unlocking, it is kept open again. Another choice, "Start over" and restoring a backup on the lock screen delete the key as well, and a new master password replaces it. If the credential store does not delete it, the vault still locks, and CryTerm warns that a restart may open it. Delete the entry of CryTerm in the credential store then. Do the same after "Start over" or restoring a backup if the vault file was already damaged when CryTerm started, because it cannot find the key of such a vault.
+
+If the system refuses the key, or does not hand it out within 30 seconds, the vault stays locked. You can type the master password at any time, also while the system asks. After an update of CryTerm, macOS asks whether the new version may use the key in the keychain. "Always Allow" lets it in until the next update.
+
+## Quick Unlock
+
+On a Mac with Touch ID, Quick Unlock opens the vault with your fingerprint instead of the master password, also after a restart. It is off at first. Settings > Quick Unlock switches it on with your master password, and off again. If the Mac has no sensor or no fingerprint is set up, the settings say so. On Windows and Linux there is no Quick Unlock yet.
+
+- **The lock screen asks by itself**, once each time it appears and only while CryTerm is the active window. Later, "Use Quick Unlock" asks again. If you have locked the vault yourself, it waits until you come back from another app. You can type the master password at any time, also while the dialog of macOS is open. If the fingerprint is faster than you, the terminal waits for a click, so that the rest of the password reaches no host.
+- **After 14 days** without the master password, CryTerm asks for it once more. It also does if the clock of the computer was set back to before you last entered it.
+- **A new master password switches it off**, and CryTerm offers to switch it on again. "Start over" and restoring a backup on the lock screen switch it off as well.
+- **If the fingerprints on the Mac change**, Quick Unlock switches itself off and says so on the lock screen.
+- **Together with [Only when I lock it](#locking)**, the key in the keychain comes first and opens the vault without a question. Quick Unlock is for the time after you have locked it yourself.
+
+The key of the vault is in the file `quick-unlock` beside the vault, encrypted for a key that never leaves the Secure Enclave of this Mac. On another device the file opens nothing.
+
+Any program of your user account can ask for your fingerprint with this file. **Cancel every request that you have not caused yourself.** The [threat model](docs/threat-model.md) says more about it.
 
 ## Prerequisites
 
@@ -82,7 +187,7 @@ On every system:
 
 In addition:
 
-- **macOS** (arm64): the Xcode Command Line Tools (`xcode-select --install`). The full Xcode is not needed.
+- **macOS** (arm64): the Xcode Command Line Tools (`xcode-select --install`). They bring `swiftc`, which compiles the part of [Quick Unlock](#quick-unlock) that calls macOS. The full Xcode is not needed.
 - **Windows** (x64): the Visual Studio Build Tools with the "Desktop development with C++" workload, and [Git for Windows](https://gitforwindows.org), which brings the `sh` that `just` runs its commands with.
 - **Linux** (x64, Wayland or X11): on Debian and Ubuntu, `just linux-packages` installs the packages needed to build.
 
@@ -92,7 +197,7 @@ In addition:
 
 | Command | Effect |
 | :-- | :-- |
-| `just run` | Starts the app without hosts |
+| `just run` | Starts the app with your own vault |
 | `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432` and an SSH server to test with on `127.0.0.1:52222` in Docker, and waits until they are ready |
@@ -109,7 +214,9 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-As long as the vault is empty, development builds can show invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns them on and names the key file they log in with; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect, the others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+
+A vault that exists already stays as it is, and in a new one the examples are hosts like all others. To get them back, delete `.dev/data` and set up the vault again.
 
 Release builds do not contain the hosts and ignore the variable.
 
@@ -120,6 +227,7 @@ The sync server runs in Docker, with Postgres and a sign-in service such as Pock
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) defines the project's terms.
+- [`docs/threat-model.md`](docs/threat-model.md) says what the vault protects, and against whom.
 - [`docs/adr/`](docs/adr/) records the architecture decisions.
 
 ## License

@@ -1,9 +1,12 @@
+use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
     DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TruncatedText, tokens,
 };
+use cryterm_vault::{Host, HostId};
 use gpui_kit::{
     App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
     component::{
+        Disableable,
         button::{Button, ButtonVariants},
         scroll::ScrollableElement,
     },
@@ -12,19 +15,28 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Host, HostId, Run, SessionState, SessionTab, first_click::first_click,
-    monitor_tile::monitor_tile, running_time::live_for,
+    AreaContext, Command, Run, SessionState, SessionTab,
+    first_click::first_click,
+    hosts_area::HostsArea,
+    key_details::key_details,
+    keys_area::KeysArea,
+    monitor_tile::monitor_tile,
+    question::{Question, answer, ask},
+    running_time::live_for,
+    session_tab::JUMP_HOST,
 };
 
 /// What the side panel is about.
 pub enum Subject {
-    /// The selected Host, if there is one.
-    Host(Option<HostId>),
+    /// The Host that is selected there, if there is one, or the form for one.
+    Host(Entity<HostsArea>),
     /// The Session whose tab is shown.
     Session(Entity<SessionTab>),
+    /// The key that is selected there, if there is one.
+    Key(Entity<KeysArea>),
 }
 
-/// Shows the details of a Host beside the content of the window.
+/// Shows the details of a Host or a key beside the content of the window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
@@ -38,8 +50,9 @@ impl SidePanel {
 
     pub(crate) fn host(&self, cx: &App) -> Option<Host> {
         match &self.subject {
-            Subject::Host(id) => self.context.hosts.read(cx).get((*id)?).cloned(),
+            Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
             Subject::Session(tab) => Some(tab.read(cx).host().clone()),
+            Subject::Key(_) => None,
         }
     }
 
@@ -55,6 +68,7 @@ impl SidePanel {
             Subject::Session(tab) => {
                 (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
             }
+            Subject::Key(_) => None,
         }
     }
 
@@ -113,6 +127,34 @@ impl SidePanel {
         Some(section)
     }
 
+    fn forget_button(&self, host: &Host) -> Button {
+        let context = self.context.clone();
+        let (address, port) = (host.address.clone(), host.port);
+        let ask_to_forget = move |window: &mut Window, cx: &mut App| {
+            let question = Question {
+                title: "Forget the host key?".into(),
+                description: format!(
+                    "The next time you connect to {address}, port {port}, CryTerm shows you the \
+                     key of the host and asks whether you trust it. Do this only if you know why \
+                     the host has another key, for example because it was reinstalled."
+                )
+                .into(),
+                details: None,
+                yes: || answer("Forget host key"),
+            };
+            let known_hosts = context.hosts.read(cx).known_hosts();
+            let address = address.clone();
+            // If it fails, the window tells.
+            let forget = move |_: &mut Window, cx: &mut App| {
+                known_hosts.forget(&address, port, JUMP_HOST, cx).detach();
+            };
+            ask(question, forget, context.sessions.clone(), window, cx);
+        };
+        Button::new("forget-host-key")
+            .label("Forget host key")
+            .on_click(first_click(ask_to_forget))
+    }
+
     fn actions(
         self,
         host: Host,
@@ -128,6 +170,7 @@ impl SidePanel {
             let focus = window.use_keyed_state("main-button", cx, |_, cx| cx.focus_handle());
             focus.read(cx).clone()
         });
+        let obstacle = self.context.sessions.read(cx).obstacle(&host, cx);
         let on_main = |button: Button| button.when_some(main_focus.as_ref(), Button::track_focus);
         let mut actions = Vec::new();
         let Some(tab) = live else {
@@ -135,17 +178,18 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(tab) => tab.read(cx).has_ended(),
+                Subject::Key(_) => false,
             };
             if can_connect {
-                let connect =
-                    Button::new("connect")
-                        .primary()
-                        .label("Connect")
-                        .on_click(first_click(move |window, cx| {
-                            self.context
-                                .sessions
-                                .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
-                        }));
+                let connect = Button::new("connect")
+                    .primary()
+                    .label("Connect")
+                    .disabled(obstacle.is_some())
+                    .on_click(first_click(move |window, cx| {
+                        self.context
+                            .sessions
+                            .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
+                    }));
                 actions.push(on_main(connect));
             }
             return actions;
@@ -199,6 +243,14 @@ impl RenderOnce for SidePanel {
             .border_color(tokens::BORDER)
             .bg(Hsla::from(tokens::SURFACE))
             .text_size(tokens::FONT_SIZE_M);
+        if let Subject::Key(area) = &self.subject {
+            return panel.child(key_details(area, cx));
+        }
+        if let Subject::Host(area) = &self.subject
+            && let Some(form) = area.read(cx).form()
+        {
+            return panel.child(form.clone());
+        }
         let Some(host) = self.host(cx) else {
             return panel.child(EmptyState::new(
                 "no-host-selected",
@@ -218,10 +270,37 @@ impl RenderOnce for SidePanel {
             Some(status)
         });
         let also_live = self.also_live(cx);
-        let has_session = self.context.sessions.read(cx).has_session(host.id, cx);
+        let sessions = self.context.sessions.read(cx);
+        let has_session = sessions.has_session(host.id, cx);
+        let hosts = self.context.hosts.read(cx);
+        let no_access = hosts.access(&host, cx).err();
+        let obstacle = no_access.map(|obstacle| {
+            let text = obstacle.to_string();
+            div()
+                .id("connect-obstacle")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text.clone())
+                .text_color(tokens::TEXT_MUTED)
+                .child(text)
+        });
+        let edit = match &self.subject {
+            Subject::Host(area) => Some(edit_buttons(area)),
+            Subject::Session(_) | Subject::Key(_) => None,
+        };
+        // Beside a connected Session the other ones need the space, and there is
+        // nothing to decide about its key.
+        let connected_tab = matches!(self.subject, Subject::Session(_)) && live.is_some();
+        let known = (!connected_tab).then(|| {
+            let known_hosts = hosts.known_hosts();
+            known_hosts.keys(&host.address, host.port, JUMP_HOST, cx)
+        });
+        let known = known.filter(|known| !known.as_ref().is_ok_and(Vec::is_empty));
+        let forget = known.is_some().then(|| self.forget_button(&host));
         let open_another = has_session.then(|| {
             Button::new("open-another-session")
                 .label("Open another session")
+                .disabled(no_access.is_some())
                 .on_click(first_click(|window, cx| {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
                 }))
@@ -237,22 +316,83 @@ impl RenderOnce for SidePanel {
             )
             .child(
                 DetailList::new("host-details")
-                    .row("Address", host.target.host.clone())
-                    .row("Port", host.target.port.to_string())
-                    .row("User", host.target.user.clone())
-                    .row("Key", host.key_name.clone())
+                    .row("Address", host.address.clone())
+                    .row("Port", host.port.to_string())
+                    .row("User", hosts.user(&host, cx))
+                    .row("Key", hosts.key_name(&host, cx))
                     .truncated(),
             )
+            .children(known.map(known_host_keys))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(tokens::SPACE_S)
                     .children(self.actions(host, live, window, cx))
-                    .children(open_another),
+                    .children(open_another)
+                    .children(obstacle)
+                    .children(edit.into_iter().flatten())
+                    .children(forget),
             )
             .children(also_live)
     }
+}
+
+/// What the user has confirmed for the address of the Host.
+fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoElement {
+    let content = match known {
+        Ok(keys) => {
+            let list = DetailList::new("known-host-keys").truncated();
+            let list = keys.iter().fold(list, |list, key| {
+                list.row("Key type", key.key_type().to_owned())
+                    .row("Fingerprint", key.fingerprint())
+            });
+            // Gives way to the buttons in a small window.
+            div()
+                .id("known-host-keys-scroll")
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list)
+                .into_any_element()
+        }
+        Err(UnusableHostKey) => {
+            let text = "The trusted host key cannot be read.";
+            div()
+                .id("unreadable-host-key")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text)
+                .text_color(tokens::DANGER)
+                .child(text)
+                .into_any_element()
+        }
+    };
+    div()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(tokens::SPACE_XS)
+        .child(SectionHeading::new("host-key-heading", "Trusted host key").nested())
+        .child(content)
+}
+
+fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
+    let edit = {
+        let area = area.clone();
+        move |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.edit(window, cx))
+    };
+    let delete = {
+        let area = area.clone();
+        move |_: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.delete(cx))
+    };
+    [
+        Button::new("edit-host")
+            .label("Edit")
+            .on_click(first_click(edit)),
+        Button::new("delete-host")
+            .label("Delete")
+            .on_click(first_click(delete)),
+    ]
 }
 
 fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement + use<>> {

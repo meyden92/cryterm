@@ -1,0 +1,105 @@
+//! Dialogs in which the user confirms something.
+
+use std::rc::Rc;
+
+use cryterm_ui::DetailList;
+use gpui_kit::{
+    App, Entity, SharedString, Window,
+    component::{
+        WindowExt,
+        button::{Button, ButtonVariants},
+        dialog::{DialogEntrance, DialogFooter},
+    },
+    prelude::*,
+};
+
+use crate::Sessions;
+
+pub(crate) struct Question {
+    pub title: SharedString,
+    pub description: SharedString,
+    pub details: Option<DetailList>,
+    /// Makes the main button.
+    pub yes: fn() -> Button,
+}
+
+/// The usual main button.
+pub(crate) fn answer(label: &'static str) -> Button {
+    Button::new("answer-yes").primary().label(label)
+}
+
+type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Another answer than yes and "Cancel".
+#[derive(Clone)]
+pub(crate) struct Alternative {
+    pub button: fn() -> Button,
+    pub on_click: OnAnswer,
+}
+
+/// Asks the question. Only the main button means yes.
+pub(crate) fn ask(
+    question: Question,
+    on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    sessions: Entity<Sessions>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    ask_with_alternative(question, None, on_yes, sessions, window, cx);
+}
+
+/// The same with a button between "Cancel" and the main one.
+pub(crate) fn ask_with_alternative(
+    question: Question,
+    alternative: Option<Alternative>,
+    on_yes: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    sessions: Entity<Sessions>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Whatever closes it lies in this dialog, so it is the topmost one.
+    let close = move |window: &mut Window, cx: &mut App| {
+        window.close_dialog(cx);
+        sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (enter, escape, cancel) = (close.clone(), close.clone(), close.clone());
+        let (confirm, on_yes) = (close.clone(), on_yes.clone());
+        let alternative = alternative.clone().map(|alternative| {
+            let close = close.clone();
+            (alternative.button)().on_click(move |_, window, cx| {
+                close(window, cx);
+                (alternative.on_click)(window, cx);
+            })
+        });
+        alert
+            .title(question.title.clone())
+            .description(question.description.clone())
+            // An animated exit would go on above the lock screen.
+            .entrance(DialogEntrance::None)
+            .when_some(question.details.clone(), ParentElement::child)
+            // Enter without a focused button and Escape.
+            .on_ok(move |_, window, cx| {
+                enter(window, cx);
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                escape(window, cx);
+                false
+            })
+            .footer(
+                DialogFooter::new()
+                    // The first button gets the focus.
+                    .child(
+                        Button::new("answer-no")
+                            .label("Cancel")
+                            .on_click(move |_, window, cx| cancel(window, cx)),
+                    )
+                    .children(alternative)
+                    .child((question.yes)().on_click(move |_, window, cx| {
+                        confirm(window, cx);
+                        on_yes(window, cx);
+                    })),
+            )
+    });
+}

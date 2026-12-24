@@ -159,9 +159,9 @@ pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
     group("Sessions", entries)
 }
 
-pub(crate) fn hosts(hosts: &Hosts) -> CommandGroup {
-    let entries = hosts.list().iter().map(|host| {
-        let address = SharedString::from(host.target.user_at_host());
+pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
+    let entries = hosts.list(cx).map(|host| {
+        let address = SharedString::from(hosts.user_at_host(host, cx));
         let mut keywords = vec![address.clone()];
         keywords.extend(host.group.as_ref().map(SharedString::from));
         Entry {

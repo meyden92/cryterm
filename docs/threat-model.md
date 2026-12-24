@@ -20,7 +20,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 | Controls the **Sign-in Service** | Full for the content, as long as the user approves no device they did not sign in themselves: can sign in as the user and ask for **Device Approval**, but gets nothing before it, not even the encrypted **Vault**. Can delete the **Vault** on the **Sync Server**, but every device keeps its **Local Copy**. Together with a stolen device that was not removed, they can open it. |
 | Uses the unattended, unlocked computer | Full once the **Vault** has locked itself, none before. The user can switch this lock off, or keep the **Vault** open across restarts, and then has no protection here. |
 | Reads the clipboard, logs, crash reports or swapped-out memory | Reduced: secrets stay there as briefly and as rarely as possible. |
-| Runs malware under the user's account | Reduced: nothing while the **Vault** is locked, but malware that is present while it is open or being opened can take everything. |
+| Runs malware under the user's account | Reduced: nothing while the **Vault** is locked, but malware that is present while it is open or being opened can take everything. With **Quick Unlock** it can also ask for the user's finger itself while the **Vault** is locked, and takes everything if the user confirms. |
 | Controls a **Host** the user connects to | Full for private keys, which never leave the device. None for a password or one-time code the user sends to it. With **Agent Forwarding** it sees the public part of the keys chosen for it and, once the user has approved a key, can sign with it until the **Session** ends, but not while the **Vault** is locked. |
 | Has administrator rights on the device, or forces the user to unlock | None |
 
@@ -29,6 +29,7 @@ What the **Vault** protects, against whom, and where the protection ends. Terms 
 - If a device was infected while the **Vault** was open, every key in it counts as stolen and has to be replaced on the **Hosts**. Changing the **Master Password** does not help.
 - The **Vault** protects a private key only while it is inside. Once the user has copied it or exported it without a passphrase, whoever can read the clipboard or the file has it.
 - A **Vault** that is kept open across restarts is only as safe as the operating system account. If the device is stolen, only its disk encryption and login protect the keys. See [ADR 0005](adr/0005-unlocking-without-the-master-password.md).
+- A request for **Quick Unlock** that the user has not caused has to be cancelled, because the system does not tell reliably which program asks.
 - If a device is lost, every SSH key counts as stolen if the **Vault** was open there. Reporting it lost keeps newer changes from whoever has it, but does not replace the keys on the **Hosts**. See [ADR 0014](adr/0014-a-lost-device-costs-a-new-key.md).
 - **Agent Forwarding** is only as safe as the **Host** it is turned on for. See [ADR 0007](adr/0007-cryterm-answers-forwarded-agent-requests.md).
 - Keys bound to one device's hardware (Secure Enclave, TPM, FIDO2) would limit what malware can take. They are left out, because the keys are meant to follow the user to every device.

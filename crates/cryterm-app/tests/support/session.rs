@@ -1,23 +1,44 @@
 //! Drives the main window of the app against a real network.
 
 use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-use cryterm_app::{AppWindow, Host, LaunchTarget, SessionState, SessionTab, Sessions};
+use cryterm_app::{
+    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionState, SessionTab, Sessions,
+    StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
+};
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
+use cryterm_vault::{Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
-    App, AppContext, Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity,
-    InputEvent, KeyDownEvent, Keystroke, MouseButton, OperatingSystem, Pixels, PlatformInfo,
-    PlatformTarget, Role, ScrollDelta, TestAppContext, Tiling, VisualTestContext, WindowHandle,
+    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
+    ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, OperatingSystem, Pixels, PlatformInfo,
+    PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling, VisualTestContext,
+    WindowHandle,
     base::Root,
+    component::WindowExt,
     point, px, size,
     test::{ClickOptions, ElementSnapshot, TestInput, TestQueryExt, TestWindowExt},
 };
+use tempfile::TempDir;
 
-use super::test_host::TestHost;
+use super::{
+    clipboard::TestClipboard,
+    key_store::TestKeyStore,
+    quick_unlock::TestQuickUnlock,
+    test_host::TestHost,
+    vault_host::{self, VaultHost},
+};
+
+/// Opens every Vault that the tests create themselves.
+pub const PASSWORD: &str = "invented password of the tests";
 
 /// How long anything may take, far more than it should.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -30,33 +51,345 @@ pub struct Window<'a> {
     pub handle: WindowHandle<Root>,
     /// The tab that the driver looks at, whether it is shown or not.
     pub tab: Option<Entity<SessionTab>>,
+    /// Takes the place of the real one for secrets.
+    pub clipboard: TestClipboard,
+    /// Takes the place of `~/.ssh`. Empty at first.
+    pub ssh_dir: TempDir,
+    /// The folder of the Vault, unless it belongs to the test.
+    _data_dir: Option<TempDir>,
+}
+
+/// A folder with an empty Vault that costs as little as possible to unlock.
+pub fn data_dir_with_vault() -> TempDir {
+    data_dir_with_hosts(Vec::new())
+}
+
+/// The same with these Hosts and their keys in the Vault.
+pub fn data_dir_with_hosts(hosts: Vec<VaultHost>) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let password = Password::new(PASSWORD).unwrap();
+    let (mut vault, _) = Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+    let add = vault_host::add(hosts, |text| vault.seal(text));
+    vault.change(add).unwrap();
+    dir
+}
+
+/// Types the group that the window asks for and returns the whole code.
+pub fn confirm_recovery_code(window: &mut Window) -> String {
+    assert_eq!(window.form_title(), "Write down your recovery code");
+    let code = window.label("recovery-code").unwrap();
+    let question = window.label("asked-group").unwrap();
+    let asked = question.chars().find(char::is_ascii_digit).unwrap();
+    let asked = asked.to_digit(10).unwrap() as usize - 1;
+    window.input(code.split(' ').nth(asked).unwrap());
+    window.press("enter");
+    code
 }
 
 impl<'a> Window<'a> {
-    pub async fn open(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
-        Self::open_with(Vec::new(), Some(target), cx).await
+    /// Opens a window with this Host in its Vault and connects to it.
+    pub async fn open(host: VaultHost, cx: &'a mut TestAppContext) -> Self {
+        let mut window = Self::open_with(vec![host.clone()], cx).await;
+        window.sessions(|sessions, window, cx| {
+            sessions.set_timings(host.timings);
+            sessions.connect(&host, window, cx);
+        });
+        window.look_at_shown();
+        window.draw();
+        window
     }
 
-    pub async fn open_with(
-        hosts: Vec<Host>,
-        target: Option<LaunchTarget>,
-        cx: &'a mut TestAppContext,
-    ) -> Self {
+    /// Opens a window with an unlocked Vault of its own that contains these Hosts.
+    pub async fn open_with(hosts: Vec<VaultHost>, cx: &'a mut TestAppContext) -> Self {
+        let data_dir = data_dir_with_hosts(hosts);
+        let mut window = Self::start(data_dir.path(), cx).await;
+        window._data_dir = Some(data_dir);
+        window.unlock();
+        window
+    }
+
+    /// Opens a window that still has to open the Vault in this folder, or to
+    /// create it there.
+    pub async fn start(data_dir: &Path, cx: &'a mut TestAppContext) -> Self {
         // Tokio wakes tasks of GPUI from its own threads.
         cx.executor().allow_parking();
-        cx.update(cryterm_app::init);
+        // Otherwise a random number of turns counts as the time limit for quitting.
+        cx.executor().set_block_on_ticks(100_000..=100_000);
+        let clipboard = TestClipboard::default();
+        let ssh_dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cryterm_app::init(cx);
+            cx.set_global(SuggestedSshConfig(ssh_dir.path().join("config")));
+            cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
+        });
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(hosts, target, cx))
+            .update(|cx| cryterm_app::open_main_window(data_dir.to_owned(), cx))
             .await
             .expect("open the main window");
         let mut window = Self {
             cx,
             handle,
             tab: None,
+            clipboard,
+            ssh_dir,
+            _data_dir: None,
         };
-        window.look_at_shown();
+        window.cx.run_until_parked();
         window.draw();
         window
+    }
+
+    /// The same on a system with this credential store. The window does not wait for
+    /// its answers.
+    pub async fn start_with_key_store(
+        data_dir: &Path,
+        store: &TestKeyStore,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        cx.update(|cx| {
+            // Of an earlier window.
+            cx.clear_key_bindings();
+            cx.set_global(StoredKeys::new(Box::new(store.clone())));
+        });
+        Self::start(data_dir, cx).await
+    }
+
+    /// The same on a system with this fingerprint check. The window does not wait for
+    /// the user's answers to it.
+    pub async fn start_with_quick_unlock(
+        data_dir: &Path,
+        quick_unlock: &TestQuickUnlock,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        cx.update(|cx| {
+            // Of an earlier window.
+            cx.clear_key_bindings();
+            cx.set_global(QuickUnlocker::new(Arc::new(quick_unlock.clone())));
+        });
+        let mut window = Self::start(data_dir, cx).await;
+        // Like every system does with a new window, but not the one of the tests.
+        window.activate();
+        window
+    }
+
+    /// Unlocks the Vault with the password of the tests.
+    #[track_caller]
+    pub fn unlock(&mut self) {
+        assert!(self.is_locked());
+        self.input(PASSWORD);
+        self.press("enter");
+        assert!(!self.is_locked(), "{:?}", self.label("vault-problem"));
+        self.look_at_shown();
+        self.draw();
+    }
+
+    pub fn is_locked(&mut self) -> bool {
+        self.is_there("lock-screen")
+    }
+
+    /// Presses the shortcut that locks the Vault.
+    pub fn press_lock(&mut self) {
+        self.press_shortcut("l");
+    }
+
+    /// Besides the lock screen, there are only the title bar and the buttons of
+    /// the window.
+    #[track_caller]
+    pub fn assert_only_the_lock_screen_is_there(&mut self) {
+        self.draw();
+        let elements = self.update(|window, _| window.elements());
+        assert!(!elements.is_empty());
+        let has = |element: &ElementSnapshot, id: &'static str| element.path().contains(&id.into());
+        for element in elements {
+            let is_title_bar = element.path().last() == Some(&"title-bar".into());
+            // Linux has them on both sides.
+            let is_window_button = ["window-controls-start", "window-controls"]
+                .iter()
+                .any(|side| has(&element, side));
+            let is_expected = is_title_bar || is_window_button || has(&element, "lock-screen");
+            assert!(is_expected, "{element:?}");
+        }
+    }
+
+    /// Makes the window describe itself to assistive technologies from now on.
+    pub fn connect_screen_reader(&mut self) {
+        VisualTestContext::from_window(self.handle.into(), self.cx)
+            .simulate_accessibility_activation();
+    }
+
+    /// All that assistive technologies get to know about the window.
+    pub fn accessibility_tree(&mut self) -> String {
+        self.draw();
+        self.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a screen reader is connected")
+    }
+
+    /// Presses the mouse button on a tab and moves the tab, without letting go.
+    pub fn start_dragging_tab(&mut self, position: usize) {
+        let from = self.tab_bounds(position).center();
+        let pressed_button = Some(MouseButton::Left);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..Default::default()
+        };
+        self.update(|window, cx| window.dispatch_event(down.to_platform_input(), cx));
+        for distance in [10., 40.] {
+            let moved = MouseMoveEvent {
+                position: from + point(px(distance), px(0.)),
+                pressed_button,
+                ..Default::default()
+            };
+            self.update(|window, cx| window.dispatch_event(moved.to_platform_input(), cx));
+        }
+    }
+
+    /// Moves the pointer to this distance from the left, without a button.
+    pub fn move_mouse(&mut self, left: f32) {
+        self.dispatch(MouseMoveEvent {
+            position: point(px(left), px(300.)),
+            ..Default::default()
+        });
+    }
+
+    /// Turns the wheel where the pointer is.
+    pub fn turn_wheel(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(10.))),
+            ..Default::default()
+        });
+    }
+
+    /// Presses the mouse button where the pointer is.
+    pub fn press_mouse(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
+    fn dispatch(&mut self, event: impl InputEvent) {
+        self.draw();
+        self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Presses a key for an input method, which writes this text into the terminal.
+    /// The window only gets to know that the key is let go.
+    pub fn compose(&mut self, key: &'static str, text: &str) {
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        self.update(|window, cx| {
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(text, cx);
+        });
+        self.dispatch(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+    }
+
+    /// Whether something hangs on the pointer. GPUI draws it above everything
+    /// else, but no element of the test shows it.
+    pub fn is_dragging(&mut self) -> bool {
+        self.update(|_, cx| cx.has_active_drag())
+    }
+
+    /// Presses the shortcut that locks the Vault and types on so fast that the
+    /// window has not been drawn since. The text comes as a key as well as from
+    /// the system, which still knows the terminal.
+    pub fn press_lock_and_type_on(&mut self, text: &'static str) {
+        let terminal = self
+            .tab()
+            .read_with(self.cx, |tab, _| tab.terminal().clone());
+        self.draw();
+        let os = self.update(|_, cx| cx.platform_info().os);
+        let key_down = |keys: &str| KeyDownEvent {
+            keystroke: Keystroke::parse_with_os(keys, os).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let lock = key_down(&self.shortcut("l"));
+        self.update(|window, cx| window.dispatch_event(lock.to_platform_input(), cx));
+        self.update(|window, cx| {
+            for key in text.chars() {
+                window.dispatch_event(key_down(&key.to_string()).to_platform_input(), cx);
+            }
+            let handler = ElementInputHandler::new(Bounds::default(), terminal);
+            TestInput::new(handler, window).commit_text(text, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Locks the Vault. From then on, every change of the tab adds its state,
+    /// whether a dialog is open and whether its terminal takes input.
+    pub fn lock_and_watch_the_tab(&mut self) -> Rc<RefCell<Vec<(SessionState, bool, bool)>>> {
+        let news = Rc::new(RefCell::new(Vec::new()));
+        let tab = self.tab();
+        self.vault(|vault, cx| vault.lock(cx));
+        self.update(|window, cx| {
+            let news = news.clone();
+            window
+                .observe(&tab, cx, move |tab, window, cx| {
+                    let has_dialog = window.has_active_dialog(cx);
+                    let terminal = tab.read(cx).terminal().clone();
+                    let takes_input =
+                        terminal.update(cx, |terminal, cx| terminal.accepts_text_input(window, cx));
+                    let state = tab.read(cx).state();
+                    news.borrow_mut().push((state, has_dialog, takes_input));
+                })
+                .detach();
+        });
+        news
+    }
+
+    /// The title of the form that sets up or unlocks the Vault.
+    pub fn form_title(&mut self) -> String {
+        self.label("vault-form-title").expect("a form is shown")
+    }
+
+    /// What the form says is wrong.
+    pub fn problem(&mut self) -> Option<String> {
+        self.label("vault-problem")
+    }
+
+    /// Does something with the Vault of the window.
+    pub fn vault<R>(
+        &mut self,
+        action: impl FnOnce(&mut VaultState, &mut Context<VaultState>) -> R,
+    ) -> R {
+        self.app_window(|app_window, _, cx| {
+            let vault = app_window.read(cx).vault().clone();
+            vault.update(cx, action)
+        })
+    }
+
+    /// Does something with what locks the Vault of the window by itself.
+    pub fn auto_locker<R>(
+        &mut self,
+        action: impl FnOnce(&mut AutoLocker, &mut Context<AutoLocker>) -> R,
+    ) -> R {
+        self.app_window(|app_window, _, cx| {
+            let locker = app_window.read(cx).auto_locker().clone();
+            locker.update(cx, action)
+        })
+    }
+
+    /// Does something with the clipboard for secrets, and waits for it.
+    pub fn secret_clipboard<R>(
+        &mut self,
+        action: impl FnOnce(&mut SecretClipboard, &mut App) -> R,
+    ) -> R {
+        let result = self.cx.update(|cx| cx.update_global(action));
+        self.cx.run_until_parked();
+        result
     }
 
     /// Opens a session, accepts the host key and waits for the shell.
@@ -64,7 +397,7 @@ impl<'a> Window<'a> {
         Self::connected_to(host.target(), cx).await
     }
 
-    pub async fn connected_to(target: LaunchTarget, cx: &'a mut TestAppContext) -> Self {
+    pub async fn connected_to(target: VaultHost, cx: &'a mut TestAppContext) -> Self {
         let mut window = Self::open(target, cx).await;
         window.wait_for_state(SessionState::AwaitingHostKey);
         window.click("accept-host-key");
@@ -73,21 +406,53 @@ impl<'a> Window<'a> {
         window
     }
 
-    /// Does something with the sessions of the window.
+    /// Adds a Host to the open Vault and returns it as it is there. Its key is not
+    /// added a second time.
+    pub async fn add(&mut self, host: VaultHost) -> Host {
+        let VaultHost { mut host, key, .. } = host;
+        let id = self.vault(|vault, cx| vault.add_key(key.name, key.key, cx));
+        let HostLogin::Own(login) = &mut host.login else {
+            panic!("has no login of its own");
+        };
+        login.key = Some(id.await.unwrap());
+        let added = host.clone();
+        let change =
+            self.vault(|vault, cx| vault.change(|contents| contents.hosts.push(added), cx));
+        change.await.unwrap();
+        host
+    }
+
+    /// Does something with the sessions of the window, and waits until a new one
+    /// has its private key.
     pub fn sessions<R>(
         &mut self,
         action: impl FnOnce(&mut Sessions, &mut gpui_kit::Window, &mut Context<Sessions>) -> R,
     ) -> R {
-        self.app_window(|app_window, window, cx| {
+        let result = self.app_window(|app_window, window, cx| {
             let sessions = app_window.read(cx).sessions().clone();
             sessions.update(cx, |sessions, cx| action(sessions, window, cx))
-        })
+        });
+        self.cx.run_until_parked();
+        result
     }
 
-    /// When each Host was last used.
+    /// Connects to a Host and locks the Vault before anything in the background gets
+    /// its turn.
+    pub fn connect_and_lock(&mut self, host: &Host) {
+        self.app_window(|app_window, window, cx| {
+            let sessions = app_window.read(cx).sessions().clone();
+            sessions.update(cx, |sessions, cx| sessions.connect(host, window, cx));
+            let vault = app_window.read(cx).vault().clone();
+            vault.update(cx, |vault, cx| vault.lock(cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// When each Host was last used, once that is written.
     pub fn last_used(&mut self) -> Vec<Option<SystemTime>> {
+        self.cx.run_until_parked();
         self.app_window(|app_window, _, cx| {
-            let hosts = app_window.read(cx).hosts().read(cx).list().iter();
+            let hosts = app_window.read(cx).hosts().read(cx).list(cx);
             hosts.map(|host| host.last_used).collect()
         })
     }
@@ -253,6 +618,12 @@ impl<'a> Window<'a> {
     }
 
     pub fn click_area(&mut self, name: &str) {
+        self.click_area_and_go_on(name);
+        self.cx.run_until_parked();
+    }
+
+    /// See [`Window::click_and_go_on`].
+    pub fn click_area_and_go_on(&mut self, name: &str) {
         self.draw();
         self.update(|window, cx| {
             let item = window.find_by_label(name);
@@ -261,7 +632,6 @@ impl<'a> Window<'a> {
             };
             window.click(row.clone(), cx);
         });
-        self.cx.run_until_parked();
     }
 
     /// Lets everything go on for some time.
@@ -270,10 +640,37 @@ impl<'a> Window<'a> {
         self.wait_until("the time is up", |_| started.elapsed() >= duration);
     }
 
+    /// Lets the window finish whatever is on its way with the Vault. Only for telling
+    /// that nothing happens: what is expected needs [`Window::wait_until`].
+    #[track_caller]
+    pub fn settle(&mut self) {
+        self.wait_until("the vault is not busy", |window| {
+            window.vault(|vault, _| !matches!(vault.phase(), VaultPhase::Busy))
+        });
+        self.watch(Duration::from_millis(100));
+    }
+
     /// Lets time pass for GPUI, but not for the network.
     pub fn advance_clock(&mut self, duration: Duration) {
         self.cx.executor().advance_clock(duration);
         self.cx.run_until_parked();
+    }
+
+    /// Lets time pass for GPUI until the first timer after it is up. That one has
+    /// not had its turn yet.
+    pub fn advance_clock_unnoticed(&mut self, duration: Duration) {
+        let executor = self.cx.executor();
+        let end = executor.now() + duration;
+        while self.cx.dispatcher.advance_clock_to_next_timer() && executor.now() < end {
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// Lets this number of tasks go on, or parts of them.
+    pub fn go_on(&mut self, turns: usize) {
+        for _ in 0..turns {
+            self.cx.executor().tick();
+        }
     }
 
     /// Waits in real time, while GPUI goes on. Its own `wait_for` only knows
@@ -368,19 +765,31 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Clicks before anything in the background gets its turn, so that whatever the
+    /// click begins is still going on afterwards.
+    pub fn click_and_go_on(&mut self, id: &'static str) {
+        self.draw();
+        self.update(|window, cx| window.click(id, cx));
+    }
+
     pub fn press(&mut self, key: &str) {
         self.draw();
         self.update(|window, cx| window.press(key, cx));
         self.cx.run_until_parked();
     }
 
-    /// Presses the shortcut with this letter, whose modifiers depend on the system.
     fn press_shortcut(&mut self, letter: &str) {
+        let keys = self.shortcut(letter);
+        self.press(&keys);
+    }
+
+    /// The shortcut with this letter, whose modifiers depend on the system.
+    fn shortcut(&mut self, letter: &str) -> String {
         let modifiers = match self.update(|_, cx| cx.platform_info().os) {
             OperatingSystem::Mac => "cmd",
             _ => "ctrl-shift",
         };
-        self.press(&format!("{modifiers}-{letter}"));
+        format!("{modifiers}-{letter}")
     }
 
     /// Pretends to be on another system. The shortcuts stay as they were bound.
@@ -533,6 +942,21 @@ impl<'a> Window<'a> {
         self.press_shortcut("q");
     }
 
+    /// The same, and lets this time pass after every single thing that the background
+    /// or the window does. Stops as soon as there is a question. Returns whether
+    /// there is one, because the background may be faster. The Vault must not lock
+    /// by itself.
+    pub fn press_quit_and_wait(&mut self, duration: Duration) -> bool {
+        let keys = self.shortcut("q");
+        self.update(|window, cx| window.press(&keys, cx));
+        while self.is_open() && self.dialogs().is_empty() {
+            self.cx.executor().tick();
+            // Unlike that of the executor, this does nothing else.
+            self.cx.dispatcher.scheduler().clock().advance(duration);
+        }
+        self.is_open()
+    }
+
     /// Presses the shortcut that closes the shown tab.
     pub fn press_close_tab(&mut self) {
         self.press_shortcut("w");
@@ -541,6 +965,12 @@ impl<'a> Window<'a> {
     /// The user goes to another app.
     pub fn deactivate(&mut self) {
         VisualTestContext::from_window(self.handle.into(), self.cx).deactivate_window();
+    }
+
+    /// The user comes back to CryTerm.
+    pub fn activate(&mut self) {
+        self.update(|window, _| window.activate_window());
+        self.cx.run_until_parked();
     }
 
     pub fn is_active(&mut self) -> bool {
@@ -568,6 +998,86 @@ impl<'a> Window<'a> {
             .collect()
     }
 
+    /// The title of the form that lies above the window.
+    pub fn form_dialog(&mut self) -> Option<String> {
+        let dialogs = self.elements(Role::Dialog);
+        assert!(dialogs.len() <= 1, "{dialogs:?}");
+        dialogs.first()?.label().map(str::to_owned)
+    }
+
+    /// Answers the dialog of the system that asks for files. `None` closes it.
+    pub fn choose_files(&mut self, files: Option<Vec<PathBuf>>) {
+        self.cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            files
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Answers the dialog of the system that asks for one file. `None` closes it.
+    pub fn choose_file(&mut self, file: Option<PathBuf>) {
+        self.cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.multiple && !options.directories);
+            file.map(|file| vec![file])
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Answers the dialog of the system that asks where to save a file. `None`
+    /// closes it.
+    pub fn choose_new_file(&mut self, file: Option<PathBuf>) {
+        self.cx.simulate_new_path_selection(|_| file);
+        self.cx.run_until_parked();
+    }
+
+    /// Chooses the file and stops as soon as it is being written, or after this
+    /// number of turns. Tells whether it is being written.
+    pub fn choose_new_file_and_stop(&mut self, file: PathBuf, turns: usize) -> bool {
+        self.cx.simulate_new_path_selection(|_| Some(file));
+        for _ in 0..turns {
+            self.cx.executor().tick();
+        }
+        self.label("vault-progress").is_some()
+    }
+
+    /// Chooses the file and locks the Vault after this number of turns. Tells
+    /// whether a Backup was on its way into the file by then.
+    pub fn choose_new_file_and_lock(&mut self, file: PathBuf, turns: usize) -> bool {
+        let is_writing = self.choose_new_file_and_stop(file, turns)
+            && self.label("vault-progress").as_deref() == Some("Saving and checking the backup…");
+        self.vault(|vault, cx| vault.lock(cx));
+        is_writing
+    }
+
+    /// Lets the background or the window do one thing.
+    pub fn tick(&mut self) {
+        self.cx.executor().tick();
+    }
+
+    /// Whether the system asks for a file to read.
+    pub fn asks_for_files(&self) -> bool {
+        self.cx.did_prompt_for_paths()
+    }
+
+    /// Whether the system asks where to save a file.
+    pub fn asks_for_new_file(&self) -> bool {
+        self.cx.did_prompt_for_new_path()
+    }
+
+    /// Another app copies a text, and the user pastes it into a field.
+    pub fn copy_elsewhere_and_paste(&mut self, text: &str) {
+        self.clipboard.copy_elsewhere(text);
+        let item = ClipboardItem::new_string(text.to_owned());
+        self.update(|_, cx| cx.write_to_clipboard(item));
+        let is_mac = cfg!(target_os = "macos");
+        self.press(if is_mac { "cmd-v" } else { "ctrl-v" });
+    }
+
+    /// What the app has copied without treating it as a secret.
+    pub fn copied(&self) -> Option<String> {
+        self.cx.read_from_clipboard()?.text()
+    }
+
     /// Quits the app. The tabs are kept until then, so that no session ends
     /// because its tab is gone.
     pub fn quit(mut self) {
@@ -575,9 +1085,24 @@ impl<'a> Window<'a> {
         self.cx.quit();
     }
 
+    /// The window is gone before anything in the background gets its turn, and
+    /// the app ends with it.
+    pub fn close_and_quit(mut self) {
+        self.tab = None;
+        self.update(|window, _| window.remove_window());
+        self.cx.quit();
+    }
+
     /// Closes the window, and with it everything in it.
     pub fn close(self) {
-        let Self { cx, handle, tab } = self;
+        let Self {
+            cx,
+            handle,
+            tab,
+            clipboard: _,
+            ssh_dir: _ssh_dir,
+            _data_dir,
+        } = self;
         drop(tab);
         cx.update_window(handle.into(), |_, window, _| window.remove_window())
             .expect("the main window is open");

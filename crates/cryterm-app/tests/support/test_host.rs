@@ -8,8 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::{Host, LaunchTarget};
-use cryterm_ssh::{SessionTimings, load_private_key};
+use cryterm_ssh::load_private_key;
+
+use super::vault_host::{VaultHost, VaultKey};
 
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
 
@@ -33,35 +34,34 @@ impl TestHost {
         Self { _lock: lock }
     }
 
-    pub fn target(&self) -> LaunchTarget {
+    pub fn target(&self) -> VaultHost {
         self.target_with_key(&self.key_path())
     }
 
-    pub fn named(&self, name: &str) -> Host {
-        Host {
-            name: name.to_owned(),
-            ..self.target().into()
-        }
+    pub fn named(&self, name: &str) -> VaultHost {
+        self.target().named(name)
     }
 
     pub fn key_path(&self) -> PathBuf {
         project_root().join(".dev/test-host")
     }
 
-    pub fn target_with_key(&self, key: &Path) -> LaunchTarget {
-        LaunchTarget {
-            host: "127.0.0.1".to_owned(),
-            port: 52222,
-            user: "dev".to_owned(),
-            key: load_private_key(key).expect("`just services` has created the key"),
-            timings: SessionTimings::default(),
-        }
+    pub fn target_with_key(&self, key: &Path) -> VaultHost {
+        let key = load_private_key(key).expect("`just services` has created the key");
+        VaultHost::new("127.0.0.1", 52222, "dev", VaultKey::new(key))
     }
 
     /// The fingerprint according to OpenSSH.
     pub fn fingerprint(&self) -> String {
         let line = in_container(&format!("ssh-keygen -lf {HOST_KEY}.pub"));
         line.split(' ').nth(1).expect("a fingerprint").to_owned()
+    }
+
+    /// The public key in the format of OpenSSH.
+    pub fn host_key(&self) -> String {
+        in_container(&format!("cut -d ' ' -f 1,2 {HOST_KEY}.pub"))
+            .trim()
+            .to_owned()
     }
 
     /// What sshd has written so far.

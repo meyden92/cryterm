@@ -1,11 +1,11 @@
 # The development values from compose.yaml
 database_url := "postgres://cryterm:development-only@127.0.0.1:55432/cryterm"
 
-# Start the app without hosts
+# Start the app with your own vault
 run:
     cargo run --package cryterm-app
 
-# Start the local services, the Sync Server on 127.0.0.1:58080 with a sign-in service, and the app with example hosts
+# Start the local services, the Sync Server on 127.0.0.1:58080 with a sign-in service, and the app, whose new vault has example hosts
 dev: services
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,7 +39,7 @@ dev: services
         done
     done
 
-    CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app
+    CRYTERM_DATA_DIR=.dev/data CRYTERM_EXAMPLE_HOSTS=.dev/test-host cargo run --quiet --package cryterm-app
 
 # Start the local services and wait until they are ready
 services:

@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use cryterm_ssh::{SessionOptions, SessionTimings, WindowSize, load_private_key};
@@ -28,14 +29,26 @@ pub fn generate_key(name: &str, arguments: &[&str]) -> PathBuf {
     path
 }
 
+/// What ssh-keygen derives from a private key, or `None` if it cannot read it
+/// with this passphrase.
+pub fn public_key_of(path: &Path, passphrase: &str) -> Option<String> {
+    let output = Command::new("ssh-keygen")
+        .args(["-y", "-P", passphrase, "-f"])
+        .arg(path)
+        .output()
+        .expect("ssh-keygen runs");
+    let public = String::from_utf8(output.stdout).unwrap();
+    output.status.success().then(|| public.trim().to_owned())
+}
+
 /// Options for a session with a server on this machine.
 pub fn options(port: u16, key: &Path) -> SessionOptions {
     SessionOptions {
         host: "127.0.0.1".to_owned(),
         port,
         user: "test".to_owned(),
-        key: load_private_key(key).unwrap(),
-        expected_host_key: None,
+        key: Arc::new(load_private_key(key).unwrap()),
+        known_host_keys: Vec::new(),
         size: WindowSize {
             columns: 80,
             rows: 24,

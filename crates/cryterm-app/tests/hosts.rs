@@ -7,41 +7,35 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_app::{Host, LaunchTarget, SessionState};
-use cryterm_ssh::{PrivateKey, SessionTimings, load_private_key};
+use cryterm_app::{SessionState, host_element_id};
 use gpui_kit::{
     ElementId, InputEvent, MouseDownEvent, MouseUpEvent, Role, TestAppContext, px,
-    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
+    test::{ElementSnapshot, TestWindowExt},
 };
-use support::{generate_key, network, session::Window};
+use support::{
+    network,
+    session::Window,
+    vault_host::{VaultHost, VaultKey},
+};
 
 /// Every test uses a name of its own.
-fn key(test: &str) -> PrivateKey {
-    load_private_key(&generate_key(&format!("hosts-{test}"), "")).unwrap()
+fn key(test: &str) -> VaultKey {
+    VaultKey::generate(&format!("hosts-{test}"))
 }
 
 /// A Host that nobody connects to.
-fn host(name: &str, group: Option<&str>, key: &PrivateKey) -> Host {
-    let target = LaunchTarget {
-        host: "192.0.2.10".to_owned(),
-        port: 2222,
-        user: "alice".to_owned(),
-        key: key.clone(),
-        timings: SessionTimings::default(),
-    };
-    Host {
-        name: name.to_owned(),
-        group: group.map(str::to_owned),
-        ..target.into()
-    }
+fn host(name: &str, group: Option<&str>, key: &VaultKey) -> VaultHost {
+    let mut host = VaultHost::new("192.0.2.10", 2222, "alice", key.clone()).named(name);
+    host.group = group.map(str::to_owned);
+    host
 }
 
 /// A Host that accepts connections, but never says anything.
-fn silent_host(name: &str, key: &PrivateKey) -> (TcpListener, Host) {
+fn silent_host(name: &str, key: &VaultKey) -> (TcpListener, VaultHost) {
     let (listener, port) = network::silent_host();
     let mut host = host(name, None, key);
-    host.target.host = "127.0.0.1".to_owned();
-    host.target.port = port;
+    host.address = "127.0.0.1".to_owned();
+    host.port = port;
     (listener, host)
 }
 
@@ -115,7 +109,7 @@ async fn shows_the_hosts_by_group(cx: &mut TestAppContext) {
         ("ferry", Some("Archive")),
     ]
     .map(|(name, group)| host(name, group, &key));
-    let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     assert_eq!(
         labels(&mut window, Role::Heading),
         ["All hosts", "Archive", "homelab", "Studio", "No group"]
@@ -145,25 +139,12 @@ async fn shows_the_hosts_by_group(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn explains_why_no_host_can_be_added(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
-    window.draw();
-    window.update(|window, _| {
-        let button = window.find_by_label("New host");
-        assert!(button.visible());
-        assert_eq!(button.disabled(), Some(true));
-        assert_eq!(button.description(), Some("Comes with the vault"));
-    });
-}
-
-#[gpui_kit::test]
 async fn shows_the_details_of_the_selected_host(cx: &mut TestAppContext) {
     let key = key("details");
-    let mut harbor = host("harbor", None, &key);
-    harbor.key_name = "work laptop".to_owned();
-    harbor.target.host = "192.0.2.11".to_owned();
+    let mut harbor = host("harbor", None, &key.named("work laptop"));
+    harbor.address = "192.0.2.11".to_owned();
     let hosts = vec![host("atlas", None, &key), harbor];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     let hint = window.label("no-host-selected");
     assert_eq!(hint, Some("No host selected".to_owned()));
     assert_eq!(window.label("host-details"), None);
@@ -194,7 +175,7 @@ async fn connects_to_a_host(cx: &mut TestAppContext) {
         .map(|name| silent_host(name, &key))
         .into_iter()
         .unzip();
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     type Connect = fn(&mut Window);
     let connect: [(&str, Connect); 3] = [
         ("atlas", |window| double_click_card(window, "atlas")),
@@ -231,7 +212,7 @@ async fn shows_the_host_of_the_session_beside_its_terminal(cx: &mut TestAppConte
     let key = key("session-panel");
     let (_listener, atlas) = silent_host("atlas", &key);
     let harbor = host("harbor", None, &key);
-    let mut window = Window::open_with(vec![atlas, harbor], None, cx).await;
+    let mut window = Window::open_with(vec![atlas, harbor], cx).await;
     double_click_card(&mut window, "atlas");
     assert_eq!(window.label("connect"), None);
     window.click_tab(0);
@@ -251,7 +232,7 @@ async fn remembers_when_a_host_was_used(cx: &mut TestAppContext) {
         .map(|name| silent_host(name, &key))
         .into_iter()
         .unzip();
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     let before = SystemTime::now();
     double_click_card(&mut window, "atlas");
     window.click_tab(0);
@@ -269,7 +250,7 @@ async fn chooses_a_host_by_keyboard(cx: &mut TestAppContext) {
     let homelab = ["one", "two", "three", "four", "five", "six"];
     let mut hosts = vec![silent];
     hosts.extend(homelab.map(|name| host(name, Some("Homelab"), &key)));
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     // Four beside each other.
     assert_eq!(
         card(&mut window, "one").bounds().top(),
@@ -323,7 +304,7 @@ async fn keeps_the_focused_card_in_view(cx: &mut TestAppContext) {
     let key = key("scrolling");
     let names = (0..40).map(|number| format!("host {number}"));
     let hosts: Vec<_> = names.map(|name| host(&name, None, &key)).collect();
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.resize(880., 540.);
     assert!(!card(&mut window, "host 39").visible());
     tab_to_cards(&mut window);
@@ -339,7 +320,7 @@ async fn keeps_the_focused_card_in_view(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn hides_the_side_panel_on_request(cx: &mut TestAppContext) {
     let (_listener, atlas) = silent_host("atlas", &key("toggle"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     let shown = |window: &mut Window| window.label("side-panel").is_some();
     double_click_card(&mut window, "atlas");
     window.look_at_shown();
@@ -362,7 +343,7 @@ async fn hides_the_side_panel_on_request(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn leaves_a_terminal_without_input_by_keyboard(cx: &mut TestAppContext) {
     let (listener, atlas) = silent_host("atlas", &key("leave-terminal"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     tab_to_cards(&mut window);
     window.press("enter");
     window.look_at_shown();
@@ -390,16 +371,18 @@ async fn leaves_a_terminal_without_input_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn shows_the_side_panel_only_beside_hosts(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+async fn shows_the_side_panel_only_beside_hosts_and_keys(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let toggle_disabled = |window: &mut Window| {
         window.draw();
         window.update(|window, _| window.find("toggle-side-panel").disabled() == Some(true))
     };
     assert!(!toggle_disabled(&mut window));
-    window.click_area("Keys");
+    window.click_area("Snippets");
     assert_eq!(window.label("side-panel"), None);
     assert!(toggle_disabled(&mut window));
+    window.click_area("Keys");
+    assert!(window.label("side-panel").is_some());
     window.click_area("Hosts");
     assert!(window.label("side-panel").is_some());
 }
@@ -408,11 +391,10 @@ async fn shows_the_side_panel_only_beside_hosts(cx: &mut TestAppContext) {
 async fn cuts_off_long_names_and_shows_them_in_a_tooltip(cx: &mut TestAppContext) {
     let key = key("long");
     let long = |text: &str| text.repeat(40);
-    let mut endless = host(&long("name-"), None, &key);
-    endless.target.host = long("address.");
-    endless.target.user = long("user ");
+    let mut endless = host(&long("name-"), None, &key).with_user(&long("user "));
+    endless.address = long("address.");
     let hosts = vec![endless.clone(), host("atlas", None, &key)];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
 
     let endless_card = card(&mut window, &endless.name);
     let short_card = card(&mut window, "atlas");
@@ -429,8 +411,8 @@ async fn cuts_off_long_names_and_shows_them_in_a_tooltip(cx: &mut TestAppContext
     click_card(&mut window, &endless.name);
     assert_eq!(layout(&mut window), with_short_values);
 
-    let address = format!("{}@{}", endless.target.user, endless.target.host);
-    let card_id = ElementId::from(endless.id);
+    let address = format!("{}@{}", endless.user(), endless.address);
+    let card_id = host_element_id(endless.id);
     let texts: [(ElementId, ElementId, &str); 5] = [
         (card_id.clone(), "name".into(), &endless.name),
         (card_id, "address".into(), &address),
@@ -438,12 +420,12 @@ async fn cuts_off_long_names_and_shows_them_in_a_tooltip(cx: &mut TestAppContext
         (
             "host-details".into(),
             ("value", 0_usize).into(),
-            &endless.target.host,
+            &endless.address,
         ),
         (
             "host-details".into(),
             ("value", 2_usize).into(),
-            &endless.target.user,
+            endless.user(),
         ),
     ];
     for (around, id, text) in texts {
@@ -472,7 +454,7 @@ async fn switches_between_cards_and_a_list(cx: &mut TestAppContext) {
         ("atlas", Some("Homelab")),
     ]
     .map(|(name, group)| host(name, group, &key));
-    let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     tab_to_cards(&mut window);
     window.press("right");
     assert_eq!(focused_card(&mut window).unwrap(), "atlas");
@@ -503,8 +485,8 @@ async fn switches_between_cards_and_a_list(cx: &mut TestAppContext) {
 }
 
 /// What the cells in the row of the Host say.
-fn row(window: &mut Window, host: &Host) -> Vec<String> {
-    let id = ElementId::from(host.id);
+fn row(window: &mut Window, host: &VaultHost) -> Vec<String> {
+    let id = host_element_id(host.id);
     let mut cells = window.elements(Role::Label);
     cells.retain(|cell| cell.path().contains(&id));
     let texts = cells.iter().map(|cell| cell.label().unwrap().to_owned());
@@ -514,12 +496,11 @@ fn row(window: &mut Window, host: &Host) -> Vec<String> {
 #[gpui_kit::test]
 async fn lists_the_details_of_every_host(cx: &mut TestAppContext) {
     let key = key("columns");
-    let mut harbor = host("harbor", Some("Homelab"), &key);
-    harbor.target.host = "192.0.2.11".to_owned();
-    harbor.target.user = "root".to_owned();
-    harbor.key_name = "work laptop".to_owned();
+    let harbor = host("harbor", Some("Homelab"), &key.named("work laptop"));
+    let mut harbor = harbor.with_user("root");
+    harbor.address = "192.0.2.11".to_owned();
     let hosts = vec![host("atlas", None, &key), harbor];
-    let mut window = Window::open_with(hosts.clone(), None, cx).await;
+    let mut window = Window::open_with(hosts.clone(), cx).await;
     window.click("show-list");
     assert_eq!(
         labels(&mut window, Role::ColumnHeader),
@@ -567,7 +548,7 @@ async fn tells_when_a_host_was_last_used(cx: &mut TestAppContext) {
     });
     let expected: Vec<_> = expected.collect();
     let hosts = expected.iter().map(|(host, _)| host.clone()).collect();
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.click("show-list");
     for (host, text) in expected {
         assert_eq!(row(&mut window, &host)[4], text);
@@ -580,7 +561,7 @@ async fn chooses_a_host_in_the_list_by_keyboard(cx: &mut TestAppContext) {
     let (_listener, silent) = silent_host("loose", &key);
     let mut hosts = vec![silent];
     hosts.extend(["one", "two", "three"].map(|name| host(name, Some("Homelab"), &key)));
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.click("show-list");
     tab_to_cards(&mut window);
     window.press("space");
@@ -615,7 +596,7 @@ async fn connects_with_a_double_click_in_the_list(cx: &mut TestAppContext) {
     let key = key("list-connect");
     let (_listener, atlas) = silent_host("atlas", &key);
     let hosts = vec![atlas.clone(), host("harbor", None, &key)];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.click("show-list");
     click_card(&mut window, "harbor");
     assert_eq!(selected_cards(&mut window), ["harbor"]);
@@ -633,13 +614,12 @@ async fn connects_with_a_double_click_in_the_list(cx: &mut TestAppContext) {
 async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
     let key = key("narrow");
     let long = |text: &str| text.repeat(40);
-    let mut endless = host(&long("name-"), None, &key);
-    endless.target.host = long("address.");
-    endless.target.user = long("user ");
-    endless.key_name = long("key ");
+    let endless = host(&long("name-"), None, &key.named(&long("key ")));
+    let mut endless = endless.with_user(&long("user "));
+    endless.address = long("address.");
     let short = host("atlas", None, &key);
     let hosts = vec![endless.clone(), short.clone()];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.click("show-list");
     click_card(&mut window, "atlas");
     window.resize(880., 540.);
@@ -650,7 +630,7 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
         let row = card(&mut window, &host.name).bounds();
         assert_eq!(row.size.height, px(36.));
         let mut cells = window.elements(Role::Label);
-        cells.retain(|cell| cell.path().contains(&host.id.into()));
+        cells.retain(|cell| cell.path().contains(&host_element_id(host.id)));
         assert_eq!(cells.len(), columns.len());
         for (cell, column) in cells.iter().zip(&columns) {
             assert_eq!(cell.bounds().left(), column.left());
@@ -667,15 +647,15 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
     }
 
     for (cell, text) in [
-        ("name", &endless.name),
-        ("address", &endless.target.host),
-        ("user", &endless.target.user),
-        ("key", &endless.key_name),
+        ("name", endless.name.as_str()),
+        ("address", &endless.address),
+        ("user", endless.user()),
+        ("key", &endless.key.name),
     ] {
-        let row = ElementId::from(endless.id);
+        let row = host_element_id(endless.id);
         window.update(|window, cx| window.within(row).hover(cell, cx));
         window.wait_until("the tooltip shows the full text", |window| {
-            window.label("full-text").as_ref() == Some(text)
+            window.label("full-text").as_deref() == Some(text)
         });
     }
 }
@@ -684,7 +664,7 @@ async fn keeps_the_columns_aligned_in_a_narrow_window(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn takes_a_double_click_in_the_side_panel_for_one(cx: &mut TestAppContext) {
     let (listener, atlas) = silent_host("atlas", &key("double-click"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     let double_click = |window: &mut Window, button: &'static str| {
         window.draw();
         window.update(|window, cx| window.double_click(button, cx));
@@ -710,7 +690,7 @@ async fn takes_a_double_click_in_the_side_panel_for_one(cx: &mut TestAppContext)
 #[gpui_kit::test]
 async fn notes_a_reconnection_as_the_last_use(cx: &mut TestAppContext) {
     let (listener, atlas) = silent_host("atlas", &key("reconnect-used"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     double_click_card(&mut window, "atlas");
     window.look_at(1);
     drop(listener.accept().unwrap());
@@ -724,10 +704,10 @@ async fn notes_a_reconnection_as_the_last_use(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn cuts_off_a_long_line_above_the_terminal(cx: &mut TestAppContext) {
-    let (_listener, mut endless) = silent_host("atlas", &key("long-line"));
-    endless.target.user = "user ".repeat(80);
-    let line = format!("{}@127.0.0.1", endless.target.user);
-    let mut window = Window::open_with(vec![endless], None, cx).await;
+    let (_listener, endless) = silent_host("atlas", &key("long-line"));
+    let endless = endless.with_user(&"user ".repeat(80));
+    let line = format!("{}@127.0.0.1", endless.user());
+    let mut window = Window::open_with(vec![endless], cx).await;
     double_click_card(&mut window, "atlas");
     assert_eq!(window.label("session-title").as_ref(), Some(&line));
     window.update(|window, cx| {
@@ -745,7 +725,7 @@ async fn cuts_off_a_long_line_above_the_terminal(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn names_the_switch_between_cards_and_the_list(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     let groups = window.elements(Role::Group);
     let group = groups.iter().find(|group| group.label() == Some("View"));
     let group = group.expect("a group for the view").path().to_vec();
@@ -758,7 +738,7 @@ async fn names_the_switch_between_cards_and_the_list(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn takes_a_long_press_in_the_side_panel_for_a_click(cx: &mut TestAppContext) {
     let (_listener, atlas) = silent_host("atlas", &key("long-press"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     click_card(&mut window, "atlas");
     window.draw();
     window.update(|window, cx| {
@@ -783,7 +763,7 @@ async fn takes_a_long_press_in_the_side_panel_for_a_click(cx: &mut TestAppContex
 #[gpui_kit::test]
 async fn does_not_take_a_look_at_an_open_tab_for_a_use(cx: &mut TestAppContext) {
     let (_listener, atlas) = silent_host("atlas", &key("look-used"));
-    let mut window = Window::open_with(vec![atlas], None, cx).await;
+    let mut window = Window::open_with(vec![atlas], cx).await;
     double_click_card(&mut window, "atlas");
     let connected = window.last_used();
     window.click_tab(0);

@@ -2,56 +2,111 @@
 
 mod app_window;
 mod areas;
+mod auto_locker;
+mod background;
+mod backup_password_form;
+mod backup_settings;
+mod backup_texts;
+mod closed_dialogs;
 mod command;
 mod command_palette;
+mod delete_key_dialog;
+mod deleted_notice;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
 mod first_click;
-mod host;
+mod form_dialog;
+mod host_form;
+mod host_import;
+mod hosts;
 mod hosts_area;
+mod import_change;
+mod import_source;
+mod key_details;
+mod key_export;
+mod key_import;
+mod key_store;
+mod keys_area;
+mod known_hosts;
 mod last_used;
-mod launch;
+mod lock_screen;
+mod lock_settings;
 pub mod logging;
 mod monitor_tile;
+mod name_form;
+mod new_password_form;
+mod open_backup_form;
+mod passphrase_form;
+mod question;
+mod quick_unlock;
+mod quick_unlock_settings;
+mod recovery_code_view;
+mod restore_form;
+mod row_selection;
 mod running_time;
+mod save_key_form;
+mod secret_clipboard;
 mod session_tab;
 mod sessions;
+mod settings_area;
+mod setup;
 mod side_panel;
+mod start_over_form;
+mod trash_area;
+mod vault_form;
+mod vault_state;
 
 pub use app_window::AppWindow;
-pub use host::{Host, Hosts};
-pub use launch::{LaunchError, LaunchTarget, USAGE};
+pub use auto_locker::AutoLocker;
+pub use host_import::SuggestedSshConfig;
+pub use hosts::{Hosts, host_element_id};
+pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
+pub use known_hosts::KnownHosts;
+pub use quick_unlock::{
+    Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
+};
+pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
+pub use vault_state::{VaultEvent, VaultPhase, VaultState};
+
+use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions, base::Root, component::TitleBar, px, size,
+    App, AppContext, BorrowAppContext, Task, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, base::Root, component::TitleBar, px, size,
 };
 
 use crate::{
     areas::{AREAS, AreaContext},
     command::{COMMANDS, Command, Run},
-    host::HostId,
+    secret_clipboard::RealClipboard,
 };
 
-/// Prepares the user interface and the commands, and ends all sessions when the
-/// app quits. Call it once, before opening a window.
+/// Prepares the user interface and the commands. When the app quits, all sessions
+/// end, and what is still being written is finished. Call it once, before opening
+/// a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
     command::init(cx);
-    // GPUI waits for this only for a fraction of a second.
-    cx.on_app_quit(session_tab::end_all).detach();
+    cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
+    cx.on_app_quit(|cx| {
+        // GPUI waits for this only for a fraction of a second.
+        let ended = session_tab::end_all(cx);
+        cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
+        background::finish_before_quitting(cx);
+        ended
+    })
+    .detach();
 }
 
-/// Opens the main window with [`AppWindow`] as its content. It offers the Hosts
-/// and opens a Session with the target, which is not one of them.
+/// Opens the main window with [`AppWindow`] as its content. Once the Vault in
+/// `data_dir` is open, it offers the Hosts in it.
 ///
 /// GPUI opens windows on a later turn of the event loop, so the result is a
 /// task. Dropping it while it is pending cancels the request.
 pub fn open_main_window(
-    hosts: Vec<Host>,
-    target: Option<LaunchTarget>,
+    data_dir: PathBuf,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
     let options = WindowOptions {
@@ -67,7 +122,7 @@ pub fn open_main_window(
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
-        let app_window = cx.new(|cx| AppWindow::new(hosts, target, window, cx));
+        let app_window = cx.new(|cx| AppWindow::new(data_dir, window, cx));
         cx.new(|cx| Root::new(app_window, window, cx))
     })
 }

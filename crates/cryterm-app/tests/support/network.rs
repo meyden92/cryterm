@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tokio::{net::TcpSocket, runtime};
@@ -47,6 +47,22 @@ pub fn silent_host() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     (listener, port)
+}
+
+/// The next connection, which has to come soon.
+#[track_caller]
+pub fn accept(listener: &TcpListener) -> TcpStream {
+    let started = Instant::now();
+    listener.set_nonblocking(true).unwrap();
+    loop {
+        if let Ok((connection, _)) = listener.accept() {
+            // Windows and macOS hand the mode down.
+            connection.set_nonblocking(false).unwrap();
+            return connection;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "no connection");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn pass_on(mut from: TcpStream, mut to: TcpStream, cut: &AtomicBool) {

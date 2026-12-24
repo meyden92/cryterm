@@ -4,28 +4,23 @@ mod support;
 
 use std::time::SystemTime;
 
-use cryterm_app::{Host, LaunchTarget};
-use gpui_kit::{ElementId, OperatingSystem, TestAppContext, px, test::TestWindowExt};
+use cryterm_app::host_element_id;
+use gpui_kit::{OperatingSystem, TestAppContext, px, test::TestWindowExt};
 use support::{
     network::silent_host,
     session::{Window, run_on},
     target,
+    vault_host::VaultHost,
 };
 
-fn host(name: &str, port: u16) -> Host {
-    let target = LaunchTarget {
-        user: format!("{name}-user"),
-        ..target(name, port)
-    };
-    Host {
-        name: name.to_owned(),
-        ..target.into()
-    }
+fn host(name: &str, port: u16) -> VaultHost {
+    let host = target(name, port).named(name);
+    host.with_user(&format!("{name}-user"))
 }
 
 #[gpui_kit::test]
 async fn leads_to_an_area(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     assert_eq!(window.palette(), None);
     window.toggle_palette();
     let entries = window.palette().expect("the palette is open");
@@ -35,6 +30,7 @@ async fn leads_to_an_area(cx: &mut TestAppContext) {
         "Snippets",
         "Files",
         "Forwarding",
+        "Trash",
         "Settings",
     ];
     assert_eq!(entries[..areas.len()], areas);
@@ -47,12 +43,10 @@ async fn leads_to_an_area(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn connects_to_a_host_and_goes_back_to_its_tab(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let grouped = Host {
-        group: Some("Homelab".to_owned()),
-        ..host("found-atlas", port)
-    };
+    let mut grouped = host("found-atlas", port);
+    grouped.group = Some("Homelab".to_owned());
     let hosts = vec![grouped, host("found-harbor", port)];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.toggle_palette();
     window.choose("homelab");
     assert_eq!(window.shown_tab(), "found-atlas");
@@ -90,7 +84,7 @@ async fn connects_to_a_host_and_goes_back_to_its_tab(cx: &mut TestAppContext) {
 async fn offers_only_the_commands_that_are_possible(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = vec![host("possible", port)];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.toggle_palette();
     assert!(!window.offers("Close tab") && !window.offers("Open another session"));
     assert!(!window.offers("Open command palette"));
@@ -114,8 +108,8 @@ async fn offers_only_the_commands_that_are_possible(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn opens_and_closes_with_the_same_keys(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let start = host("focus", port).target;
-    let mut window = Window::open_with(Vec::new(), Some(start), cx).await;
+    let start = target("focus", port);
+    let mut window = Window::open(start, cx).await;
     window.toggle_palette();
     assert_eq!(window.terminal_focused(), Some(false));
     window.toggle_palette();
@@ -149,8 +143,8 @@ async fn opens_and_closes_with_the_same_keys(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn keeps_the_keyboard_after_a_click_on_the_title_bar(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
-    let start = host("title-bar", port).target;
-    let mut window = Window::open_with(Vec::new(), Some(start), cx).await;
+    let start = target("title-bar", port);
+    let mut window = Window::open(start, cx).await;
     window.toggle_palette();
     window.click_tab(0);
     assert_eq!(window.shown_tab(), "127.0.0.1");
@@ -173,7 +167,7 @@ async fn keeps_the_keyboard_after_a_click_on_the_title_bar(cx: &mut TestAppConte
 async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = vec![host("plus-atlas", port), host("plus-harbor", port)];
-    let mut window = Window::open_with(hosts, None, cx).await;
+    let mut window = Window::open_with(hosts, cx).await;
     window.resize(880., 540.);
     window.click("new-session");
     let names = ["plus-atlas", "plus-harbor"].map(str::to_owned);
@@ -197,10 +191,10 @@ async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn tells_why_there_is_nothing_to_connect_to(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(Vec::new(), cx).await;
     window.click("new-session");
     assert_eq!(window.palette(), Some(Vec::new()));
-    let hint = "No hosts yet. Your hosts will come with the vault.".to_owned();
+    let hint = "No hosts yet. Add the first one to connect to it.".to_owned();
     assert_eq!(window.label("nothing-found"), Some(hint));
 }
 
@@ -213,8 +207,8 @@ async fn closes_a_tab_with_the_keys_of_the_system(cx: &mut TestAppContext) {
         (OperatingSystem::Linux, "ctrl-shift-w"),
     ] {
         run_on(os, cx);
-        let start = host("keys", port).target;
-        let mut window = Window::open_with(Vec::new(), Some(start), cx).await;
+        let start = target("keys", port);
+        let mut window = Window::open(start, cx).await;
         window.press("ctrl-w");
         assert_eq!(window.shown_tab(), "127.0.0.1", "on {os:?}");
         window.press(keys);
@@ -235,7 +229,7 @@ async fn opens_with_the_keys_of_the_system(cx: &mut TestAppContext) {
         (OperatingSystem::Linux, ["ctrl-k", "cmd-k"]),
     ] {
         run_on(os, cx);
-        let mut window = Window::open_with(Vec::new(), None, cx).await;
+        let mut window = Window::open_with(Vec::new(), cx).await;
         for keys in others {
             window.press(keys);
             assert_eq!(window.palette(), None, "{keys} on {os:?}");
@@ -256,7 +250,7 @@ async fn shows_the_side_panel_with_the_keys_of_the_system(cx: &mut TestAppContex
         (OperatingSystem::Linux, "ctrl-shift-b"),
     ] {
         run_on(os, cx);
-        let mut window = Window::open_with(Vec::new(), None, cx).await;
+        let mut window = Window::open_with(Vec::new(), cx).await;
         window.press("ctrl-b");
         assert!(window.label("side-panel").is_some(), "on {os:?}");
         window.press(keys);
@@ -266,7 +260,7 @@ async fn shows_the_side_panel_with_the_keys_of_the_system(cx: &mut TestAppContex
         assert!(window.label("side-panel").is_some(), "on {os:?}");
 
         // Without a panel there is nothing to hide.
-        window.click_area("Keys");
+        window.click_area("Snippets");
         window.toggle_palette();
         assert!(!window.offers("Toggle side panel"), "on {os:?}");
         window.press("escape");
@@ -280,7 +274,7 @@ async fn shows_the_side_panel_with_the_keys_of_the_system(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 async fn opens_from_the_field_above_the_hosts(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(vec![host("field", 1)], None, cx).await;
+    let mut window = Window::open_with(vec![host("field", 1)], cx).await;
     window.resize(880., 540.);
     window.update(|window, _| {
         let button = window.find("new-host").bounds();
@@ -297,10 +291,10 @@ async fn opens_from_the_field_above_the_hosts(cx: &mut TestAppContext) {
 async fn opens_another_session_with_the_selected_host(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = vec![host("another-atlas", port), host("another-harbor", port)];
-    let mut window = Window::open_with(hosts.clone(), None, cx).await;
+    let mut window = Window::open_with(hosts.clone(), cx).await;
     let select = |window: &mut Window, index: usize| {
         window.click_tab(0);
-        let card = ElementId::from(hosts[index].id);
+        let card = host_element_id(hosts[index].id);
         window.update(|window, cx| window.click(card, cx));
     };
     select(&mut window, 0);

@@ -1,13 +1,17 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
-use crate::{Hosts, Sessions, hosts_area::HostsArea};
+use crate::{
+    Hosts, Sessions, VaultState, hosts_area::HostsArea, keys_area::KeysArea,
+    settings_area::SettingsArea, trash_area::TrashArea,
+};
 
-/// The Hosts and Sessions of the window, for the views of the Areas and for the
+/// The Hosts, the Sessions and the Vault of the window, for the views of the Areas and for the
 /// side panel.
 #[derive(Clone)]
 pub struct AreaContext {
     pub hosts: Entity<Hosts>,
     pub sessions: Entity<Sessions>,
+    pub vault: Entity<VaultState>,
 }
 
 /// A part of the app that the navigation leads to.
@@ -29,14 +33,14 @@ pub const AREAS: &[Area] = &[
         name: "Hosts",
         icon: IconName::Server,
         purpose: "Here you will find all your hosts and connect to them.",
-        view: Some(|context, _, cx| cx.new(|_| HostsArea::new(context)).into()),
+        view: Some(|context, _, cx| cx.new(|cx| HostsArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {
         name: "Keys",
         icon: IconName::KeyRound,
         purpose: "Here you will manage the SSH keys that log you in to your hosts.",
-        view: None,
+        view: Some(|context, _, cx| cx.new(|cx| KeysArea::new(context, cx)).into()),
         at_bottom: false,
     },
     Area {
@@ -61,10 +65,19 @@ pub const AREAS: &[Area] = &[
         at_bottom: false,
     },
     Area {
+        name: "Trash",
+        icon: IconName::Trash,
+        purpose: "Here you will restore what you have deleted.",
+        view: Some(|context, _, cx| cx.new(|_| TrashArea::new(context)).into()),
+        at_bottom: true,
+    },
+    Area {
         name: "Settings",
         icon: IconName::Settings,
         purpose: "Here you will adapt CryTerm to the way you work.",
-        view: None,
+        view: Some(|context, window, cx| {
+            cx.new(|cx| SettingsArea::new(&context, window, cx)).into()
+        }),
         at_bottom: true,
     },
 ];

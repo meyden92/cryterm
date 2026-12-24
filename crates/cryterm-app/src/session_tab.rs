@@ -1,22 +1,22 @@
 use std::{
-    collections::HashMap,
     mem,
     rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, HostKeyPrompt, SessionEvent, SessionEvents, SessionHandle, SessionOptions,
-    WindowSize,
+    EndReason, HostKey, HostKeyPrompt, PrivateKey, SessionEvent, SessionEvents, SessionHandle,
+    SessionOptions, SessionTimings, UnusableHostKey, WindowSize, parse_private_key,
 };
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, TruncatedText, tokens};
+use cryterm_vault::{Host, HostId, KeyId, VaultError};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, Focusable, Global, IntoElement, Render,
     Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity, Window,
     component::{
-        Sizable, WindowExt,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::{DialogEntrance, DialogFooter, DialogId},
     },
@@ -29,7 +29,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use crate::{Host, Hosts, LaunchTarget};
+use crate::{Hosts, hosts::Access, vault_state::explain};
 
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
@@ -77,12 +77,8 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .expect("the system can start threads")
 });
 
-/// The host keys that the user has accepted since the app started, by address
-/// and port. Only a click on `Trust and connect` adds one.
-#[derive(Default)]
-struct TrustedHosts(HashMap<(String, u16), HostKey>);
-
-impl Global for TrustedHosts {}
+/// The Jump Host of every session: there is none yet.
+pub(crate) const JUMP_HOST: Option<HostId> = None;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -91,6 +87,13 @@ pub enum SessionState {
     AwaitingHostKey,
     Connected,
     Ended(EndReason),
+    /// Over before it began, because there is no private key to log in with.
+    WithoutKey,
+    /// Over before it began, because a confirmed host key cannot be read. Asking
+    /// for another one instead would let anybody pose as the Host.
+    UnreadableHostKey,
+    /// Over before the login, because the user's answer was not saved.
+    UnsavedHostKey(VaultError),
 }
 
 impl SessionState {
@@ -99,7 +102,10 @@ impl SessionState {
             Self::Connecting => "Connecting…",
             Self::AwaitingHostKey => "Waiting for your confirmation",
             Self::Connected => "Connected",
-            Self::Ended(_) => "Ended",
+            Self::Ended(_)
+            | Self::WithoutKey
+            | Self::UnreadableHostKey
+            | Self::UnsavedHostKey(_) => "Ended",
         }
     }
 }
@@ -110,6 +116,8 @@ struct Question {
     /// Open as long as the window shows the tab, unless another dialog was there
     /// first.
     dialog: Option<DialogId>,
+    /// Writes the key that the user has confirmed. The login waits for it.
+    saving: Option<Task<()>>,
 }
 
 /// What a tab has only while its session is connected.
@@ -122,24 +130,30 @@ struct Running {
 
 /// A terminal that is connected to a Host.
 pub struct SessionTab {
+    /// As it was when the session began. The Vault may have changed it since.
     host: Host,
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
     hosts: Entity<Hosts>,
+    timings: SessionTimings,
     state: SessionState,
     /// Whether the window shows this tab. Another one may have the keyboard.
     shown: bool,
+    /// Whether the Vault is locked, so that nobody can type.
+    locked: bool,
     /// The title that the program on the Host has set.
     program_title: Option<String>,
     terminal: Entity<TerminalView>,
     /// Whether the terminal processes output. The input it sends meanwhile are
     /// replies to the program, because the user acts at other times.
     feeding: bool,
-    session: Rc<SessionHandle>,
+    /// `None` until the private key is there.
+    session: Option<Rc<SessionHandle>>,
     question: Option<Question>,
     /// Set as long as the session is connected.
     running: Option<Running>,
-    _session_events: Task<()>,
+    /// Gets the private key first.
+    session_events: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -149,6 +163,7 @@ impl SessionTab {
         host: Host,
         title: SharedString,
         hosts: Entity<Hosts>,
+        timings: SessionTimings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -157,28 +172,32 @@ impl SessionTab {
             terminal.set_input_enabled(false, cx);
             terminal
         });
+        // Settles the question once the answer is in the Vault, no matter in which
+        // tab it was given.
+        let vault_changes = cx.observe_in(&hosts, window, |tab, _, window, cx| {
+            tab.review_question(window, cx);
+        });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
-        let (session, session_events) = connect(&host, &hosts, &terminal, window, cx);
         cx.on_release(|tab, _| tab.disconnect()).detach();
-        Self {
+        let mut tab = Self {
             host,
             title,
             hosts,
+            timings,
             state: SessionState::Connecting,
             shown: false,
+            locked: false,
             program_title: None,
             terminal,
             feeding: false,
-            session,
+            session: None,
             question: None,
             running: None,
-            _session_events: session_events,
-            _subscriptions: [
-                terminal_events,
-                // Another tab may have settled the question of this one.
-                cx.observe_global_in::<TrustedHosts>(window, Self::review_question),
-            ],
-        }
+            session_events: Task::ready(()),
+            _subscriptions: [terminal_events, vault_changes],
+        };
+        tab.connect(window, cx);
+        tab
     }
 
     pub fn host(&self) -> &Host {
@@ -201,7 +220,13 @@ impl SessionTab {
     }
 
     pub(crate) fn has_ended(&self) -> bool {
-        matches!(self.state, SessionState::Ended(_))
+        matches!(
+            self.state,
+            SessionState::Ended(_)
+                | SessionState::WithoutKey
+                | SessionState::UnreadableHostKey
+                | SessionState::UnsavedHostKey(_)
+        )
     }
 
     /// When the session was connected, unless it is over. The tab notifies its
@@ -215,9 +240,21 @@ impl SessionTab {
         self.running.as_ref().map(|running| &running.monitor)
     }
 
-    /// Ends the session, whatever it is doing. The tab stays.
+    /// Ends the session. The tab stays.
     pub fn disconnect(&self) {
-        self.session.close();
+        if let Some(session) = &self.session {
+            session.close();
+        }
+    }
+
+    /// Ends the session, also if it still waits for the private key.
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() && self.state == SessionState::Connecting {
+            self.session_events = Task::ready(());
+            self.state = SessionState::Ended(EndReason::ClosedByUser);
+            cx.notify();
+        }
+        self.disconnect();
     }
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
@@ -239,17 +276,113 @@ impl SessionTab {
         }
     }
 
+    /// Hides the tab while the Vault is locked. A connected session goes on, but
+    /// one that still needs the user ends without a login.
+    pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_shown(false, window, cx);
+        self.locked = true;
+        // The system hands typed text to the terminal until the next frame.
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
+        match self.state {
+            SessionState::Connecting | SessionState::AwaitingHostKey => self.cancel(cx),
+            SessionState::Connected
+            | SessionState::Ended(_)
+            | SessionState::WithoutKey
+            | SessionState::UnreadableHostKey
+            | SessionState::UnsavedHostKey(_) => {}
+        }
+        // Means no, also if the answer of the user is still being written. Only
+        // after the session is told to end, so that this is its reason.
+        self.question = None;
+    }
+
+    pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
+        self.locked = false;
+        let enabled = self.state == SessionState::Connected;
+        self.terminal
+            .update(cx, |terminal, cx| terminal.set_input_enabled(enabled, cx));
+    }
+
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, session_events) =
-            connect(&self.host, &self.hosts, &self.terminal, window, cx);
-        self.session = session;
-        self._session_events = session_events;
-        self.state = SessionState::Connecting;
+        self.host = self.hosts.read(cx).current(&self.host, cx).clone();
+        self.connect(window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
         // use elsewhere.
         self.terminal.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// Gets the private key and then opens a session with the Host.
+    fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.session = None;
+        let Access { user, key } = match self.hosts.read(cx).access(&self.host, cx) {
+            Ok(access) => access,
+            Err(_) => {
+                self.state = SessionState::WithoutKey;
+                return;
+            }
+        };
+        self.state = SessionState::Connecting;
+        let key = read_private_key(&self.hosts, key, cx);
+        // Only now, because the Vault does one after the other and writing takes
+        // longer.
+        self.hosts
+            .update(cx, |hosts, cx| hosts.mark_used(self.host.id, cx))
+            .detach();
+        self.session_events = cx.spawn_in(window, async move |tab, cx| {
+            let Some(key) = key.await else {
+                // Fails when the tab is gone.
+                let _ = tab.update(cx, |tab, cx| {
+                    tab.state = SessionState::WithoutKey;
+                    cx.notify();
+                });
+                return;
+            };
+            if let Ok(Some((events, feed_time))) = tab.update(cx, |tab, cx| tab.open(user, key, cx))
+            {
+                // Fails when the tab is gone.
+                let _ = follow(events, feed_time, tab, cx).await;
+            }
+        });
+    }
+
+    /// Opens the session in the size that the terminal has reported last, unless a
+    /// confirmed host key cannot be read.
+    fn open(
+        &mut self,
+        user: String,
+        key: Arc<PrivateKey>,
+        cx: &mut Context<Self>,
+    ) -> Option<(SessionEvents, FeedTime)> {
+        let Ok(known_host_keys) = self.known_host_keys(cx) else {
+            self.state = SessionState::UnreadableHostKey;
+            cx.notify();
+            return None;
+        };
+        let options = SessionOptions {
+            host: self.host.address.clone(),
+            port: self.host.port,
+            user,
+            key,
+            known_host_keys,
+            size: window_size(self.terminal.read(cx).reported_size()),
+            timings: self.timings,
+        };
+        let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
+        let session = Rc::new(session);
+        let open_sessions = &mut cx.default_global::<OpenSessions>().0;
+        open_sessions.retain(|session| !session.is_ended());
+        open_sessions.push(Rc::clone(&session));
+        self.session = Some(session);
+        Some((events, cx.default_global::<FeedTime>().clone()))
+    }
+
+    /// The confirmed keys of the address that the tab connects to.
+    fn known_host_keys(&self, cx: &App) -> Result<Vec<HostKey>, UnusableHostKey> {
+        let known_hosts = self.hosts.read(cx).known_hosts();
+        known_hosts.keys(&self.host.address, self.host.port, JUMP_HOST, cx)
     }
 
     fn handle_session_event(
@@ -264,6 +397,7 @@ impl SessionTab {
                 self.question = Some(Question {
                     prompt,
                     dialog: None,
+                    saving: None,
                 });
                 self.review_question(window, cx);
             }
@@ -273,7 +407,7 @@ impl SessionTab {
                 self.terminal.update(cx, |terminal, cx| {
                     // A former session may have left modes behind.
                     terminal.restart(cx);
-                    terminal.set_input_enabled(true, cx);
+                    terminal.set_input_enabled(!self.locked, cx);
                 });
                 let since = cx.background_executor().now();
                 self.running = Some(Running {
@@ -296,51 +430,78 @@ impl SessionTab {
         cx.notify();
     }
 
-    /// Settles the open question if the user has trusted a key of this address
-    /// since the session began. Otherwise asks, but not while another tab is
-    /// shown or while another dialog has the keyboard. Whoever closes that one
+    /// Settles the open question if the Vault has got a key of this address since
+    /// the session began. Otherwise asks, but not twice, and not while another tab
+    /// is shown or while another dialog has the keyboard. Whoever closes that one
     /// calls this.
     pub(crate) fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let known = self.known_host_keys(cx);
         let Some(question) = &mut self.question else {
             return;
         };
-        let Some(trusted) = trusted_host_key(&self.host.target, cx) else {
-            if self.shown && question.dialog.is_none() && !window.has_active_dialog(cx) {
-                let dialog = ask(&self.host.target, question.prompt.host_key(), window, cx);
+        if known.as_ref().is_ok_and(Vec::is_empty) {
+            let is_asked = question.dialog.is_some() || question.saving.is_some();
+            if self.shown && !is_asked && !window.has_active_dialog(cx) {
+                let dialog = ask(&self.host, question.prompt.host_key(), window, cx);
                 question.dialog = Some(dialog);
             }
             return;
-        };
+        }
         let Some(prompt) = self.take_prompt(window, cx) else {
             return;
         };
-        if trusted == *prompt.host_key() {
-            self.state = SessionState::Connecting;
-            prompt.accept();
-            cx.notify();
-        } else {
-            prompt.reject();
-            self.handle_session_event(SessionEvent::Ended(EndReason::HostKeyChanged), window, cx);
-        }
+        self.state = match known {
+            Ok(known) if known.contains(prompt.host_key()) => {
+                prompt.accept();
+                SessionState::Connecting
+            }
+            Ok(_) => {
+                prompt.reject();
+                SessionState::Ended(EndReason::HostKeyChanged)
+            }
+            Err(UnusableHostKey) => {
+                prompt.reject();
+                SessionState::UnreadableHostKey
+            }
+        };
+        cx.notify();
     }
 
     /// Ends the open question, whose prompt is still to be answered.
     fn take_prompt(&mut self, window: &mut Window, cx: &mut App) -> Option<HostKeyPrompt> {
-        let Question { prompt, dialog } = self.question.take()?;
+        let Question { prompt, dialog, .. } = self.question.take()?;
         if let Some(dialog) = dialog {
             window.close_dialog_by_id(dialog, cx);
         }
         Some(prompt)
     }
 
-    /// The user trusts the key that the dialog has shown.
-    fn trust(&mut self, host_key: HostKey, cx: &mut Context<Self>) {
-        if self.question.is_some() {
-            // Every tab that asks about this address observes this.
-            cx.default_global::<TrustedHosts>()
-                .0
-                .insert(address(&self.host.target), host_key);
+    /// The user trusts the key that the dialog has shown. This counts only once it
+    /// is in the Vault, which every tab that asks about this address observes.
+    fn trust(&mut self, host_key: HostKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if let Some(dialog) = question.dialog.take() {
+            window.close_dialog_by_id(dialog, cx);
         }
+        let known_hosts = self.hosts.read(cx).known_hosts();
+        let Host { address, port, .. } = &self.host;
+        let saved = known_hosts.trust(address, *port, JUMP_HOST, host_key, cx);
+        question.saving = Some(cx.spawn_in(window, async move |tab, cx| {
+            if let Err(error) = saved.await {
+                // Fails when the tab is gone.
+                let _ = tab.update_in(cx, |tab, window, cx| {
+                    if let Some(prompt) = tab.take_prompt(window, cx) {
+                        tab.state = SessionState::UnsavedHostKey(error);
+                        prompt.reject();
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+        self.state = SessionState::Connecting;
+        cx.notify();
     }
 
     fn reject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -357,27 +518,25 @@ impl SessionTab {
         event: &TerminalViewEvent,
         cx: &mut Context<Self>,
     ) {
+        if let TerminalViewEvent::TitleChanged(title) = event {
+            self.program_title.clone_from(title);
+            return cx.notify();
+        }
+        // Everything else goes nowhere without a session or once it is over.
+        let Some(session) = &self.session else {
+            return;
+        };
         match event {
-            // Both go nowhere once the session is over.
-            TerminalViewEvent::Input(bytes) if self.feeding => {
-                self.session.reply(bytes.clone());
-            }
-            TerminalViewEvent::Input(bytes) => self.session.send(bytes.clone()),
-            TerminalViewEvent::Resized(size) => {
-                self.session.resize(window_size(*size));
-            }
-            TerminalViewEvent::TitleChanged(title) => {
-                self.program_title.clone_from(title);
-                cx.notify();
-            }
+            TerminalViewEvent::Input(bytes) if self.feeding => session.reply(bytes.clone()),
+            TerminalViewEvent::Input(bytes) => session.send(bytes.clone()),
+            TerminalViewEvent::Resized(size) => session.resize(window_size(*size)),
+            TerminalViewEvent::TitleChanged(_) => {}
         }
     }
 
     /// Why the session has ended, in words for the user.
-    fn explain(&self, reason: EndReason) -> String {
-        let LaunchTarget {
-            host, port, user, ..
-        } = &self.host.target;
+    fn explain(&self, reason: EndReason, cx: &App) -> String {
+        let Host { address, port, .. } = &self.host;
         match reason {
             EndReason::ClosedByUser => "You closed the session.".to_owned(),
             EndReason::ClosedByHost {
@@ -387,7 +546,7 @@ impl SessionTab {
                 exit_status: Some(status),
             } => format!("The host closed the session with exit status {status}."),
             EndReason::Unreachable => {
-                format!("Cannot reach an SSH server at {host}, port {port}.")
+                format!("Cannot reach an SSH server at {address}, port {port}.")
             }
             EndReason::TimedOut => "The host did not answer in time.".to_owned(),
             EndReason::NegotiationFailed => {
@@ -399,9 +558,12 @@ impl SessionTab {
                 "You did not trust the host, so CryTerm did not log in.".to_owned()
             }
             EndReason::HostKeyChanged => "The host has another key than the one you trusted, so \
-                 CryTerm did not log in. Someone may be intercepting the connection."
+                 CryTerm did not log in. Someone may be intercepting the connection. If you know \
+                 that the host was reinstalled, choose “Forget host key” in the side panel and \
+                 connect again."
                 .to_owned(),
             EndReason::AuthenticationRejected => {
+                let user = self.hosts.read(cx).user(&self.host, cx);
                 format!("The host rejected the login as {user} with this key.")
             }
             EndReason::ShellRefused => {
@@ -417,7 +579,7 @@ impl Render for SessionTab {
         let title = self
             .program_title
             .clone()
-            .unwrap_or_else(|| self.host.target.user_at_host());
+            .unwrap_or_else(|| self.hosts.read(cx).user_at_host(&self.host, cx));
         let connecting = matches!(
             self.state,
             SessionState::Connecting | SessionState::AwaitingHostKey
@@ -450,11 +612,30 @@ impl Render for SessionTab {
                     Button::new("cancel-connecting")
                         .small()
                         .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, _| tab.disconnect())),
+                        .on_click(cx.listener(|tab, _, _, cx| tab.cancel(cx))),
                 )
             });
-        let notice = match self.state {
-            SessionState::Ended(reason) => Some(self.explain(reason)),
+        let obstacle = self.hosts.read(cx).access(&self.host, cx).err();
+        let end = match self.state {
+            SessionState::Ended(reason) => Some(self.explain(reason, cx)),
+            SessionState::UnreadableHostKey => Some(
+                "The host key you trusted cannot be read from the vault, so CryTerm did not \
+                 connect. Choose “Forget host key” in the side panel to be asked about it again."
+                    .to_owned(),
+            ),
+            SessionState::UnsavedHostKey(error) => Some(format!(
+                "Your trust in the host is not saved, so CryTerm did not log in. {}",
+                explain(error)
+            )),
+            _ => None,
+        };
+        let notice = match (self.state, end, obstacle) {
+            (_, Some(end), None) => Some(end),
+            (_, Some(end), Some(obstacle)) => Some(format!("{end} {obstacle}")),
+            (SessionState::WithoutKey, None, Some(obstacle)) => Some(obstacle.to_string()),
+            (SessionState::WithoutKey, None, None) => {
+                Some("The key of this host cannot be read from the vault.".to_owned())
+            }
             _ => None,
         }
         .map(|message| {
@@ -469,6 +650,7 @@ impl Render for SessionTab {
                         .small()
                         .primary()
                         .label("Reconnect")
+                        .disabled(obstacle.is_some())
                         .on_click(cx.listener(|tab, _, window, cx| tab.reconnect(window, cx))),
                 )
         });
@@ -482,26 +664,16 @@ impl Render for SessionTab {
     }
 }
 
-fn address(target: &LaunchTarget) -> (String, u16) {
-    (target.host.clone(), target.port)
-}
-
-/// The key that the user has accepted for this address.
-fn trusted_host_key(target: &LaunchTarget, cx: &App) -> Option<HostKey> {
-    let trusted = cx.try_global::<TrustedHosts>()?;
-    trusted.0.get(&address(target)).cloned()
-}
-
 /// Opens the dialog that asks whether to trust the Host of a tab. Only `Trust and
 /// connect` means yes.
 fn ask(
-    target: &LaunchTarget,
+    host: &Host,
     host_key: &HostKey,
     window: &mut Window,
     cx: &mut Context<SessionTab>,
 ) -> DialogId {
-    let address = target.host.clone();
-    let port = target.port.to_string();
+    let address = host.address.clone();
+    let port = host.port.to_string();
     let host_key = host_key.clone();
     let tab = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -516,8 +688,8 @@ fn ask(
         let accept = {
             let tab = tab.clone();
             let host_key = host_key.clone();
-            move |cx: &mut App| {
-                tab.update(cx, |tab, cx| tab.trust(host_key.clone(), cx))
+            move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.trust(host_key.clone(), window, cx))
                     .ok();
             }
         };
@@ -559,43 +731,23 @@ fn ask(
                     .child(
                         Button::new("accept-host-key")
                             .label("Trust and connect")
-                            .on_click(move |_, _, cx| accept(cx)),
+                            .on_click(move |_, window, cx| accept(window, cx)),
                     ),
             )
     })
 }
 
-/// Opens a session with the Host in the size the terminal has reported last, and
-/// notes that the Host is used.
-fn connect(
-    host: &Host,
+/// `None` if the Vault does not give it away, or not as a key that can be used.
+fn read_private_key(
     hosts: &Entity<Hosts>,
-    terminal: &Entity<TerminalView>,
-    window: &Window,
+    id: KeyId,
     cx: &mut Context<SessionTab>,
-) -> (Rc<SessionHandle>, Task<()>) {
-    hosts.update(cx, |hosts, cx| hosts.mark_used(host.id, cx));
-    let target = &host.target;
-    let options = SessionOptions {
-        host: target.host.clone(),
-        port: target.port,
-        user: target.user.clone(),
-        key: target.key.clone(),
-        expected_host_key: trusted_host_key(target, cx),
-        size: window_size(terminal.read(cx).reported_size()),
-        timings: target.timings,
-    };
-    let (session, events) = cryterm_ssh::open(options, RUNTIME.handle());
-    let session = Rc::new(session);
-    let open_sessions = &mut cx.default_global::<OpenSessions>().0;
-    open_sessions.retain(|session| !session.is_ended());
-    open_sessions.push(Rc::clone(&session));
-    let feed_time = cx.default_global::<FeedTime>().clone();
-    let events = cx.spawn_in(window, async move |tab, cx| {
-        // Fails when the tab is gone.
-        let _ = follow(events, feed_time, tab, cx).await;
-    });
-    (session, events)
+) -> Task<Option<Arc<PrivateKey>>> {
+    let text = hosts.update(cx, |hosts, cx| hosts.private_key(id, cx));
+    cx.background_spawn(async move {
+        let text = text.await.ok()?;
+        parse_private_key(text.as_str(), None).ok().map(Arc::new)
+    })
 }
 
 /// Notifies the observers of the tab at every full minute after `since`, until

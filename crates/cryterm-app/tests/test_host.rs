@@ -10,10 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cryterm_app::{Host, SessionState, logging};
+use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
+use cryterm_vault::AutoLock;
 use gpui_kit::{
-    Bounds, ElementId, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
+    Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
 };
 use support::{
@@ -29,6 +30,60 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// what is still on its way; a slow machine gets several times that. More output
 /// on its way than intended takes longer.
 const INTERRUPT_LIMIT: Duration = Duration::from_secs(20);
+
+/// The way of a user who starts with an empty Vault.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn connects_to_a_new_host_with_an_imported_key(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click("new-host");
+    window.input("atlas");
+    for (field, text) in [("host-address", "127.0.0.1"), ("host-user", "dev")] {
+        window.click(field);
+        window.input(text);
+    }
+    window.click("host-port");
+    for _ in 0..2 {
+        window.press("backspace");
+    }
+    window.input("52222");
+    // There is no key yet, so the menu leads to the import.
+    window.focus("choose-key");
+    for key in ["enter", "down", "down", "enter"] {
+        window.press(key);
+    }
+    window.click("import-files");
+    window.choose_files(Some(vec![host.key_path()]));
+    window.toggle_palette();
+    window.choose("hosts");
+    window.focus("choose-key");
+    for key in ["enter", "down", "down", "enter"] {
+        window.press(key);
+    }
+    window.click("save-host");
+    window.click("connect");
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    window.click("accept-host-key");
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    window.run_command("echo $((6 * 7))");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\n42\n")
+    });
+
+    // Deleting the Host does not end its session.
+    window.click_tab(0);
+    window.click("delete-host");
+    assert!(window.is_there("no-hosts"));
+    assert_eq!(window.tiles("live-sessions").len(), 1);
+    window.click_tab(1);
+    window.run_command("echo $((7 * 7))");
+    window.wait_until("the shell answers", |window| {
+        window.screen().contains("\n49\n")
+    });
+}
 
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
@@ -409,7 +464,7 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     // It has the same address, so nobody asks for its key again.
-    let second = Host::from(host.target());
+    let second = window.add(host.target()).await;
     window.tab = window.sessions(|sessions, window, cx| {
         sessions.connect(&second, window, cx);
         let tab = sessions.active().cloned();
@@ -429,6 +484,43 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     window.wait_until("the shell answers", |window| {
         window.screen().contains("\n42\n")
     });
+}
+
+/// The form lies above the tab, for example because the files for an import were
+/// chosen late.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_about_the_host_key_once_a_form_is_closed(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Keys");
+    window.click("new-key");
+    let target = window.add(host.target()).await;
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    assert!(!window.asks_for_host_key());
+    window.click("cancel-form");
+    assert!(window.asks_for_host_key());
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn asks_for_a_passphrase_after_the_question_about_a_host_key(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Keys");
+    window.click("import-files");
+    let target = window.add(host.target()).await;
+    window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::AwaitingHostKey);
+    let key = generate_key("late-import", "an invented passphrase");
+    window.choose_files(Some(vec![key]));
+    assert!(window.asks_for_host_key());
+    assert!(!window.is_there("submit-form"));
+    window.click("accept-host-key");
+    assert!(window.is_there("submit-form"));
 }
 
 #[gpui_kit::test]
@@ -483,7 +575,7 @@ async fn forgets_the_question_when_its_session_is_over(cx: &mut TestAppContext) 
     assert_eq!(window.titles(), ["Vault"]);
     host.wait_for_log(before, "Connection closed by", 1);
 
-    let second = Host::from(host.target());
+    let second = window.add(host.target()).await;
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
     window.look_at(1);
     window.wait_for_state(SessionState::AwaitingHostKey);
@@ -498,8 +590,8 @@ async fn forgets_the_question_when_its_session_is_over(cx: &mut TestAppContext) 
 #[ignore = "needs the test host"]
 async fn asks_once_for_two_tabs_of_a_host(cx: &mut TestAppContext) {
     let host = TestHost::shared();
-    let target = Host::from(host.target());
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let target = host.target();
+    let mut window = Window::open_with(vec![target.clone()], cx).await;
     for position in [1, 2] {
         window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
         window.look_at(position);
@@ -518,8 +610,8 @@ async fn asks_once_for_two_tabs_of_a_host(cx: &mut TestAppContext) {
 async fn trusts_one_key_of_a_host_even_if_two_were_asked_about(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let before = host.log().len();
-    let target = Host::from(host.target());
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let target = host.target();
+    let mut window = Window::open_with(vec![target.clone()], cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
     window.look_at(1);
     window.wait_for_state(SessionState::AwaitingHostKey);
@@ -549,7 +641,7 @@ async fn trusts_one_key_of_a_host_even_if_two_were_asked_about(cx: &mut TestAppC
 async fn types_into_the_shown_terminal_while_another_session_connects(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
-    let second = Host::from(host.target());
+    let second = window.add(host.target()).await;
     // The other session cannot get any further before something is typed.
     let paused = host.pause();
     window.sessions(|sessions, window, cx| sessions.connect(&second, window, cx));
@@ -594,7 +686,7 @@ async fn stays_usable_while_two_sessions_flood_it(cx: &mut TestAppContext) {
     let before = host.log().len();
     let mut window = Window::connected(&host, cx).await;
     window.run_command("yes");
-    let target = Host::from(host.target());
+    let target = window.add(host.target()).await;
     window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
@@ -628,7 +720,7 @@ async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) 
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     window.run_command("yes");
-    let target = Host::from(host.target());
+    let target = window.add(host.target()).await;
     for position in 2..=SESSIONS {
         window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
         window.look_at(position);
@@ -681,7 +773,7 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
     let host = TestHost::exclusive();
     let before = host.log().len();
     let mut window = Window::connected(&host, cx).await;
-    let target = Host::from(host.target());
+    let target = window.add(host.target()).await;
     for position in [2, 3] {
         window.sessions(|sessions, window, cx| sessions.open_another(&target, window, cx));
         window.look_at(position);
@@ -705,11 +797,11 @@ async fn says_goodbye_in_every_session_when_the_app_quits(cx: &mut TestAppContex
 async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
     let test_host = TestHost::shared();
     let atlas = test_host.named("atlas");
-    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
-    let card = ElementId::from(atlas.id);
+    let mut window = Window::open_with(vec![atlas.clone()], cx).await;
+    let card = host_element_id(atlas.id);
     let live = |window: &mut Window| {
         window.draw();
-        let id = ElementId::from(atlas.id);
+        let id = host_element_id(atlas.id);
         window.update(|window, _| {
             let mark = window.within(id).try_find("live")?;
             mark.label().map(str::to_owned)
@@ -747,19 +839,19 @@ async fn leads_to_a_live_session_and_ends_it(cx: &mut TestAppContext) {
 #[ignore = "needs the test host"]
 async fn shows_in_the_list_which_host_is_live(cx: &mut TestAppContext) {
     let test_host = TestHost::shared();
-    let atlas = Host::from(test_host.target());
-    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
+    let atlas = test_host.target();
+    let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     window.click("show-list");
     let last_used = |window: &mut Window| {
         window.draw();
         window.update(|window, _| {
-            let row = window.within(atlas.id);
+            let row = window.within(host_element_id(atlas.id));
             let text = row.find("last-used").label().unwrap().to_owned();
             (text, row.try_find("live").is_some())
         })
     };
     assert_eq!(last_used(&mut window), ("Never".to_owned(), false));
-    window.update(|window, cx| window.double_click(atlas.id, cx));
+    window.update(|window, cx| window.double_click(host_element_id(atlas.id), cx));
     window.look_at_shown();
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.click_tab(0);
@@ -781,6 +873,16 @@ async fn tells_for_how_long_a_session_has_been_running(cx: &mut TestAppContext) 
     const MINUTE: Duration = Duration::from_secs(60);
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
+    // The clock goes on for hours without any input.
+    window
+        .vault(|vault, cx| {
+            vault.change(
+                |contents| contents.settings.auto_lock = AutoLock::WhenQuitting,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
     let mut running_time = |later: Duration| {
         window.advance_clock(later);
         window.label("running-time").unwrap()
@@ -860,8 +962,8 @@ async fn leaves_ctrl_and_altgr_to_the_host(cx: &mut TestAppContext) {
 async fn opens_the_palette_above_the_question_about_the_host_key(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let before = host.log().len();
-    let hosts = vec![host.named("harbor")];
-    let mut window = Window::open_with(hosts, Some(host.target()), cx).await;
+    let mut window = Window::open(host.target(), cx).await;
+    window.add(host.named("harbor")).await;
     window.look_at(1);
     window.wait_for_state(SessionState::AwaitingHostKey);
 
@@ -923,7 +1025,7 @@ async fn asks_about_the_host_key_after_a_click_beside_the_palette(cx: &mut TestA
 async fn gives_the_terminal_the_keyboard_of_a_button_that_is_gone(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let mut window = Window::connected(&host, cx).await;
-    let second = Host::from(host.target());
+    let second = window.add(host.target()).await;
     let mut connect_from = |button, while_paused: fn(&mut Window)| {
         let paused = host.pause();
         window.sessions(|sessions, window, cx| sessions.open_another(&second, window, cx));
@@ -1025,7 +1127,7 @@ async fn finds_everything_while_two_sessions_flood_it(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     window.run_command("yes");
-    let target = host.named("second");
+    let target = window.add(host.named("second")).await;
     window.sessions(|sessions, window, cx| sessions.connect(&target, window, cx));
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
@@ -1066,10 +1168,9 @@ async fn shows_a_monitor_of_every_connected_session(cx: &mut TestAppContext) {
     let first = "127.0.0.1, Live for less than 1 min";
     assert_eq!(window.tile_labels("live-sessions"), [first]);
     assert_eq!(window.label("live-heading"), Some("Live".to_owned()));
-    assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
 
     window.advance_clock(Duration::from_secs(120));
-    let atlas = host.named("atlas");
+    let atlas = window.add(host.named("atlas")).await;
     window.sessions(|sessions, window, cx| {
         sessions.connect(&atlas, window, cx);
         sessions.show(None, window, cx);
@@ -1105,7 +1206,7 @@ async fn open_sessions<'a>(
     cx: &'a mut TestAppContext,
 ) -> Window<'a> {
     let atlas = host.named("atlas");
-    let mut window = Window::open_with(vec![atlas.clone()], None, cx).await;
+    let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     for position in 1..=count {
         window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
         window.look_at(position);

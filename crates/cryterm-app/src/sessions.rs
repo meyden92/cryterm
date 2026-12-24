@@ -1,10 +1,14 @@
+use cryterm_ssh::SessionTimings;
+use cryterm_vault::{Host, HostId};
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
-use crate::{Host, HostId, Hosts, SessionState, SessionTab};
+use crate::{Hosts, SessionState, SessionTab, hosts::NoAccess};
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
 pub struct Sessions {
     hosts: Entity<Hosts>,
+    /// Of all new Sessions.
+    timings: SessionTimings,
     tabs: Vec<Entity<SessionTab>>,
     /// The tab that is shown, or `None` for the Vault.
     active: Option<EntityId>,
@@ -13,14 +17,28 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Every new connection is noted in the Hosts.
+    /// Takes the logins from the Hosts and notes every new connection there.
     pub fn new(hosts: Entity<Hosts>) -> Self {
         Self {
             hosts,
+            timings: SessionTimings::default(),
             tabs: Vec::new(),
             active: None,
             history: Vec::new(),
         }
+    }
+
+    /// For tests, which need shorter ones.
+    pub fn set_timings(&mut self, timings: SessionTimings) {
+        self.timings = timings;
+    }
+
+    /// Why a Session with the Host cannot be started, unless there is one already.
+    pub(crate) fn obstacle(&self, host: &Host, cx: &App) -> Option<NoAccess> {
+        if self.has_session(host.id, cx) {
+            return None;
+        }
+        self.hosts.read(cx).access(host, cx).err()
     }
 
     /// Shows the tab of the Host. If its Session has ended, it connects again.
@@ -46,9 +64,11 @@ impl Sessions {
 
     /// Starts a Session in a new tab, even if the Host has one already.
     pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.free_title(host, cx);
         let hosts = self.hosts.clone();
-        let tab = cx.new(|cx| SessionTab::new(host.clone(), title, hosts, window, cx));
+        let host = hosts.read(cx).current(host, cx).clone();
+        let title = self.free_title(&host, cx);
+        let timings = self.timings;
+        let tab = cx.new(|cx| SessionTab::new(host, title, hosts, timings, window, cx));
         let id = tab.entity_id();
         self.tabs.push(tab);
         self.show(Some(id), window, cx);
@@ -102,7 +122,51 @@ impl Sessions {
         };
         self.show(next, window, cx);
         self.history.retain(|other| *other != tab);
-        self.tabs.remove(index).read(cx).disconnect();
+        let tab = self.tabs.remove(index);
+        tab.update(cx, |tab, cx| tab.cancel(cx));
+    }
+
+    /// Ends all Sessions without asking and removes their tabs.
+    pub(crate) fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(None, window, cx);
+        self.history.clear();
+        for tab in self.tabs.drain(..) {
+            tab.update(cx, |tab, cx| tab.cancel(cx));
+        }
+    }
+
+    /// Takes the shown tab from the screen until [`Self::unlock`]. All Sessions go
+    /// on.
+    pub(crate) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = self.active() {
+            shown.update(cx, |shown, cx| shown.set_shown(false, window, cx));
+        }
+    }
+
+    /// Leaves only connected Sessions, and no terminal that takes input. The tabs
+    /// stay, and so does which one is shown.
+    pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.update(cx, |tab, cx| tab.lock(window, cx));
+        }
+    }
+
+    /// Undoes [`Self::lock`] or [`Self::hide`] and gives the shown terminal the keyboard.
+    pub(crate) fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.update(cx, |tab, cx| tab.unlock(cx));
+        }
+        if let Some(shown) = self.active() {
+            shown.update(cx, |shown, cx| shown.set_shown(true, window, cx));
+        }
+    }
+
+    /// Lets the question about the host key of the shown tab go ahead that has
+    /// waited for a dialog. Whoever closes one calls this.
+    pub(crate) fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = self.active() {
+            shown.update(cx, |shown, cx| shown.review_question(window, cx));
+        }
     }
 
     /// Moves a tab. Both positions count the Vault as the first tab, which

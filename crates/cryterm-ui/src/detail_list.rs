@@ -6,7 +6,7 @@ use gpui_kit::{
 use crate::{TruncatedText, tokens};
 
 /// Rows of a name and its value.
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement)]
 pub struct DetailList {
     id: ElementId,
     rows: Vec<(SharedString, SharedString)>,

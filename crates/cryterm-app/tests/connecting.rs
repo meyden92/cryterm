@@ -2,24 +2,21 @@
 
 mod support;
 
-use std::{
-    io::Read,
-    net::{TcpListener, TcpStream},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io::Read, net::TcpStream, time::Duration};
 
-use cryterm_app::{Host, SessionState};
+use cryterm_app::SessionState;
 use cryterm_ssh::EndReason;
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
-use support::{network::silent_host, session::Window, target};
+use support::{
+    network::{accept, silent_host},
+    session::Window,
+    target,
+    vault_host::VaultHost,
+};
 
 /// Hosts with these names, which all have the same address.
-fn hosts<const N: usize>(names: [&str; N], port: u16) -> [Host; N] {
-    names.map(|name| Host {
-        name: name.to_owned(),
-        ..target(name, port).into()
-    })
+fn hosts<const N: usize>(names: [&str; N], port: u16) -> [VaultHost; N] {
+    names.map(|name| target(name, port).named(name))
 }
 
 #[gpui_kit::test]
@@ -75,22 +72,6 @@ async fn closing_the_window_ends_the_attempt(cx: &mut TestAppContext) {
     assert_disconnected(&mut connection);
 }
 
-/// The next connection, which has to come soon.
-#[track_caller]
-fn accept(listener: &TcpListener) -> TcpStream {
-    let started = Instant::now();
-    listener.set_nonblocking(true).unwrap();
-    loop {
-        if let Ok((connection, _)) = listener.accept() {
-            // Windows and macOS hand the mode down.
-            connection.set_nonblocking(false).unwrap();
-            return connection;
-        }
-        assert!(started.elapsed() < Duration::from_secs(5), "no connection");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
 /// Reads until the app has hung up, but not forever.
 #[track_caller]
 fn assert_disconnected(connection: &mut TcpStream) {
@@ -103,7 +84,7 @@ fn assert_disconnected(connection: &mut TcpStream) {
 }
 
 #[gpui_kit::test]
-async fn shows_the_session_of_the_start_arguments_in_a_tab(cx: &mut TestAppContext) {
+async fn shows_the_session_in_a_tab(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let mut window = Window::open(target("start", port), cx).await;
     let connecting = Some("Connecting…".to_owned());
@@ -118,7 +99,6 @@ async fn shows_the_session_of_the_start_arguments_in_a_tab(cx: &mut TestAppConte
     window.click_tab(0);
     assert_eq!(window.shown_tab(), "Vault");
     assert_eq!(window.tabs(), tabs);
-    assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));
     assert_eq!(window.terminal_focused(), None);
 
     window.click_tab(1);
@@ -130,7 +110,7 @@ async fn shows_the_session_of_the_start_arguments_in_a_tab(cx: &mut TestAppConte
 async fn opens_one_tab_for_every_host(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = hosts(["atlas", "harbor"], port);
-    let mut window = Window::open_with(hosts.to_vec(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     for (host, shown) in [(0, "atlas"), (1, "harbor"), (0, "atlas")] {
         window.sessions(|sessions, window, cx| sessions.connect(&hosts[host], window, cx));
         assert_eq!(window.shown_tab(), shown);
@@ -156,7 +136,7 @@ async fn fits_the_terminal_when_its_tab_is_shown_again(cx: &mut TestAppContext) 
 async fn numbers_the_sessions_of_a_host(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let [atlas, harbor] = hosts(["numbered-atlas", "numbered-harbor"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(vec![atlas.clone(), harbor.clone()], cx).await;
     for host in [&atlas, &atlas, &harbor, &atlas] {
         window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
     }
@@ -187,7 +167,7 @@ async fn numbers_the_sessions_of_a_host(cx: &mut TestAppContext) {
 async fn closes_a_tab_and_shows_its_neighbour(cx: &mut TestAppContext) {
     let (listener, port) = silent_host();
     let hosts = hosts(["close-a", "close-b", "close-c", "close-d"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     let mut connections = Vec::new();
     for host in &hosts {
         window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
@@ -222,7 +202,7 @@ async fn closes_a_tab_and_shows_its_neighbour(cx: &mut TestAppContext) {
 async fn sorts_tabs_but_never_the_vault(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = hosts(["sort-a", "sort-b", "sort-c"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     for host in &hosts {
         window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
     }
@@ -248,7 +228,7 @@ async fn sorts_tabs_but_never_the_vault(cx: &mut TestAppContext) {
 async fn connects_in_the_tab_that_the_user_has_looked_at_last(cx: &mut TestAppContext) {
     let (listener, port) = silent_host();
     let [host] = hosts(["again"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
     let mut connections = Vec::new();
     for _ in 0..3 {
         window.sessions(|sessions, window, cx| sessions.open_another(&host, window, cx));
@@ -285,7 +265,7 @@ async fn connects_in_the_tab_that_the_user_has_looked_at_last(cx: &mut TestAppCo
 async fn keeps_the_vault_in_reach_of_thirty_tabs(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let [host] = hosts(["crowded"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(vec![host.clone()], cx).await;
     window.resize(880., 540.);
     for _ in 0..30 {
         window.sessions(|sessions, window, cx| sessions.open_another(&host, window, cx));
@@ -306,14 +286,14 @@ async fn shortens_a_long_title_but_tells_it_in_full(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let [short, mut long] = hosts(["short", "long"], port);
     long.name = "atlas-".repeat(50);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(vec![long.clone(), short.clone()], cx).await;
     window.resize(880., 540.);
     for host in [&long, &short] {
         window.sessions(|sessions, window, cx| sessions.open_another(host, window, cx));
     }
     assert!(window.tab_fits(1) && window.tab_fits(2));
     assert_eq!(window.titles(), ["Vault", &long.name, "short"]);
-    assert_eq!(window.tooltip_of_tab(1), Some(long.name));
+    assert_eq!(window.tooltip_of_tab(1), Some(long.name.clone()));
 
     // The button is still there.
     window.close_tab(1);
@@ -325,7 +305,7 @@ async fn shortens_a_long_title_but_tells_it_in_full(cx: &mut TestAppContext) {
 async fn leaves_the_keyboard_to_the_terminal_until_another_tab_is_shown(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let hosts = hosts(["press-a", "press-b"], port);
-    let mut window = Window::open_with(Vec::new(), None, cx).await;
+    let mut window = Window::open_with(hosts.to_vec(), cx).await;
     for host in &hosts {
         window.sessions(|sessions, window, cx| sessions.connect(host, window, cx));
     }

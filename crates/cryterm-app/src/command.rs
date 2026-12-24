@@ -1,9 +1,10 @@
+use cryterm_vault::HostId;
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
-use crate::{AppWindow, HostId};
+use crate::AppWindow;
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,14 +14,24 @@ pub enum Command {
     NewSession,
     /// Opens another Session with the Host that the window is about.
     OpenAnotherSession,
+    /// Opens the form for a new Host.
+    NewHost,
+    /// Shows what can be taken over from an SSH config.
+    ImportHosts,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
     ToggleSidePanel,
     /// Shows the Area with this index in [`AREAS`](crate::AREAS).
     ShowArea(usize),
+    /// Shows the Area "Keys".
+    ShowKeys,
+    /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),
-    /// Ends the app, but asks before that if a Session is connected.
+    /// Closes the Vault and leaves nothing but the lock screen.
+    Lock,
+    /// Ends the app, but asks before that if a Session is connected or if something
+    /// would be lost.
     Quit,
 }
 
@@ -93,6 +104,20 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |window, cx| window.host_with_session(cx).is_some(),
     },
     CommandEntry {
+        command: Command::NewHost,
+        title: "New host",
+        icon: IconName::Server,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        command: Command::ImportHosts,
+        title: "Import hosts",
+        icon: IconName::Import,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
         command: Command::CloseTab,
         title: "Close tab",
         icon: IconName::Close,
@@ -111,6 +136,16 @@ pub const COMMANDS: &[CommandEntry] = &[
             other: "ctrl-shift-b",
         }),
         is_offered: |window, cx| window.side_panel(cx).is_some(),
+    },
+    CommandEntry {
+        command: Command::Lock,
+        title: "Lock vault",
+        icon: IconName::Lock,
+        shortcut: Some(Shortcut {
+            mac: "cmd-l",
+            other: "ctrl-shift-l",
+        }),
+        is_offered: |_, _| true,
     },
     CommandEntry {
         command: Command::Quit,

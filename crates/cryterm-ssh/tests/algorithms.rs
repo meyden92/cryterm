@@ -2,9 +2,9 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{fs, time::Duration};
 
-use cryterm_ssh::open;
+use cryterm_ssh::{HostKey, open};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -91,4 +91,31 @@ async fn offers_only_current_algorithms() {
         &[],
     ];
     assert_eq!(offered, expected);
+}
+
+#[tokio::test]
+async fn offers_the_types_of_known_keys_first() {
+    let key = generate_key("known-types", &["-t", "ed25519", "-N", ""]);
+    let known = [["rsa", "2048"], ["ecdsa", "384"]].map(|[kind, size]| {
+        let name = format!("known-types-{kind}");
+        let path = generate_key(&name, &["-t", kind, "-b", size, "-N", ""]);
+        let line = fs::read_to_string(path.with_extension("pub")).unwrap();
+        HostKey::from_openssh(&line).unwrap()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut options = options(listener.local_addr().unwrap().port(), &key);
+    options.known_host_keys = known.to_vec();
+    let _session = open(options, &Handle::current());
+    let offered = timeout(Duration::from_secs(10), offered_algorithms(listener))
+        .await
+        .expect("the session introduces itself");
+    let expected = [
+        "ecdsa-sha2-nistp384",
+        "rsa-sha2-512",
+        "rsa-sha2-256",
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp521",
+    ];
+    assert_eq!(offered[1], expected);
 }

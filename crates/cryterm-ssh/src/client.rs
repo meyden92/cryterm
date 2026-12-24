@@ -40,14 +40,23 @@ const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     },
 ];
 
-pub(crate) fn config(timings: SessionTimings) -> Config {
+/// Asks the Host for one of the known keys first, because it has only one try: if
+/// it showed a key of another type, it would seem to be replaced.
+pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Config {
+    let is_known = |algorithm: &&Algorithm| {
+        let mut known = known_host_keys.iter();
+        known.any(|key| key.can_sign_with(algorithm))
+    };
+    let (mut host_key_algorithms, others): (Vec<_>, Vec<_>) =
+        HOST_KEY_ALGORITHMS.iter().partition(is_known);
+    host_key_algorithms.extend(others);
     Config {
         window_size: RECEIVE_WINDOW,
         channel_buffer_size: CHANNEL_BUFFER,
         keepalive_interval: Some(timings.keepalive_interval),
         keepalive_max: timings.keepalive_max,
         preferred: Preferred {
-            key: HOST_KEY_ALGORITHMS.into(),
+            key: host_key_algorithms.into_iter().cloned().collect(),
             ..Preferred::DEFAULT
         },
         ..Config::default()
@@ -57,8 +66,8 @@ pub(crate) fn config(timings: SessionTimings) -> Config {
 /// Answers russh's question about the host key and keeps the Host from opening
 /// channels.
 pub(crate) struct Client {
-    /// The key to insist on. Without one, the owner of the session is asked.
-    pub(crate) trusted: Option<HostKey>,
+    /// The keys to insist on. Without any, the owner of the session is asked.
+    pub(crate) known_host_keys: Vec<HostKey>,
     pub(crate) events: mpsc::Sender<SessionEvent>,
     /// Whether an answer is being waited for.
     pub(crate) asking: watch::Sender<bool>,
@@ -89,8 +98,8 @@ impl client::Handler for Client {
             return Err(ClientError::HostKeyRejected);
         };
         let key = HostKey::new(key.clone());
-        if let Some(trusted) = &self.trusted {
-            return if *trusted == key {
+        if !self.known_host_keys.is_empty() {
+            return if self.known_host_keys.contains(&key) {
                 Ok(true)
             } else {
                 Err(ClientError::HostKeyChanged)
@@ -109,7 +118,7 @@ impl client::Handler for Client {
         if !accepted {
             return Err(ClientError::HostKeyRejected);
         }
-        self.trusted = Some(key);
+        self.known_host_keys.push(key);
         Ok(true)
     }
 
