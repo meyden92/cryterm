@@ -2,6 +2,7 @@
 //! `compose.yaml`, and with users and devices in any state. Devices that keep a
 //! Vault in sync. And a Sign-in Service that lets anyone in or misbehaves.
 
+mod approval;
 mod browser;
 mod database;
 mod device;
@@ -10,9 +11,10 @@ mod relay;
 mod server;
 mod users;
 
+pub use approval::TestApproval;
 pub use browser::browse;
 pub use database::wait_for_blocked_query;
-pub use device::TestDevice;
+pub use device::{NewTestDevice, TestDevice, host};
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
 pub use server::{Snapshot, TestServer, config};
