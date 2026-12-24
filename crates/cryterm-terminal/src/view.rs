@@ -3,9 +3,9 @@ use std::{fmt, ops::Range, time::Duration};
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt,
-    TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
+    Focusable, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task,
+    TestSupportExt, TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
@@ -78,9 +78,7 @@ pub struct TerminalView {
     terminal: Terminal,
     focus_handle: FocusHandle,
     input_enabled: bool,
-    /// The key that has chosen a Snippet may still be down. Repeated, Enter would run
-    /// what was only inserted.
-    ignores_held_key: bool,
+    ignores_enter: bool,
     /// Text of a dead key or input method that is not finished yet.
     marked_text: Option<String>,
     /// The top left corner of the first cell in the window.
@@ -120,8 +118,9 @@ impl TerminalView {
             cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus_handle, window, |view, _, cx| {
                 view.marked_text = None;
-                // The release of the button may go elsewhere.
+                // The release of the button or the key may go elsewhere.
                 view.selecting = None;
+                view.ignores_enter = false;
                 cx.notify();
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -130,7 +129,7 @@ impl TerminalView {
             terminal: Terminal::new(size),
             focus_handle,
             input_enabled: true,
-            ignores_held_key: false,
+            ignores_enter: false,
             marked_text: None,
             origin: Point::default(),
             cell_size: Size::default(),
@@ -232,10 +231,16 @@ impl TerminalView {
     /// disabled.
     pub fn enter(&mut self, input: UserInput, cx: &mut Context<Self>) {
         if self.input_enabled && self.bytes_for(&input, cx).is_some() {
-            self.ignores_held_key = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
             self.prepare_for_input(cx);
             cx.emit(TerminalViewEvent::Input(input));
         }
+    }
+
+    /// Ignores Enter until the key is released. For whoever gives the terminal the
+    /// keyboard while Enter is down: repeated, it would run what was only inserted.
+    /// [`KeyDownEvent::is_held`] does not tell, because it is never set on X11.
+    pub fn ignore_enter_until_released(&mut self) {
+        self.ignores_enter = true;
     }
 
     /// The size of the terminal, which may be ahead of the last
@@ -353,7 +358,7 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.is_held && self.ignores_held_key {
+        if self.ignores_enter && event.keystroke.key == "enter" {
             cx.stop_propagation();
             return;
         }
@@ -586,6 +591,11 @@ impl Render for TerminalView {
                 KEY_CONTEXT
             })
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|view, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    view.ignores_enter = false;
+                }
+            }))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))

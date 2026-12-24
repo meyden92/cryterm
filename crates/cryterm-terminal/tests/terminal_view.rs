@@ -11,9 +11,10 @@ use cryterm_terminal::{
 use cryterm_ui::{terminal_themes, tokens};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
-    Size, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
+    Focusable, Hsla, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    OperatingSystem, Pixels, PlatformInfo, PlatformInput, PlatformTarget, Point, Render,
+    ScrollDelta, ScrollEvent, Size, TestAppContext, VisualTestContext, Window, WindowBounds,
+    WindowOptions, div, point,
     prelude::*,
     px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
@@ -661,24 +662,30 @@ async fn inserts_a_snippet_without_running_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_key_held_since_before_a_snippet_does_not_run_it(cx: &mut TestAppContext) {
+async fn ignores_enter_until_it_is_released_and_pressed_again(cx: &mut TestAppContext) {
     let terminal = Fixture::open(cx).await;
-    let enter = |is_held: bool, cx: &mut TestAppContext| {
-        terminal.update(cx, |_, window, cx| {
-            let event = KeyDownEvent {
-                keystroke: Keystroke::parse("enter").unwrap(),
-                is_held,
-                prefer_character_input: false,
-            };
-            window.dispatch_event(event.to_platform_input(), cx);
-        });
+    let dispatch = |event: PlatformInput, cx: &mut TestAppContext| {
+        terminal.update(cx, |_, window, cx| window.dispatch_event(event, cx));
         terminal.sent()
     };
-    let snippet = UserInput::Insert("reboot".to_owned());
-    assert_entered(&terminal, &[(snippet, "reboot")], cx);
-    assert_eq!(enter(true, cx), "");
-    assert_eq!(enter(false, cx), "\r");
-    assert_eq!(enter(true, cx), "\r");
+    let keystroke = Keystroke::parse("enter").unwrap();
+    // As X11 tells of a key that is held.
+    let down = || KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let up = || KeyUpEvent {
+        keystroke: keystroke.clone(),
+    };
+    terminal
+        .view
+        .update(cx, |view, _| view.ignore_enter_until_released());
+    assert_eq!(dispatch(down().to_platform_input(), cx), "");
+    assert_eq!(dispatch(down().to_platform_input(), cx), "");
+    assert_eq!(dispatch(up().to_platform_input(), cx), "");
+    assert_eq!(dispatch(down().to_platform_input(), cx), "\r");
+    assert_eq!(dispatch(down().to_platform_input(), cx), "\r");
 }
 
 #[gpui_kit::test]

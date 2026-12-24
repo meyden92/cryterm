@@ -1,13 +1,13 @@
 //! Asks for what is still open before a Snippet goes to a terminal or to Hosts.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem};
 
 use cryterm_terminal::UserInput;
 use cryterm_ui::tokens;
 use cryterm_vault::Snippet;
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
-    Render, SharedString, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, KeyUpEvent, Pixels, Render, SharedString, Window,
     component::{
         input::{Input, InputState},
         scroll::ScrollableElement,
@@ -46,9 +46,12 @@ pub(crate) enum SnippetUse {
 }
 
 /// Does it. Asks only if something is still open, which includes the Hosts.
+/// `enter_is_down` if the user has pressed Enter for this and not released it yet: its
+/// repetition must neither agree to the dialog nor run what was inserted.
 pub(crate) fn use_snippet(
     snippet: &Snippet,
     how: SnippetUse,
+    enter_is_down: bool,
     context: &AreaContext,
     window: &mut Window,
     cx: &mut App,
@@ -58,13 +61,13 @@ pub(crate) fn use_snippet(
         && !has_variables
     {
         let input = how.input(snippet.command.clone());
-        return enter(terminal, input, window, cx);
+        return enter(terminal, input, enter_is_down, window, cx);
     }
-    open(snippet, how, None, context, window, cx);
+    open(snippet, how, None, enter_is_down, context, window, cx);
 }
 
-/// Inserts it. If the terminal would run its lines right away, the user can agree to
-/// that.
+/// Inserts it as the Command Palette has asked for. If the terminal would run its lines
+/// right away, the user can agree to that.
 pub(crate) fn insert_or_offer_to_run(
     snippet: &Snippet,
     terminal: TerminalPane,
@@ -73,14 +76,20 @@ pub(crate) fn insert_or_offer_to_run(
     cx: &mut App,
 ) {
     let can_insert = terminal.terminal(cx).read(cx).can_insert(&snippet.command);
+    // The palette acts as soon as Enter goes down.
+    let enter_is_down = window.last_input_was_keyboard();
     match can_insert {
-        true => use_snippet(snippet, SnippetUse::Insert(terminal), context, window, cx),
+        true => {
+            let how = SnippetUse::Insert(terminal);
+            use_snippet(snippet, how, enter_is_down, context, window, cx);
+        }
         false => {
             let reason = Some("The shell would run these lines right away.");
             open(
                 snippet,
                 SnippetUse::Run(terminal),
                 reason,
+                enter_is_down,
                 context,
                 window,
                 cx,
@@ -93,6 +102,7 @@ fn open(
     snippet: &Snippet,
     how: SnippetUse,
     reason: Option<&'static str>,
+    enter_is_down: bool,
     context: &AreaContext,
     window: &mut Window,
     cx: &mut App,
@@ -103,19 +113,38 @@ fn open(
         SnippetUse::Run(_) => (format!("Run “{name}”"), "Run"),
         SnippetUse::RunOnHosts => (format!("Run “{name}” on hosts"), "Run"),
     };
-    let form = cx.new(|cx| SnippetDialog::new(snippet, how, reason, context.clone(), window, cx));
+    let form = cx.new(|cx| {
+        SnippetDialog::new(
+            snippet,
+            how,
+            reason,
+            enter_is_down,
+            context.clone(),
+            window,
+            cx,
+        )
+    });
     let sessions = context.sessions.clone();
     open_form(title, (main, "Cancel"), form.clone(), sessions, window, cx);
     form.update(cx, |form, cx| form.focus(window, cx));
 }
 
 /// Hands it to the terminal, which gets the keyboard.
-fn enter(terminal: &TerminalPane, input: UserInput, window: &mut Window, cx: &mut App) {
+fn enter(
+    terminal: &TerminalPane,
+    input: UserInput,
+    enter_is_down: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let terminal = terminal.terminal(cx);
     terminal.update(cx, |terminal, cx| terminal.enter(input, cx));
     // A dialog that closes gives the keyboard back to where it was.
     window.defer(cx, move |window, cx| {
         terminal.focus_handle(cx).focus(window, cx);
+        if enter_is_down {
+            terminal.update(cx, |terminal, _| terminal.ignore_enter_until_released());
+        }
     });
 }
 
@@ -153,9 +182,8 @@ pub(crate) struct SnippetDialog {
     how: SnippetUse,
     /// Why there is a dialog, unless the user has asked for just this.
     reason: Option<&'static str>,
-    /// The Enter that has opened the dialog by itself is still down. Its repetition
-    /// agrees to nothing.
-    enter_is_held: bool,
+    /// Repeated Enter does nothing here.
+    enter_is_down: bool,
     /// Has the keyboard if there is no field.
     focus_handle: FocusHandle,
     /// One for each Variable, in the order in which they appear.
@@ -171,6 +199,7 @@ impl SnippetDialog {
         snippet: &Snippet,
         how: SnippetUse,
         reason: Option<&'static str>,
+        enter_is_down: bool,
         context: AreaContext,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -194,7 +223,7 @@ impl SnippetDialog {
             command: snippet.command.clone(),
             how,
             reason,
-            enter_is_held: reason.is_some() && window.last_input_was_keyboard(),
+            enter_is_down,
             focus_handle: cx.focus_handle(),
             values,
             hosts,
@@ -231,10 +260,6 @@ impl DialogForm for SnippetDialog {
     const WIDTH: Option<Pixels> = Some(px(560.));
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A click counts anyway.
-        if self.enter_is_held && window.last_input_was_keyboard() {
-            return;
-        }
         let blank = self.values.iter().find(|(_, field)| is_blank(field, cx));
         self.missing = blank.map(|(name, _)| name.clone());
         cx.notify();
@@ -250,7 +275,7 @@ impl DialogForm for SnippetDialog {
                 }
                 let (terminal, input) = (terminal.clone(), self.how.input(command));
                 cx.emit(DismissEvent);
-                enter(&terminal, input, window, cx);
+                enter(&terminal, input, self.enter_is_down, window, cx);
             }
             SnippetUse::RunOnHosts => {
                 let hosts = self.hosts.as_ref();
@@ -319,7 +344,16 @@ impl Render for SnippetDialog {
             .children(self.hosts.clone());
         div()
             .track_focus(&self.focus_handle)
-            .capture_key_up(cx.listener(|dialog, _, _, _| dialog.enter_is_held = false))
+            .capture_key_down(cx.listener(|dialog, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" && mem::replace(&mut dialog.enter_is_down, true) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|dialog, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    dialog.enter_is_down = false;
+                }
+            }))
             .max_h(window.viewport_size().height - AROUND_FORM)
             // The scrollbar covers nothing, and no focus ring is cut off.
             .mx(-tokens::SPACE_S)
