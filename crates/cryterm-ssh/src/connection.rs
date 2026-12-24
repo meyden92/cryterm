@@ -16,8 +16,7 @@ use tokio::{
 
 use crate::{
     EndReason, Hop, SessionTimings, Stop,
-    agent::Agent,
-    client::{Client, ClientError, config},
+    client::{Client, ClientError, Guest, config},
     login::log_in,
     owner::{AsksOwner, Owner},
     transport::{Lease, Transport},
@@ -27,7 +26,7 @@ use crate::{
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Applies to every connection on the way.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Limits {
     /// How much a Host may send on one channel before it hears from this side.
     pub(crate) receive_window: u32,
@@ -35,14 +34,22 @@ pub(crate) struct Limits {
     /// receive windows of all channels that are open at the same time, also those to the
     /// agent, and what the packets add to them.
     pub(crate) read_ahead: usize,
+    pub(crate) key_limits: russh::Limits,
     pub(crate) timings: SessionTimings,
 }
 
 /// The connection to a Host that has accepted the login.
 pub(crate) struct Connection {
     pub(crate) stop: Stop,
-    pub(crate) handle: Handle<Client>,
-    _lease: Lease,
+    pub(crate) handle: Arc<Handle<Client>>,
+    lease: Lease,
+}
+
+impl Connection {
+    /// Resolves once the connection is gone.
+    pub(crate) async fn lost(&mut self) {
+        self.lease.closed().await;
+    }
 }
 
 /// The first connection that is gone. Those after it ran through it.
@@ -51,13 +58,19 @@ pub(crate) fn broken(path: &[Connection]) -> Option<Stop> {
     broken.map(|connection| connection.stop)
 }
 
-/// Closes all connections, the last one first, because the others carry it. Returns
-/// whether the last Host has said goodbye itself.
+/// Closes all connections, the last one first, because the others carry it. Nobody else
+/// may use them any more. Returns whether the last Host has said goodbye itself.
 pub(crate) async fn leave(mut path: Vec<Connection>) -> bool {
     let mut said_goodbye = None;
     let goodbyes = async {
-        while let Some(Connection { handle, _lease, .. }) = path.pop() {
+        while let Some(Connection {
+            handle,
+            lease: _lease,
+            ..
+        }) = path.pop()
+        {
             let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+            let handle = Arc::into_inner(handle).expect("nobody else uses it");
             // russh only ends without an error when the Host has said goodbye.
             let result = handle.await;
             said_goodbye.get_or_insert(result.is_ok());
@@ -77,7 +90,7 @@ pub(crate) async fn log_in_along<T>(
     path: &mut Vec<Connection>,
     limits: Limits,
     asks: Arc<dyn AsksOwner>,
-    agent: Option<Agent>,
+    guest: Option<Guest>,
     start: impl AsyncFnOnce(&Handle<Client>) -> Result<T, EndReason>,
 ) -> Result<T, (Stop, EndReason)> {
     let connect_timeout = limits.timings.connect_timeout;
@@ -90,7 +103,7 @@ pub(crate) async fn log_in_along<T>(
     };
     for (index, hop) in jump_hosts.into_iter().enumerate() {
         let stop = Stop::JumpHost(index);
-        let connecting = log_in_to(hop, path, limits, owner(stop), None);
+        let connecting = log_in_to(hop, path, &limits, owner(stop), None);
         let result = without_pauses(connect_timeout, asked.clone(), connecting).await;
         let connection = result.unwrap_or(Err((stop, EndReason::TimedOut)))?;
         path.push(connection);
@@ -98,7 +111,7 @@ pub(crate) async fn log_in_along<T>(
 
     let stop = Stop::Target;
     let connecting = async {
-        let connection = log_in_to(target, path, limits, owner(stop), agent).await?;
+        let connection = log_in_to(target, path, &limits, owner(stop), guest).await?;
         // Before anything starts, so that the goodbye is not left out if it never does.
         path.push(connection);
         let target = &path.last().expect("has just been added").handle;
@@ -112,9 +125,9 @@ pub(crate) async fn log_in_along<T>(
 async fn log_in_to(
     hop: Hop,
     path: &[Connection],
-    limits: Limits,
+    limits: &Limits,
     owner: Owner,
-    agent: Option<Agent>,
+    guest: Option<Guest>,
 ) -> Result<Connection, (Stop, EndReason)> {
     let stop = owner.stop;
     let mut timings = limits.timings;
@@ -156,12 +169,17 @@ async fn log_in_to(
             Transport::new(channel.into_stream(), write_timeout, limits.read_ahead)
         }
     };
-    let config = config(timings, limits.receive_window, &hop.known_host_keys);
+    let config = config(
+        timings,
+        limits.receive_window,
+        limits.key_limits.clone(),
+        &hop.known_host_keys,
+    );
     let client = Client {
         known_host_keys: hop.known_host_keys,
         owner: owner.clone(),
         connection: transport.connection(),
-        agent,
+        guest,
     };
     let shared = transport.connection();
     let handle = client::connect_stream(Arc::new(config), transport, client).await;
@@ -184,8 +202,8 @@ async fn log_in_to(
     let handle = log_in(handle, hop.login, &owner, shared).await;
     Ok(Connection {
         stop,
-        handle: handle.map_err(|reason| (stop, reason))?,
-        _lease: lease,
+        handle: Arc::new(handle.map_err(|reason| (stop, reason))?),
+        lease,
     })
 }
 

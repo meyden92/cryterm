@@ -878,6 +878,7 @@ impl Row {
             Note::ProxyCommand => "ProxyCommand is not supported",
             Note::HostKeyAlias => "HostKeyAlias is not supported",
             Note::UserKnownHostsFile => "UserKnownHostsFile is not supported",
+            Note::PortForwards => "Port forwards are left out",
             Note::Match => "Match blocks may be left out",
         });
         let notes = no_user.into_iter().chain(notes);

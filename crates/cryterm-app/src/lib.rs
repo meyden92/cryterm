@@ -24,9 +24,12 @@ pub mod example_hosts;
 mod files_settings;
 mod first_click;
 mod form_dialog;
+mod forward_activity;
+mod forwarding_area;
 mod global_terminal_settings;
 mod groups;
 mod history_section;
+mod host_choice;
 mod host_form;
 mod host_import;
 mod host_key_import;
@@ -62,10 +65,14 @@ mod monitor_tile;
 mod name_form;
 mod new_password_form;
 mod open_backup_form;
+mod open_connections;
 mod open_tabs_keeper;
 mod output;
 mod panel_form;
 mod passphrase_form;
+mod port_forward_details;
+mod port_forward_form;
+mod port_forwards;
 mod production_settings;
 mod programs;
 mod question;
@@ -97,6 +104,7 @@ mod side_panel;
 mod sign_in_view;
 mod snippets;
 mod start_over_form;
+mod started_forward;
 mod suggestions;
 mod sync_indicator;
 mod sync_settings;
@@ -127,6 +135,7 @@ pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
 pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
+pub use port_forwards::PortForwards;
 pub use programs::{program_for, remember_program};
 pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
@@ -139,6 +148,7 @@ pub use session_pane::{Need, SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use shell_pane::ShellPane;
 pub use snippets::Snippets;
+pub use started_forward::ForwardState;
 pub use sync_state::{SyncEvent, SyncState};
 pub use terminal_pane::{PaneTarget, TerminalPane};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
@@ -158,8 +168,8 @@ use crate::{
     secret_clipboard::RealClipboard,
 };
 
-/// Prepares the user interface and the commands. When the app quits, all sessions
-/// and local shells end, and what is still being written is finished. Call it once, before opening
+/// Prepares the user interface and the commands. When the app quits, all connections and
+/// local shells end, and what is still being written is finished. Call it once, before opening
 /// a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
@@ -169,7 +179,7 @@ pub fn init(cx: &mut App) {
         // GPUI waits for this only for a fraction of a second.
         open_tabs_keeper::save_before_quitting(cx);
         shell_pane::end_all(cx);
-        let ended = session_pane::end_all(cx);
+        let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);
         ended

@@ -14,7 +14,7 @@ use gpui_kit::{
         },
         menu::{DropdownMenu, PopupMenuItem},
         radio::{Radio, RadioGroup},
-        searchable_list::{SearchableListItem, SearchableVec},
+        searchable_list::SearchableVec,
         select::{Select, SelectEvent, SelectState},
     },
     div,
@@ -23,11 +23,11 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run,
+    host_choice::{HostChoice, HostMenu, host_choices},
     hosts::{DEFAULT_PORT, blank_host, key_name},
     login_form::LoginForm,
     login_owner::LoginOwner,
     panel_form::{labelled, panel_form, save_label},
-    route::jump_host_name,
     suggestions::suggestions,
     tags_field::{Confirmed, TagsField},
     terminal_dialog::open_terminal_dialog,
@@ -58,7 +58,7 @@ pub(crate) struct HostForm {
     address: Entity<InputState>,
     port: Entity<InputState>,
     jump_host: Option<HostId>,
-    jump_host_menu: Entity<JumpHostMenu>,
+    jump_host_menu: Entity<HostMenu<Option<HostId>>>,
     group: Entity<InputState>,
     tags: Entity<TagsField>,
     note: Entity<TextareaState>,
@@ -80,27 +80,6 @@ pub(crate) struct HostForm {
     _jump_host_events: [Subscription; 2],
     _enter_in_tags: Subscription,
     _vault_changes: Subscription,
-}
-
-type JumpHostMenu = SelectState<SearchableVec<JumpHostChoice>>;
-
-#[derive(Clone)]
-struct JumpHostChoice {
-    /// `None` for a direct connection.
-    id: Option<HostId>,
-    title: SharedString,
-}
-
-impl SearchableListItem for JumpHostChoice {
-    type Value = Option<HostId>;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.id
-    }
 }
 
 /// What has been typed and chosen, without spaces around it.
@@ -624,29 +603,20 @@ fn hint(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-/// A Host that is `chosen` but cannot be, for example because it is in the Trash, comes
-/// first, so that the user sees it and can take it away.
+/// `None` stands for a direct connection.
 fn jump_host_choices(
     context: &AreaContext,
     host: Option<HostId>,
     chosen: Option<HostId>,
     cx: &App,
-) -> SearchableVec<JumpHostChoice> {
-    let hosts = context.hosts.read(cx);
-    let choices = hosts.jump_host_choices(host, cx);
-    let contents = context.vault.read(cx).contents();
-    let unusual = chosen.filter(|id| !choices.iter().any(|choice| choice.id == *id));
-    let unusual = unusual.and_then(|id| Some((id, jump_host_name(contents?, id))));
-    let choices = choices.into_iter().map(|host| {
-        let title = format!("{} ({})", host.name, hosts.user_at_host(host, cx));
-        (host.id, title)
+) -> SearchableVec<HostChoice<Option<HostId>>> {
+    let hosts = context.hosts.read(cx).jump_host_choices(host, cx);
+    let choices = host_choices(hosts, chosen, context, cx).into_iter();
+    let choices = choices.map(|choice| HostChoice {
+        id: Some(choice.id),
+        title: choice.title,
     });
-    let choices = unusual.into_iter().chain(choices);
-    let choices = choices.map(|(id, title)| JumpHostChoice {
-        id: Some(id),
-        title: title.into(),
-    });
-    let direct = JumpHostChoice {
+    let direct = HostChoice {
         id: None,
         title: "Direct".into(),
     };

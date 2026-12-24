@@ -67,7 +67,7 @@ pub(crate) fn read_source(config: &Path) -> Result<ImportSource, SshConfigError>
             | Note::ProxyCommand
             | Note::HostKeyAlias
             | Note::UserKnownHostsFile => true,
-            Note::Match => false,
+            Note::PortForwards | Note::Match => false,
         });
         let known_hosts = known_hosts.as_ref().filter(|_| !has_other_key);
         FoundHost {

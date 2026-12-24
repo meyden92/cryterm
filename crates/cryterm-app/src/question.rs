@@ -28,25 +28,58 @@ pub(crate) fn answer(label: impl Into<SharedString>) -> Button {
     Button::new("answer-yes").primary().label(label)
 }
 
-/// The title of the question before this ends, and what the main button says. Takes how
-/// many of everything go on, with the name of a single one.
-pub(crate) fn to_close(running: &[(usize, &str)]) -> Option<(String, String)> {
-    let running: Vec<_> = running.iter().filter(|(count, _)| *count > 0).collect();
-    let answer = match running.as_slice() {
-        [(_, name)] => format!("Close {name}s"),
-        _ => "Close all".to_owned(),
+/// What goes on until the user closes it.
+pub(crate) struct Ending {
+    pub verb: &'static str,
+    pub count: usize,
+    /// One of them.
+    pub what: &'static str,
+    /// The button if nothing else ends.
+    pub answer: &'static str,
+}
+
+impl Ending {
+    pub fn sessions(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "session",
+            answer: "Close sessions",
+        }
+    }
+
+    pub fn local_shells(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "local shell",
+            answer: "Close local shells",
+        }
+    }
+}
+
+/// The title and the main button of the question before all of this ends. `None` if
+/// nothing does.
+pub(crate) fn to_end(endings: &[Ending]) -> Option<(String, &'static str)> {
+    let endings: Vec<_> = endings.iter().filter(|ending| ending.count > 0).collect();
+    let answer = match endings.as_slice() {
+        [] => return None,
+        [ending] => ending.answer,
+        _ => "Close all",
     };
-    let names = running.into_iter().map(|(count, name)| match count {
-        1 => format!("1 {name}"),
-        _ => format!("{count} {name}s"),
+    // What ends in the same way follows the same verb.
+    let same_way = endings.chunk_by(|one, next| one.verb == next.verb);
+    let parts = same_way.map(|endings| {
+        let named = endings.iter().map(|Ending { count, what, .. }| {
+            let plural = if *count == 1 { "" } else { "s" };
+            format!("{count} {what}{plural}")
+        });
+        let named: Vec<_> = named.collect();
+        format!("{} {}", endings[0].verb, named.join(" and "))
     });
-    let names: Vec<_> = names.collect();
-    let (last, others) = names.split_last()?;
-    let names = match others {
-        [] => last.clone(),
-        _ => format!("{} and {last}", others.join(", ")),
-    };
-    Some((format!("Close {names}?"), answer))
+    let title = parts.collect::<Vec<_>>().join(" and ");
+    let (first, rest) = title.split_at(1);
+    Some((format!("{}{rest}?", first.to_uppercase()), answer))
 }
 
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;

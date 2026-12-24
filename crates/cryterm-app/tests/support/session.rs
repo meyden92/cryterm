@@ -11,8 +11,8 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionPane, SessionState, Sessions,
-    StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
+    AppWindow, AutoLocker, PortForwards, QuickUnlocker, SecretClipboard, SessionPane, SessionState,
+    Sessions, StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
@@ -494,6 +494,19 @@ impl<'a> Window<'a> {
         let result = self.app_window(|app_window, window, cx| {
             let sessions = app_window.read(cx).sessions().clone();
             sessions.update(cx, |sessions, cx| action(sessions, window, cx))
+        });
+        self.cx.run_until_parked();
+        result
+    }
+
+    /// Does something with the Port Forwards of the window.
+    pub fn port_forwards<R>(
+        &mut self,
+        action: impl FnOnce(&mut PortForwards, &mut gpui_kit::Window, &mut Context<PortForwards>) -> R,
+    ) -> R {
+        let result = self.app_window(|app_window, window, cx| {
+            let forwards = app_window.read(cx).port_forwards().clone();
+            forwards.update(cx, |forwards, cx| action(forwards, window, cx))
         });
         self.cx.run_until_parked();
         result
@@ -1336,10 +1349,11 @@ impl<'a> Window<'a> {
         self.cx.opened_url()
     }
 
-    /// Quits the app. The tabs are kept until then, so that no session ends
-    /// because its tab is gone.
+    /// Quits the app. The tabs and the Port Forwards are kept until then, so that no
+    /// connection ends because its owner is gone.
     pub fn quit(mut self) {
         let _tabs = self.sessions(|sessions, _, _| sessions.tabs().to_vec());
+        let _forwards = self.port_forwards(|_, _, cx| cx.entity());
         self.cx.quit();
     }
 

@@ -1,6 +1,6 @@
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement, MouseButton,
-    RenderOnce, Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
+    Pixels, RenderOnce, Role, SharedString, TestSupportExt, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -22,11 +22,21 @@ pub struct ListColumn {
 #[derive(IntoElement)]
 pub struct ListHeader {
     columns: &'static [ListColumn],
+    actions_width: Option<Pixels>,
 }
 
 impl ListHeader {
     pub fn new(columns: &'static [ListColumn]) -> Self {
-        Self { columns }
+        Self {
+            columns,
+            actions_width: None,
+        }
+    }
+
+    /// Leaves room at the end if all rows have actions of this width.
+    pub fn actions_width(mut self, width: Pixels) -> Self {
+        self.actions_width = Some(width);
+        self
     }
 }
 
@@ -47,6 +57,10 @@ impl RenderOnce for ListHeader {
             .text_size(tokens::FONT_SIZE_S)
             .font_weight(FontWeight::MEDIUM)
             .text_color(tokens::TEXT_MUTED)
+            .children(
+                self.actions_width
+                    .map(|width| div().flex_shrink_0().w(width)),
+            )
     }
 }
 

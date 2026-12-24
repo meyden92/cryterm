@@ -5,8 +5,11 @@ mod support;
 use std::time::SystemTime;
 
 use cryterm_app::host_element_id;
+use cryterm_vault::HostId;
 use gpui_kit::{OperatingSystem, TestAppContext, px, test::TestWindowExt};
 use support::{
+    forwards::{self, RUNNING, forward, free_port, local, select, state, wait_for},
+    login_host::LoginHost,
     network::silent_host,
     session::{Window, run_on},
     target,
@@ -326,4 +329,55 @@ async fn opens_another_session_with_the_selected_host(cx: &mut TestAppContext) {
     window.toggle_palette();
     window.choose("open another");
     assert_eq!(window.shown_tab(), "another-atlas 4");
+}
+
+#[gpui_kit::test]
+async fn starts_and_stops_port_forwards(cx: &mut TestAppContext) {
+    let host = LoginHost::new("palette-forwards", "a password");
+    let port = free_port();
+    let forwards = |atlas: &VaultHost| {
+        vec![
+            forward("invoices", atlas.id, local(port, "db.internal")),
+            forward("nowhere", HostId::random(), local(port, "elsewhere")),
+        ]
+    };
+    let mut window = forwards::open(&host, "a password", forwards, cx).await;
+    window.click_area("Hosts");
+    for text in ["invoi", "db.internal", &port.to_string()] {
+        window.toggle_palette();
+        window.input(text);
+        let entries = window.palette().unwrap();
+        assert!(
+            entries.contains(&"invoices".to_owned()),
+            "{text}: {entries:?}"
+        );
+        window.toggle_palette();
+    }
+    window.toggle_palette();
+    window.input("atlas");
+    assert_eq!(window.palette().unwrap()[..2], ["atlas", "invoices"]);
+    window.press("down");
+    window.press("enter");
+    assert_eq!(window.shown_area(), "Hosts");
+    window.click_area("Forwarding");
+    wait_for(&mut window, "invoices", RUNNING);
+
+    // The other one cannot start, so it is shown with the reason.
+    window.click_area("Hosts");
+    window.toggle_palette();
+    window.choose("nowhere");
+    assert_eq!(window.shown_area(), "Forwarding");
+    let obstacle = window.label("start-obstacle").unwrap();
+    assert_eq!(obstacle, "The host is no longer in the vault.");
+
+    window.toggle_palette();
+    window.choose("invoices");
+    assert_eq!(state(&mut window, "invoices"), "Stopped");
+    select(&mut window, "invoices");
+    window.toggle_palette();
+    window.choose("new port forward");
+    assert_eq!(
+        window.label("port-forward-form-title").unwrap(),
+        "New port forward"
+    );
 }
