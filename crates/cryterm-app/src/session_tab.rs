@@ -781,17 +781,25 @@ async fn follow(
             })?;
             continue;
         };
-        for piece in output.chunks(FEED_SIZE) {
+        let mut pieces = output.chunks(FEED_SIZE).peekable();
+        while pieces.peek().is_some() {
             let mut busy = feed_time.0.lock().await;
             if *busy >= FEED_BUDGET {
                 cx.background_executor().timer(FEED_PAUSE).await;
                 *busy = Duration::ZERO;
             }
             let started = Instant::now();
+            // As much as the time allows, because every update has a cost of its own.
             tab.update(cx, |tab, cx| {
                 tab.feeding = true;
-                tab.terminal
-                    .update(cx, |terminal, cx| terminal.feed(piece, cx));
+                tab.terminal.update(cx, |terminal, cx| {
+                    for piece in pieces.by_ref() {
+                        terminal.feed(piece, cx);
+                        if *busy + started.elapsed() >= FEED_BUDGET {
+                            break;
+                        }
+                    }
+                });
             })?;
             // By now the tab has got the events of the terminal.
             tab.update(cx, |tab, _| tab.feeding = false)?;

@@ -271,6 +271,28 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
     });
 }
 
+/// Every step has a cost of its own, however little it shows. In a test that is
+/// a whole frame, so many steps keep Ctrl+C waiting.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_much_output_in_few_steps(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let tab = window.tab.clone().expect("a session tab");
+    let steps = Rc::new(Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let terminal = tab.read(cx).terminal().clone();
+        let steps = steps.clone();
+        cx.observe(&terminal, move |_, _| steps.set(steps.get() + 1))
+    });
+    // More than 100 KiB in tiny packets.
+    window.run_command("for i in $(seq 20000); do echo $i; done");
+    window.wait_until("the last line is on the screen", |window| {
+        window.screen().contains("\n20000\n")
+    });
+    assert!(steps.get() < 200, "{} steps", steps.get());
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {
