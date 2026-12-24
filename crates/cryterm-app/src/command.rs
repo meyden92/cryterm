@@ -1,4 +1,4 @@
-use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side, WorkspaceId};
+use cryterm_vault::{HostId, IdentityId, KeyId, Shortcuts, Side, SnippetId, WorkspaceId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
@@ -64,6 +64,11 @@ pub enum Command {
     },
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
+    /// Inserts it into the active terminal, or shows it if there is none that takes
+    /// input.
+    InsertSnippet(SnippetId),
+    /// Opens the form for a new Snippet.
+    NewSnippet,
     /// Connects to the Host that the user has saved for it, or else as in
     /// [`Self::ConnectWith`], but asks for the key if there are several.
     QuickConnect(QuickTarget, Option<Side>),
@@ -177,6 +182,14 @@ pub const COMMANDS: &[CommandEntry] = &[
         command: Command::ImportHosts,
         title: "Import hosts",
         icon: IconName::Import,
+        shortcut: None,
+        is_offered: |_, _| true,
+    },
+    CommandEntry {
+        id: "new-snippet",
+        command: Command::NewSnippet,
+        title: "New snippet",
+        icon: IconName::CodeXml,
         shortcut: None,
         is_offered: |_, _| true,
     },

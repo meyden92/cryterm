@@ -27,7 +27,7 @@ async fn shows_the_empty_state_when_there_are_no_hosts(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 async fn leads_to_every_area(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    let upcoming = ["Snippets", "Files", "Forwarding"];
+    let upcoming = ["Files", "Forwarding"];
     let mut hints = HashSet::new();
     for area in upcoming {
         window.click_area(area);
@@ -41,6 +41,8 @@ async fn leads_to_every_area(cx: &mut TestAppContext) {
     }
     assert_eq!(hints.len(), upcoming.len());
 
+    window.click_area("Snippets");
+    assert_eq!(window.label("no-snippets").unwrap(), "No snippets yet");
     window.click_area("Hosts");
     assert_eq!(window.label("upcoming"), None);
     assert_eq!(window.label("no-hosts"), Some("No hosts yet".to_owned()));

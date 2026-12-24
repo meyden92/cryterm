@@ -157,7 +157,9 @@ impl Typed {
     pub fn follow(&mut self, input: &UserInput, bytes: &[u8]) {
         let key = match input {
             UserInput::Key(event) => event.keystroke.key.as_str(),
-            UserInput::Text(_) | UserInput::Paste(_) => "",
+            // The shell gets the command at once.
+            UserInput::Run(_) => return self.clear(),
+            UserInput::Text(_) | UserInput::Paste(_) | UserInput::Insert(_) => "",
         };
         // Ctrl+C and Ctrl+U.
         let clears = matches!(key, "up" | "down" | "escape") || matches!(bytes, [0x03 | 0x15]);
@@ -169,7 +171,7 @@ impl Typed {
             return;
         }
         let text = match input {
-            UserInput::Paste(text) => text,
+            UserInput::Paste(text) | UserInput::Insert(text) => text,
             // Those of other keys are no text.
             _ if bytes.first() == Some(&0x1b) => return,
             _ => str::from_utf8(bytes).unwrap_or_default(),
@@ -200,6 +202,8 @@ impl Typed {
     ) -> Option<Risk> {
         match input {
             UserInput::Paste(text) => risk_of_paste(text),
+            // The user has confirmed the Snippet before.
+            UserInput::Insert(_) | UserInput::Run(_) => None,
             UserInput::Key(_) | UserInput::Text(_) => {
                 if !bytes.contains(&b'\r') && !bytes.contains(&b'\n') {
                     return None;

@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
 use cryterm_vault::{Contents, Snippet, SnippetId, VaultError};
-use gpui_kit::{App, Context, Entity, Subscription, Task};
+use gpui_kit::{App, Context, Entity, Subscription, Task, WeakEntity};
 
-use crate::{VaultState, groups::by_group, hosts::contains_words};
+use crate::{VaultState, groups::by_group, hosts::contains_words, snippets_area::SnippetsArea};
 
 /// All Snippets in the open Vault that the user can choose from, which leaves out
 /// those in the Trash. The window tells if a change cannot be written.
 pub struct Snippets {
     vault: Entity<VaultState>,
+    area: Option<WeakEntity<SnippetsArea>>,
     _vault_changes: Subscription,
 }
 
@@ -17,7 +18,17 @@ impl Snippets {
         Self {
             _vault_changes: cx.observe(&vault, |_, _, cx| cx.notify()),
             vault,
+            area: None,
         }
+    }
+
+    pub(crate) fn set_area(&mut self, area: WeakEntity<SnippetsArea>) {
+        self.area = Some(area);
+    }
+
+    /// For whoever does not know the Area.
+    pub(crate) fn area(&self) -> Option<Entity<SnippetsArea>> {
+        self.area.as_ref()?.upgrade()
     }
 
     pub fn list<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Snippet> + use<'a> {
@@ -44,6 +55,13 @@ impl Snippets {
         let mut matching: Vec<_> = matching.collect();
         matching.sort_by_cached_key(|snippet| snippet.name.to_lowercase());
         by_group(matching.into_iter(), |snippet| snippet.group.as_deref())
+    }
+
+    /// The same ones in the same order, for whoever follows the arrow keys.
+    pub(crate) fn matching(&self, text: &str, cx: &App) -> Vec<SnippetId> {
+        let groups = self.by_group(text, cx).into_iter();
+        let snippets = groups.flat_map(|(_, snippets)| snippets);
+        snippets.map(|snippet| snippet.id).collect()
     }
 
     /// The names of all Groups, sorted. They have nothing to do with those of the

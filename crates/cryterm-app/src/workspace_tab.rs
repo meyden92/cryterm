@@ -186,11 +186,13 @@ impl WorkspaceTab {
             return;
         }
         self.has_answered = false;
+        // The user has chosen the terminal for it.
+        let is_snippet = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
         let to = self
             .terminals()
-            .filter(|terminal| match self.takes_part(from) {
-                true => self.takes_part(terminal.id()),
-                false => terminal.id() == from,
+            .filter(|terminal| match is_snippet || !self.takes_part(from) {
+                true => terminal.id() == from,
+                false => self.takes_part(terminal.id()),
             });
         let to: Vec<_> = to.cloned().collect();
         let risks = to.iter().filter_map(|terminal| {

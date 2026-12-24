@@ -151,7 +151,7 @@ async fn names_the_target_or_the_mistake(cx: &mut TestAppContext) {
     for text in ["example.com", "ssh", "ssh ", "root@192.0.2", "sshd x@y"] {
         assert!(entries(&mut window, text).is_empty(), "{text:?}");
     }
-    assert_eq!(entries(&mut window, "snip"), ["Snippets"]);
+    assert_eq!(entries(&mut window, "snip"), ["Snippets", "New snippet"]);
     // The entry goes with the text.
     window.toggle_palette();
     window.input("root@h");

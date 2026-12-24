@@ -73,8 +73,8 @@ impl DialogForm for NameForm {
         cx.emit(DismissEvent);
     }
 
-    fn main_button(&self, cx: &App) -> Option<&'static str> {
-        (self.is_gone)(cx).then_some("Add again")
+    fn main_button(&self, cx: &App) -> Option<SharedString> {
+        (self.is_gone)(cx).then(|| "Add again".into())
     }
 }
 
