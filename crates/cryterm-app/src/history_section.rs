@@ -466,3 +466,125 @@ impl Render for HistorySection {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use cryterm_vault::{
+        KdfCost, LayoutPart, Password, PortForwardId, SnippetId, SplitAxis, Vault, WorkspaceId,
+    };
+
+    use super::*;
+
+    fn assert_text(value: &EntryValue, contents: &Contents, detail: &str, expected: &str) {
+        let text = describe(value, contents);
+        assert_eq!((text.detail, text.value.as_str()), (detail, expected));
+    }
+
+    /// No Host is in the Vault.
+    #[test]
+    fn puts_the_entries_without_a_side_panel_into_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let password = Password::new("invented password").unwrap();
+        let (vault, _) = Vault::create(dir.path(), &password, KdfCost::MINIMUM).unwrap();
+        let contents = vault.contents();
+
+        let part = |terminal| LayoutPart {
+            share: 500,
+            layout: Layout::Terminal(terminal),
+        };
+        let layout = Layout::Split {
+            axis: SplitAxis::Horizontal,
+            parts: vec![
+                part(SavedTerminal::LocalShell),
+                part(SavedTerminal::Host(HostId::random())),
+            ],
+        };
+        let workspace = |value| EntryValue::Workspace(WorkspaceId::random(), value);
+        for (value, detail, text) in [
+            (
+                WorkspaceValue::Layout(layout),
+                "Terminals",
+                "local shell, deleted host",
+            ),
+            (
+                WorkspaceValue::View(WorkspaceView::Focus),
+                "View",
+                "Focus Mode",
+            ),
+            (
+                WorkspaceValue::DeletedAt(Some(SystemTime::now())),
+                "Trash",
+                "In the trash",
+            ),
+        ] {
+            assert_text(&workspace(value), contents, detail, text);
+        }
+
+        let endpoint = |address: &str, port| Endpoint {
+            address: address.to_owned(),
+            port,
+        };
+        let port_forward = |value| EntryValue::PortForward(PortForwardId::random(), value);
+        let local = ForwardRule::Local {
+            bind: endpoint("127.0.0.1", 5432),
+            destination: endpoint("db.internal", 5432),
+        };
+        let remote = ForwardRule::Remote {
+            bind: endpoint("::1", 8080),
+            destination: endpoint("localhost", 3000),
+        };
+        let dynamic = ForwardRule::Dynamic {
+            bind: endpoint("127.0.0.1", 1080),
+        };
+        for (value, detail, text) in [
+            (
+                PortForwardValue::Rule(local),
+                "Rule",
+                "Local: 127.0.0.1:5432 → db.internal:5432",
+            ),
+            (
+                PortForwardValue::Rule(remote),
+                "Rule",
+                "Remote: [::1]:8080 → localhost:3000",
+            ),
+            (
+                PortForwardValue::Rule(dynamic),
+                "Rule",
+                "Dynamic: 127.0.0.1:1080",
+            ),
+            (
+                PortForwardValue::Reconnects(true),
+                "Reconnect automatically",
+                "Yes",
+            ),
+        ] {
+            assert_text(&port_forward(value), contents, detail, text);
+        }
+
+        let snippet = |value| EntryValue::Snippet(SnippetId::random(), value);
+        let defaults = [("lines", "100"), ("container", "web")];
+        let defaults = defaults.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        for (value, detail, text) in [
+            (
+                SnippetValue::Command("cd /srv\nls".to_owned()),
+                "Command",
+                "cd /srv\nls",
+            ),
+            (SnippetValue::Group(None), "Group", "None"),
+            (
+                SnippetValue::Defaults(defaults.into()),
+                "Default values",
+                "container = web, lines = 100",
+            ),
+            (
+                SnippetValue::Defaults(BTreeMap::new()),
+                "Default values",
+                "None",
+            ),
+        ] {
+            assert_text(&snippet(value), contents, detail, text);
+        }
+    }
+}

@@ -3,6 +3,7 @@
 mod support;
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::Path,
     time::{Duration, SystemTime},
@@ -10,8 +11,9 @@ use std::{
 
 use cryterm_app::SessionState;
 use cryterm_vault::{
-    AutoLock, Backup, Contents, HostLogin, Identity, IdentityId, KdfCost, KeyId, Login, Password,
-    Vault,
+    AutoLock, Backup, Contents, Endpoint, ForwardRule, HostLogin, Identity, IdentityId, KdfCost,
+    KeyId, Layout, Login, Password, PortForward, PortForwardId, SavedTerminal, Snippet, SnippetId,
+    Vault, Workspace, WorkspaceId, WorkspaceView,
 };
 use gpui_kit::{
     Role, TestAppContext,
@@ -742,4 +744,80 @@ async fn offers_to_take_back_a_deletion_until_that_is_saved(cx: &mut TestAppCont
         assert_eq!(names(&mut window, list), ["atlas"]);
         assert!(!window.is_there("unsaved-notice"));
     }
+}
+
+#[gpui_kit::test]
+async fn keeps_workspaces_port_forwards_and_snippets_too(cx: &mut TestAppContext) {
+    let atlas = host("atlas", &key("other-kinds"));
+    let host = atlas.id;
+    let dir = data_dir_with_hosts(vec![atlas]);
+    prepare(dir.path(), |contents| {
+        contents.workspaces.push(Workspace {
+            id: WorkspaceId::random(),
+            name: "watch".to_owned(),
+            layout: Layout::Terminal(SavedTerminal::Host(host)),
+            view: WorkspaceView::Split,
+            deleted_at: None,
+        });
+        contents.port_forwards.push(PortForward {
+            id: PortForwardId::random(),
+            name: "database".to_owned(),
+            host,
+            rule: ForwardRule::Dynamic {
+                bind: Endpoint {
+                    address: "127.0.0.1".to_owned(),
+                    port: 1080,
+                },
+            },
+            reconnects: false,
+            deleted_at: None,
+        });
+        contents.snippets.push(Snippet {
+            id: SnippetId::random(),
+            name: "log".to_owned(),
+            command: "tail -f log".to_owned(),
+            group: None,
+            defaults: BTreeMap::new(),
+            deleted_at: None,
+        });
+    });
+    let delete_all = |contents: &mut Contents| {
+        contents.workspaces[0].deleted_at = ago(DAY * 1 / 2);
+        contents.port_forwards[0].deleted_at = ago(DAY * 3 / 2);
+        contents.snippets[0].deleted_at = ago(DAY * 5 / 2);
+    };
+    let before = in_file(dir.path());
+    prepare(dir.path(), delete_all);
+    let mut window = open(dir.path(), cx).await;
+    let expected = [
+        ["watch", "Workspace", "30"],
+        ["database", "Port forward", "29"],
+        ["log", "Snippet", "28"],
+    ];
+    assert_eq!(rows(&mut window), expected);
+    for [name, ..] in expected {
+        select(&mut window, "trash", name);
+        window.click("restore");
+        assert_eq!(window.dialogs(), [""; 0]);
+    }
+    assert!(rows(&mut window).is_empty());
+    let same = contents(&mut window, |contents| {
+        contents.workspaces == before.workspaces
+            && contents.port_forwards == before.port_forwards
+            && contents.snippets == before.snippets
+    });
+    assert!(same);
+
+    window.vault(|vault, cx| vault.change(delete_all, cx).detach());
+    window.settle();
+    for [name, ..] in expected {
+        select(&mut window, "trash", name);
+        window.click("delete-for-good");
+        window.click("confirm-delete-for-good");
+    }
+    window.close();
+    let file = in_file(dir.path());
+    assert!(file.workspaces.is_empty());
+    assert!(file.port_forwards.is_empty());
+    assert!(file.snippets.is_empty());
 }
