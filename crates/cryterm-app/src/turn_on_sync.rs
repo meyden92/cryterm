@@ -19,7 +19,7 @@ use crate::{
     join_view::join_view,
     recovery_code_view::{Confirmed, RecoveryCodeView},
     sign_in_view::{SignInEnded, SignInView},
-    sync_texts::{why_no_address, why_not_signed_in},
+    sync_texts::{TURNED_DOWN, why_no_address, why_not_signed_in},
     vault_form::{problem, progress},
     vault_state::explain,
 };
@@ -152,7 +152,7 @@ impl TurnOnSync {
             SignedIn::Waiting { .. } => return self.show(Step::Joining, cx),
             // Only a device that the server knows gets these.
             SignedIn::Unlock { .. } | SignedIn::Removed => {
-                return self.fail("The sync server has turned this down. Try it again.", cx);
+                return self.fail(TURNED_DOWN, cx);
             }
         };
         let join = Box::new(JoinSync {

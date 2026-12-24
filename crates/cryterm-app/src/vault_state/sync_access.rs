@@ -1,13 +1,13 @@
 //! What the sync needs of the Vault.
 
-use cryterm_sync::SyncedVault;
+use cryterm_sync::{SignInFor, SyncedVault};
 use cryterm_sync_protocol::ServerAddress;
 use cryterm_vault::{JoinSync, Protection, RecoveryCode, Vault, VaultError};
-use gpui_kit::{Context, Task};
+use gpui_kit::{App, AppContext, Context, Entity, Task};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Finish, VaultEvent, VaultPhase, VaultState};
-use crate::background::QueueHandle;
+use crate::{background::QueueHandle, sign_in_view::SignInView};
 
 impl VaultState {
     /// The Sync Server of the Vault, also while it is locked. `None` if it is not
@@ -16,6 +16,18 @@ impl VaultState {
         match self.protection.as_ref()? {
             Protection::Password => None,
             Protection::SignIn { server, .. } => Some(server),
+        }
+    }
+
+    /// Signs in for what opens the Vault, also while it is locked. `None` if it is not
+    /// synced.
+    pub(crate) fn sign_in(&self, cx: &mut App) -> Option<Entity<SignInView>> {
+        match self.protection.as_ref()? {
+            Protection::Password => None,
+            Protection::SignIn { server, device } => {
+                let (server, id) = (server.clone(), *device);
+                Some(cx.new(|cx| SignInView::new(server, SignInFor::Unlocking { id }, cx)))
+            }
         }
     }
 

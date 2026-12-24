@@ -6,6 +6,7 @@ use std::{
 };
 
 use cryterm_ssh::{PrivateKey, private_key_text};
+use cryterm_sync_protocol::UnlockSecret;
 use cryterm_vault::{
     Backup, Contents, EntryId, JoinSync, KdfCost, KeyId, Password, Protection, RecoveryCode,
     SealedSecret, SecretText, SshKey, Vault, VaultError, VaultId, VaultStatus, status,
@@ -19,6 +20,7 @@ mod quick_unlock;
 mod stored_key;
 mod sync_access;
 
+pub(crate) use quick_unlock::Proof;
 use quick_unlock::QuickUnlockState;
 use stored_key::StoredKey;
 pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
@@ -316,13 +318,43 @@ impl VaultState {
         password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let open = move |dir: &Path| {
+            let mut opened = Vault::unlock(dir, &password)?;
+            note_entered_password(&mut opened);
+            Ok(opened)
+        };
+        self.unlock_with(open, cx)
+    }
+
+    /// Opens a synced Vault with what the Sync Server gives out after signing in.
+    pub fn unlock_with_secret(
+        &mut self,
+        secret: UnlockSecret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.unlock_with(move |dir| Vault::unlock_with_secret(dir, &secret), cx)
+    }
+
+    /// Opens a synced Vault without the Sync Server. The code stays valid.
+    pub fn unlock_with_recovery_code(
+        &mut self,
+        code: RecoveryCode,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        self.unlock_with(move |dir| Vault::unlock_with_recovery_code(dir, &code), cx)
+    }
+
+    fn unlock_with(
+        &mut self,
+        open: impl FnOnce(&Path) -> Result<Vault, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
         self.set_busy(cx);
         let dir = self.dir.clone();
         let unconfirmed_code = self.unconfirmed_code.clone();
         self.enqueue(
             move |vault| {
-                let opened = vault.insert(Vault::unlock(&dir, &password)?);
-                note_entered_password(opened);
+                let opened = vault.insert(open(&dir)?);
                 let code = reveal(&unconfirmed_code, opened);
                 Ok(OpenedVault::new(opened, code))
             },
@@ -915,6 +947,10 @@ fn closed_phase(status: &Result<VaultStatus, VaultError>) -> VaultPhase {
 }
 
 /// Why the Vault does not open or a change was not written, in words for the user.
+/// The Sync Server gives out only what this device has left there.
+pub(crate) const OTHER_SECRET: &str = "You are signed in, but the sync server has sent something \
+                                       that does not open this vault.";
+
 pub(crate) fn explain(error: VaultError) -> String {
     match error {
         VaultError::Missing => "The vault file is gone.".to_owned(),

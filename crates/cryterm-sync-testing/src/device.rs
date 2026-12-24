@@ -6,7 +6,7 @@ use std::{
 };
 
 use cryterm_sync::{SignIn, SignInFor, Stopped, SyncStatus, SyncedVault, synchronize};
-use cryterm_sync_protocol::{ServerAddress, SignedIn, UnlockSecret};
+use cryterm_sync_protocol::{DeviceId, ServerAddress, SignedIn, UnlockSecret};
 use cryterm_vault::{
     Contents, DeviceKeys, Existing, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
 };
@@ -28,6 +28,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub struct TestDevice {
     vault: SharedVault,
     dir: TempDir,
+    id: DeviceId,
     unlock_secret: UnlockSecret,
     changed: watch::Sender<()>,
     pub status: watch::Receiver<SyncStatus>,
@@ -107,11 +108,13 @@ impl TestDevice {
         create: impl FnOnce(&Path, JoinSync) -> Result<Vault, VaultError>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let id = join.keys.id;
         let unlock_secret = join.keys.unlock_secret.clone();
         let vault = create(dir.path(), join).unwrap();
         Self {
             vault: SharedVault(Arc::new(Mutex::new(Some(vault)))),
             dir,
+            id,
             unlock_secret,
             changed: watch::Sender::new(()),
             status: watch::channel(SyncStatus::Syncing).1,
@@ -152,6 +155,15 @@ impl TestDevice {
 
     pub fn dir(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// Has been removed by another device, which nobody has told this one.
+    pub async fn is_removed(&self) {
+        sqlx::query("UPDATE devices SET state = 'removed', unlock_secret = NULL WHERE id = $1")
+            .bind(self.id.0)
+            .execute(&self.network.database)
+            .await
+            .expect("the tables exist");
     }
 
     /// Waits until the sync cannot go on.

@@ -1,7 +1,7 @@
 //! What the user reads about the sync.
 
 use cryterm_sync::{Stopped, SyncError, SyncStatus, Unreachable};
-use cryterm_sync_protocol::{AddressError, ErrorCode};
+use cryterm_sync_protocol::{AddressError, ErrorCode, SignedIn, UnlockSecret};
 
 use crate::vault_state::explain;
 
@@ -44,7 +44,28 @@ pub(crate) fn why_not_signed_in(error: SyncError) -> &'static str {
             "Too many of your devices are waiting for approval. Approve or remove one of them \
              first."
         }
-        SyncError::Refused(_) => "The sync server has turned this down. Try it again.",
+        SyncError::Refused(ErrorCode::WrongUser) => {
+            "You have signed in as somebody else. This vault belongs to another user."
+        }
+        SyncError::Refused(ErrorCode::UnknownDevice) => {
+            "The sync server does not know this device any more."
+        }
+        SyncError::Refused(_) => TURNED_DOWN,
+    }
+}
+
+/// What opens the Vault after signing in with a known device, or why there is nothing.
+pub(crate) fn unlock_secret(
+    signed_in: Result<SignedIn, SyncError>,
+) -> Result<UnlockSecret, &'static str> {
+    match signed_in {
+        Ok(SignedIn::Unlock { unlock_secret }) => Ok(unlock_secret),
+        Ok(SignedIn::Removed) => {
+            Err("This device was removed, so signing in does not open the vault here any more.")
+        }
+        // Only a new device gets this.
+        Ok(SignedIn::Waiting { .. }) => Err(TURNED_DOWN),
+        Err(error) => Err(why_not_signed_in(error)),
     }
 }
 
@@ -60,6 +81,7 @@ fn why_unreachable(reason: Unreachable) -> &'static str {
     }
 }
 
+pub(crate) const TURNED_DOWN: &str = "The sync server has turned this down. Try it again.";
 const UPDATE_APP: &str = "The sync server is newer than this CryTerm. Update CryTerm.";
 const UPDATE_SERVER: &str = "The sync server is older than this CryTerm. It needs an update.";
 

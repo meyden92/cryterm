@@ -259,6 +259,14 @@ impl Vault {
             .map(|key| key.is_some())
     }
 
+    /// The same for what the Sync Server gives out after signing in. `WrongKind` if
+    /// the Vault is not synced.
+    pub fn verify_unlock_secret(&self, secret: &UnlockSecret) -> Result<bool, VaultError> {
+        self.header
+            .open_with_unlock_secret(secret)
+            .map(|key| key.is_some())
+    }
+
     /// Which key a synced Vault has.
     pub fn generation(&self) -> Option<KeyGeneration> {
         self.header.generation()

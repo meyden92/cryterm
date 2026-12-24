@@ -990,11 +990,21 @@ impl AppWindow {
 
     /// Tells what has gone wrong with the key in the credential store.
     fn key_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let problems = self.vault.read(cx).key_problems();
+        let vault = self.vault.read(cx);
+        let problems = vault.key_problems();
         let messages = problems.map(|problem| match problem {
+            KeyProblem::NotStored if vault.sync_server().is_some() => {
+                "The credential store of the system has not taken the key of the vault. After a \
+                 restart, the vault is locked."
+            }
             KeyProblem::NotStored => {
                 "The credential store of the system has not taken the key of the vault. After a \
                  restart, CryTerm asks for the master password."
+            }
+            KeyProblem::OpensAfterRestart if vault.sync_server().is_some() => {
+                "The key of the vault may still be in the credential store of the system. If you \
+                 restart CryTerm, the vault may open without signing in. To prevent that, delete \
+                 the entry of CryTerm there."
             }
             KeyProblem::OpensAfterRestart => {
                 "The key of the vault may still be in the credential store of the system. If you \
