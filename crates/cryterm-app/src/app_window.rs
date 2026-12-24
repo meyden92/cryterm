@@ -2,7 +2,7 @@ use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
-use cryterm_vault::{Host, RecoveryCode, VaultError};
+use cryterm_vault::{Host, HostLogin, KeyId, Login, RecoveryCode, VaultError};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Entity,
     EntityId, Focusable, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle,
@@ -21,13 +21,14 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
-    Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, QuickTarget, Run, SecretClipboard,
+    SessionState, Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
     approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette,
+    hosts::blank_host,
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
@@ -469,6 +470,7 @@ impl AppWindow {
                     ],
                     placeholder: command_palette::PLACEHOLDER,
                     nothing_found: "Nothing found".into(),
+                    quick_connect: Some(self.hosts.clone()),
                 };
                 self.open_palette(offer, window, cx);
             }
@@ -481,6 +483,7 @@ impl AppWindow {
                         None => format!("{NO_HOSTS}. {NO_HOSTS_HINT}").into(),
                         Some(_) => "No host found".into(),
                     },
+                    quick_connect: Some(self.hosts.clone()),
                 };
                 self.open_palette(offer, window, cx);
             }
@@ -551,6 +554,26 @@ impl AppWindow {
                         .update(cx, |sessions, cx| sessions.connect(&host, window, cx));
                 }
             }
+            Command::QuickConnect(target) => {
+                let hosts = self.hosts.read(cx);
+                if let Some(host) = hosts.for_target(&target, cx) {
+                    return self.run(Command::Connect(host.id), window, cx);
+                }
+                match hosts.keys_by_use(cx).as_slice() {
+                    [] => self.connect_with(target, None, window, cx),
+                    [key] => self.connect_with(target, Some(key.id), window, cx),
+                    keys => {
+                        let offer = command_palette::Offer {
+                            groups: vec![command_palette::keys(&target, keys)],
+                            placeholder: "Find a key",
+                            nothing_found: "No key found".into(),
+                            quick_connect: None,
+                        };
+                        self.open_palette(offer, window, cx);
+                    }
+                }
+            }
+            Command::ConnectWith(target, key) => self.connect_with(target, key, window, cx),
             Command::ShowSession(tab) => self
                 .sessions
                 .update(cx, |sessions, cx| sessions.show(Some(tab), window, cx)),
@@ -558,6 +581,30 @@ impl AppWindow {
             Command::Quit => self.request_close(window, cx),
         }
         cx.notify();
+    }
+
+    /// Every time in a new tab.
+    fn connect_with(
+        &self,
+        target: QuickTarget,
+        key: Option<KeyId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = Host {
+            name: target.address.clone(),
+            address: target.address,
+            port: target.port,
+            login: HostLogin::Own(Login {
+                user: target.user,
+                key,
+                password: None,
+            }),
+            last_used: Some(SystemTime::now()),
+            ..blank_host()
+        };
+        self.sessions
+            .update(cx, |sessions, cx| sessions.open_another(&host, window, cx));
     }
 
     /// Closes the window, with which the app ends. Waits for what

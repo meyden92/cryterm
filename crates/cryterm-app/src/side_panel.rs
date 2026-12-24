@@ -337,6 +337,20 @@ impl RenderOnce for SidePanel {
                 .text_color(tokens::TEXT_MUTED)
                 .child(text)
         });
+        let save = match &self.subject {
+            Subject::Session(tab) if tab.read(cx).can_save_host(cx) => {
+                let (hosts, host) = (self.context.hosts.clone(), host.clone());
+                // If it fails, the window tells.
+                let save = move |_: &mut Window, cx: &mut App| {
+                    hosts
+                        .update(cx, |hosts, cx| hosts.save(host.clone(), cx))
+                        .detach();
+                };
+                let button = Button::new("save-as-host").label("Save as host");
+                Some(button.on_click(first_click(save)))
+            }
+            _ => None,
+        };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
             Subject::Session(_) | Subject::Key(_) => None,
@@ -431,6 +445,7 @@ impl RenderOnce for SidePanel {
             .flex_col()
             .gap(tokens::SPACE_S)
             .children(self.actions(host, live, window, cx))
+            .children(save)
             .children(open_another)
             .children(obstacle)
             .children(show_identity)

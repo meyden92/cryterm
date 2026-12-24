@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, mem, time::SystemTime};
+use std::{cmp::Reverse, collections::BTreeSet, mem, time::SystemTime};
 
 use cryterm_vault::{
     Conflict, Contents, EntryValue, Host, HostId, HostLogin, KeyId, Login, Resolution,
@@ -7,7 +7,7 @@ use cryterm_vault::{
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
 use crate::{
-    KnownHosts, VaultState,
+    KnownHosts, QuickTarget, VaultState,
     disputed_way::{DisputedWay, disputed_way},
     hosts_area::HostsArea,
     identities::hosts_with_identity,
@@ -84,6 +84,39 @@ impl Hosts {
 
     pub fn get<'a>(&self, id: HostId, cx: &'a App) -> Option<&'a Host> {
         self.list(cx).find(|host| host.id == id)
+    }
+
+    /// The only Host with this name, if the target may be one, or else the only one that
+    /// is reached there by this user.
+    pub(crate) fn for_target<'a>(&self, target: &QuickTarget, cx: &'a App) -> Option<&'a Host> {
+        let contents = self.contents(cx)?;
+        let is_named = |host: &&Host| {
+            let (name, other) = (host.name.to_lowercase(), target.address.to_lowercase());
+            target.may_be_name && name == other
+        };
+        let is_there = |host: &&Host| {
+            is_reached_at(contents, host, &target.address, target.port, &target.user)
+        };
+        single(self.list(cx).filter(is_named)).or_else(|| single(self.list(cx).filter(is_there)))
+    }
+
+    /// Whether [`Self::save`] makes sense for a Host that is not in the Vault: neither it
+    /// nor one that is as good may be there by now.
+    pub(crate) fn can_save(&self, host: &Host, cx: &App) -> bool {
+        let Some(contents) = self.contents(cx) else {
+            return false;
+        };
+        let user = self.user(host, cx);
+        !self.is_known(host.id, cx)
+            && !self
+                .list(cx)
+                .any(|other| is_reached_at(contents, other, &host.address, host.port, &user))
+    }
+
+    /// Whether the Host is in the Vault, and be it in the Trash.
+    pub(crate) fn is_known(&self, id: HostId, cx: &App) -> bool {
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.any(|host| host.id == id)
     }
 
     /// The Hosts that have this one as their Jump Host.
@@ -243,6 +276,14 @@ impl Hosts {
         keys.find(|key| key.id == id && key.deleted_at.is_none())
     }
 
+    /// All keys that are not in the Trash, beginning with the one last used.
+    pub(crate) fn keys_by_use<'a>(&self, cx: &'a App) -> Vec<&'a SshKey> {
+        let keys = self.contents(cx).into_iter().flat_map(|c| &c.keys);
+        let mut keys: Vec<_> = keys.filter(|key| key.deleted_at.is_none()).collect();
+        keys.sort_by_key(|key| Reverse(key.last_used));
+        keys
+    }
+
     /// See [`VaultState::private_key`].
     pub(crate) fn private_key(
         &self,
@@ -303,6 +344,21 @@ impl Hosts {
             })
         };
         self.vault.update(cx, |vault, cx| vault.edit(add, cx))
+    }
+
+    /// Adds a Host with which a Session goes on already, unless it is there.
+    pub(crate) fn save(
+        &self,
+        mut host: Host,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let save = move |contents: &mut Contents| {
+            if !contents.hosts.iter().any(|other| other.id == host.id) {
+                leave_out_missing_keys(&mut host, contents);
+                contents.hosts.push(host);
+            }
+        };
+        self.change(save, cx)
     }
 
     /// Saves what the user has made of the Host that they were `shown`. `update`
@@ -476,6 +532,26 @@ impl Hosts {
             .update(cx, |vault, cx| vault.change_silently(change, cx))
     }
 
+    /// The same once the login has succeeded, for which the key was offered. A Host that
+    /// is not in the Vault may use one from there.
+    pub(crate) fn mark_connected(
+        &self,
+        id: HostId,
+        key: Option<KeyId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let change = move |contents: &mut Contents| {
+            let now = Some(SystemTime::now());
+            let mut keys = contents.keys.iter_mut();
+            if let Some(key) = keys.find(|other| Some(other.id) == key) {
+                key.last_used = now;
+            }
+            update_host(id, |host| host.last_used = now)(contents);
+        };
+        self.vault
+            .update(cx, |vault, cx| vault.change_silently(change, cx))
+    }
+
     /// Those in the Trash change as well, or else the old Group would come back
     /// with them.
     fn change_group(
@@ -543,6 +619,20 @@ fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
             && LoginOwner::of(host) == LoginOwner::of(kept)
             && login.is_some_and(|login| login.user == user)
     })
+}
+
+/// Whether this user gets to the Host with this address and port.
+fn is_reached_at(contents: &Contents, host: &Host, address: &str, port: u16, user: &str) -> bool {
+    let login = contents.login(host);
+    host.address.eq_ignore_ascii_case(address)
+        && host.port == port
+        && login.is_some_and(|login| login.user == user)
+}
+
+/// `None` if there are several.
+fn single<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let item = items.next()?;
+    items.next().is_none().then_some(item)
 }
 
 fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {

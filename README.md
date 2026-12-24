@@ -65,6 +65,20 @@ If a host shows another key, the app does not log in and offers no way around it
 
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 
+### Quick connect
+
+To connect without a saved host, type where to into the command palette, also in the one behind "+", and press Enter on "Connect to …":
+
+| Spelling | Example |
+| :-- | :-- |
+| User and address | `root@example.com`, `root@example.com:2222`, `root@[2001:db8::1]:2222` |
+| `ssh` command | `ssh root@example.com`, `ssh -p 2222 -l root example.com`, `ssh atlas` |
+
+- Without a user, the one who is logged in to this computer counts. Of the options of `ssh` only `-p` and `-l` work, and no command can follow the address. If something is wrong, the entry says what.
+- If exactly one saved host has this address, port and user, the app connects to that one, with its login and its [jump host](#jump-hosts). After `ssh`, the name of a saved host works as well.
+- Otherwise the app asks which [SSH key](#ssh-keys) to log in with and suggests the one last used, unless there is only one. The host sees no other key. "No key" asks for a [password](#passwords), which is not saved.
+- No host is added to the vault, only the host key you trust. "Save as host" in the side panel adds it, and its session goes on.
+
 ### Jump hosts
 
 A host that this computer cannot reach itself, for example in a private network, can be reached through another host of the vault. Choose that one under "Connect through" in the form. It can lead through a jump host itself, so a way can have any number of them. The form does not offer hosts that would make the way a circle.
@@ -233,7 +247,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
 
-The command palette finds hosts, open sessions, areas and commands. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
 Quitting and closing the window ask first if sessions are connected, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
 

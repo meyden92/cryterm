@@ -1,12 +1,15 @@
+use std::{cell::RefCell, mem, rc::Rc};
+
 use cryterm_terminal::MonitorElement;
 use cryterm_ui::{TruncatedText, tokens};
+use cryterm_vault::SshKey;
 use gpui_kit::{
-    AnyElement, App, AppContext, Focusable, FontWeight, IntoElement, Keystroke, Pixels, Role,
-    SharedString, TestSupportExt, WeakEntity, Window,
+    AnyElement, App, AppContext, Entity, Focusable, FontWeight, IntoElement, Keystroke, Pixels,
+    Role, SharedString, TestSupportExt, WeakEntity, Window,
     assets::IconName,
     base::actions::Cancel,
     component::{
-        Disableable, Icon, Sizable, WindowExt,
+        Disableable, Icon, IndexPath, Sizable, WindowExt,
         command::{Command as CommandList, CommandGroup, CommandItem, CommandState},
         dialog::{DialogEntrance, DialogId},
         kbd::Kbd,
@@ -16,7 +19,10 @@ use gpui_kit::{
     px,
 };
 
-use crate::{AREAS, AppWindow, COMMANDS, Command, Hosts, Run, SessionTab, Sessions};
+use crate::{
+    AREAS, AppWindow, COMMANDS, Command, Hosts, QuickTarget, Run, SessionTab, Sessions,
+    parse_quick_target, quick_target::user_at_address,
+};
 
 const WIDTH: Pixels = px(600.);
 /// With the padding that GPUI Kit adds, a row is 36 px high.
@@ -47,6 +53,25 @@ pub(crate) struct Offer {
     pub groups: Vec<CommandGroup>,
     pub placeholder: &'static str,
     pub nothing_found: SharedString,
+    /// Set if the search field also takes a target of Quick Connect.
+    pub quick_connect: Option<Entity<Hosts>>,
+}
+
+/// The entry of Quick Connect, or an empty group.
+struct QuickEntry {
+    group: CommandGroup,
+    /// Whether it still has to be selected, because the search selects its own first
+    /// result.
+    is_new: bool,
+}
+
+impl QuickEntry {
+    fn none() -> Self {
+        Self {
+            group: CommandGroup::new(),
+            is_new: false,
+        }
+    }
 }
 
 /// Opens the Command Palette. Its entries stay as they are, so that none takes
@@ -58,6 +83,7 @@ pub(crate) fn open(
     cx: &mut App,
 ) -> DialogId {
     let state = cx.new(|cx| CommandState::new(window, cx));
+    let quick_entry = Rc::new(RefCell::new(QuickEntry::none()));
     window.open_dialog(cx, move |dialog, window, cx| {
         // A press beside the entries, such as on the title bar, takes the
         // keyboard away from the search field.
@@ -90,6 +116,35 @@ pub(crate) fn open(
                         .child(nothing_found.clone())
                 }
             });
+        let list = match offer.quick_connect.clone() {
+            Some(hosts) => {
+                let (quick_entry, state) = (quick_entry.clone(), state.downgrade());
+                list.on_query(move |text, window, cx| {
+                    let entry = quick_connect(text, hosts.read(cx), cx);
+                    if entry.is_new {
+                        // Until it is selected, Enter must not run what the search has
+                        // found, such as another Host. Fails when the palette is gone.
+                        let _ = state.update(cx, |state, cx| {
+                            state.set_selected_index(None, window, cx);
+                        });
+                    }
+                    *quick_entry.borrow_mut() = entry;
+                    window.refresh();
+                })
+            }
+            None => list,
+        };
+        if mem::take(&mut quick_entry.borrow_mut().is_new) {
+            let state = state.clone();
+            // The list knows the entry only after this frame.
+            window.defer(cx, move |window, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::default()), window, cx);
+                });
+            });
+        }
+        // Always there, so that the other groups keep their places.
+        let list = list.group(quick_entry.borrow().group.clone());
         let list = offer.groups.iter().cloned().fold(list, CommandList::group);
         dialog
             .entrance(DialogEntrance::None)
@@ -118,6 +173,72 @@ pub(crate) fn open(
                     .child(list),
             )
     })
+}
+
+fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
+    // The search has to find the entry by whatever the user has typed.
+    let found_by = [SharedString::from(text.trim().to_owned())];
+    match parse_quick_target(text) {
+        None => QuickEntry::none(),
+        Some(Ok(target)) => {
+            let host = hosts.for_target(&target, cx);
+            let place = match host {
+                Some(host) => user_at_address(&hosts.user(host, cx), &host.address, host.port),
+                None => target.to_string(),
+            };
+            let entry = Entry {
+                title: format!("Connect to {place}").into(),
+                keywords: found_by.into(),
+                mark: Mark::Icon(IconName::SquareTerminal),
+                hint: host.map(|host| Hint::Text(SharedString::from(&host.name))),
+                command: Command::QuickConnect(target),
+            };
+            QuickEntry {
+                group: CommandGroup::new().item(entry.into_item()),
+                is_new: true,
+            }
+        }
+        Some(Err(error)) => {
+            let error = SharedString::from(error.to_string());
+            let item = CommandItem::new()
+                .label(error.clone())
+                .keywords(found_by)
+                .disabled(true)
+                .child(move |_, _| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(ROW_CONTENT_HEIGHT)
+                        .flex()
+                        .items_center()
+                        .text_size(tokens::FONT_SIZE_M)
+                        .child(TruncatedText::new("quick-connect-error", error.clone()))
+                });
+            QuickEntry {
+                group: CommandGroup::new().item(item),
+                is_new: false,
+            }
+        }
+    }
+}
+
+/// The ways to log in to the target.
+pub(crate) fn keys(target: &QuickTarget, keys: &[&SshKey]) -> CommandGroup {
+    let entry = |key: Option<&SshKey>| Entry {
+        command: Command::ConnectWith(target.clone(), key.map(|key| key.id)),
+        title: match key {
+            Some(key) => SharedString::from(&key.name),
+            None => "No key, ask for a password".into(),
+        },
+        keywords: Vec::new(),
+        mark: Mark::Icon(match key {
+            Some(_) => IconName::KeyRound,
+            None => IconName::SquareTerminal,
+        }),
+        hint: None,
+    };
+    let entries = keys.iter().map(|key| Some(*key)).chain([None]).map(entry);
+    group("Log in with", entries)
 }
 
 pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
