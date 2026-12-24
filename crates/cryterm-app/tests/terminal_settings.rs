@@ -220,9 +220,9 @@ async fn takes_only_sizes_that_a_font_can_have(cx: &mut TestAppContext) {
     let size = |window: &mut Window| contents(window, |contents| contents.terminal.font_size.get());
     // Otherwise a field does not notice when it loses the keyboard.
     window.activate();
+    window.click_area("Settings");
     // As small as the window can be.
     window.resize(880., 540.);
-    window.click_area("Settings");
     window.focus("choose-font");
     window.press("tab");
     let is_mac = cfg!(target_os = "macos");

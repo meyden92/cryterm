@@ -2044,8 +2044,11 @@ async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContex
     assert!(blinks("\x1b[?12h", cx));
     assert!(!blinks("\x1b[?12l", cx));
 
+    // A program that only asks does not want anything.
+    terminal.feed("\x1b[?12$p", cx);
     terminal.set(blinking(CursorShape::Block), cx);
-    assert!(!blinks("\x1b[2 q", cx));
+    assert!(blinks("", cx));
+    assert!(!blinks("\x1b[2 q\x1b[?12$p", cx));
     assert!(
         !blinks("\x1b[?12l", cx),
         "the program still wants it steady"

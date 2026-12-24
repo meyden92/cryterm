@@ -172,6 +172,11 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     window.press("enter");
     assert_eq!(keys(&mut window, "new-session"), "Ctrl+Shift+L");
     assert_eq!(keys(&mut window, "new-host"), "None");
+    // It is still in the row, though the button that was pressed is gone.
+    window.press("tab");
+    window.press("enter");
+    assert!(window.is_there("recorder"));
+    window.press("escape");
     record(&mut window, "new-host", "ctrl-shift-l");
     click(&mut window, "new-host", "use-here");
 

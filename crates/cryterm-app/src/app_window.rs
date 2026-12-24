@@ -1392,8 +1392,6 @@ fn open_host(host: &Host, side: Option<Side>) -> Command {
     }
 }
 
-/// Closes the window once no secret is left in the clipboard. That needs the
-/// window's event loop on Linux, where it may have to serve the text itself.
 /// A tooltip that also tells the shortcut of the command, if it has one.
 fn with_keys(text: &str, command: &Command, cx: &App) -> String {
     match command.keys(cx) {
@@ -1402,6 +1400,8 @@ fn with_keys(text: &str, command: &Command, cx: &App) -> String {
     }
 }
 
+/// Closes the window once no secret is left in the clipboard. That needs the
+/// window's event loop on Linux, where it may have to serve the text itself.
 fn close(window: &mut Window, cx: &mut App) {
     let cleared = cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.cleared(cx));
     window

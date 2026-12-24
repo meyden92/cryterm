@@ -27,8 +27,9 @@ pub(crate) struct ShortcutSettings {
     /// The entry that the user is changing.
     change: Option<Change>,
     capture: Option<Capture>,
-    /// The entry that was recorded last. Its row has the keyboard then.
-    recorded: Option<&'static str>,
+    /// The entry that the user has worked on last. Its row has the keyboard then, because
+    /// the buttons in it come and go.
+    focused: Option<&'static str>,
     row_focus: FocusHandle,
     _subscriptions: [Subscription; 3],
 }
@@ -91,7 +92,7 @@ impl ShortcutSettings {
             sessions: context.sessions,
             change: None,
             capture: None,
-            recorded: None,
+            focused: None,
             row_focus: cx.focus_handle(),
         }
     }
@@ -120,9 +121,13 @@ impl ShortcutSettings {
                 settings.stop_recording(cx);
             }),
         });
-        self.recorded = Some(id);
-        self.row_focus.focus(window, cx);
+        self.focus_row(id, window, cx);
         cx.notify();
+    }
+
+    fn focus_row(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = Some(id);
+        self.row_focus.focus(window, cx);
     }
 
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
@@ -221,16 +226,21 @@ impl ShortcutSettings {
         };
         let buttons = match change {
             Some(Change::Recording { .. }) => Vec::new(),
-            Some(Change::Taken { id, keys, holder }) => {
-                let chosen = vec![(*holder, None), (*id, Some(keys.clone()))];
+            Some(Change::Taken { keys, holder, .. }) => {
+                let chosen = vec![(*holder, None), (id, Some(keys.clone()))];
                 vec![
                     button("use-here", "Use it here instead")
                         .primary()
-                        .on_click(cx.listener(move |settings, _, _, cx| {
+                        .on_click(cx.listener(move |settings, _, window, cx| {
+                            settings.focus_row(id, window, cx);
                             settings.save(chosen.clone(), cx);
                         })),
-                    button("leave", "Cancel")
-                        .on_click(cx.listener(|settings, _, _, cx| settings.end_change(cx))),
+                    button("leave", "Cancel").on_click(cx.listener(
+                        move |settings, _, window, cx| {
+                            settings.focus_row(id, window, cx);
+                            settings.end_change(cx);
+                        },
+                    )),
                 ]
             }
             None => {
@@ -240,16 +250,22 @@ impl ShortcutSettings {
                     },
                 ));
                 let remove = wanted.is_some().then(|| {
-                    button("remove", "Remove").on_click(cx.listener(move |settings, _, _, cx| {
-                        settings.save(vec![(id, None)], cx);
-                    }))
+                    button("remove", "Remove").on_click(cx.listener(
+                        move |settings, _, window, cx| {
+                            settings.focus_row(id, window, cx);
+                            settings.save(vec![(id, None)], cx);
+                        },
+                    ))
                 });
                 let reset = own.is_some().then(|| {
-                    button("reset", "Reset").on_click(cx.listener(move |settings, _, _, cx| {
-                        settings.change_own(cx, move |own| {
-                            own_of_mut(own, os).remove(id);
-                        });
-                    }))
+                    button("reset", "Reset").on_click(cx.listener(
+                        move |settings, _, window, cx| {
+                            settings.focus_row(id, window, cx);
+                            settings.change_own(cx, move |own| {
+                                own_of_mut(own, os).remove(id);
+                            });
+                        },
+                    ))
                 });
                 [Some(change), remove, reset]
                     .into_iter()
@@ -274,7 +290,7 @@ impl ShortcutSettings {
             .test_support()
             .role(Role::Group)
             .aria_label(title)
-            .when(self.recorded == Some(id), |row| {
+            .when(self.focused == Some(id), |row| {
                 // macOS does not tell when a key is let go together with Cmd.
                 row.track_focus(&self.row_focus)
                     .on_key_up(cx.listener(|settings, _, _, _| settings.release_keys()))
