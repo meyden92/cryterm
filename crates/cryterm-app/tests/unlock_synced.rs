@@ -20,6 +20,8 @@ use tempfile::TempDir;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const BY_CODE: &str = "The recovery code still opens the vault.";
+const OTHER_SECRET: &str = "You are signed in, but the sync server has sent something that does \
+                            not open this vault.";
 const BY_BOTH: &str = "Quick Unlock and the recovery code still open the vault.";
 
 #[track_caller]
@@ -224,6 +226,8 @@ async fn stays_locked_unless_the_same_user_has_just_signed_in(cx: &mut TestAppCo
     sync.take_old_sign_ins(true);
     fail("Signing in was cancelled or has not worked. Try it again.");
     sync.take_old_sign_ins(false);
+    sync.give_another_unlock_secret(&device);
+    fail(OTHER_SECRET);
     sync.remove(&device);
     fail("This device was removed, so signing in does not open the vault here any more.");
     window.close();
@@ -273,4 +277,16 @@ async fn switches_quick_unlock_on_by_signing_in(cx: &mut TestAppContext) {
     window.wait_until("it asks", |_| quick_unlock.is_asking());
     quick_unlock.confirm();
     wait_until_open(&mut window);
+
+    window.click("switch-off-quick-unlock");
+    window.wait_until("it is off", |window| {
+        window.is_there("switch-on-quick-unlock")
+    });
+    sync.give_another_unlock_secret(&device);
+    window.click("switch-on-quick-unlock");
+    sync.sign_in(&mut window);
+    window.wait_until("it says why not", |window| {
+        window.label("quick-unlock-problem").as_deref() == Some(OTHER_SECRET)
+    });
+    assert!(!window.is_there("switch-off-quick-unlock"));
 }
