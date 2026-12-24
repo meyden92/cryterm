@@ -368,6 +368,31 @@ async fn changes_no_tag_if_it_cannot_be_saved(cx: &mut TestAppContext) {
     assert_eq!(atlas.notes, "in the cellar");
 }
 
+/// A Tag is spelled in another way while a form is open.
+#[gpui_kit::test]
+async fn removes_a_tag_that_is_spelled_in_another_way_meanwhile(cx: &mut TestAppContext) {
+    let key = key("spelling");
+    let hosts = vec![host("atlas", &["Prod", "Web"], &key)];
+    let mut window = Window::open_with(hosts, cx).await;
+    window.resize(1600., 800.);
+    select(&mut window, "atlas");
+    window.click("edit-host");
+    window.vault(|vault, cx| {
+        let change =
+            |contents: &mut Contents| contents.hosts[0].tags = vec!["prod".into(), "web".into()];
+        vault.change(change, cx).detach();
+    });
+    window.advance_clock(Duration::ZERO);
+    focus_note(&mut window);
+    window.draw();
+    window.update(|window, cx| {
+        let mut field = window.within("host-tags-field");
+        field.within(("tag", 0_usize)).click("remove", cx);
+    });
+    window.click("save-host");
+    assert_eq!(stored(&mut window, "atlas").tags, ["web"]);
+}
+
 /// A Tag gets another name while a form is open.
 #[gpui_kit::test]
 async fn saves_only_the_tags_that_were_changed_in_the_form(cx: &mut TestAppContext) {
