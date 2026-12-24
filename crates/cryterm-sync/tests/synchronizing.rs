@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cryterm_sync::{Connection, Method, Stopped, SyncStatus, Unreachable};
 use cryterm_sync_protocol::{Pushed, ServerAddress};
 use cryterm_sync_testing::{TestDevice, TestProvider, TestServer, host};
-use cryterm_vault::{Contents, EntryValue, Host, HostValue, Protection};
+use cryterm_vault::{Contents, EntryValue, HostValue, Protection};
 use tokio::time::{sleep, timeout};
 
 async fn server() -> (TestProvider, TestServer) {
