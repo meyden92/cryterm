@@ -8,6 +8,8 @@ use gpui_kit::{
     App, Global, KeyBinding, KeyDownEvent, Keystroke, Modifiers, NoAction, OperatingSystem, actions,
 };
 
+use crate::Backspace;
+
 actions!(
     terminal,
     [
@@ -56,6 +58,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(crate) fn key_bytes(
     event: &KeyDownEvent,
     application_cursor_keys: bool,
+    backspace: Backspace,
     os: OperatingSystem,
 ) -> Option<Vec<u8>> {
     let modifiers = event.keystroke.modifiers;
@@ -75,7 +78,7 @@ pub(crate) fn key_bytes(
         let repeats = os == OperatingSystem::Mac && event.is_held;
         return repeats.then(|| text.as_bytes().to_vec());
     }
-    if let Some(sequence) = escape_sequence(key, modifiers, application_cursor_keys) {
+    if let Some(sequence) = escape_sequence(key, modifiers, application_cursor_keys, backspace) {
         return Some(sequence.into_bytes());
     }
 
@@ -135,13 +138,14 @@ fn escape_sequence(
     key: &str,
     modifiers: Modifiers,
     application_cursor_keys: bool,
+    backspace: Backspace,
 ) -> Option<String> {
     let simple = match key {
         "enter" => "\r",
         "tab" if modifiers.shift => return Some("\x1b[Z".into()),
         "tab" => "\t",
         "escape" => "\x1b",
-        "backspace" if modifiers.control => "\x08",
+        "backspace" if modifiers.control == (backspace == Backspace::Delete) => "\x08",
         "backspace" => "\x7f",
         "space" if modifiers.control => "\0",
         "space" if modifiers.alt => " ",

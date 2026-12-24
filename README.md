@@ -306,7 +306,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app with your own vault |
-| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends. F12 switches to the next theme |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432`, an SSH server to test with on `127.0.0.1:52222` and a second one that only the first can reach, as `hidden-host`, in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
