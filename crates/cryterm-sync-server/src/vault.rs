@@ -116,10 +116,11 @@ struct Row {
 /// `GET /vault`
 pub async fn fetch(
     State(server): State<SyncServer>,
-    Approved { user, device }: Approved,
+    sender: Approved,
     known: Result<Query<Known>, QueryRejection>,
 ) -> Result<Response, Refusal> {
     let Query(Known { known }) = known.map_err(|_| Refusal(ErrorCode::InvalidRequest))?;
+    let Approved { user, device } = sender;
     in_time_for_a_vault(async {
         // On its own, so that Postgres need not read the whole Vault.
         let latest: Option<[u8; 16]> =
@@ -143,6 +144,11 @@ pub async fn fetch(
         .fetch_optional(server.pool())
         .await?;
         let row = row.ok_or(Refusal(ErrorCode::NoVault))?;
+        // Only now: if the device lost its access meanwhile, there is no key for it, and it
+        // would ask for a new approval even though it was removed.
+        sender
+            .check_again(&mut *server.pool().acquire().await?)
+            .await?;
         let vault = StoredVault {
             state: StateId(row.state_id),
             vault_id: VaultId(row.vault_id),

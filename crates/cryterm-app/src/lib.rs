@@ -119,7 +119,8 @@ pub use port_forwards::PortForwards;
 pub use programs::{program_for, remember_program};
 pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
-    Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
+    Availability, QuickUnlock, QuickUnlockError, QuickUnlockQuestion, QuickUnlocker,
+    SystemQuickUnlock,
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
