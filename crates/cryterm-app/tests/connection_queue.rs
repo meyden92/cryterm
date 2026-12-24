@@ -34,9 +34,9 @@ async fn take_all_places(window: &mut Window<'_>) -> Vec<Place> {
 
 fn states(window: &mut Window) -> Vec<SessionState> {
     window.sessions(|sessions, _, cx| {
-        let tabs = sessions.tabs().iter();
-        tabs.map(|tab| tab.read(cx).active().session().unwrap().read(cx).state())
-            .collect()
+        let panes = sessions.terminals(cx);
+        let sessions = panes.filter_map(|pane| pane.session());
+        sessions.map(|session| session.read(cx).state()).collect()
     })
 }
 

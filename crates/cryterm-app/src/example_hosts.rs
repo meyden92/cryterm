@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use cryterm_ssh::{KeyError, PrivateKey, load_private_key};
-use cryterm_vault::{Host, HostLogin, Login, Vault, VaultError};
+use cryterm_vault::{
+    FontSize, Host, HostLogin, Login, OwnTerminalSettings, Theme, Vault, VaultError,
+};
 use gpui_kit::Global;
 
 use crate::{hosts::blank_host, vault_state::add_key};
@@ -119,6 +121,9 @@ const EXAMPLES: [Example; 12] = [
 /// The names of Hosts, each with that of its Jump Host.
 const JUMP_HOSTS: [(&str, &str); 2] = [("cellar", "atlas"), ("attic", "cellar")];
 
+/// The name of the Host whose terminals look different from the others.
+const WITH_OWN_TERMINAL: &str = "harbor";
+
 /// Makes every new Vault start with the example Hosts, which log in with this
 /// key. After that they are Hosts like all others.
 #[derive(Clone)]
@@ -161,6 +166,15 @@ impl ExampleHosts {
                 .expect("an example")
                 .jump_host = id;
         }
+        let mut with_own = hosts.iter_mut();
+        with_own
+            .find(|host| host.name == WITH_OWN_TERMINAL)
+            .expect("an example")
+            .terminal = OwnTerminalSettings {
+            theme: Some(Theme::Dracula),
+            font_size: FontSize::new(16),
+            ..Default::default()
+        };
         vault.change(|contents| contents.hosts.extend(hosts))
     }
 }

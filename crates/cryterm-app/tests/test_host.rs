@@ -12,7 +12,9 @@ use std::{
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login};
+use cryterm_vault::{
+    AutoLock, Backspace, Contents, FontSize, HostLogin, Identity, IdentityId, KeyId, Login,
+};
 use gpui_kit::{
     Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
@@ -1833,4 +1835,99 @@ async fn keeps_the_keyboard_in_the_side_panel_when_the_session_ends_by_itself(
     });
     let focused = window.update(|window, _| window.find("connect").focused());
     assert_eq!(focused, Some(true));
+}
+
+/// Nobody else tells the shell, which then erases with that character.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn tells_the_host_at_every_connection_what_backspace_sends(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let erases_with = |window: &mut Window, character: &str| {
+        window.run_command("stty -a | grep -o 'erase = [^;]*'");
+        let expected = format!("\nerase = {character}\n");
+        window.wait_until("the shell answers", |window| {
+            window.screen().contains(&expected)
+        });
+        window.wait_for_prompt();
+    };
+    let reconnect = |window: &mut Window| {
+        window.run_command("exit");
+        window.wait_for_end(EndReason::ClosedByHost {
+            exit_status: Some(0),
+        });
+        window.click("reconnect");
+        window.wait_for_state(SessionState::Connected);
+        window.wait_for_prompt();
+    };
+    erases_with(&mut window, "^?");
+
+    window.change_elsewhere(|contents| contents.terminal.backspace = Backspace::ControlH);
+    reconnect(&mut window);
+    erases_with(&mut window, "^H");
+    // `cat` leaves erasing to the terminal line of the Host.
+    window.run_command("cat");
+    window.input("wrong");
+    for _ in 0..5 {
+        window.press("backspace");
+    }
+    window.input("right");
+    window.press("enter");
+    window.wait_until("the line comes back", |window| {
+        window.screen().contains("\nright\nright\n")
+    });
+    window.press("ctrl-d");
+    window.wait_for_prompt();
+
+    window.change_elsewhere(|contents| {
+        contents.hosts[0].terminal.backspace = Some(Backspace::Delete);
+    });
+    reconnect(&mut window);
+    erases_with(&mut window, "^?");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn resizes_a_full_screen_program_for_a_new_font_size(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.wait_for_size_on_host();
+    window.run_command("vim -u NONE");
+    window.wait_until("vim is there", |window| {
+        window.screen().contains("VIM - Vi IMproved")
+    });
+    let before = window.size();
+    window.change_elsewhere(|contents| contents.terminal.font_size = FontSize::new(28).unwrap());
+    window.draw();
+    let after = window.size();
+    assert!(after.columns < before.columns && after.rows < before.rows);
+    window.watch(Duration::from_millis(500));
+    window.run_command(":echo &lines 'x' &columns");
+    let size = format!("{} x {}", after.rows, after.columns);
+    window.wait_until("vim knows the size", |window| {
+        window.screen().ends_with(&size)
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn uses_the_shortcuts_of_the_user_in_the_terminal(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = Window::connected(&host, cx).await;
+    window.change_elsewhere(|contents| {
+        let own = &mut contents.shortcuts.other;
+        own.insert("open-command-palette".to_owned(), None);
+        own.insert("terminal-paste".to_owned(), Some("f7".to_owned()));
+    });
+    window.run_command("stty raw -echo; head -c 5 | od -An -c | tr -d ' '; stty sane");
+    window.watch(Duration::from_millis(500));
+    window.press("ctrl-shift-k");
+    assert_eq!(window.palette(), None);
+    // No longer pastes.
+    window.paste("not pasted".to_owned());
+    window.press("f7");
+    window.wait_until("the program has them all", |window| {
+        window.screen().contains("\\v026not")
+    });
 }
