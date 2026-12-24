@@ -4,16 +4,17 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
+use cryterm_ssh::load_private_key;
 use cryterm_vault::{
-    Contents, Device, DeviceKeys, HostLogin, Identity, IdentityId, KdfCost, Login, Password,
-    SecretText, Vault,
+    Contents, Device, DeviceKeys, HostLogin, Identity, IdentityId, KdfCost, KnownHost, Login,
+    Password, SecretText, Vault,
 };
 use gpui_kit::{
     Role, TestAppContext, px,
     test::{ElementSnapshot, TestWindowExt},
 };
 use support::{
-    network,
+    generate_key, network,
     session::{PASSWORD, Window},
     vault_host::{self, VaultHost, VaultKey},
 };
@@ -214,19 +215,65 @@ async fn puts_every_detail_into_words(cx: &mut TestAppContext) {
     .await;
     let past = past(&mut window);
     assert_eq!(past[4], format!("Forwarded keys: deleted key, {gone}"));
-    let identity = "Login: Identity deleted identity, Its identity was deleted for good.";
+    let identity = "Login: Deleted identity, Its identity was deleted for good.";
     assert_eq!(past[5], identity);
-    assert_eq!(past[11], format!("Login: alice, key deleted key, {gone}"));
+    assert_eq!(past[11], format!("Login: alice, deleted key, {gone}"));
 
     let last = rows(&mut window)[11].path().last().unwrap().clone();
-    window.update(|window, _| {
-        let row = window.within(last.clone());
+    let row = last.clone();
+    window.update(|window, cx| {
+        let mut row = window.within(row);
         assert_eq!(row.find("bring-back").disabled(), Some(true));
+        row.hover("bring-back", cx);
+    });
+    window.wait_until("the tooltip shows the reason", |window| {
+        window.label("obstacle").as_deref() == Some(gone)
     });
     let before = window.vault(|vault, _| vault.contents().unwrap().clone());
     window.update(|window, cx| window.within(last).click("bring-back", cx));
     window.settle();
     assert!(window.vault(|vault, _| *vault.contents().unwrap() == before));
+}
+
+#[gpui_kit::test]
+async fn tells_of_the_trash_without_a_way_back(cx: &mut TestAppContext) {
+    let mut window = open(host("trash"), cx).await;
+    change(&mut window, |contents| {
+        contents.hosts[0].deleted_at = Some(SystemTime::now());
+        let HostLogin::Own(login) = &mut contents.hosts[0].login else {
+            panic!("has no login of its own");
+        };
+        login.user.clear();
+    })
+    .await;
+    change(&mut window, |contents| {
+        contents.hosts[0].deleted_at = None;
+        contents.hosts[0].login = HostLogin::Own(Login {
+            user: "bob".to_owned(),
+            key: None,
+            password: None,
+        });
+    })
+    .await;
+    select(&mut window);
+    window.click("show-all-changes");
+    let expected = [
+        "Restored from the trash",
+        "Login: No user, key work laptop",
+        "Moved to the trash",
+        "Login: alice, key work laptop",
+    ];
+    assert_eq!(past(&mut window), expected);
+    let buttons = window.elements(Role::Button).into_iter();
+    let names = buttons.filter_map(|button| button.label().map(str::to_owned));
+    let names: Vec<_> = names
+        .filter(|name| name.starts_with("Bring back"))
+        .collect();
+    let expected = [
+        "Bring back Login: No user, key work laptop",
+        "Bring back Login: alice, key work laptop",
+    ];
+    assert_eq!(names, expected);
 }
 
 const PAST_PASSWORD: &str = "invented-past-password";
@@ -347,6 +394,42 @@ async fn leaves_the_side_panel_usable(cx: &mut TestAppContext) {
     window.settle();
     let notes = window.vault(|vault, _| vault.contents().unwrap().hosts[0].notes.clone());
     assert!(notes.starts_with("note 0\n"), "{}", &notes[..10]);
+}
+
+/// Everything that the panel can show about a Host at once.
+#[gpui_kit::test]
+async fn reaches_everything_in_the_smallest_window(cx: &mut TestAppContext) {
+    let mut window = open(host("everything"), cx).await;
+    window.resize(880., 540.);
+    let host_key = load_private_key(&generate_key("history-host-key", "")).unwrap();
+    let known = KnownHost {
+        address: "192.0.2.10".to_owned(),
+        port: 2222,
+        jump_host: None,
+        keys: vec![host_key.public_key().to_openssh().unwrap()],
+    };
+    change(&mut window, |contents| contents.known_hosts.push(known)).await;
+    for port in 1..=4 {
+        change(&mut window, move |contents| contents.hosts[0].port = port).await;
+    }
+    change(&mut window, |contents| contents.hosts[0].port = 2222).await;
+    let fits = |window: &mut Window, id: &'static str| {
+        window.draw();
+        window.update(|window, _| {
+            let element = window.find(id);
+            element.visible() && element.bounds().bottom() <= px(540.)
+        })
+    };
+    for id in ["known-host-keys", "connect"] {
+        assert!(fits(&mut window, id), "{id}");
+    }
+    for id in ["forget-host-key", "show-all-changes"] {
+        window.focus(id);
+        // The keyboard brings it into view.
+        window.press("shift-tab");
+        window.press("tab");
+        assert!(is_focused(&mut window, id) && fits(&mut window, id), "{id}");
+    }
 }
 
 #[gpui_kit::test]
