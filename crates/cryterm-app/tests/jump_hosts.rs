@@ -577,7 +577,13 @@ async fn names_the_hosts_behind_a_jump_host_before_it_is_deleted(cx: &mut TestAp
         vault.change(change, cx).detach();
     });
     window.advance_clock(Duration::ZERO);
-    let contents = |window: &mut Window| window.vault(|vault, _| vault.contents().unwrap().clone());
+    // The History grows with every deletion and restoration.
+    let contents = |window: &mut Window| {
+        window.vault(|vault, _| {
+            let contents = vault.contents().unwrap();
+            (contents.hosts.clone(), contents.known_hosts.clone())
+        })
+    };
     let before = contents(&mut window);
 
     select(&mut window, &gateway);
