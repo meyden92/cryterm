@@ -28,9 +28,13 @@ where
     let no_details_of_dependencies = filter_fn(|metadata| {
         *metadata.level() <= Level::INFO || metadata.target().starts_with("cryterm")
     });
+    // Names the Sync Server if its certificate is for another one.
+    let no_names_of_servers =
+        filter_fn(|metadata| !metadata.target().starts_with("rustls_platform_verifier"));
     tracing_subscriber::registry()
         .with(level)
         .with(no_details_of_dependencies)
+        .with(no_names_of_servers)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(colored)

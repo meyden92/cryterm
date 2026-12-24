@@ -6,10 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cryterm_app::{SessionState, host_element_id};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{
-    Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, Login, Password, SecretText,
-    Vault,
-};
+use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, Password, SecretText, Vault};
 use gpui_kit::{App, Role, ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 use support::{
     network::{accept, silent_host},
@@ -250,41 +247,6 @@ fn fill_form_dialog(window: &mut Window, text: &str) {
     window.press(if is_mac { "cmd-a" } else { "ctrl-a" });
     window.input(text);
     window.press("enter");
-}
-
-#[gpui_kit::test]
-async fn leaves_a_login_to_the_identity_it_belongs_to(cx: &mut TestAppContext) {
-    let key = key("identity");
-    let mut atlas = host("atlas", None, &key);
-    let id = IdentityId::random();
-    atlas.login = HostLogin::Identity(id);
-    let mut window = Window::open_with(vec![atlas], cx).await;
-    let identity = Identity {
-        id,
-        name: "admin".to_owned(),
-        login: Login {
-            user: "root".to_owned(),
-            key: Some(key.id),
-            password: None,
-        },
-        deleted_at: None,
-    };
-    window.vault(|vault, cx| {
-        let change = |contents: &mut Contents| contents.identities.push(identity);
-        vault.change(change, cx).detach();
-    });
-    window.advance_clock(Duration::ZERO);
-    select(&mut window, "atlas");
-    let details = window.label("host-details").unwrap();
-    assert!(details.contains("User: root\nKey: test"), "{details}");
-    window.click("edit-host");
-    assert!(is_disabled(&mut window, "choose-key"));
-    window.click("host-user");
-    window.update(|window, _| assert_ne!(window.find("host-user").focused(), Some(true)));
-    fill(&mut window, "host-port", "2222");
-    window.press("enter");
-    let stored = stored(&mut window, "atlas");
-    assert_eq!((stored.port, stored.login), (2222, HostLogin::Identity(id)));
 }
 
 #[gpui_kit::test]
@@ -831,19 +793,19 @@ fn trash_key(window: &mut Window, id: KeyId, deleted_at: Option<SystemTime>) {
 }
 
 #[gpui_kit::test]
-async fn tells_why_it_cannot_connect_without_a_key(cx: &mut TestAppContext) {
+async fn tells_why_it_cannot_connect(cx: &mut TestAppContext) {
     let (listener, port) = silent_host();
     let key = key("no-key");
     let mut atlas = host("atlas", None, &key);
     atlas.address = "127.0.0.1".to_owned();
     atlas.port = port;
-    let mut keyless = host("keyless", None, &key);
-    keyless.login = HostLogin::Own(Login {
-        user: "alice".to_owned(),
+    let mut userless = host("userless", None, &key);
+    userless.login = HostLogin::Own(Login {
+        user: String::new(),
         key: None,
         password: None,
     });
-    let mut window = Window::open_with(vec![atlas, keyless], cx).await;
+    let mut window = Window::open_with(vec![atlas, userless], cx).await;
     trash_key(&mut window, key.id, Some(SystemTime::now()));
     window.click("toggle-side-panel");
     let connect: [fn(&mut Window, &str); 2] = [
@@ -862,7 +824,7 @@ async fn tells_why_it_cannot_connect_without_a_key(cx: &mut TestAppContext) {
     for connect in connect {
         for (name, reason) in [
             ("atlas", in_trash),
-            ("keyless", "This host has no key to log in with."),
+            ("userless", "This host has no user to log in as."),
         ] {
             connect(&mut window, name);
             assert_eq!(window.titles(), ["Vault"]);
