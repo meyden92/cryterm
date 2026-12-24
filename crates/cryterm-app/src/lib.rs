@@ -13,6 +13,7 @@ mod closed_dialogs;
 mod command;
 mod command_palette;
 mod conflict_section;
+mod connection_queue;
 mod delete_key_dialog;
 mod deleted_notice;
 mod deletion_form;
@@ -20,9 +21,11 @@ mod devices_section;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
+mod files_settings;
 mod first_click;
 mod form_dialog;
 mod forwarding_area;
+mod groups;
 mod history_section;
 mod host_choice;
 mod host_form;
@@ -64,6 +67,7 @@ mod passphrase_form;
 mod port_forward_details;
 mod port_forward_form;
 mod port_forwards;
+mod programs;
 mod question;
 mod quick_target;
 mod quick_unlock;
@@ -85,6 +89,7 @@ mod settings_area;
 mod setup;
 mod side_panel;
 mod sign_in_view;
+mod snippets;
 mod start_over_form;
 mod suggestions;
 mod sync_indicator;
@@ -101,12 +106,14 @@ mod vault_state;
 
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
+pub use connection_queue::{ConnectionQueue, Place, Start};
 pub use host_import::SuggestedSshConfig;
 pub use hosts::{Hosts, host_element_id};
 pub use identities::Identities;
 pub use key_store::{CredentialStore, KeyStore, KeyStoreError, StoredKeys};
 pub use known_hosts::KnownHosts;
 pub use port_forwards::PortForwards;
+pub use programs::{program_for, remember_program};
 pub use quick_target::{QuickTarget, QuickTargetError, parse_quick_target};
 pub use quick_unlock::{
     Availability, QuickUnlock, QuickUnlockError, QuickUnlocker, SystemQuickUnlock,
@@ -115,6 +122,7 @@ pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
 pub use session_tab::{SessionState, SessionTab};
 pub use sessions::Sessions;
+pub use snippets::Snippets;
 pub use sync_state::{SyncEvent, SyncState};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
 
