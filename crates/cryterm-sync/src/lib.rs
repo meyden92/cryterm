@@ -6,6 +6,7 @@ mod connection;
 mod error;
 mod http;
 mod sign_in;
+mod surroundings;
 mod synchronize;
 
 pub use connection::{Connection, Events};

@@ -25,7 +25,10 @@ pub fn config(listen_addr: SocketAddr, database_url: String) -> Config {
 /// afterwards.
 pub struct TestServer {
     running: Option<Running>,
+    /// Behind [`Self::entrance`].
     address: SocketAddr,
+    /// In front of the server, for all its clients.
+    entrance: Relay,
     issuer: ServerAddress,
     /// In front of Postgres, unless Postgres is unreachable.
     relay: Option<Relay>,
@@ -33,6 +36,11 @@ pub struct TestServer {
     postgres_address: SocketAddr,
     // Dropped last, after everything that uses it.
     database: Database,
+}
+
+/// What was in the database of a [`TestServer`], as in a backup.
+pub struct Snapshot {
+    schema: String,
 }
 
 struct Running {
@@ -77,10 +85,16 @@ impl TestServer {
 
         let listener = TcpListener::bind(ANY_FREE_PORT).await.unwrap();
         let address = listener.local_addr().unwrap();
+        let entrance = Relay::start(ANY_FREE_PORT.parse().unwrap(), address).await;
+        let config = Config {
+            oidc_issuer: issuer.clone(),
+            ..config(entrance.address, database.url())
+        };
         Self {
-            running: Some(Running::start(listener, &database, relay_address, &issuer)),
+            running: Some(Running::start(listener, &database, relay_address, config)),
             issuer,
             address,
+            entrance,
             relay: None,
             relay_address,
             postgres_address,
@@ -89,7 +103,7 @@ impl TestServer {
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.address)
+        format!("http://{}", self.address())
     }
 
     /// The database, past the relay.
@@ -98,7 +112,18 @@ impl TestServer {
     }
 
     pub(crate) fn address(&self) -> SocketAddr {
-        self.address
+        self.entrance.address
+    }
+
+    /// Closes all connections of its clients, but accepts new ones.
+    pub fn cut_connections(&self) {
+        self.entrance.cut_connections();
+    }
+
+    /// Does what the next `POST` or `PUT` asks for, but closes the connection instead
+    /// of answering.
+    pub fn swallow_next_answer(&self) {
+        self.entrance.swallow_next_answer();
     }
 
     /// The database, past the relay as well.
@@ -131,16 +156,40 @@ impl TestServer {
     /// Stops the Sync Server like a signal does and starts it again at the same
     /// address. Waits until it is ready if Postgres is reachable.
     pub async fn restart(&mut self) {
+        self.stop().await;
+        self.start_again().await;
+    }
+
+    pub async fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            schema: self.database.copy_tables().await,
+        }
+    }
+
+    /// Restores a backup, for which the Sync Server stops.
+    pub async fn roll_back_to(&mut self, snapshot: &Snapshot) {
+        self.stop().await;
+        self.database.restore_tables(&snapshot.schema).await;
+        self.start_again().await;
+    }
+
+    async fn stop(&mut self) {
         let running = self.running.take().expect("the server is running");
         let _ = running.stop.send(());
         running.task.await.expect("the server stops");
+    }
 
+    async fn start_again(&mut self) {
         let listener = TcpListener::bind(self.address).await.unwrap();
+        let config = Config {
+            oidc_issuer: self.issuer.clone(),
+            ..config(self.address(), self.database.url())
+        };
         self.running = Some(Running::start(
             listener,
             &self.database,
             self.relay_address,
-            &self.issuer,
+            config,
         ));
         if self.relay.is_some() {
             self.sync_server().ready().await;
@@ -153,13 +202,8 @@ impl Running {
         listener: TcpListener,
         database: &Database,
         relay: SocketAddr,
-        issuer: &ServerAddress,
+        config: Config,
     ) -> Self {
-        let address = listener.local_addr().unwrap();
-        let config = Config {
-            oidc_issuer: issuer.clone(),
-            ..config(address, database.url())
-        };
         let pool = PgPool::connect_lazy_with(database.options().port(relay.port()));
         let server = SyncServer::new(pool, config);
         let (stop, stopping) = oneshot::channel();

@@ -15,7 +15,7 @@ pub use database::wait_for_blocked_query;
 pub use device::TestDevice;
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
-pub use server::{TestServer, config};
+pub use server::{Snapshot, TestServer, config};
 pub use users::{Answer, TestCredentials, TestEvents, TestUser};
 
 /// A Sign-in Service that never answers.

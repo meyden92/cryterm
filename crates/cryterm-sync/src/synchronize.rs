@@ -6,8 +6,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{DeviceId, ErrorCode, Event, Pushed, StoredVault};
-use cryterm_vault::{Protection, SealedError, Vault, VaultError};
+use cryterm_sync_protocol::{DeviceId, ErrorCode, Event, Pushed, StateId, StoredVault};
+use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
     select,
@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until},
 };
 
-use crate::{Connection, SyncError, Unreachable};
+use crate::{Connection, SyncError, Unreachable, surroundings::Surroundings};
 
 /// How long the user has to change nothing before a change is sent.
 const SEND_DELAY: Duration = Duration::from_millis(500);
@@ -23,6 +23,10 @@ const SEND_DELAY: Duration = Duration::from_millis(500);
 /// How long to wait before connecting again. Doubles with every failure.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a connection has to last to count as one that works. Something on the way
+/// may accept every connection and drop it at once.
+const STEADY: Duration = Duration::from_secs(10);
 
 /// Access to the open Vault.
 pub trait SyncedVault: Clone + Send + Sync + 'static {
@@ -83,6 +87,7 @@ pub async fn synchronize(
     status: watch::Sender<SyncStatus>,
     approvals: mpsc::Sender<ApprovalRequest>,
 ) -> Stopped {
+    let surroundings = Surroundings::default();
     let mut sync = Synchronizer {
         vault,
         status,
@@ -91,24 +96,34 @@ pub async fn synchronize(
         connected_at: None,
     };
     loop {
-        match sync.stay_connected(&mut changed).await {
-            Err(Failure::Stopped(reason)) => return reason,
-            Err(Failure::Unreachable(reason)) => sync.set_offline(reason),
-            Err(Failure::NotSaved(error)) => {
+        let failure = select! {
+            Err(failure) = sync.stay_connected(&mut changed, &surroundings) => failure,
+            () = surroundings.changed() => {
+                sync.wait = FIRST_WAIT;
+                continue;
+            }
+        };
+        match failure {
+            Failure::Stopped(reason) => return reason,
+            Failure::Unreachable(reason) => sync.set_offline(reason),
+            Failure::NotSaved(error) => {
                 tracing::warn!("the vault is not synced: {error}");
                 sync.status.send_replace(SyncStatus::NotSaved(error));
             }
         }
-        // Something on the way may accept every connection and drop it at once.
         let connected_at = sync.connected_at.take();
-        if connected_at.is_some_and(|at| at.elapsed() > sync.wait) {
+        if connected_at.is_some_and(|at| at.elapsed() > STEADY) {
             sync.wait = FIRST_WAIT;
         }
         // Otherwise all devices would come back at the same moment.
         let random = getrandom::u32().expect("the operating system has randomness");
         let share = f64::from(random) / f64::from(u32::MAX);
-        sleep(sync.wait.mul_f64(0.5 + share / 2.)).await;
-        sync.wait = (sync.wait * 2).min(LONGEST_WAIT);
+        select! {
+            () = sleep(sync.wait.mul_f64(0.5 + share / 2.)) => {
+                sync.wait = (sync.wait * 2).min(LONGEST_WAIT);
+            }
+            () = surroundings.changed() => sync.wait = FIRST_WAIT,
+        }
     }
 }
 
@@ -133,6 +148,7 @@ impl<V: SyncedVault> Synchronizer<V> {
     async fn stay_connected(
         &mut self,
         changed: &mut watch::Receiver<()>,
+        surroundings: &Surroundings,
     ) -> Result<Infallible, Failure> {
         let connection = self.run(connect).await??;
         // Before fetching, so that no state is missed in between.
@@ -143,18 +159,15 @@ impl<V: SyncedVault> Synchronizer<V> {
             }
             events => events?,
         };
-        self.fetch(&connection).await?;
-        self.push(&connection).await?;
+        surroundings.set_peer(events.peer());
+        self.exchange(&connection).await?;
 
         let mut push_at = None;
         loop {
             let push_time = push_at.unwrap_or_else(Instant::now);
             select! {
                 event = events.next() => match event? {
-                    Event::Vault { .. } => {
-                        self.fetch(&connection).await?;
-                        self.push(&connection).await?;
-                    }
+                    Event::Vault { .. } => self.exchange(&connection).await?,
                     // Nobody has to listen.
                     Event::Approval { device } => {
                         let _ = self.approvals.send(ApprovalRequest { device }).await;
@@ -164,10 +177,15 @@ impl<V: SyncedVault> Synchronizer<V> {
                 Ok(()) = changed.changed() => push_at = Some(Instant::now() + SEND_DELAY),
                 () = sleep_until(push_time), if push_at.is_some() => {
                     push_at = None;
-                    self.push(&connection).await?;
+                    self.push(&connection, None).await?;
                 }
             }
         }
+    }
+
+    async fn exchange(&mut self, connection: &Connection) -> Result<(), Failure> {
+        let ancestor = self.fetch(connection).await?;
+        self.push(connection, ancestor).await
     }
 
     /// Creates the Vault on the Sync Server, which approves this device as the
@@ -191,8 +209,9 @@ impl<V: SyncedVault> Synchronizer<V> {
         Ok(())
     }
 
-    /// Merges the latest state of the Sync Server into the Vault.
-    async fn fetch(&self, connection: &Connection) -> Result<(), Failure> {
+    /// Merges the latest state of the Sync Server into the Vault. If that is an older
+    /// one, it returns which, and the Vault stays as it is.
+    async fn fetch(&self, connection: &Connection) -> Result<Option<StateId>, Failure> {
         let base = self.run(|vault| {
             let sync = vault.contents().sync.as_ref();
             Ok(sync.and_then(|sync| Some(sync.base.as_ref()?.state)))
@@ -203,20 +222,35 @@ impl<V: SyncedVault> Synchronizer<V> {
         };
         let stored: Option<StoredVault> = connection.send(Method::GET, &path, None::<&()>).await?;
         let Some(stored) = stored else {
-            return Ok(());
+            return Ok(None);
         };
         self.status.send_replace(SyncStatus::Syncing);
-        self.run(move |vault| match vault.open_shared(&stored) {
-            Ok(server) => vault.accept(stored.state, server).map(Ok),
-            Err(error) => Ok(Err(error)),
-        })
-        .await??;
-        Ok(())
+        let ancestor = self.run(move |vault| {
+            let server = match vault.open_shared(&stored) {
+                Ok(server) => server,
+                Err(error) => return Ok(Err(error)),
+            };
+            if vault.relation(&server) == Relation::Ancestor {
+                return Ok(Ok(Some(stored.state)));
+            }
+            match vault.accept(stored.state, server) {
+                Ok(()) => Ok(Ok(None)),
+                // Not of the file here, but of what has come.
+                Err(VaultError::Damaged) => Ok(Err(SealedError::Damaged)),
+                Err(error) => Err(error),
+            }
+        });
+        Ok(ancestor.await??)
     }
 
-    /// Sends what the Sync Server lacks. After that, both have the same.
-    async fn push(&mut self, connection: &Connection) -> Result<(), Failure> {
-        while let Some(push) = self.run(Vault::prepare_push).await? {
+    /// Sends what the Sync Server lacks. After that, both have the same. `ancestor` is
+    /// what [`Self::fetch`] has returned.
+    async fn push(
+        &mut self,
+        connection: &Connection,
+        mut ancestor: Option<StateId>,
+    ) -> Result<(), Failure> {
+        while let Some(push) = self.run(move |it| it.prepare_push(ancestor)).await? {
             self.status.send_replace(SyncStatus::Syncing);
             match connection.send(Method::PUT, "/vault", Some(&push)).await {
                 Ok(Pushed { state }) => {
@@ -224,7 +258,9 @@ impl<V: SyncedVault> Synchronizer<V> {
                     break;
                 }
                 // Another device was faster.
-                Err(SyncError::Refused(ErrorCode::Stale)) => self.fetch(connection).await?,
+                Err(SyncError::Refused(ErrorCode::Stale)) => {
+                    ancestor = self.fetch(connection).await?;
+                }
                 Err(error) => return Err(error.into()),
             }
         }
