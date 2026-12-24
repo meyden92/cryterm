@@ -825,6 +825,48 @@ fn a_conflict_ends_with_either_value() {
     assert!(unknown == with);
 }
 
+/// Such as after the user has typed the other value, here or on another device.
+#[test]
+fn a_conflict_ends_when_its_other_value_applies_anyway() {
+    let (_dir, mut vault, base) = setup();
+    let host = base.hosts[0].id;
+    let with = changed(&base, |contents| {
+        let own = HostLogin::Own(Login {
+            password: Some(seal(&vault, "invented")),
+            ..login("bosun")
+        });
+        let login = EntryValue::Host(host, HostValue::Login(own));
+        let deletion = EntryValue::Host(host, HostValue::DeletedAt(Some(time(1))));
+        contents.conflicts = [login, deletion]
+            .map(|other| Conflict {
+                other,
+                ..a_conflict(host, 1)
+            })
+            .into();
+        contents.conflicts.push(a_conflict(host, 1));
+        contents.conflicts.push(a_conflict(host, 2));
+    });
+    let own_login = HostLogin::Own(Login {
+        // Sealed anew, as when it is typed.
+        password: Some(seal(&vault, "invented")),
+        ..login("bosun")
+    });
+    let settle = |contents: &mut Contents| {
+        contents.hosts[0].login = own_login.clone();
+        contents.hosts[0].deleted_at = Some(time(5));
+        contents.hosts[0].port = 1;
+    };
+    let left = &with.conflicts[3..];
+
+    let merged = merge(&vault, &base, &changed(&base, settle), &with);
+    assert!(merged.conflicts == left);
+
+    vault.change(|contents| *contents = with.clone()).unwrap();
+    assert!(vault.contents().conflicts == with.conflicts);
+    vault.change(settle).unwrap();
+    assert!(vault.contents().conflicts == left);
+}
+
 #[test]
 fn a_value_that_refers_to_what_is_gone_leaves_the_conflict() {
     let (_dir, _vault, base) = setup();

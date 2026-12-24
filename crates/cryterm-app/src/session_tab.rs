@@ -14,9 +14,9 @@ use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
 use cryterm_ui::{DetailList, TruncatedText, tokens};
 use cryterm_vault::{self as vault, Host, SecretText, VaultError};
 use gpui_kit::{
-    App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, Focusable, Global,
-    IntoElement, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
-    Window,
+    App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, Focusable,
+    Global, IntoElement, Render, Role, SharedString, Subscription, Task, TestSupportExt,
+    WeakEntity, Window,
     component::{
         Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -128,6 +128,10 @@ impl SessionState {
         }
     }
 }
+
+/// The user wants to connect again. Whoever owns the tab does that with
+/// [`SessionTab::reconnect`].
+pub(crate) struct ReconnectRequested;
 
 /// The open question of the session.
 struct Question {
@@ -977,6 +981,8 @@ impl SessionTab {
     }
 }
 
+impl EventEmitter<ReconnectRequested> for SessionTab {}
+
 impl Render for SessionTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self
@@ -1084,7 +1090,7 @@ impl Render for SessionTab {
                         .primary()
                         .label("Reconnect")
                         .disabled(is_blocked)
-                        .on_click(cx.listener(|tab, _, window, cx| tab.reconnect(window, cx))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ReconnectRequested))),
                 )
         });
         let forwarding_refused = self.forwarding_refused.then(|| {
