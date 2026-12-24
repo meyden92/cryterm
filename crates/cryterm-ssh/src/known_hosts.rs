@@ -199,7 +199,7 @@ fn address_and_port(text: &str) -> Option<(String, u16)> {
     let (address, port) = match text.strip_prefix('[') {
         Some(name) => {
             let (address, port) = name.split_once("]:")?;
-            (address, port.parse().ok()?)
+            (address, port.parse().ok().filter(|port| *port != 0)?)
         }
         None => (text, STANDARD_PORT),
     };

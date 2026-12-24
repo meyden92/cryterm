@@ -160,7 +160,8 @@ fn lists_every_address_and_every_other_line() {
          @revoked ember.example.com,willow.example.com {revoked}\r\n\
          birch.example.com {good}\r\n\
          [harbor.example.com]:22 {good}\r\n\
-         [harbor.example.com]:02222 {good}",
+         [harbor.example.com]:02222 {good}\r\n\
+         [harbor.example.com]:0 {good}",
         good = good.line,
         revoked = revoked.line
     );
@@ -201,6 +202,7 @@ fn lists_every_address_and_every_other_line() {
         // OpenSSH never looks for these.
         (14, SkipReason::Unreadable),
         (15, SkipReason::Unreadable),
+        (16, SkipReason::Unreadable),
     ];
     assert_eq!(skipped, expected);
 
