@@ -10,8 +10,10 @@ mod backup_texts;
 mod closed_dialogs;
 mod command;
 mod command_palette;
+mod conflict_section;
 mod delete_key_dialog;
 mod deleted_notice;
+mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
 mod first_click;

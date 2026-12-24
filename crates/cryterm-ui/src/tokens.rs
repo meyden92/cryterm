@@ -37,6 +37,8 @@ pub const TEXT_MUTED: Color = Color::hex(0xa39c90);
 pub const DANGER: Color = Color::hex(0xf0796b);
 /// Only for connected Sessions.
 pub const LIVE: Color = Color::hex(0xffb454);
+/// Only for entries on which two devices disagree.
+pub const CONFLICT: Color = Color::hex(0xc9a6f5);
 
 /// The background of selected text in the terminal.
 pub const TERMINAL_SELECTION: Color = Color::hex(0x4a443b);
