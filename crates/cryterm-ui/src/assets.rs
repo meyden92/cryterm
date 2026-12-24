@@ -6,6 +6,9 @@ assets::icon_assets!(
     ExtraIcons,
     [
         ArrowLeftRight,
+        CloudAlert,
+        CloudCheck,
+        CloudOff,
         CodeXml,
         Ellipsis,
         GitMerge,
@@ -15,6 +18,7 @@ assets::icon_assets!(
         List,
         Lock,
         Power,
+        RefreshCw,
         Server,
         Trash
     ]
