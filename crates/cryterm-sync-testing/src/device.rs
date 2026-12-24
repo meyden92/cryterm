@@ -5,8 +5,13 @@ use std::{
     time::Duration,
 };
 
-use cryterm_sync::{SignIn, SignInFor, Stopped, SyncStatus, SyncedVault, synchronize};
-use cryterm_sync_protocol::{DeviceId, ServerAddress, SignedIn, UnlockSecret};
+use cryterm_sync::{
+    ApprovalRequest, Connection, Method, SignIn, SignInFor, Stopped, SyncError, SyncStatus,
+    SyncedVault, synchronize,
+};
+use cryterm_sync_protocol::{
+    DeviceId, ErrorCode, ServerAddress, SignedIn, StoredVault, UnlockSecret,
+};
 use cryterm_vault::{
     Contents, DeviceKeys, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
 };
@@ -32,8 +37,16 @@ pub struct TestDevice {
     unlock_secret: UnlockSecret,
     changed: watch::Sender<()>,
     pub status: watch::Receiver<SyncStatus>,
+    /// New devices that wait for their Device Approval.
+    pub requests: mpsc::Receiver<ApprovalRequest>,
     /// Empty while it is stopped.
     synchronizing: JoinSet<Stopped>,
+    network: Network,
+}
+
+/// A device of the user that has signed in for the first time.
+pub struct NewTestDevice {
+    pub join: JoinSync,
     network: Network,
 }
 
@@ -82,7 +95,10 @@ impl TestDevice {
     /// Has the Vault of the other one, as if it had been approved.
     pub async fn another(first: &Self) -> Self {
         let network = Network::new(first.network.server, first.network.database.clone()).await;
-        let join = network.sign_in().await;
+        let new = NewTestDevice {
+            join: network.sign_in().await,
+            network,
+        };
         let joined = first.with_vault(|vault| JoinedKey {
             vault_id: vault.id(),
             generation: vault.generation().expect("the vault is synced"),
@@ -90,16 +106,11 @@ impl TestDevice {
         });
         sqlx::query("UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2")
             .bind(joined.vault_id.0)
-            .bind(join.keys.id.0)
-            .execute(&network.database)
+            .bind(new.join.keys.id.0)
+            .execute(&new.network.database)
             .await
             .expect("the tables exist");
-        let mut device = Self::open(network, join, |dir, join| {
-            Vault::create_joined(dir, join, joined)
-        });
-        device.start();
-        device.wait_until_up_to_date().await;
-        device
+        new.has_joined(joined).await
     }
 
     fn open(
@@ -118,6 +129,7 @@ impl TestDevice {
             unlock_secret,
             changed: watch::Sender::new(()),
             status: watch::channel(SyncStatus::Syncing).1,
+            requests: mpsc::channel(1).1,
             synchronizing: JoinSet::new(),
             network,
         }
@@ -127,7 +139,9 @@ impl TestDevice {
     pub fn start(&mut self) {
         let (status, watched) = watch::channel(SyncStatus::Syncing);
         self.status = watched;
-        let (approvals, _) = mpsc::channel(1);
+        // More than any test has.
+        let (approvals, requests) = mpsc::channel(100);
+        self.requests = requests;
         self.synchronizing.spawn(synchronize(
             self.vault.clone(),
             self.changed.subscribe(),
@@ -196,6 +210,11 @@ impl TestDevice {
         stopped.expect("the sync has started").unwrap()
     }
 
+    /// What carries a Device Approval out with the Vault.
+    pub fn access(&self) -> impl SyncedVault + use<> {
+        self.vault.clone()
+    }
+
     pub fn with_vault<R>(&self, action: impl FnOnce(&mut Vault) -> R) -> R {
         action(self.vault.0.lock().unwrap().as_mut().unwrap())
     }
@@ -255,6 +274,44 @@ impl TestDevice {
     pub async fn go_online(&mut self) {
         let relay = Relay::start(self.network.relay_address, self.network.server).await;
         self.network.relay = Some(relay);
+    }
+}
+
+impl NewTestDevice {
+    pub async fn sign_in(server: &TestServer) -> Self {
+        let network = Network::new(server.address(), server.database()).await;
+        Self {
+            join: network.sign_in().await,
+            network,
+        }
+    }
+
+    /// Whether the server gives it the Vault, sealed as it is.
+    pub async fn has_access(&self) -> bool {
+        let (server, token) = (self.join.server.clone(), self.join.token.clone());
+        let connection = Connection::new(server, token).unwrap();
+        let answer = connection.send(Method::GET, "/vault", None::<&()>).await;
+        match answer {
+            Ok::<StoredVault, _>(_) => true,
+            Err(SyncError::Refused(ErrorCode::NotApproved)) => false,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Closes all connections to the server. It can connect again.
+    pub fn cut_connections(&self) {
+        let relay = self.network.relay.as_ref();
+        relay.expect("the device is online").cut_connections();
+    }
+
+    /// Has got the key of the Vault, and synchronizes.
+    pub async fn has_joined(self, key: JoinedKey) -> TestDevice {
+        let mut device = TestDevice::open(self.network, self.join, |dir, join| {
+            Vault::create_joined(dir, join, key)
+        });
+        device.start();
+        device.wait_until_up_to_date().await;
+        device
     }
 }
 

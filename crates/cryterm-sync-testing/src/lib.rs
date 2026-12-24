@@ -12,7 +12,7 @@ mod users;
 
 pub use browser::browse;
 pub use database::wait_for_blocked_query;
-pub use device::TestDevice;
+pub use device::{NewTestDevice, TestDevice};
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
 pub use server::{Snapshot, TestServer, config};

@@ -173,6 +173,14 @@ impl TestServer {
         .expect("the tables exist");
     }
 
+    /// Device Approvals only last 10 minutes.
+    pub async fn let_approvals_expire(&self) {
+        sqlx::query("UPDATE approvals SET started_at = now() - interval '601 seconds'")
+            .execute(&self.database.pool)
+            .await
+            .expect("the tables exist");
+    }
+
     pub async fn snapshot(&self) -> Snapshot {
         Snapshot {
             schema: self.database.copy_tables().await,
