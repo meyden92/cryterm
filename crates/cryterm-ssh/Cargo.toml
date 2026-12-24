@@ -19,6 +19,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

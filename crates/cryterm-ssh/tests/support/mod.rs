@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use cryterm_ssh::{SessionOptions, SessionTimings, WindowSize, load_private_key};
+use cryterm_ssh::{Login, SessionOptions, SessionTimings, WindowSize, load_private_key};
 
 /// A path without a file, for the one test that uses this name.
 pub fn unused_path(name: &str) -> PathBuf {
@@ -46,9 +46,13 @@ pub fn options(port: u16, key: &Path) -> SessionOptions {
     SessionOptions {
         host: "127.0.0.1".to_owned(),
         port,
-        user: "test".to_owned(),
-        key: Arc::new(load_private_key(key).unwrap()),
+        login: Login {
+            user: "test".to_owned(),
+            key: Some(Arc::new(load_private_key(key).unwrap())),
+            password: None,
+        },
         known_host_keys: Vec::new(),
+        forwarded_keys: Vec::new(),
         size: WindowSize {
             columns: 80,
             rows: 24,

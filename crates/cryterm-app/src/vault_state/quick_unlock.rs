@@ -321,6 +321,9 @@ impl VaultState {
         self.end_quick_unlock(cx);
         if self.has_quick_unlock() {
             self.quick_unlock.is_offered = true;
+        } else if self.contents().is_some() {
+            // It is off, but the user may be switching it on with the new password.
+            return;
         }
         // Nobody has looked for the envelope of a damaged Vault.
         self.delete_useless_envelope(cx);

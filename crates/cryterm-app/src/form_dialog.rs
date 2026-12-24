@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogFooter},
+        dialog::{DialogEntrance, DialogFooter, DialogId},
     },
     prelude::*,
 };
@@ -43,9 +43,25 @@ pub(crate) fn open_form<F: DialogForm>(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let dialog = open_form_dialog(title, (main, other), form.clone(), window, cx);
+    window
+        .subscribe(&form, cx, move |_, _: &DismissEvent, window, cx| {
+            window.close_dialog_by_id(dialog, cx);
+            sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+        })
+        .detach();
+}
+
+/// Does the same for whoever closes the dialog itself.
+pub(crate) fn open_form_dialog<F: DialogForm>(
+    title: impl Into<SharedString>,
+    (main, other): (&'static str, &'static str),
+    form: Entity<F>,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
     let title = title.into();
-    let weak_form = form.downgrade();
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let main = form.read(cx).main_button(cx).unwrap_or(main);
         let submit = || {
             let form = form.clone();
@@ -90,14 +106,5 @@ pub(crate) fn open_form<F: DialogForm>(
                             .on_click(move |_, window, cx| click(window, cx)),
                     ),
             )
-    });
-    let Some(form) = weak_form.upgrade() else {
-        return;
-    };
-    window
-        .subscribe(&form, cx, move |_, _: &DismissEvent, window, cx| {
-            window.close_dialog_by_id(dialog, cx);
-            sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
-        })
-        .detach();
+    })
 }
