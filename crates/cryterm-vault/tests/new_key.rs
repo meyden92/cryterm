@@ -8,8 +8,8 @@ use cryterm_sync_protocol::{
     KeyChange, KeyGeneration, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret,
 };
 use cryterm_vault::{
-    Contents, DeviceId, EntryValue, HostValue, JoinedKey, OlderState, Protection, RecoveryCode,
-    RemovalKind, SealedError, Vault, VaultError, VaultKey,
+    Backup, Contents, DeviceId, EntryValue, HostValue, JoinedKey, KdfCost, OlderState, Protection,
+    RecoveryCode, RemovalKind, SealedError, Vault, VaultError, VaultKey,
 };
 use support::{create, fill_with_sync, join_sync};
 
@@ -702,6 +702,34 @@ fn whoever_uploads_second_takes_the_key_of_the_first() {
     assert!(other.new_key().is_none());
     drop(other);
     Vault::unlock_with_recovery_code(&dir.path().join("1"), &code).unwrap();
+}
+
+/// Meanwhile the other one has deleted the vault on the server.
+#[test]
+fn whoever_turns_the_sync_on_again_first_is_joined_by_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut other], _, _) = devices(dir.path());
+    let password = support::password(support::PASSWORD);
+    let backup = dir.path().join("my.cryterm-backup");
+    let cost = KdfCost::MINIMUM;
+    own.vault.write_backup(&backup, &password, cost).unwrap();
+    // The answer to this one was lost, so the other one has it.
+    own.vault.request_new_key().unwrap();
+    let change = own.new_key().unwrap();
+    let stored = accepted(&change, 9, &other.vault);
+    assert_eq!(other.take_over(&stored), Ok(None));
+
+    own.vault.disable_sync(&password, cost).unwrap();
+    let backup = Backup::open(&backup, &password).unwrap();
+    own.vault.restore(backup).unwrap();
+    let (code, join) = (RecoveryCode::random(), join_sync("back again"));
+    own.vault.enable_sync(join, &code).unwrap();
+    let stored = uploaded(own.vault.prepare_upload().unwrap());
+    assert_eq!(own.take_over(&stored), Ok(None));
+
+    joins_again(&mut other, stored.generation, own.vault.key());
+    assert_eq!(other.vault.generation(), own.vault.generation());
+    assert_eq!(other.take_over(&stored), Ok(None));
 }
 
 /// Each has changed the key, and the server knows only that of the other one.

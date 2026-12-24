@@ -253,6 +253,7 @@ impl Contents {
             recovery,
             sync: _,
             unconfirmed_recovery_code: _,
+            last_key_number: _,
         } = self;
         let mut shared = Shared {
             hosts: hosts.clone(),
