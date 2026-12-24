@@ -106,6 +106,9 @@ fn notice(window: &mut Window) -> String {
 
 /// Opens the list of Jump Hosts in the form and returns what it offers.
 fn open_choices(window: &mut Window) -> Vec<String> {
+    // Only the key brings the field into view.
+    window.focus("forward-agent");
+    window.press("tab");
     window.click("choose-jump-host");
     window.advance_clock(Duration::ZERO);
     choices(window)

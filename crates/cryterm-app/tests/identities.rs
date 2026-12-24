@@ -316,6 +316,32 @@ async fn gives_a_host_either_an_identity_or_a_login_of_its_own(cx: &mut TestAppC
     );
 }
 
+/// Whatever the Area has shown last, the way leads to the Identities.
+#[gpui_kit::test]
+async fn leads_to_the_identities_from_the_view_of_the_host_keys(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Keys");
+    window.click("show-known-keys");
+    show_hosts(&mut window);
+    press(&mut window, "new-host");
+    window.input("atlas");
+    fill(&mut window, "host-address", "192.0.2.7");
+    use_identity(&mut window);
+    choose(&mut window, "choose-identity", 0);
+    assert_eq!(window.label("identity-form-title").unwrap(), "New identity");
+    window.input("admin");
+    fill(&mut window, "identity-user", "root");
+    window.press("enter");
+    assert_eq!(names(&mut window), ["admin*"]);
+
+    window.click("show-known-keys");
+    show_hosts(&mut window);
+    choose(&mut window, "choose-identity", 0);
+    press(&mut window, "save-host");
+    press(&mut window, "show-identity");
+    assert_eq!(names(&mut window), ["admin*"]);
+}
+
 #[gpui_kit::test]
 async fn makes_an_identity_for_a_host_that_is_being_made(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;

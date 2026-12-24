@@ -82,16 +82,16 @@ const KEY_COLUMNS: [ListColumn; 4] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeysSelection {
-    Key(KeyId),
-    Identity(IdentityId),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeysView {
     MyKeys,
     HostKeys,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeysSelection {
+    Key(KeyId),
+    Identity(IdentityId),
 }
 
 /// The Area that shows all Identities and SSH keys, and in another view the
@@ -267,8 +267,8 @@ impl KeysArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.view = KeysView::MyKeys;
         let selection = KeysSelection::Identity(id);
+        self.show_my_keys(cx);
         if self.go_to(Next::Select(selection), window, cx) {
             self.focus_row(selection, window, cx);
         }
@@ -276,7 +276,7 @@ impl KeysArea {
 
     /// Opens the form for a new Identity, with the same exception.
     pub(crate) fn new_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.view = KeysView::MyKeys;
+        self.show_my_keys(cx);
         self.go_to(Next::NewIdentity, window, cx);
     }
 
@@ -924,7 +924,7 @@ fn section(
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shows_my_keys = self.view == KeysView::MyKeys;
-        let filter = (!shows_my_keys).then(|| {
+        let filter = (self.view == KeysView::HostKeys).then(|| {
             let filter = self
                 .host_keys
                 .update(cx, |host_keys, cx| host_keys.filter(cx));

@@ -323,8 +323,8 @@ impl HostForm {
         let wrong = [
             self.problems.address.map(|_| self.address.focus_handle(cx)),
             self.problems.port.map(|_| self.port.focus_handle(cx)),
-            (!tags_are_fine).then(|| self.tags.focus_handle(cx)),
             wrong_login.map(|field| field.focus_handle(cx)),
+            (!tags_are_fine).then(|| self.tags.focus_handle(cx)),
             self.problems.note.map(|_| self.note.focus_handle(cx)),
         ];
         let first_wrong = wrong.into_iter().flatten().next();
@@ -687,6 +687,16 @@ impl Render for HostForm {
                 .children(port.map(|text| named_problem("port-problem", text)))
                 .into_any_element(),
             labelled(
+                "Group",
+                input("Group", &self.group)
+                    .id("host-group")
+                    .when_some(self.group_menu(cx), Input::suffix),
+            )
+            .into_any_element(),
+            labelled("Login", self.login_choice(cx)).into_any_element(),
+            login,
+            self.forwarding(cx).into_any_element(),
+            labelled(
                 "Connect through",
                 Select::new(&self.jump_host_menu)
                     .id("choose-jump-host")
@@ -695,17 +705,7 @@ impl Render for HostForm {
                     .disabled(is_saving),
             )
             .into_any_element(),
-            labelled(
-                "Group",
-                input("Group", &self.group)
-                    .id("host-group")
-                    .when_some(self.group_menu(cx), Input::suffix),
-            )
-            .into_any_element(),
             labelled("Tags", self.tags.clone()).into_any_element(),
-            labelled("Login", self.login_choice(cx)).into_any_element(),
-            login,
-            self.forwarding(cx).into_any_element(),
             labelled(
                 "Note",
                 div()

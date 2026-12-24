@@ -94,8 +94,8 @@ fn choose_in_menu(window: &mut Window, position: usize) {
 
 /// The field is below what the form shows at first.
 fn focus_note(window: &mut Window) {
-    window.focus("forward-agent");
-    window.press("tab");
+    window.focus("save-host");
+    window.press("shift-tab");
 }
 
 fn fill_form_dialog(window: &mut Window, text: &str) {
@@ -187,7 +187,7 @@ async fn spells_a_tag_as_it_exists_already(cx: &mut TestAppContext) {
     let mut window = Window::open_with(hosts, cx).await;
     select(&mut window, "atlas");
     window.click("edit-host");
-    window.click("host-tags");
+    window.focus("host-tags");
     window.input("PROD,backup,New,");
     window.input("we");
     // Only what the Host does not have yet is suggested, and it takes the place of
@@ -355,7 +355,7 @@ async fn changes_no_tag_if_it_cannot_be_saved(cx: &mut TestAppContext) {
 
     select(&mut window, "atlas");
     window.click("edit-host");
-    window.click("host-tags");
+    window.focus("host-tags");
     window.input("web,");
     focus_note(&mut window);
     window.input("in the cellar");
@@ -380,6 +380,7 @@ async fn saves_only_the_tags_that_were_changed_in_the_form(cx: &mut TestAppConte
     choose_for_tag(&mut window, "atlas", 0, 0);
     fill_form_dialog(&mut window, "www");
     choose_for_tag(&mut window, "atlas", 2, 1);
+    focus_note(&mut window);
     window.draw();
     window.update(|window, cx| {
         let mut field = window.within("host-tags-field");
@@ -397,7 +398,7 @@ async fn tells_what_is_too_long(cx: &mut TestAppContext) {
     let mut window = Window::open_with(vec![host("atlas", &[], &key)], cx).await;
     select(&mut window, "atlas");
     window.click("edit-host");
-    window.click("host-tags");
+    window.focus("host-tags");
     let (longest, too_long) = ("ä".repeat(50), "ä".repeat(51));
     window.input(&format!("{longest},{too_long}"));
     focus_note(&mut window);
@@ -423,7 +424,7 @@ async fn tells_what_is_too_long(cx: &mut TestAppContext) {
 
     // The cursor stays where the user shortens the first of two.
     window.click("edit-host");
-    window.click("host-tags");
+    window.focus("host-tags");
     let (first, second) = ("a".repeat(52), "b".repeat(51));
     window.input(&format!("{first},{second}"));
     window.press("home");
