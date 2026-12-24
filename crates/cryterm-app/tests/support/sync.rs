@@ -135,6 +135,8 @@ impl TestSync {
     pub fn another_device(&self, first: &TestDevice) -> (TestDevice, TestKeyStore) {
         let mut device = self.runtime.block_on(TestDevice::another(first));
         device.change(|contents| contents.settings.auto_lock = AutoLock::Never);
+        // Otherwise what is still on its way changes what the test looks at.
+        self.runtime.block_on(first.wait_until_equal(&device));
         let id = device.with_vault(|vault| vault.id());
         let key = self.runtime.block_on(device.quit());
         let store = TestKeyStore::default();
