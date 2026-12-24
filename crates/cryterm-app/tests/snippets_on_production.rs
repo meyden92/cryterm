@@ -237,6 +237,26 @@ async fn takes_no_held_enter_for_an_answer(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn shows_the_line_that_the_snippet_goes_into(cx: &mut TestAppContext) {
+    let host = LoginHost::new("snippets-production-line", PASSWORD);
+    let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;
+    select(&mut window, "load");
+    let mut line = "$ rm".to_owned();
+    host.write(&line);
+    for button in ["insert-snippet", "run-snippet"] {
+        window.click(button);
+        // The host can still show what was typed before.
+        host.write(" -rf");
+        line += " -rf";
+        window.wait_until("the dialog shows the line", |window| {
+            window.label("snippet-line").as_ref() == Some(&line)
+        });
+        assert_eq!(window.label("snippet-preview").unwrap(), "uptime");
+        window.press("escape");
+    }
+}
+
+#[gpui_kit::test]
 async fn waits_for_the_answer_to_an_open_question(cx: &mut TestAppContext) {
     let host = LoginHost::new("snippets-production-question", PASSWORD);
     let mut window = open(&host, vec![snippet("load", "uptime")], cx).await;

@@ -78,7 +78,7 @@ On such a host, the app holds back what is easily sent by mistake, and a bar abo
 
 Settings > Production hosts lists all patterns that come with the app, and there you add your own. The words of a pattern have to be in the command in this order, in upper or lower case. `*` stands for any characters within a word, and alone for any number of words: `git push * --force` matches `git push origin main --force`.
 
-A [snippet](#snippets) needs the same confirmation there, whether you insert it or run it and whatever it does. On several hosts, you confirm it once for all of them. If a host is marked only while it is still connecting, the snippet does not run there, and its terminal says so.
+A [snippet](#snippets) needs the same confirmation there, whether you insert it or run it and whatever it does. The dialog also shows the line in the terminal that it goes into, because a command you have begun there runs together with it. On several hosts, you confirm it once for all of them. If a host is marked only while it is still connecting, the snippet does not run there, and its terminal says so.
 
 This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice:
 
