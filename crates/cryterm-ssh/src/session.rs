@@ -1,4 +1,4 @@
-use std::{future::pending, mem, pin::pin, sync::Arc, time::Duration};
+use std::{future::pending, iter, mem, pin::pin, sync::Arc, time::Duration};
 
 use russh::{
     Channel, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty,
@@ -21,9 +21,12 @@ use crate::{
     transport::{Lease, Transport},
 };
 
-/// Output that waits for the owner, in chunks of up to 32 KiB. When it is
-/// full, the session stops reading, which slows down the Host.
+/// Events that wait for the owner.
 const EVENT_BUFFER: usize = 1;
+
+/// How many bytes of output to collect for the next event. From then on the
+/// session stops reading, which slows down the Host.
+const OUTPUT_BUFFER: usize = 32 * 1024;
 
 /// Inputs that wait for the Host. A paste is a single one.
 const INPUT_BUFFER: usize = 4096;
@@ -570,37 +573,46 @@ enum End {
     Vanished { exit_status: Option<u32> },
 }
 
+/// Passes on what the shell sends. What arrives while the owner is busy becomes
+/// one event, because a Host may send its output in thousands of tiny packets.
 async fn forward_output(
     output: &mut ChannelReadHalf,
-    mut forwarding_refused: bool,
+    forwarding_refused: bool,
     events: &mpsc::Sender<SessionEvent>,
 ) -> End {
-    let mut exit_status = None;
-    let mut event = SessionEvent::Connected;
-    loop {
+    let refused = forwarding_refused.then_some(SessionEvent::ForwardingRefused);
+    for event in iter::once(SessionEvent::Connected).chain(refused) {
         if events.send(event).await.is_err() {
             return End::Closed(EndReason::ClosedByUser);
         }
-        if mem::take(&mut forwarding_refused) {
-            event = SessionEvent::ForwardingRefused;
-            continue;
-        }
-        event = loop {
-            match output.wait().await {
+    }
+    let mut exit_status = None;
+    let mut waiting = Vec::new();
+    let end = loop {
+        select! {
+            room = events.reserve(), if !waiting.is_empty() => match room {
+                Ok(room) => room.send(SessionEvent::Output(mem::take(&mut waiting))),
+                Err(_) => return End::Closed(EndReason::ClosedByUser),
+            },
+            message = output.wait(), if waiting.len() < OUTPUT_BUFFER => match message {
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                    break SessionEvent::Output(data.into());
+                    waiting.extend_from_slice(&data);
                 }
                 Some(ChannelMsg::ExitStatus {
                     exit_status: status,
                 }) => exit_status = Some(status),
                 Some(ChannelMsg::Close) => {
-                    return End::Closed(EndReason::ClosedByHost { exit_status });
+                    break End::Closed(EndReason::ClosedByHost { exit_status });
                 }
                 Some(_) => {}
-                None => return End::Vanished { exit_status },
-            }
-        };
+                None => break End::Vanished { exit_status },
+            },
+        }
+    };
+    if !waiting.is_empty() && events.send(SessionEvent::Output(waiting)).await.is_err() {
+        return End::Closed(EndReason::ClosedByUser);
     }
+    end
 }
 
 /// Sends input, and replies while there is none, until it is dropped. That the connection is gone shows in the
