@@ -1,0 +1,194 @@
+//! What a synced Vault keeps beside its entries, and the part of it that goes to
+//! the Sync Server.
+
+use std::{collections::HashMap, time::SystemTime};
+
+use cryterm_sync_protocol::{
+    Blob, DeviceId, DeviceToken, KeyGeneration, PublicKey, StateId, UnlockSecret, VaultId,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    contents::{Contents, Host, Identity, KnownHost, SshKey},
+    device_key::DevicePrivateKey,
+    hex, hide_in_debug,
+    history::{Change, Conflict},
+    secret::{RecoveryCode, VaultKey},
+};
+
+/// A device that has the Vault, or had it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    pub id: DeviceId,
+    pub name: String,
+    pub public_key: PublicKey,
+    pub added_at: SystemTime,
+    /// How often this device has sent the Vault. Only the device itself counts
+    /// on.
+    pub pushes: u64,
+    pub removed: Option<Removal>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    pub at: SystemTime,
+    pub kind: RemovalKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemovalKind {
+    Removed,
+    /// Somebody else may have it, so the Vault got a new key.
+    Lost,
+}
+
+/// How a device that has nothing else gets at the key of the Vault with the
+/// Recovery Code.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRecord {
+    /// The key, encrypted with the code.
+    pub envelope: Blob,
+    /// SHA-256 of the [`RecoveryProof`](cryterm_sync_protocol::RecoveryProof).
+    #[serde(with = "hex")]
+    pub proof_hash: [u8; 32],
+}
+
+/// What only this device knows about its sync.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncRecord {
+    pub token: DeviceToken,
+    pub private_key: DevicePrivateKey,
+    pub unlock_secret: UnlockSecret,
+    /// The last state that this device and the Sync Server had in common.
+    pub base: Option<Base>,
+    /// Sent, but not answered yet.
+    pub sent: Option<Shared>,
+    /// A new key that the Sync Server may not have accepted yet.
+    pub pending_key: Option<PendingKey>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Base {
+    pub state: StateId,
+    pub shared: Shared,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingKey {
+    pub key: VaultKey,
+    pub generation: KeyGeneration,
+    pub recovery_code: RecoveryCode,
+}
+
+/// The key of a Vault as a device gets it that joins its sync.
+pub struct JoinedKey {
+    pub vault_id: VaultId,
+    pub generation: KeyGeneration,
+    pub key: VaultKey,
+}
+
+/// The part of [`Contents`] that all devices share. It says nothing about when
+/// an entry was last used.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    pub hosts: Vec<Host>,
+    pub identities: Vec<Identity>,
+    pub keys: Vec<SshKey>,
+    pub known_hosts: Vec<KnownHost>,
+    pub devices: Vec<Device>,
+    pub conflicts: Vec<Conflict>,
+    pub history: Vec<Change>,
+    pub recovery: Option<RecoveryRecord>,
+}
+
+impl SyncRecord {
+    pub(crate) fn shared_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
+        let base = self.base.as_mut().map(|base| &mut base.shared);
+        base.into_iter().chain(&mut self.sent)
+    }
+}
+
+impl Contents {
+    pub fn shared(&self) -> Shared {
+        // Without `..`, so that no new field is forgotten here.
+        let Self {
+            hosts,
+            identities,
+            keys,
+            known_hosts,
+            settings: _,
+            devices,
+            conflicts,
+            history,
+            recovery,
+            sync: _,
+            unconfirmed_recovery_code: _,
+        } = self;
+        let mut shared = Shared {
+            hosts: hosts.clone(),
+            identities: identities.clone(),
+            keys: keys.clone(),
+            known_hosts: known_hosts.clone(),
+            devices: devices.clone(),
+            conflicts: conflicts.clone(),
+            history: history.clone(),
+            recovery: recovery.clone(),
+        };
+        for host in &mut shared.hosts {
+            host.last_used = None;
+        }
+        for key in &mut shared.keys {
+            key.last_used = None;
+        }
+        shared
+    }
+
+    /// Replaces what is shared. When an entry was last used on this device stays.
+    pub fn set_shared(&mut self, shared: Shared) {
+        let Shared {
+            hosts,
+            identities,
+            keys,
+            known_hosts,
+            devices,
+            conflicts,
+            history,
+            recovery,
+        } = shared;
+        let old_hosts = std::mem::replace(&mut self.hosts, hosts);
+        let old_keys = std::mem::replace(&mut self.keys, keys);
+        self.identities = identities;
+        self.known_hosts = known_hosts;
+        self.devices = devices;
+        self.conflicts = conflicts;
+        self.history = history;
+        self.recovery = recovery;
+
+        let last_used: HashMap<_, _> = old_hosts.iter().map(|h| (h.id, h.last_used)).collect();
+        for host in &mut self.hosts {
+            host.last_used = last_used.get(&host.id).copied().flatten();
+        }
+        let last_used: HashMap<_, _> = old_keys.iter().map(|k| (k.id, k.last_used)).collect();
+        for key in &mut self.keys {
+            key.last_used = last_used.get(&key.id).copied().flatten();
+        }
+    }
+}
+
+hide_in_debug!(
+    Device,
+    Removal,
+    RecoveryRecord,
+    SyncRecord,
+    Base,
+    PendingKey,
+    JoinedKey,
+    Shared
+);
