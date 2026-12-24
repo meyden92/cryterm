@@ -199,6 +199,30 @@ async fn keeps_new_changed_and_deleted_identities_after_a_restart(cx: &mut TestA
     assert!(window.is_there("no-identities"));
 }
 
+/// The user deletes the chosen key for good while the form is open.
+#[gpui_kit::test]
+async fn saves_no_key_that_is_gone_by_then(cx: &mut TestAppContext) {
+    let gone = key("gone").named("vanishes");
+    let mut window = Window::open_with(vec![host("atlas", &gone)], cx).await;
+    window.click_area("Keys");
+    for button in ["new-identity", "edit-identity"] {
+        press(&mut window, button);
+        if button == "new-identity" {
+            window.input("admin");
+            fill(&mut window, "identity-user", "root");
+        }
+        choose(&mut window, "choose-key", 1);
+        assert_eq!(window.label("choose-key").unwrap(), "Key: vanishes");
+        let id = gone.id;
+        let keys = contents(&mut window, |contents| contents.keys.clone());
+        change(&mut window, move |contents| contents.purge_key(id));
+        press(&mut window, "save-identity");
+        assert!(!window.is_there("identity-form-title"));
+        assert_eq!(stored_identities(&mut window)[0].login.key, None);
+        change(&mut window, move |contents| contents.keys = keys);
+    }
+}
+
 /// Among them the password, which the form does not show.
 #[gpui_kit::test]
 async fn changes_only_what_was_changed_in_the_form(cx: &mut TestAppContext) {
