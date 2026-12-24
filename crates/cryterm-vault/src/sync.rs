@@ -4,13 +4,16 @@
 use std::{collections::HashMap, time::SystemTime};
 
 use cryterm_sync_protocol::{
-    Blob, DeviceId, DeviceToken, KeyGeneration, PublicKey, StateId, UnlockSecret, VaultId,
+    Blob, DeviceId, DeviceToken, KeyGeneration, PublicKey, RecoveryProof, ServerAddress, StateId,
+    UnlockSecret, VaultId,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     contents::{Contents, Host, Identity, KnownHost, SshKey, sealed_secrets_mut},
     crypto::SealedSecret,
+    crypto::{random, recovery_proof},
     device_key::DevicePrivateKey,
     hex, hide_in_debug,
     history::{Change, Conflict},
@@ -87,6 +90,31 @@ pub struct PendingKey {
     pub recovery_code: RecoveryCode,
 }
 
+/// What a device chooses for itself before it signs in for the first time.
+pub struct DeviceKeys {
+    pub id: DeviceId,
+    pub private_key: DevicePrivateKey,
+    pub unlock_secret: UnlockSecret,
+}
+
+impl DeviceKeys {
+    pub fn random() -> Self {
+        Self {
+            id: DeviceId(*random()),
+            private_key: DevicePrivateKey::random(),
+            unlock_secret: UnlockSecret::new(*random()),
+        }
+    }
+}
+
+/// What this device needs for its sync once it has signed in.
+pub struct JoinSync {
+    pub server: ServerAddress,
+    pub device_name: String,
+    pub keys: DeviceKeys,
+    pub token: DeviceToken,
+}
+
 /// The key of a Vault as a device gets it that joins its sync.
 pub struct JoinedKey {
     pub vault_id: VaultId,
@@ -107,6 +135,21 @@ pub struct Shared {
     pub conflicts: Vec<Conflict>,
     pub history: Vec<Change>,
     pub recovery: Option<RecoveryRecord>,
+}
+
+impl RecoveryCode {
+    /// Shows the Sync Server that the user knows the code.
+    pub fn proof(&self, vault_id: VaultId) -> RecoveryProof {
+        recovery_proof(self, vault_id)
+    }
+
+    pub(crate) fn record(&self, joined: &JoinedKey) -> RecoveryRecord {
+        let proof = self.proof(joined.vault_id);
+        RecoveryRecord {
+            envelope: self.seal(joined),
+            proof_hash: Sha256::digest(proof.expose()).into(),
+        }
+    }
 }
 
 impl SyncRecord {
@@ -202,6 +245,8 @@ hide_in_debug!(
     SyncRecord,
     Base,
     PendingKey,
+    DeviceKeys,
+    JoinSync,
     JoinedKey,
     Shared
 );
