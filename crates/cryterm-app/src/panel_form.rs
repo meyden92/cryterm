@@ -3,6 +3,16 @@
 use cryterm_ui::{SectionHeading, tokens};
 use gpui_kit::{Div, IntoElement, component::scroll::ScrollableElement, div, prelude::*};
 
+use crate::vault_form::named_problem;
+
+/// The name of the main button.
+pub(crate) fn save_label(is_gone: bool) -> &'static str {
+    match is_gone {
+        true => "Save as new",
+        false => "Save",
+    }
+}
+
 /// A field with its name above.
 pub(crate) fn labelled(label: &'static str, field: impl IntoElement) -> Div {
     div()
@@ -18,9 +28,11 @@ pub(crate) fn labelled(label: &'static str, field: impl IntoElement) -> Div {
         .child(field)
 }
 
-/// The whole form, whose buttons stay in reach while the fields scroll.
+/// The whole form, whose buttons stay in reach while the fields scroll. `gone` tells
+/// that what it changes does not exist any more.
 pub(crate) fn panel_form(
     title: SectionHeading,
+    gone: Option<&'static str>,
     fields: impl IntoIterator<Item = impl IntoElement>,
     save: impl IntoElement,
     cancel: impl IntoElement,
@@ -40,6 +52,7 @@ pub(crate) fn panel_form(
         .flex_col()
         .gap(tokens::SPACE_L)
         .child(title)
+        .children(gone.map(|text| named_problem("entry-gone", text)))
         .child(
             div()
                 .flex_1()

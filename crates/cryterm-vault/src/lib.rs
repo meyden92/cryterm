@@ -30,7 +30,7 @@ pub use contents::{
     Settings, SshKey,
 };
 pub use crypto::{KdfCost, SealedSecret};
-pub use cryterm_sync_protocol::VaultId;
+pub use cryterm_sync_protocol::{DeviceId, VaultId};
 pub use device_key::DevicePrivateKey;
 pub use file::{Protection, SealedError};
 pub use history::{

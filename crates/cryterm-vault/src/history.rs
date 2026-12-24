@@ -124,17 +124,22 @@ impl EntryValue {
         }
     }
 
+    /// `None` if this is another detail.
+    fn deleted_at(&self) -> Option<Option<SystemTime>> {
+        match self {
+            Self::Host(_, HostValue::DeletedAt(at))
+            | Self::Identity(_, IdentityValue::DeletedAt(at))
+            | Self::Key(_, KeyValue::DeletedAt(at)) => Some(*at),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_deletion(&self) -> bool {
-        matches!(
-            self,
-            Self::Host(_, HostValue::DeletedAt(_))
-                | Self::Identity(_, IdentityValue::DeletedAt(_))
-                | Self::Key(_, KeyValue::DeletedAt(_))
-        )
+        self.deleted_at().is_some()
     }
 
     /// Whether both are the same detail of the same entry.
-    pub(crate) fn is_same_detail(&self, other: &Self) -> bool {
+    pub fn is_same_detail(&self, other: &Self) -> bool {
         self.entry() == other.entry()
             && match (self, other) {
                 (Self::Host(_, own), Self::Host(_, other)) => {
@@ -448,11 +453,17 @@ impl Contents {
         if let Some(next) = later.find(|value| is_same_detail(value)) {
             return Some(next.clone());
         }
-        let entry = change.before.entry();
+        self.current_value(&change.before)
+    }
+
+    /// What applies now for the detail that `value` is about. `None` if its entry
+    /// does not exist.
+    pub fn current_value(&self, value: &EntryValue) -> Option<EntryValue> {
+        let entry = value.entry();
         let now = values_of(&self.hosts, entry)
             .or_else(|| values_of(&self.identities, entry))
             .or_else(|| values_of(&self.keys, entry))?;
-        now.into_iter().find(is_same_detail)
+        now.into_iter().find(|now| now.is_same_detail(value))
     }
 
     /// Whether everything that the value refers to still exists, as
@@ -500,6 +511,24 @@ impl Contents {
             before,
         }));
         drop_oldest(&mut self.history);
+    }
+
+    /// Ends the Conflicts whose other value applies by now, such as after the user has
+    /// typed it.
+    pub(crate) fn end_settled_conflicts(&mut self, key: &VaultKey) {
+        let is_settled = |conflict: &Conflict| {
+            let now = self.current_value(&conflict.other);
+            now.is_some_and(
+                |now| match (now.deleted_at(), conflict.other.deleted_at()) {
+                    // The time does not matter.
+                    (Some(now), Some(other)) => now.is_some() == other.is_some(),
+                    _ => now.means_same(&conflict.other, Some(key)),
+                },
+            )
+        };
+        let mut conflicts = self.conflicts.clone();
+        conflicts.retain(|conflict| !is_settled(conflict));
+        self.conflicts = conflicts;
     }
 
     /// Drops the History and the Conflicts of an entry that no longer exists.
