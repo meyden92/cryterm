@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use cryterm_sync::{Connection, Method, Stopped, SyncStatus};
+use cryterm_sync::{Connection, Method, Stopped, SyncStatus, Unreachable};
 use cryterm_sync_protocol::{Pushed, ServerAddress};
 use cryterm_sync_testing::{TestDevice, TestProvider, TestServer};
 use cryterm_vault::{Contents, EntryValue, Host, HostId, HostLogin, HostValue, Login, Protection};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 async fn server() -> (TestProvider, TestServer) {
     let provider = TestProvider::start().await;
@@ -57,8 +57,8 @@ fn pushes(device: &TestDevice) -> u64 {
 #[ignore = "needs Docker"]
 async fn a_change_appears_on_the_other_device_within_two_seconds() {
     let (_provider, server) = server().await;
-    let first = TestDevice::first(&server).await;
-    let second = TestDevice::another(&first).await;
+    let mut first = TestDevice::first(&server).await;
+    let mut second = TestDevice::another(&first).await;
     first.wait_until_equal(&second).await;
     assert_eq!(first.contents().devices.len(), 2);
 
@@ -74,6 +74,8 @@ async fn a_change_appears_on_the_other_device_within_two_seconds() {
         }
     }
     first.wait_until_equal(&second).await;
+    first.wait_until_up_to_date().await;
+    second.wait_until_up_to_date().await;
 
     // After that there is silence.
     let before = (first.contents(), second.contents());
@@ -174,6 +176,185 @@ async fn what_changes_offline_arrives_afterwards() {
     first.wait_until_equal(&second).await;
     assert_eq!(names(&first.contents()), ["boathouse", "gatehouse"]);
     first.wait_until_up_to_date().await;
+}
+
+/// The user changes the same field again before the device gets to know that the first
+/// change has arrived.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn a_lost_answer_makes_no_conflict() {
+    let (_provider, server) = server().await;
+    let mut first = TestDevice::before_first_contact(&server).await;
+    first.change(|contents| contents.hosts.push(host("gatehouse")));
+    server.swallow_next_answer();
+    first.start();
+    first.wait_until_up_to_date().await;
+    let second = TestDevice::another(&first).await;
+    first.wait_until_equal(&second).await;
+
+    let port = |device: &TestDevice| device.contents().hosts[0].port;
+    server.swallow_next_answer();
+    first.change(|contents| contents.hosts[0].port = 2022);
+    while port(&second) != 2022 {
+        sleep(Duration::from_millis(5)).await;
+    }
+    let is_sent = |contents: Contents| contents.sync.unwrap().sent.is_some();
+    assert!(is_sent(first.contents()), "the answer was lost");
+    first.change(|contents| contents.hosts[0].port = 2222);
+    first.wait_until_equal(&second).await;
+    let contents = second.contents();
+    assert_eq!(contents.hosts[0].port, 2222);
+    assert!(contents.conflicts.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn does_not_replace_what_it_cannot_read() {
+    let (_provider, server) = server().await;
+    let mut device = TestDevice::first(&server).await;
+    device.change(|contents| contents.hosts.push(host("gatehouse")));
+    device.wait_until_up_to_date().await;
+    let before = pushes(&device);
+    // The version comes first.
+    for (position, is_newer) in [(0, true), (100, false)] {
+        device.crash().await;
+        server.flip_byte_of_vaults(position).await;
+        device.start();
+        if is_newer {
+            assert_eq!(device.stopped().await, Stopped::UpdateApp);
+        } else {
+            let has_problem = |status: &SyncStatus| {
+                let reason = Unreachable::ServerProblem;
+                matches!(status, SyncStatus::Offline { reason: why, .. } if *why == reason)
+            };
+            device.status.wait_for(has_problem).await.unwrap();
+        }
+        device.change(|contents| contents.hosts[0].port += 1);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(pushes(&device), before);
+        server.flip_byte_of_vaults(position).await;
+    }
+    device.crash().await;
+    device.start();
+    device.wait_until_up_to_date().await;
+    assert_eq!(pushes(&device), before + 1);
+    let second = TestDevice::another(&device).await;
+    assert_eq!(second.contents().hosts[0].port, 24);
+}
+
+/// The devices have been offline since different moments, and come back in every order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn an_old_backup_of_the_server_costs_nothing() {
+    let (_provider, mut server) = server().await;
+    let first = TestDevice::first(&server).await;
+    first.change(|contents| contents.hosts.push(host("gatehouse")));
+    let second = TestDevice::another(&first).await;
+    let third = TestDevice::another(&second).await;
+    let mut devices = [first, second, third];
+    let mut expected = vec!["gatehouse".to_owned()];
+    for (round, order) in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for other in &devices[1..] {
+            devices[0].wait_until_equal(other).await;
+        }
+        let backup = server.snapshot().await;
+        let port = 2000 + round as u16;
+        let mut add = |device: &TestDevice, name: String| {
+            device.change(|contents| contents.hosts.push(host(&name)));
+            expected.push(name);
+        };
+        for (number, latest) in [(0, 2), (1, 1)] {
+            add(&devices[number], format!("host-{round}-{number}"));
+            devices[number].change(|contents| contents.hosts[0].port = port + 100);
+            devices[0].wait_until_equal(&devices[latest]).await;
+            devices[latest].go_offline().await;
+        }
+        devices[0].change(|contents| contents.hosts[0].port = port);
+        devices[0].wait_until_up_to_date().await;
+        devices[0].go_offline().await;
+        server.roll_back_to(&backup).await;
+        // One that nobody else has seen.
+        add(&devices[order[2]], format!("host-{round}-offline"));
+
+        for number in order {
+            devices[number].go_online().await;
+            // Would otherwise wait longer and longer before it connects again.
+            devices[number].crash().await;
+            devices[number].start();
+            devices[number].wait_until_up_to_date().await;
+        }
+        for other in &devices[1..] {
+            devices[0].wait_until_equal(other).await;
+        }
+        let contents = devices[0].contents();
+        expected.sort();
+        assert_eq!(names(&contents), expected, "{order:?}");
+        assert_eq!(contents.hosts[0].port, port, "{order:?}");
+        assert!(contents.conflicts.is_empty(), "{order:?}");
+    }
+}
+
+/// Such as by a reverse proxy that ends every connection after a while.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn comes_back_at_once_if_a_connection_that_works_is_cut() {
+    let (_provider, server) = server().await;
+    let mut device = TestDevice::first(&server).await;
+    for _ in 0..3 {
+        sleep(Duration::from_secs(11)).await;
+        server.cut_connections();
+        let is_offline = |status: &SyncStatus| matches!(status, SyncStatus::Offline { .. });
+        device.status.wait_for(is_offline).await.unwrap();
+        let cut = Instant::now();
+        device.wait_until_up_to_date().await;
+        assert!(cut.elapsed() < Duration::from_millis(1500));
+    }
+}
+
+/// Such as by a proxy that is not made for connections that stay open.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker"]
+async fn waits_longer_if_every_connection_is_cut_at_once() {
+    let (_provider, server) = server().await;
+    let mut device = TestDevice::first(&server).await;
+    let mut pause = Duration::ZERO;
+    for _ in 0..4 {
+        server.cut_connections();
+        let is_offline = |status: &SyncStatus| matches!(status, SyncStatus::Offline { .. });
+        device.status.wait_for(is_offline).await.unwrap();
+        let cut = Instant::now();
+        device.wait_until_up_to_date().await;
+        pause = cut.elapsed();
+    }
+    assert!(pause > Duration::from_secs(3));
+}
+
+/// The connections from before are dead then, and nobody tells the device.
+#[tokio::test]
+#[ignore = "needs Docker"]
+async fn connects_anew_once_the_computer_has_slept() {
+    let (_provider, server) = server().await;
+    let first = TestDevice::first(&server).await;
+    let second = TestDevice::another(&first).await;
+    second.stop_answers();
+    // Longer than any pause without a sleep. Nothing goes on in the runtime meanwhile.
+    std::thread::sleep(Duration::from_secs(16));
+    second.answer_again();
+    first.change(|contents| contents.hosts.push(host("gatehouse")));
+    let equal = first.wait_until_equal(&second);
+    timeout(Duration::from_secs(8), equal)
+        .await
+        .expect("it notices");
 }
 
 /// Whether the app crashes before the Vault is on the Sync Server, or before it

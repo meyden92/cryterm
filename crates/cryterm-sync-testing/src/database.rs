@@ -38,6 +38,43 @@ impl Database {
         let (server, _) = url.rsplit_once('/').expect("a URL with a database");
         format!("{server}/{}", self.name)
     }
+
+    /// Returns the schema with the copies.
+    pub async fn copy_tables(&self) -> String {
+        let schema = format!("copy_{:032x}", u128::from_ne_bytes(random()));
+        let mut copy = format!("CREATE SCHEMA {schema};");
+        for table in self.tables().await {
+            copy += &format!("CREATE TABLE {schema}.{table} AS TABLE public.{table};");
+        }
+        self.run(copy).await;
+        schema
+    }
+
+    pub async fn restore_tables(&self, schema: &str) {
+        // Leaves out the checks of the foreign keys, so the order does not matter.
+        let mut restore = "SET LOCAL session_replication_role = replica;".to_owned();
+        for table in self.tables().await {
+            restore += &format!(
+                "DELETE FROM public.{table};
+                 INSERT INTO public.{table} OVERRIDING SYSTEM VALUE TABLE {schema}.{table};"
+            );
+        }
+        self.run(restore).await;
+    }
+
+    async fn tables(&self) -> Vec<String> {
+        let tables = "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public'";
+        let tables = sqlx::query_scalar(tables).fetch_all(&self.pool).await;
+        tables.expect("Postgres answers")
+    }
+
+    /// Several statements at once are one transaction.
+    async fn run(&self, statements: String) {
+        sqlx::raw_sql(AssertSqlSafe(statements))
+            .execute(&self.pool)
+            .await
+            .expect("Postgres runs the statements");
+    }
 }
 
 impl Drop for Database {

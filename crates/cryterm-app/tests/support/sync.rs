@@ -64,6 +64,21 @@ impl TestSync {
         self.runtime.block_on(device.is_removed());
     }
 
+    /// The Sign-in Service no longer lets the user in, and everyone connects anew.
+    pub fn sign_out(&self, device: &TestDevice) {
+        self.runtime.block_on(device.is_signed_out());
+        self.server.cut_connections();
+    }
+
+    /// Also cuts off an app that has the folder of this device.
+    pub fn go_offline(&self, device: &mut TestDevice) {
+        self.runtime.block_on(device.go_offline());
+    }
+
+    pub fn go_online(&self, device: &mut TestDevice) {
+        self.runtime.block_on(device.go_online());
+    }
+
     /// The server gives this device something else than what opens its Vault.
     pub fn give_another_unlock_secret(&self, device: &TestDevice) {
         self.runtime.block_on(device.gets_another_unlock_secret());

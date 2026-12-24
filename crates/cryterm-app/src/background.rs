@@ -9,6 +9,9 @@ use tokio::sync::{mpsc, watch};
 /// Password takes about a second.
 pub(crate) const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long it waits for the sync. What the user has changed is saved already.
+pub(crate) const SYNC_QUIT_LIMIT: Duration = Duration::from_secs(2);
+
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// Runs jobs one after the other in the order of the calls. The jobs it has

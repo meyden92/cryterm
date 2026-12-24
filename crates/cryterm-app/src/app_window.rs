@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
     Sessions, SyncState, VaultEvent, VaultPhase, VaultState,
-    background::QUIT_LIMIT,
+    background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
     command_palette,
@@ -34,6 +34,7 @@ use crate::{
     settings_area::SettingsArea,
     setup::Setup,
     side_panel::{SidePanel, Subject},
+    sync_indicator::SyncIndicator,
     vault_state::{KeyProblem, explain},
 };
 
@@ -87,7 +88,7 @@ pub struct AppWindow {
     /// The Command Palette while it is open.
     palette: Option<DialogId>,
     close_question: Option<CloseQuestion>,
-    /// The user wants to quit while [`Self::has_to_wait`]. Ends the wait.
+    /// The user wants to quit while [`Self::has_to_wait`] or the sync. Ends the wait.
     closing: Option<Task<()>>,
     /// The user has just locked the open Vault with [`Command::Lock`].
     is_locked_by_hand: bool,
@@ -98,7 +99,8 @@ pub struct AppWindow {
     revealed: Option<EntityId>,
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
-    _subscriptions: [Subscription; 4],
+    sync_indicator: Entity<SyncIndicator>,
+    _subscriptions: [Subscription; 6],
 }
 
 impl AppWindow {
@@ -110,6 +112,7 @@ impl AppWindow {
         let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let sync = cx.new(|cx| SyncState::new(vault.clone(), cx));
+        let sync_indicator = cx.new(|cx| SyncIndicator::new(sync.clone(), cx));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let app_window = app_window.clone();
@@ -152,7 +155,12 @@ impl AppWindow {
                 }),
                 cx.subscribe_in(&vault, window, Self::handle_vault_event),
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
+                cx.observe(&sync_indicator, |_, _, cx| cx.notify()),
+                cx.observe_in(&sync, window, |app_window, _, window, cx| {
+                    app_window.finish_closing(window, cx);
+                }),
             ],
+            sync_indicator,
             hosts,
             identities,
             sessions,
@@ -168,12 +176,19 @@ impl AppWindow {
     /// Changes to the screen that belongs to the state of the Vault.
     fn follow_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_screen(window, cx);
-        // It was only waiting for this.
-        if !self.has_to_wait(cx) && self.closing.take().is_some() {
-            self.close_or_ask(window, cx);
-        }
+        self.finish_closing(window, cx);
         if self.close_question.is_some() {
             self.review_close_question(window, cx);
+        }
+    }
+
+    /// Closes the window if that was only waiting for what has just ended.
+    fn finish_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_to_wait(cx)
+            && !self.sync.read(cx).is_syncing()
+            && self.closing.take().is_some()
+        {
+            self.close_or_ask(window, cx);
         }
     }
 
@@ -505,17 +520,21 @@ impl AppWindow {
     }
 
     /// Closes the window, with which the app ends. Waits for what
-    /// [`Self::has_to_wait`] names, but not forever.
+    /// [`Self::has_to_wait`] names and for the sync, but not forever.
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_question.is_some() || self.closing.is_some() {
             return;
         }
         self.close_palette(window, cx);
-        if !self.has_to_wait(cx) {
+        let limit = if self.has_to_wait(cx) {
+            QUIT_LIMIT
+        } else if self.sync.read(cx).is_syncing() {
+            SYNC_QUIT_LIMIT
+        } else {
             return self.close_or_ask(window, cx);
-        }
+        };
         self.closing = Some(cx.spawn_in(window, async move |app_window, cx| {
-            cx.background_executor().timer(QUIT_LIMIT).await;
+            cx.background_executor().timer(limit).await;
             // Fails when the window is gone.
             let _ = app_window.update_in(cx, |app_window, window, cx| {
                 if app_window.vault.read(cx).is_deleting_key() {
@@ -663,6 +682,14 @@ impl AppWindow {
         self.show_area(index, window, cx);
         cx.notify();
         area
+    }
+
+    /// Shows the settings of the sync.
+    fn show_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (index, settings) = self.find_area::<SettingsArea>();
+        self.show_area(index, window, cx);
+        settings.read(cx).show_sync(cx);
+        cx.notify();
     }
 
     fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
@@ -852,10 +879,10 @@ impl AppWindow {
     }
 
     fn navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let menu = |at_bottom| {
+        let areas = |at_bottom| {
             let areas = AREAS.iter().enumerate();
-            let areas = areas.filter(|(_, area)| area.at_bottom == at_bottom);
-            SidebarMenu::new().children(areas.map(|(index, area)| {
+            let areas = areas.filter(move |(_, area)| area.at_bottom == at_bottom);
+            areas.map(|(index, area)| {
                 SidebarMenuItem::new(area.name)
                     .id(area.name)
                     .icon(Icon::new(area.icon))
@@ -864,9 +891,22 @@ impl AppWindow {
                     .on_click(cx.listener(move |app_window, _, _, cx| {
                         app_window.choose_area(index, cx);
                     }))
-            }))
+            })
         };
-        let (top, bottom) = (menu(false), menu(true));
+        let sync = self.sync_indicator.read(cx).shown().map(|shown| {
+            SidebarMenuItem::new(shown.text())
+                .id("sync-indicator")
+                .icon(Icon::new(shown.icon()))
+                .text_size(tokens::FONT_SIZE_M)
+                .when(shown.is_problem(), |item| {
+                    item.text_color(Hsla::from(tokens::DANGER))
+                })
+                .on_click(cx.listener(|app_window, _, window, cx| {
+                    app_window.show_sync(window, cx);
+                }))
+        });
+        let top = SidebarMenu::new().children(areas(false));
+        let bottom = SidebarMenu::new().children(sync).children(areas(true));
         Sidebar::new("navigation")
             .collapsible(SidebarCollapsible::None)
             .w(tokens::NAVIGATION_WIDTH)
