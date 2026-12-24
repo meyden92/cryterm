@@ -96,6 +96,9 @@ impl VaultState {
                 }
                 // It may have been locked since the call.
                 if state.contents().is_some() {
+                    if has_new_key {
+                        state.code_to_show = contents.unconfirmed_recovery_code.clone();
+                    }
                     state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                     cx.emit(VaultEvent::Changed);
                 }
@@ -158,14 +161,21 @@ impl SyncedVault for VaultAccess {
             let Some(vault) = vault else {
                 return;
             };
-            let before = vault.contents().clone();
+            let (before, former) = (vault.contents().clone(), vault.generation());
             let result = job(vault);
             if *vault.contents() != before {
                 let contents = Box::new(vault.contents().clone());
+                let has_new_key = vault.generation() != former;
                 // Fails when the state is gone.
                 let _ = finished.send(Box::new(move |state, cx| {
+                    if has_new_key {
+                        state.discard_former_key(cx);
+                    }
                     // It may have been locked since the job was done.
                     if state.contents().is_some() {
+                        if has_new_key {
+                            state.code_to_show = contents.unconfirmed_recovery_code.clone();
+                        }
                         state.set_phase(VaultPhase::Open(contents), cx);
                     }
                 }));

@@ -49,7 +49,7 @@ The secret only the user knows that opens a **Vault** without sync. It never lea
 _Avoid_: Login password, passphrase
 
 **Recovery Code**:
-A random code that opens the **Vault** when the **Master Password** is forgotten or, with sync, when neither another device nor signing in can help. Every new Master Password comes with a new one, shown only until the user has written it down.
+A random code that opens the **Vault** when the **Master Password** is forgotten or, with sync, when neither another device nor signing in can help. Every new Master Password and, with sync, every new key of the Vault comes with a new one, shown only until the user has written it down.
 _Avoid_: Recovery key, backup code, emergency kit
 
 **Quick Unlock**:

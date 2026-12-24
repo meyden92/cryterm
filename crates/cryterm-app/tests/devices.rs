@@ -8,11 +8,10 @@ use cryterm_sync::Stopped;
 use cryterm_sync_protocol::DeviceId;
 use cryterm_sync_testing::TestDevice;
 use cryterm_vault::{Contents, RemovalKind, VaultStatus, status};
-use gpui_kit::{SharedString, TestAppContext, test::TestWindowExt};
+use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
-    session::Window,
-    sync::{TestSync, approver, open_settings, wait_until_up_to_date},
+    sync::{TestSync, approver, choose, open_settings, wait_for_rows, wait_until_up_to_date},
     vault_host,
 };
 
@@ -26,26 +25,6 @@ fn name(device: &TestDevice, id: DeviceId) -> String {
     let contents = device.contents();
     let mut devices = contents.devices.iter();
     devices.find(|it| it.id == id).unwrap().name.clone()
-}
-
-/// Opens the menu of the device and chooses the entry at this position.
-fn choose(window: &mut Window, id: DeviceId, position: usize) {
-    window.draw();
-    window.update(|window, cx| {
-        let row = SharedString::from(format!("device-{id}"));
-        window.within(row).click("device-menu", cx);
-    });
-    for _ in 0..=position {
-        window.press("down");
-    }
-    window.press("enter");
-}
-
-#[track_caller]
-fn wait_for_rows<const N: usize>(window: &mut Window, rows: [&str; N]) {
-    window.wait_until(&format!("the devices are {rows:?}"), |window| {
-        window.tile_labels("devices") == rows
-    });
 }
 
 #[gpui_kit::test]
@@ -89,6 +68,10 @@ async fn lists_and_renames_the_devices(cx: &mut TestAppContext) {
     window.wait_until("the other device has the name", |_| {
         name(&first, device.id()) == "notebook"
     });
+    // This device cannot remove itself: the menu only renames it.
+    choose(&mut window, device.id(), 1);
+    assert!(window.dialogs().is_empty());
+    window.press("escape");
 
     // An unchanged name does not undo what another device makes of it.
     choose(&mut window, first.id(), 0);

@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, SshKey, sealed_secrets_mut},
+    contents::{Contents, Host, Identity, KnownHost, SshKey, reseal, sealed_secrets_mut},
     crypto::SealedSecret,
     crypto::{random, recovery_proof},
     device_key::DevicePrivateKey,
     hex, hide_in_debug,
     history::{Change, Conflict},
     secret::{RecoveryCode, VaultKey},
+    vault::VaultError,
 };
 
 /// A device that has the Vault, or had it.
@@ -145,16 +146,28 @@ impl RecoveryCode {
         recovery_proof(self, vault_id)
     }
 
+    pub(crate) fn proof_hash(&self, vault_id: VaultId) -> [u8; 32] {
+        Sha256::digest(self.proof(vault_id).expose()).into()
+    }
+
     pub(crate) fn record(&self, joined: &JoinedKey) -> RecoveryRecord {
-        let proof = self.proof(joined.vault_id);
         RecoveryRecord {
             envelope: self.seal(joined),
-            proof_hash: Sha256::digest(proof.expose()).into(),
+            proof_hash: self.proof_hash(joined.vault_id),
         }
     }
 }
 
 impl SyncRecord {
+    /// The last state that this device had in common with the Sync Server.
+    pub(crate) fn last_common(&self, device: DeviceId, server: &Shared) -> Option<&Shared> {
+        // What this device has sent last is that, once it is in what comes back.
+        // Otherwise the user would disagree with themselves.
+        let sent = self.sent.as_ref();
+        let arrived = sent.filter(|sent| server.pushes_of(device) >= sent.pushes_of(device));
+        arrived.or(self.base.as_ref().map(|base| &base.shared))
+    }
+
     pub(crate) fn shared_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
         let base = self.base.as_mut().map(|base| &mut base.shared);
         base.into_iter().chain(&mut self.sent)
@@ -167,6 +180,12 @@ impl Shared {
         let mut devices = self.devices.iter();
         let device = devices.find(|known| known.id == device);
         device.map_or(0, |device| device.pushes)
+    }
+
+    /// Seals everything with another key. `Damaged` if something was not sealed
+    /// with the old one.
+    pub(crate) fn reseal(&mut self, old: &VaultKey, new: &VaultKey) -> Result<(), VaultError> {
+        reseal(self.sealed_secrets_mut(), old, new)
     }
 
     pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {

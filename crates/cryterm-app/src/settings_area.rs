@@ -12,6 +12,7 @@ use crate::{
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
+    recovery_code_settings::RecoveryCodeSettings,
     sync_settings::SyncSettings,
     vault_form::{WIDTH, hint},
 };
@@ -89,6 +90,17 @@ const SECTIONS: &[Section] = &[
         hint: "All of these have the vault. Remove a device before you give it away.",
         is_there: |vault| vault.sync_server().is_some(),
         view: |context, _, cx| cx.new(|cx| DevicesSection::new(context.clone(), cx)).into(),
+    },
+    Section {
+        title: "Recovery code",
+        hint: "Opens the vault when you cannot sign in, and brings it to a new device when you \
+               have no other one left. Get a new one if you have lost it, or if somebody else may \
+               have seen it.",
+        is_there: |vault| vault.sync_server().is_some(),
+        view: |context, _, cx| {
+            let context = context.clone();
+            cx.new(|cx| RecoveryCodeSettings::new(context, cx)).into()
+        },
     },
 ];
 

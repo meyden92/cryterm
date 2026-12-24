@@ -9,17 +9,13 @@ use gpui_kit::{
 
 use crate::{
     VaultPhase, VaultState,
-    recovery_code_view::{Confirmed, RecoveryCodeView},
+    recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     runtime,
     sign_in_view::{SignInEnded, SignInView},
     sync_texts::{unlock_secret, why_not_signed_in},
     vault_form::progress,
     vault_state::explain,
 };
-
-const CODE_HINT: &str = "It opens the vault when you cannot sign in, and brings it to a new \
-     device when you have no other one left. CryTerm shows it only now. If you lose it and all \
-     your devices, nobody can open the vault.";
 
 /// From here on the sync goes on by itself, or what has kept the Vault from it.
 pub(crate) struct UploadEnded(pub Result<(), String>);
@@ -62,7 +58,7 @@ impl UploadView {
         cx: &mut Context<Self>,
     ) -> Self {
         let code = RecoveryCode::random();
-        let view = cx.new(|cx| RecoveryCodeView::new(code.clone(), CODE_HINT, window, cx));
+        let view = cx.new(|cx| RecoveryCodeView::new(code.clone(), SYNCED_CODE_HINT, window, cx));
         let confirmed = cx.subscribe(&view, |upload, _, _: &Confirmed, cx| {
             match upload.replaces {
                 true => upload.delete_former(cx),

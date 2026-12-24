@@ -31,7 +31,7 @@ use crate::{
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
-    recovery_code_view::{Confirmed, RecoveryCodeView},
+    recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     secret_clipboard::ClipboardProblem,
     settings_area::SettingsArea,
     setup::Setup,
@@ -232,8 +232,11 @@ impl AppWindow {
             (VaultPhase::Missing, _) => self.show_setup(window, cx),
             (VaultPhase::Locked(_), Screen::Locked(_)) => {}
             (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
-            // It goes on until the user has written the Recovery Code down.
-            (VaultPhase::Open(_), Screen::Open | Screen::NewRecoveryCode { .. }) => {}
+            (VaultPhase::Open(_), Screen::Open) => {}
+            // It goes on until the user has written the Recovery Code down, unless another
+            // device has replaced that by now.
+            (VaultPhase::Open(_), Screen::NewRecoveryCode { .. })
+                if !self.vault.read(cx).is_usable() => {}
             (VaultPhase::Open(_), _) => self.show_app(window, cx),
         }
     }
@@ -256,15 +259,20 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.hide(window, cx));
-        let hint = "It opens the vault if you forget the master password. CryTerm shows it only \
-                    now. If you lose both, nobody can open the vault.";
+        let hint = match self.vault.read(cx).sync_server() {
+            Some(_) => SYNCED_CODE_HINT,
+            None => {
+                "It opens the vault if you forget the master password. CryTerm shows it only now. \
+                 If you lose both, nobody can open the vault."
+            }
+        };
         let view = cx.new(|cx| RecoveryCodeView::new(code, hint, window, cx));
         view.update(cx, |view, cx| view.focus(window, cx));
         let confirmed =
             cx.subscribe_in(&view, window, |app_window, _, _: &Confirmed, window, cx| {
                 app_window
                     .vault
-                    .update(cx, |vault, _| vault.confirm_recovery_code());
+                    .update(cx, VaultState::confirm_recovery_code);
                 app_window.screen = Screen::Starting;
                 app_window.follow_vault(window, cx);
             });

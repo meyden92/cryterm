@@ -2,7 +2,7 @@ use std::cmp;
 
 use cryterm_sync_protocol::{DeviceId, DeviceInfo, DeviceState};
 use cryterm_ui::{ListColumn, ListRow, TruncatedText, tokens};
-use cryterm_vault::{Contents, Device};
+use cryterm_vault::{Contents, Device, RemovalKind};
 use gpui_kit::{
     App, ClickEvent, Context, Entity, IntoElement, KeyDownEvent, Render, Role, SharedString,
     Subscription, Window,
@@ -20,10 +20,11 @@ use gpui_kit::{
 use crate::{
     AreaContext, VaultEvent,
     last_used::last_used,
+    lost_secrets::lost_secrets,
     question::{Question, ask},
     row_selection::RowSelection,
     sync_texts::why_not_signed_in,
-    vault_form::problem,
+    vault_form::{hint, problem},
 };
 
 const COLUMNS: [ListColumn; 2] = [
@@ -45,6 +46,8 @@ pub(crate) struct DevicesSection {
     context: AreaContext,
     rows: RowSelection<DeviceId>,
     renaming: Option<Renaming>,
+    /// Whether the user looks at what to replace after a device was lost.
+    shows_secrets: bool,
     /// Why the last removal has not worked.
     problem: Option<&'static str>,
     _changes: [Subscription; 3],
@@ -64,7 +67,7 @@ struct Row {
     name: Option<String>,
     state: String,
     is_own: bool,
-    is_removed: bool,
+    removed: Option<RemovalKind>,
 }
 
 /// Knows the state of a device in the Vault that is not this one. `known` is what the Sync
@@ -74,7 +77,10 @@ fn describe(device: &Device, known: Option<&[DeviceInfo]>, is_sent: bool) -> Str
     match (device.removed, info) {
         (Some(_), Some(Some(info))) if info.state != DeviceState::Removed => "Removing…".to_owned(),
         (Some(_), None) if !is_sent => "Removing…".to_owned(),
-        (Some(_), _) => "Removed".to_owned(),
+        (Some(removal), _) => match removal.kind {
+            RemovalKind::Removed => "Removed".to_owned(),
+            RemovalKind::Lost => "Lost".to_owned(),
+        },
         // Offline, nobody knows.
         (None, None) => String::new(),
         (None, Some(Some(info))) => last_contact(info),
@@ -108,7 +114,7 @@ fn rows(own: DeviceId, contents: &Contents, known: Option<&[DeviceInfo]>) -> Vec
                 false => describe(device, known, is_sent(device.id)),
             },
             is_own,
-            is_removed: device.removed.is_some(),
+            removed: device.removed.map(|removal| removal.kind),
         }
     });
     let unknown = known.unwrap_or_default().iter().filter(|info| {
@@ -119,10 +125,10 @@ fn rows(own: DeviceId, contents: &Contents, known: Option<&[DeviceInfo]>) -> Vec
         name: None,
         state: last_contact(info),
         is_own: false,
-        is_removed: false,
+        removed: None,
     });
     let mut rows: Vec<_> = in_vault.chain(unknown).collect();
-    rows.sort_by_key(|row| (cmp::Reverse(row.is_own), row.is_removed));
+    rows.sort_by_key(|row| (cmp::Reverse(row.is_own), row.removed.is_some()));
     rows
 }
 
@@ -135,6 +141,7 @@ impl DevicesSection {
                 cx.subscribe(&context.vault, |section, _, event, _| {
                     if *event == VaultEvent::Locked {
                         section.renaming = None;
+                        section.shows_secrets = false;
                         section.problem = None;
                     }
                 }),
@@ -142,6 +149,7 @@ impl DevicesSection {
             context,
             rows: RowSelection::default(),
             renaming: None,
+            shows_secrets: false,
             problem: None,
         }
     }
@@ -224,6 +232,61 @@ impl DevicesSection {
         ask(question, remove, self.context.sessions.clone(), window, cx);
     }
 
+    fn ask_to_report(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let name = row.name.as_deref().unwrap_or(UNKNOWN);
+        let question = Question {
+            title: format!("Report “{name}” as lost?").into(),
+            description: "It loses its access, and the vault gets a new key that nobody can learn \
+                          from that device. You also get a new recovery code to write down, and the \
+                          old one stops working. If you use Quick Unlock, switch it on again \
+                          afterwards on every device. Whoever has the device may already know what \
+                          is in the vault now, so CryTerm lists what to replace on your hosts."
+                .into(),
+            details: None,
+            yes: || {
+                let button = Button::new("confirm-loss");
+                button.danger().label("Report as lost")
+            },
+        };
+        let (section, device) = (cx.weak_entity(), row.id);
+        let report = move |_: &mut Window, cx: &mut App| {
+            // The section lives as long as the window.
+            let _ = section.update(cx, |section, cx| {
+                let sync = &section.context.sync;
+                sync.update(cx, |sync, cx| sync.report_lost(device, cx));
+                section.show_secrets(cx);
+            });
+        };
+        ask(question, report, self.context.sessions.clone(), window, cx);
+    }
+
+    fn show_secrets(&mut self, cx: &mut Context<Self>) {
+        self.shows_secrets = true;
+        cx.notify();
+    }
+
+    /// What to replace after a device was lost.
+    fn secrets(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let contents = self.context.vault.read(cx).contents();
+        let contents = contents.filter(|_| self.shows_secrets)?;
+        let close = Button::new("close-lost-secrets").label("Done");
+        let close = close.on_click(cx.listener(|section, _, _, cx| {
+            section.shows_secrets = false;
+            cx.notify();
+        }));
+        let text = "Whoever has a lost device may know these. Replace them on your hosts, and then \
+                    in the vault. What you have replaced already is still in this list.";
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_M)
+                .child(hint(text))
+                .child(lost_secrets(contents))
+                .child(div().flex().child(close)),
+        )
+    }
+
     fn remove(&mut self, device: DeviceId, cx: &mut Context<Self>) {
         self.problem = None;
         let sync = &self.context.sync;
@@ -267,11 +330,21 @@ impl DevicesSection {
                     section.start_renaming(row.id, name, window, cx);
                 });
                 let remove = on_click(Self::ask_to_remove);
-                menu.when(row.name.is_some(), |menu| {
+                let report = on_click(Self::ask_to_report);
+                let show = on_click(|section, _, _, cx| section.show_secrets(cx));
+                let (is_known, is_lost) =
+                    (row.name.is_some(), row.removed == Some(RemovalKind::Lost));
+                menu.when(is_known && row.removed.is_none(), |menu| {
                     menu.item(PopupMenuItem::new("Rename").on_click(rename))
                 })
-                .when(!row.is_own, |menu| {
+                .when(!row.is_own && row.removed.is_none(), |menu| {
                     menu.item(PopupMenuItem::new("Remove…").on_click(remove))
+                })
+                .when(is_known && !row.is_own && !is_lost, |menu| {
+                    menu.item(PopupMenuItem::new("Report as lost…").on_click(report))
+                })
+                .when(is_lost, |menu| {
+                    menu.item(PopupMenuItem::new("What to replace").on_click(show))
                 })
             })
     }
@@ -301,9 +374,7 @@ impl DevicesSection {
                 section.rows.selected = Some(id);
                 cx.notify();
             }))
-            .when(!row.is_removed, |element| {
-                element.actions(self.menu(row, cx))
-            })
+            .actions(self.menu(row, cx))
     }
 
     fn follow_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,5 +420,6 @@ impl Render for DevicesSection {
                     .children(rows),
             )
             .children(self.problem.map(problem))
+            .children(self.secrets(cx))
     }
 }

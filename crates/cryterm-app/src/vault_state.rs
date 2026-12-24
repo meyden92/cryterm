@@ -167,7 +167,16 @@ impl VaultState {
     /// Whether the user can work with the contents. After unlocking, a Recovery
     /// Code that is not confirmed yet comes first.
     pub(crate) fn is_usable(&self) -> bool {
-        self.contents().is_some() && !self.has_unconfirmed_code()
+        let contents = self.contents();
+        contents.is_some_and(|it| it.unconfirmed_recovery_code.is_none())
+            && !self.has_unconfirmed_code()
+    }
+
+    /// Whether the synced Vault gets a new key, and with it a Recovery Code, as soon as the
+    /// Sync Server has accepted that.
+    pub(crate) fn is_getting_new_key(&self) -> bool {
+        let sync = self.contents().and_then(|contents| contents.sync.as_ref());
+        sync.is_some_and(|sync| sync.pending_key.is_some())
     }
 
     /// Which Vault is open, or was last.
@@ -190,11 +199,22 @@ impl VaultState {
     }
 
     /// The user has written the Recovery Code down.
-    pub(crate) fn confirm_recovery_code(&mut self) {
+    pub(crate) fn confirm_recovery_code(&mut self, cx: &mut Context<Self>) {
         *self.unconfirmed_code.lock().unwrap() = None;
+        let contents = self.contents();
+        let confirmed = contents.and_then(|it| it.unconfirmed_recovery_code.clone());
+        if let Some(confirmed) = confirmed {
+            // There may be a new one by now.
+            let forget = move |contents: &mut Contents| {
+                let code = &mut contents.unconfirmed_recovery_code;
+                code.take_if(|code| *code == confirmed);
+            };
+            self.change_silently(forget, cx).detach();
+        }
     }
 
-    /// Whether a Recovery Code would be lost if the app quit now.
+    /// Whether a Recovery Code would be lost if the app quit now. That of a synced Vault
+    /// is in the file.
     pub(crate) fn has_unconfirmed_code(&self) -> bool {
         self.unconfirmed_code.lock().unwrap().is_some()
     }
@@ -491,7 +511,7 @@ impl VaultState {
             |state, result, cx| {
                 let phase = match result {
                     Ok(()) => {
-                        state.confirm_recovery_code();
+                        state.confirm_recovery_code(cx);
                         state.protection = None;
                         cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
@@ -857,6 +877,9 @@ fn keep(unconfirmed_code: &UnconfirmedCode, code: &RecoveryCode, vault: &Vault) 
 /// The code to show again. Forgets one that is out of date, because another
 /// CryTerm has set a new Master Password.
 fn reveal(unconfirmed_code: &UnconfirmedCode, vault: &Vault) -> Option<RecoveryCode> {
+    if let Some(code) = &vault.contents().unconfirmed_recovery_code {
+        return Some(code.clone());
+    }
     let mut unconfirmed_code = unconfirmed_code.lock().unwrap();
     let code = vault.unseal(unconfirmed_code.as_ref()?).ok();
     if code.is_none() {

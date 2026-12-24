@@ -117,12 +117,20 @@ impl Contents {
     /// Seals everything with another key. `Damaged` if something was not sealed
     /// with the old one.
     pub(crate) fn reseal(&mut self, old: &VaultKey, new: &VaultKey) -> Result<(), VaultError> {
-        for sealed in self.sealed_secrets_mut() {
-            let secret = sealed.unseal(old).ok_or(VaultError::Damaged)?;
-            *sealed = SealedSecret::seal(new, &secret);
-        }
-        Ok(())
+        reseal(self.sealed_secrets_mut(), old, new)
     }
+}
+
+pub(crate) fn reseal<'a>(
+    sealed: impl Iterator<Item = &'a mut SealedSecret>,
+    old: &VaultKey,
+    new: &VaultKey,
+) -> Result<(), VaultError> {
+    for sealed in sealed {
+        let secret = sealed.unseal(old).ok_or(VaultError::Damaged)?;
+        *sealed = SealedSecret::seal(new, &secret);
+    }
+    Ok(())
 }
 
 pub(crate) fn sealed_secrets_mut<'a>(

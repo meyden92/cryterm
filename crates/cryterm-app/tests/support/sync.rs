@@ -2,8 +2,8 @@ use cryterm_sync_protocol::{DeviceToken, ServerAddress};
 use cryterm_sync_testing::{
     Misbehavior, NewTestDevice, TestDevice, TestProvider, TestServer, browse, host,
 };
-use cryterm_vault::{AutoLock, Contents, DeviceKeys, JoinSync, RecoveryCode, Vault};
-use gpui_kit::TestAppContext;
+use cryterm_vault::{AutoLock, Contents, DeviceId, DeviceKeys, JoinSync, RecoveryCode, Vault};
+use gpui_kit::{SharedString, TestAppContext, test::TestWindowExt};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -210,4 +210,24 @@ pub async fn approver<'a>(
     let mut window = Window::start_with_key_store(device.dir(), store, cx).await;
     window.wait_until("the vault is open", |window| !window.is_locked());
     window
+}
+
+/// Opens the menu of the device in the settings and chooses the entry at this position.
+pub fn choose(window: &mut Window, id: DeviceId, position: usize) {
+    window.draw();
+    window.update(|window, cx| {
+        let row = SharedString::from(format!("device-{id}"));
+        window.within(row).click("device-menu", cx);
+    });
+    for _ in 0..=position {
+        window.press("down");
+    }
+    window.press("enter");
+}
+
+#[track_caller]
+pub fn wait_for_rows<const N: usize>(window: &mut Window, rows: [&str; N]) {
+    window.wait_until(&format!("the devices are {rows:?}"), |window| {
+        window.tile_labels("devices") == rows
+    });
 }

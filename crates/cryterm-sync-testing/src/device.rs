@@ -291,6 +291,27 @@ impl TestDevice {
         self.changed.send_replace(());
     }
 
+    /// Asks for a new key like the user does.
+    pub fn request_new_key(&self) {
+        self.with_vault(Vault::request_new_key).unwrap();
+        self.changed.send_replace(());
+    }
+
+    /// Waits until this device has got the Vault a new key, and returns the Recovery Code
+    /// that the user gets to see.
+    pub async fn new_recovery_code(&self) -> RecoveryCode {
+        let shown = async {
+            loop {
+                if let Some(code) = self.contents().unconfirmed_recovery_code {
+                    break code;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let waiting = timeout(PATIENCE, shown).await;
+        waiting.expect("the vault gets a new key")
+    }
+
     pub fn contents(&self) -> Contents {
         self.with_vault(|vault| vault.contents().clone())
     }
