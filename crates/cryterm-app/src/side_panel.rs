@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use crate::{
     AreaContext, Command, Run, SessionState, SessionTab,
+    conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
     hosts::key_name,
@@ -281,8 +282,10 @@ impl RenderOnce for SidePanel {
                     "Select an identity or a key to see its details.",
                 ));
             };
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
             let history = history(entry, &self.context.vault, window, cx);
-            return panel.child(scrolling(scroll_id(entry), details.child(history)));
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -318,8 +321,10 @@ impl RenderOnce for SidePanel {
         let entry = EntryId::Host(host.id);
         let contents = self.context.vault.read(cx).contents();
         let was_changed = contents.is_some_and(|vault| vault.history_of(entry).next().is_some());
-        let history = (was_changed && matches!(self.subject, Subject::Host(_)))
-            .then(|| history(entry, &self.context.vault, window, cx));
+        let can_change = matches!(self.subject, Subject::Host(_));
+        let vault = &self.context.vault;
+        let conflicts = can_change.then(|| conflicts(entry, vault, window, cx));
+        let history = (can_change && was_changed).then(|| history(entry, vault, window, cx));
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -416,20 +421,21 @@ impl RenderOnce for SidePanel {
             .px(tokens::SPACE_L)
             // For the focus ring of the first and the last button.
             .py(tokens::SPACE_XS)
-            .flex()
-            .flex_col()
-            .gap(tokens::SPACE_L)
+            .children(conflicts)
             .child(
-                details
-                    .row("User", user)
-                    .row("Key", key.unwrap_or_default())
-                    .truncated(),
-            )
-            .child(forwarding)
-            .children(known.map(known_host_keys))
-            .children(self.tags(&current))
-            .children(note)
-            .children(history);
+                sections()
+                    .child(
+                        details
+                            .row("User", user)
+                            .row("Key", key.unwrap_or_default())
+                            .truncated(),
+                    )
+                    .child(forwarding)
+                    .children(known.map(known_host_keys))
+                    .children(self.tags(&current))
+                    .children(note)
+                    .children(history),
+            );
         panel
             .child(
                 div()
