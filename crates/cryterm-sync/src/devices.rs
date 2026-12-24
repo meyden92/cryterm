@@ -56,7 +56,7 @@ pub async fn sign_off(connection: &Connection) -> Result<(), SyncError> {
         .await
     {
         // It is gone already.
-        Err(SyncError::Refused(ErrorCode::UnknownDevice)) => Ok(()),
+        Err(SyncError::Refused(ErrorCode::UnknownDevice | ErrorCode::Removed)) => Ok(()),
         result => result,
     }
 }

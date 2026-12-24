@@ -88,6 +88,13 @@ impl SyncState {
         is_exchanging || self.leaving.is_some()
     }
 
+    /// Whether the Sync Server has everything of this device. Without the synced Vault, too.
+    pub(crate) fn has_sent_all(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| {
+            running.stopped.is_none() && matches!(running.status, SyncStatus::UpToDate { .. })
+        })
+    }
+
     /// Whether the other devices still list this one as before, although the user has turned
     /// the sync off here.
     pub(crate) fn is_still_known(&self) -> bool {

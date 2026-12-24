@@ -28,9 +28,7 @@ fn turn_off(window: &mut Window) {
         window.is_there("recovery-code")
     });
     confirm_recovery_code(window);
-    window.wait_until("the server has answered or not", |window| {
-        window.is_there("turn-on-sync")
-    });
+    window.wait_until("the sync is off", |window| window.is_there("turn-on-sync"));
 }
 
 fn delete_from_server(window: &mut Window) {
@@ -61,6 +59,7 @@ async fn a_device_leaves_and_the_others_go_on(cx: &mut TestAppContext) {
     window.press("enter");
     window.press("enter");
     assert!(window.problem().is_some());
+    assert!(!window.is_there("not-all-sent"));
     window.click("cancel-leaving");
     assert_eq!(window.label("sync-status").as_deref(), Some("Up to date"));
 
@@ -73,9 +72,7 @@ async fn a_device_leaves_and_the_others_go_on(cx: &mut TestAppContext) {
         window.label("sync-status").as_deref() == Some("Syncing…")
     });
     turn_off(&mut window);
-    assert!(!window.is_there("still-known"));
     assert!(window.is_there("password-proof"));
-    assert_eq!(host_names(&first.contents()), ["atlas"]);
     sync.run(first.wait_for_devices(is_unknown(device.id())));
     window.wait_until("the credential store has the new key", |_| {
         store
@@ -86,6 +83,8 @@ async fn a_device_leaves_and_the_others_go_on(cx: &mut TestAppContext) {
     add_host(&first, "borealis");
     sync.run(first.wait_until_equal(&third));
     assert_eq!(host_names(&third.contents()), ["atlas", "borealis"]);
+    window.settle();
+    assert!(!window.is_there("still-known"));
     window.press_lock();
     assert!(!window.is_there("sign-in-to-unlock"));
     window.unlock();
@@ -118,6 +117,9 @@ async fn a_device_can_leave_without_the_server(cx: &mut TestAppContext) {
     window.wait_until("it tells why not", |window| {
         window.is_there("leaving-problem")
     });
+    window.click("turn-off-sync");
+    assert!(window.is_there("not-all-sent"));
+    window.click("cancel-leaving");
 
     turn_off(&mut window);
     window.wait_until("it tells what is left to do", |window| {

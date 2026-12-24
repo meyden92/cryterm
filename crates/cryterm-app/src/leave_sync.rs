@@ -120,10 +120,16 @@ impl Render for LeaveSync {
             }
             Step::TurningOff(form) => view
                 .child(
-                    "Only this device stops syncing. It keeps the vault, and your other devices go \
-                     on without it. Choose a master password, which opens the vault here from then \
+                    "Only this device stops syncing. It keeps the vault, and the one on the server \
+                     stays for your other devices. Choose a master password, which opens the vault here from then \
                      on. You also get a new recovery code.",
                 )
+                .children((!self.sync.read(cx).has_sent_all()).then(|| {
+                    let text = "This device may not have sent everything yet. What stays unsent \
+                                does not reach your other devices any more, such as that a device \
+                                is lost or removed. You have to report that on one of them again.";
+                    named_problem("not-all-sent", text)
+                }))
                 .child(form.clone()),
             Step::Confirming { form, .. } => view
                 .child(

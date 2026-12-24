@@ -106,7 +106,7 @@ pub(crate) struct NewPasswordForm {
     backup: Option<Backup>,
     /// Only for [`Purpose::TurnOffSync`].
     sync: Option<Entity<SyncState>>,
-    /// Not used for a new Vault.
+    /// Not used for a new Vault, nor to turn the sync off.
     proof: Entity<InputState>,
     password: Entity<InputState>,
     repeated: Entity<InputState>,

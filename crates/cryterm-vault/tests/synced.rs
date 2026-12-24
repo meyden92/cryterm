@@ -158,6 +158,10 @@ fn without_the_sync_only_the_password_and_the_new_code_open_the_vault() {
         secret,
     } = synced(dir.path());
     vault.request_new_key().unwrap();
+    let unconfirmed = RecoveryCode::random();
+    vault
+        .change(|contents| contents.unconfirmed_recovery_code = Some(unconfirmed))
+        .unwrap();
     let (id, before) = (vault.id(), vault.contents().clone());
     let old_key = VaultKey::from_bytes(vault.key().as_bytes());
     let code = vault
