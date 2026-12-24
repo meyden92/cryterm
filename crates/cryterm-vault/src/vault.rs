@@ -435,13 +435,18 @@ impl Vault {
     /// So does its key, if that of the others is not a later one of the same Vault, such as
     /// after an old backup of the Sync Server: somebody with a lost device may have it. The
     /// next one is on its way then, because the others may have a Recovery Code of their own.
+    /// A key that has never been on the server does not count: another device was faster.
     pub fn join_sync(&mut self, join: JoinSync, joined: JoinedKey) -> Result<(), VaultError> {
+        let sync = self.contents.sync.as_ref();
+        let own = self
+            .generation()
+            .filter(|_| sync.is_some_and(|sync| sync.base.is_some()));
         let is_later = |own: KeyGeneration| {
             joined.vault_id != self.id()
                 || joined.generation == own
                 || joined.generation.number > own.number
         };
-        if self.generation().is_none_or(is_later) {
+        if own.is_none_or(is_later) {
             return self.sync_with(join, joined, None);
         }
         self.sync_with(join, self.joined()?, None)?;

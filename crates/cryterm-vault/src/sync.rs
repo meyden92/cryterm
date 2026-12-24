@@ -146,11 +146,14 @@ impl RecoveryCode {
         recovery_proof(self, vault_id)
     }
 
+    pub(crate) fn proof_hash(&self, vault_id: VaultId) -> [u8; 32] {
+        Sha256::digest(self.proof(vault_id).expose()).into()
+    }
+
     pub(crate) fn record(&self, joined: &JoinedKey) -> RecoveryRecord {
-        let proof = self.proof(joined.vault_id);
         RecoveryRecord {
             envelope: self.seal(joined),
-            proof_hash: Sha256::digest(proof.expose()).into(),
+            proof_hash: self.proof_hash(joined.vault_id),
         }
     }
 }
