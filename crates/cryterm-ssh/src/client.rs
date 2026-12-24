@@ -5,16 +5,13 @@ use russh::{
 };
 
 use crate::{
-    HostKey, HostKeyPrompt, SessionEvent, SessionTimings, agent::Agent, owner::Owner,
+    HostKey, HostKeyPrompt, SessionTimings,
+    agent::Agent,
+    owner::{Owner, Question},
     transport::SharedConnection,
 };
 
-/// How much the Host may send before the app has to catch up. All of it is
-/// still to be shown after Ctrl+C, so more speed over a slow connection would
-/// cost a longer wait there.
-const RECEIVE_WINDOW: u32 = 128 * 1024;
-
-/// Packets of up to 32 KiB that russh keeps for the session, on top of the
+/// Packets of up to 32 KiB that russh keeps for a channel, on top of the
 /// window.
 const CHANNEL_BUFFER: usize = 1;
 
@@ -41,7 +38,11 @@ const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
 
 /// Asks the Host for one of the known keys first, because it has only one try: if
 /// it showed a key of another type, it would seem to be replaced.
-pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Config {
+pub(crate) fn config(
+    timings: SessionTimings,
+    receive_window: u32,
+    known_host_keys: &[HostKey],
+) -> Config {
     let is_known = |algorithm: &&Algorithm| {
         let mut known = known_host_keys.iter();
         known.any(|key| key.can_sign_with(algorithm))
@@ -50,7 +51,7 @@ pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Co
         HOST_KEY_ALGORITHMS.iter().partition(is_known);
     host_key_algorithms.extend(others);
     Config {
-        window_size: RECEIVE_WINDOW,
+        window_size: receive_window,
         channel_buffer_size: CHANNEL_BUFFER,
         keepalive_interval: Some(timings.keepalive_interval),
         keepalive_max: timings.keepalive_max,
@@ -65,7 +66,7 @@ pub(crate) fn config(timings: SessionTimings, known_host_keys: &[HostKey]) -> Co
 /// Answers russh's question about the host key and keeps the Host from opening
 /// channels other than those for its agent.
 pub(crate) struct Client {
-    /// The keys to insist on. Without any, the owner of the session is asked.
+    /// The keys to insist on. Without any, the owner is asked.
     pub(crate) known_host_keys: Vec<HostKey>,
     pub(crate) owner: Owner,
     /// russh reads nothing while it waits for the answer.
@@ -110,10 +111,9 @@ impl client::Handler for Client {
             self.connection.hung_up().await;
             ClientError::HungUp
         };
-        let stop = self.owner.stop;
-        let event = SessionEvent::HostKey { stop, prompt };
         // Without an answer the key is not trusted.
-        let accepted = self.owner.ask(event, answer, hung_up).await?;
+        let question = Question::HostKey(prompt);
+        let accepted = self.owner.ask(question, answer, hung_up).await?;
         if accepted != Some(true) {
             return Err(ClientError::HostKeyRejected);
         }
