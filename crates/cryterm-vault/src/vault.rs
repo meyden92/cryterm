@@ -3,17 +3,21 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
-use cryterm_sync_protocol::{DeviceId, VaultId};
+use cryterm_sync_protocol::{
+    Blob, DeviceId, KeyGeneration, NewVault, StoredVault, UnlockSecret, VaultId,
+};
 
 use crate::{
     backup::{Backup, PreparedBackup},
     contents::{Contents, KeyId},
     crypto::{KdfCost, SealedSecret, random},
-    file::{Header, Protection, VaultFile},
+    file::{self, Header, Protection, SealedError, VaultFile},
     folder, hide_in_debug,
     secret::{Password, RecoveryCode, SecretText, VaultKey},
+    sync::{Device, JoinSync, JoinedKey, Shared, SyncRecord},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -37,6 +41,8 @@ pub enum VaultError {
     Unreadable(io::ErrorKind),
     #[error("the vault or backup cannot be written: {0}")]
     NotWritten(io::ErrorKind),
+    #[error("the vault is too large for the sync server")]
+    TooLargeToSync,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +73,13 @@ pub fn status(dir: &Path) -> Result<VaultStatus, VaultError> {
 pub fn delete(dir: &Path) -> Result<(), VaultError> {
     let _lock = folder::lock(dir)?;
     folder::delete(dir).map_err(not_written)
+}
+
+/// What becomes the synced Vault of a device that joins.
+pub enum Existing {
+    Vault(Box<Vault>),
+    /// A folder without a Vault, or none yet.
+    Folder(PathBuf),
 }
 
 /// The open Vault.
@@ -155,12 +168,33 @@ impl Vault {
     }
 
     pub fn unlock(dir: &Path, password: &Password) -> Result<Self, VaultError> {
+        Self::unlock_with(dir, |header| header.open_with_password(password))
+    }
+
+    /// Opens a synced Vault with what the Sync Server gives out after signing in.
+    /// `WrongKind` if the Vault is not synced.
+    pub fn unlock_with_secret(dir: &Path, secret: &UnlockSecret) -> Result<Self, VaultError> {
+        Self::unlock_with(dir, |header| header.open_with_unlock_secret(secret))
+    }
+
+    /// Opens a synced Vault without the Sync Server. `WrongKind` if the Vault is
+    /// not synced: then the code only serves for [`Vault::reset_password`].
+    pub fn unlock_with_recovery_code(
+        dir: &Path,
+        recovery_code: &RecoveryCode,
+    ) -> Result<Self, VaultError> {
+        Self::unlock_with(dir, |header| {
+            header.open_synced_with_recovery_code(recovery_code)
+        })
+    }
+
+    fn unlock_with(
+        dir: &Path,
+        open_key: impl FnOnce(&Header) -> Result<Option<VaultKey>, VaultError>,
+    ) -> Result<Self, VaultError> {
         let lock = folder::lock(dir)?;
         let file = folder::read(dir)?;
-        let key = file
-            .header
-            .open_with_password(password)?
-            .ok_or(VaultError::WrongSecret)?;
+        let key = open_key(&file.header)?.ok_or(VaultError::WrongSecret)?;
         // The key is right, so the content is wrong.
         let contents = file.decrypt(&key).ok_or(VaultError::Damaged)??;
         Ok(Self::open(dir, lock, file, key, contents))
@@ -183,14 +217,8 @@ impl Vault {
         recovery_code: &RecoveryCode,
         new_password: &Password,
     ) -> Result<(Self, RecoveryCode), VaultError> {
-        let lock = folder::lock(dir)?;
-        let file = folder::read(dir)?;
-        let key = file
-            .header
-            .open_with_recovery_code(recovery_code)?
-            .ok_or(VaultError::WrongSecret)?;
-        let contents = file.decrypt(&key).ok_or(VaultError::Damaged)??;
-        let mut vault = Self::open(dir, lock, file, key, contents);
+        let mut vault =
+            Self::unlock_with(dir, |header| header.open_with_recovery_code(recovery_code))?;
         let new_code = vault.change_password(new_password)?;
         Ok((vault, new_code))
     }
@@ -211,7 +239,7 @@ impl Vault {
         self.header.vault_id
     }
 
-    /// Opens this Vault until the Master Password changes.
+    /// Opens this Vault until it gets another one, as with a new Master Password.
     pub fn key(&self) -> &VaultKey {
         &self.key
     }
@@ -238,12 +266,12 @@ impl Vault {
     /// What the change does to the entries goes into their History.
     ///
     /// `WrongSecret` if the change adds a secret that another Vault sealed, or
-    /// this one before its Master Password changed.
+    /// this one with an earlier key.
     pub fn change<T>(&mut self, change: impl FnOnce(&mut Contents) -> T) -> Result<T, VaultError> {
         let mut contents = self.contents.clone();
         let result = change(&mut contents);
-        // A secret that does not open would keep the Master Password from ever
-        // being changed or reset again.
+        // A secret that does not open would keep the Vault from ever getting
+        // another key.
         let known: HashSet<&SealedSecret> = self
             .contents
             .sealed_secrets_mut()
@@ -256,22 +284,138 @@ impl Vault {
             return Err(VaultError::WrongSecret);
         }
         contents.record_changes(&self.contents, &self.key, self.device());
-        self.write(&self.header, &self.key, &contents)?;
-        self.contents = contents;
-        self.is_old_version = false;
+        self.write(self.header.clone(), self.key.clone(), contents)?;
         Ok(result)
     }
 
+    /// If this fails, nothing has changed.
     fn write(
-        &self,
-        header: &Header,
-        key: &VaultKey,
-        contents: &Contents,
+        &mut self,
+        mut header: Header,
+        key: VaultKey,
+        contents: Contents,
     ) -> Result<(), VaultError> {
+        header.take_recovery(contents.recovery.as_ref())?;
         match self.is_old_version {
-            true => folder::replace(&self.dir, header, key, contents),
-            false => folder::write(&self.dir, header, key, contents),
+            true => folder::replace(&self.dir, &header, &key, &contents)?,
+            false => folder::write(&self.dir, &header, &key, &contents)?,
         }
+        self.header = header;
+        self.key = key;
+        self.contents = contents;
+        self.is_old_version = false;
+        Ok(())
+    }
+
+    /// Turns the sync on. Only the unlock secret of this device and the Recovery
+    /// Code open the Vault afterwards, and nothing that opened it before.
+    ///
+    /// The user has to have confirmed that they have written down the code.
+    /// `TooLargeToSync` if the Sync Server would not take the Vault.
+    pub fn enable_sync(
+        &mut self,
+        join: JoinSync,
+        recovery_code: &RecoveryCode,
+    ) -> Result<(), VaultError> {
+        let last_number = self.header.generation().map_or(0, |last| last.number);
+        let joined = new_key(self.id(), last_number + 1);
+        self.sync_with(join, joined, Some(recovery_code))
+    }
+
+    fn sync_with(
+        &mut self,
+        join: JoinSync,
+        joined: JoinedKey,
+        recovery_code: Option<&RecoveryCode>,
+    ) -> Result<(), VaultError> {
+        let mut contents = self.contents.clone();
+        contents.reseal(&self.key, &joined.key)?;
+        let header = contents.join_sync(join, &joined, recovery_code);
+        // Before the Vault gives up its password for a sync that never works.
+        file::seal_shared(
+            &contents.shared(),
+            &joined.key,
+            joined.vault_id,
+            joined.generation,
+        )?;
+        self.write(header, joined.key, contents)
+    }
+
+    /// Puts this device into the sync of a Vault whose key it has got from another
+    /// device or with the Recovery Code. What is in the existing Vault stays.
+    pub fn join_sync(
+        existing: Existing,
+        join: JoinSync,
+        joined: JoinedKey,
+    ) -> Result<Self, VaultError> {
+        match existing {
+            Existing::Vault(mut vault) => {
+                vault.sync_with(join, joined, None)?;
+                Ok(*vault)
+            }
+            Existing::Folder(dir) => Self::write_synced(&dir, join, joined, None),
+        }
+    }
+
+    /// Creates an empty Vault that is synced from the beginning. Like
+    /// [`Vault::create`], it never replaces a Vault.
+    pub fn create_synced(
+        dir: &Path,
+        join: JoinSync,
+        recovery_code: &RecoveryCode,
+    ) -> Result<Self, VaultError> {
+        let joined = new_key(VaultId(*random()), 1);
+        Self::write_synced(dir, join, joined, Some(recovery_code))
+    }
+
+    fn write_synced(
+        dir: &Path,
+        join: JoinSync,
+        joined: JoinedKey,
+        recovery_code: Option<&RecoveryCode>,
+    ) -> Result<Self, VaultError> {
+        let lock = lock_without_vault(dir)?;
+        let mut contents = Contents::empty();
+        let mut header = contents.join_sync(join, &joined, recovery_code);
+        header.take_recovery(contents.recovery.as_ref())?;
+        folder::write(dir, &header, &joined.key, &contents)?;
+        Ok(Self {
+            dir: dir.to_owned(),
+            header,
+            key: joined.key,
+            contents,
+            is_old_version: false,
+            _lock: lock,
+        })
+    }
+
+    /// The first state of the Vault for the Sync Server. `WrongKind` if the Vault
+    /// is not synced or this device does not have the envelope of the Recovery
+    /// Code yet.
+    pub fn new_upload(&self) -> Result<NewVault, VaultError> {
+        let shared = self.contents.shared();
+        let recovery = self.contents.recovery.clone();
+        let recovery = recovery.ok_or(VaultError::WrongKind)?;
+        Ok(NewVault {
+            vault_id: self.id(),
+            generation: self.header.generation().ok_or(VaultError::WrongKind)?,
+            sealed: self.seal_shared(&shared)?,
+            recovery_envelope: recovery.envelope,
+            recovery_proof_hash: recovery.proof_hash,
+        })
+    }
+
+    /// Encrypts for the Sync Server. `WrongKind` if the Vault is not synced,
+    /// `TooLargeToSync` if the Sync Server would not take it.
+    pub fn seal_shared(&self, shared: &Shared) -> Result<Blob, VaultError> {
+        let generation = self.header.generation().ok_or(VaultError::WrongKind)?;
+        file::seal_shared(shared, &self.key, self.id(), generation)
+    }
+
+    /// Opens what the Sync Server has. A Vault that is not synced has another key.
+    pub fn open_shared(&self, stored: &StoredVault) -> Result<Shared, SealedError> {
+        let generation = self.header.generation().ok_or(SealedError::OtherKey)?;
+        file::open_shared(stored, &self.key, self.id(), generation)
     }
 
     /// Encrypts everything again with a new key, so that the old password, the
@@ -288,11 +432,7 @@ impl Vault {
             new_password,
         )
         .map_err(not_written)?;
-        self.write(&header, &key, &contents)?;
-        self.header = header;
-        self.key = key;
-        self.contents = contents;
-        self.is_old_version = false;
+        self.write(header, key, contents)?;
         Ok(recovery_code)
     }
 
@@ -342,8 +482,7 @@ impl Vault {
         SealedSecret::seal(&self.key, secret)
     }
 
-    /// `Damaged` if another Vault sealed it, or this one before its Master
-    /// Password changed.
+    /// `Damaged` if another Vault sealed it, or this one with an earlier key.
     pub fn unseal(&self, sealed: &SealedSecret) -> Result<SecretText, VaultError> {
         sealed.unseal(&self.key).ok_or(VaultError::Damaged)
     }
@@ -355,7 +494,58 @@ impl Vault {
     }
 }
 
-hide_in_debug!(Vault);
+hide_in_debug!(Vault, Existing);
+
+fn new_key(vault_id: VaultId, number: u32) -> JoinedKey {
+    let generation = KeyGeneration {
+        number,
+        id: *random(),
+    };
+    JoinedKey {
+        vault_id,
+        generation,
+        key: VaultKey::random(),
+    }
+}
+
+impl Contents {
+    /// Makes this the contents of a synced Vault that has not been in touch with
+    /// the Sync Server yet.
+    fn join_sync(
+        &mut self,
+        join: JoinSync,
+        joined: &JoinedKey,
+        recovery_code: Option<&RecoveryCode>,
+    ) -> Header {
+        let JoinSync {
+            server,
+            device_name,
+            keys,
+            token,
+        } = join;
+        let header = Header::for_synced_vault(joined, server, keys.id, &keys.unlock_secret);
+        self.devices.retain(|device| device.id != keys.id);
+        self.devices.push(Device {
+            id: keys.id,
+            name: device_name,
+            public_key: keys.private_key.public_key(),
+            added_at: SystemTime::now(),
+            pushes: 0,
+            removed: None,
+        });
+        self.recovery = recovery_code.map(|code| code.record(joined));
+        self.unconfirmed_recovery_code = None;
+        self.sync = Some(SyncRecord {
+            token,
+            private_key: keys.private_key,
+            unlock_secret: keys.unlock_secret,
+            base: None,
+            sent: None,
+            pending_key: None,
+        });
+        header
+    }
+}
 
 /// Locks a folder that holds no Vault yet, and creates it if it is missing.
 fn lock_without_vault(dir: &Path) -> Result<File, VaultError> {
