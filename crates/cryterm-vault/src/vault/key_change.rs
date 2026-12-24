@@ -1,6 +1,8 @@
 //! A new key for a synced Vault, so that what is written from then on is safe from
 //! whoever has the former one.
 
+use std::collections::HashSet;
+
 use cryterm_sync_protocol::{DeviceId, KeyChange, KeyGeneration, KeyWrap, StateId, StoredVault};
 
 use zeroize::Zeroizing;
@@ -306,8 +308,12 @@ impl Vault {
             key,
         };
         let shared = file::open_shared(stored, &joined.key, joined.vault_id, generation)?;
-        if shared.recovery.is_none() {
-            // Every device sends one, and without it this one would seem to have joined again.
+        // No device sends such a state, unless somebody has changed its app. Without its record,
+        // this one would seem to have joined again. And a device that is lost as one entry could
+        // get the next key as another one.
+        let mut ids = HashSet::new();
+        let is_listed_twice = shared.devices.iter().any(|it| !ids.insert(it.id));
+        if shared.recovery.is_none() || is_listed_twice {
             return Err(SealedError::Damaged);
         }
         Ok(Some(Opened {

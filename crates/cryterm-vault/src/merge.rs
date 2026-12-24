@@ -62,12 +62,11 @@ impl Shared {
                 Self::merge_changes(&nothing, &own.with_ids_of(server), server, key, device)
             }
         };
+        // No device changes its key, unless somebody has changed its app.
         for device in &mut shared.devices {
             let known = own.devices.iter().find(|known| known.id == device.id);
-            if device.genuine_key().is_none()
-                && let Some(key) = known.and_then(Device::genuine_key)
-            {
-                device.public_key = *key;
+            if let Some(&key) = known.and_then(Device::genuine_key) {
+                device.public_key = key;
             }
         }
         // What does not open could never be sealed with another key again.

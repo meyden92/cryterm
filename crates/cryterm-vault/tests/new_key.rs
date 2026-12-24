@@ -327,6 +327,50 @@ fn a_state_without_a_recovery_code_is_damaged() {
     }
 }
 
+/// Otherwise the user could not report it any more.
+#[test]
+fn a_device_cannot_take_itself_off_the_list() {
+    for has_changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ([mut own, mut thief], _, stored) = devices(dir.path());
+        let id = thief.id();
+        thief.change(|contents| {
+            contents.devices.retain(|device| device.id != id);
+            // Otherwise it would count as an older state.
+            contents.devices.last_mut().unwrap().pushes += 1;
+        });
+        let forged = StoredVault {
+            state: StateId([8; 16]),
+            sealed: thief.vault.prepare_push(None).unwrap().unwrap().sealed,
+            ..stored
+        };
+        if has_changed {
+            own.change(|contents| contents.hosts[0].port = 2022);
+        }
+        assert_eq!(own.take_over(&forged), Ok(None));
+        own.reports_lost(id);
+        assert!(lost(&own.vault).contains(&id));
+        assert!(own.new_key().is_some());
+    }
+}
+
+/// One entry could be the lost one, and the other one get the new key.
+#[test]
+fn a_state_with_a_device_listed_twice_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut thief], _, stored) = devices(dir.path());
+    thief.change(|contents| {
+        let again = contents.devices.last().unwrap().clone();
+        contents.devices.push(again);
+    });
+    let forged = StoredVault {
+        state: StateId([8; 16]),
+        sealed: thief.vault.prepare_push(None).unwrap().unwrap().sealed,
+        ..stored
+    };
+    assert_eq!(own.take_over(&forged), Err(SealedError::Damaged));
+}
+
 /// It has never seen the genuine keys.
 #[test]
 fn a_new_device_gives_nothing_to_whoever_poses_as_another_one() {
