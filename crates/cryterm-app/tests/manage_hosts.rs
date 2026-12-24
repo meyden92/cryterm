@@ -206,6 +206,8 @@ async fn changes_only_what_was_changed_in_the_form(cx: &mut TestAppContext) {
     // The Group gets another name meanwhile.
     choose_for_group(&mut window, "Homelab", 0);
     fill_form_dialog(&mut window, "Lab");
+    // The keyboard brings it into view.
+    window.focus("host-port");
     fill(&mut window, "host-port", "2222");
     choose(&mut window, "choose-key", 2);
     window.click("save-host");
