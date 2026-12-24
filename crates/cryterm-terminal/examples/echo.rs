@@ -36,6 +36,11 @@ fn history() -> String {
         .collect()
 }
 
+fn sent(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    format!("\"{}\" {bytes:02x?}\r\n", text.escape_debug())
+}
+
 struct Echo {
     terminal: Entity<TerminalView>,
     monitor: Entity<Monitor>,
@@ -72,10 +77,12 @@ fn main() {
                 let view = cx.new(|cx| TerminalView::new(window, cx));
                 cx.subscribe(&view, |view, event: &TerminalViewEvent, cx| {
                     let line = match event {
-                        TerminalViewEvent::Input(bytes) => format!(
-                            "\"{}\" {bytes:02x?}\r\n",
-                            String::from_utf8_lossy(bytes).escape_debug()
-                        ),
+                        TerminalViewEvent::Input(input) => {
+                            let bytes = view.read(cx).bytes_for(input, cx);
+                            sent(&bytes.unwrap_or_default())
+                        }
+                        TerminalViewEvent::Scrolled(bytes) => sent(bytes),
+                        TerminalViewEvent::Reply(bytes) => format!("reply: {}", sent(bytes)),
                         TerminalViewEvent::Resized(size) => format!(
                             "{} x {} cells, {} x {} pixels\r\n",
                             size.columns, size.rows, size.pixel_width, size.pixel_height

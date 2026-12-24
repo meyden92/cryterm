@@ -491,3 +491,118 @@ fn restarts_below_everything_on_the_screen() {
         assert_eq!(terminal.screen_text(), expected, "{output:?}");
     }
 }
+
+#[test]
+fn names_the_whole_line_with_the_cursor() {
+    let mut terminal = terminal(10, 5);
+    terminal.feed("earlier\r\n$ less 漢字漢字漢字 end of it".as_bytes());
+    let line = "$ less 漢字漢字漢字 end of it";
+    assert_eq!(terminal.screen_text().lines().count(), 4, "it wraps twice");
+    assert_eq!(terminal.command_line().as_deref(), Some(line));
+    // The cursor may be anywhere in it, and its start beyond the screen.
+    terminal.feed(b"\x1b[3;2H");
+    assert_eq!(terminal.command_line().as_deref(), Some(line));
+    terminal.feed(b"\x1b[5;9H\r\n\r\n$ ls   ");
+    assert_eq!(terminal.command_line().as_deref(), Some("$ ls"));
+    terminal.feed(b"\r\n");
+    assert_eq!(terminal.command_line().as_deref(), Some(""));
+
+    terminal.feed(b"$ vim\x1b[?1049h$ reboot");
+    assert_eq!(terminal.command_line(), None);
+    terminal.feed(b"\x1b[?1049l");
+    assert_eq!(terminal.command_line().as_deref(), Some("$ vim"));
+}
+
+#[test]
+fn names_a_line_that_starts_above_the_screen() {
+    let mut terminal = terminal(10, 2);
+    let line = "0123456789".repeat(5);
+    terminal.feed(line.as_bytes());
+    terminal.scroll(1);
+    assert_eq!(terminal.command_line(), Some(line));
+}
+
+/// A new terminal of that many columns with the history of `terminal`.
+fn restored(terminal: &mut Terminal, columns: u16) -> Terminal {
+    let mut restored = self::terminal(columns, 24);
+    restored.show_history(&terminal.history());
+    restored
+}
+
+#[test]
+fn wraps_an_earlier_history_for_the_columns_there_are_now() {
+    let mut old = terminal(80, 3);
+    let long = "0123456789".repeat(10);
+    // A wide character does not fit into the last column.
+    let wide = format!("{}漢字", "x".repeat(79));
+    // As long as the line, but the next one is another.
+    let full = "f".repeat(80);
+    let text = format!("one  \r\n\r\n  {long}\r\n{wide}\r\n{full}\r\na\tb\r\ne\u{301}🦀");
+    old.feed(format!("{text}\r\n\r\n\r\n").as_bytes());
+    assert_eq!(
+        restored(&mut old, 200).screen_text().trim_end(),
+        format!("one\n\n  {long}\n{wide}\n{full}\na       b\ne\u{301}🦀")
+    );
+    let expected = [
+        "one",
+        "",
+        &format!("  {}", &long[..38]),
+        &long[38..78],
+        &long[78..],
+        &"x".repeat(40),
+        &format!("{}", "x".repeat(39)),
+        "漢字",
+        &"f".repeat(40),
+        &"f".repeat(40),
+        "a       b",
+        "e\u{301}🦀",
+    ];
+    assert_eq!(
+        restored(&mut old, 40).screen_text().trim_end(),
+        expected.join("\n")
+    );
+}
+
+#[test]
+fn continues_below_an_earlier_history() {
+    let mut old = terminal(80, 3);
+    old.feed(b"\x1b[31mone\r\ntwo\x1b[?2004h\r\n");
+    let mut new = restored(&mut old, 80);
+    new.feed(b"$");
+    assert_eq!(new.screen_text().trim_end(), "one\ntwo\n$");
+    assert_eq!(new.paste_bytes("text"), b"text");
+    // Nothing is left of a terminal that showed nothing.
+    assert_eq!(terminal(80, 3).history(), b"");
+}
+
+#[test]
+fn keeps_the_main_screen_in_the_history_while_a_full_screen_program_runs() {
+    let mut terminal = terminal(20, 2);
+    terminal.feed(b"one\r\ntwo\r\n$ vim\x1b[?1049h\x1b[H\x1b[31meditor\x1b[2;3Hx");
+    let screen = terminal.screen_text();
+    assert_eq!(terminal.history(), b"one\r\ntwo\r\n$ vim");
+    // The program does not notice it.
+    assert_eq!(terminal.screen_text(), screen);
+    assert_eq!(reply(&mut terminal, "\x1b[6n"), "\x1b[2;4R");
+    terminal.feed(b"\x1b[?1049l");
+    assert_eq!(terminal.screen_text(), "two\n$ vim");
+}
+
+#[test]
+fn cuts_the_oldest_lines_of_a_history_beyond_4_mib() {
+    let mut terminal = terminal(200, 24);
+    for line in 0..11_000 {
+        // A color of its own for each cell makes the most of it.
+        let cells: String = (0..40)
+            .map(|cell| format!("\x1b[38;2;{};{cell};1m{:05}", line % 256, line))
+            .collect();
+        terminal.feed(format!("{cells}\r\n").as_bytes());
+    }
+    let history = terminal.history();
+    assert!(history.len() <= 4 * 1024 * 1024, "{}", history.len());
+    assert!(history.len() > 4 * 1024 * 1024 - 2_000, "{}", history.len());
+    let mut restored = self::terminal(200, 24);
+    restored.show_history(&history);
+    let newest = "10999".repeat(40);
+    assert!(restored.screen_text().trim_end().ends_with(&newest));
+}
