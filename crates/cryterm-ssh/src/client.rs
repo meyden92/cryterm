@@ -110,7 +110,8 @@ impl client::Handler for Client {
             self.connection.hung_up().await;
             ClientError::HungUp
         };
-        let event = SessionEvent::HostKey(prompt);
+        let stop = self.owner.stop;
+        let event = SessionEvent::HostKey { stop, prompt };
         // Without an answer the key is not trusted.
         let accepted = self.owner.ask(event, answer, hung_up).await?;
         if accepted != Some(true) {
