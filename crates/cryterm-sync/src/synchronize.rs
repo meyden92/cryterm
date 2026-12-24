@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{ErrorCode, Event, Pushed, StateId, StoredVault};
+use cryterm_sync_protocol::{ErrorCode, Event, OwnDevice, Pushed, StateId, StoredVault};
 use cryterm_vault::{Protection, Relation, SealedError, Vault, VaultError};
 use reqwest::Method;
 use tokio::{
@@ -27,6 +27,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// How long a connection has to last to count as one that works. Something on the way
 /// may accept every connection and drop it at once.
 const STEADY: Duration = Duration::from_secs(10);
+
+/// Whoever starts over on another device deletes the Vault on the Sync Server, and its
+/// successor is there after this time.
+const REPLACEMENT_TIME: Duration = Duration::from_secs(5);
 
 /// Access to the open Vault.
 pub trait SyncedVault: Clone + Send + Sync + 'static {
@@ -55,11 +59,15 @@ pub enum SyncStatus {
 /// Why the sync cannot go on without the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// The Sign-in Service no longer lets the user in, or the Sync Server does
-    /// not know the device any more.
+    /// The Sign-in Service no longer lets the user in.
     SignedOut,
+    /// The Sync Server does not know the device any more, such as after an old backup.
+    UnknownDevice,
     /// The device has no access to the Vault on the Sync Server, or not its key.
-    NeedsApproval,
+    NeedsApproval {
+        /// The Vault there is not the one that is here.
+        is_other: bool,
+    },
     UpdateApp,
     UpdateServer,
     /// `verified` if a device that this one knows has proved it.
@@ -198,15 +206,37 @@ impl<V: SyncedVault> Synchronizer<V> {
             let is_first = contents.recovery.is_some() && sync.is_some_and(|it| it.base.is_none());
             is_first.then(|| vault.prepare_upload()).transpose()
         });
-        let upload = upload.await?;
-        let upload = upload.ok_or(Failure::Stopped(Stopped::NeedsApproval))?;
+        let Some(upload) = upload.await? else {
+            return Err(Failure::Stopped(self.why_no_access(connection).await?));
+        };
         self.status.send_replace(SyncStatus::Syncing);
         // The state can be older than this upload, if the answer to an earlier one
         // was lost. So it is fetched like any other.
-        let _: Pushed = connection
-            .send(Method::POST, "/vault", Some(&upload))
-            .await?;
-        Ok(())
+        match connection.send(Method::POST, "/vault", Some(&upload)).await {
+            Err(SyncError::Refused(ErrorCode::VaultExists)) => {
+                Err(Failure::Stopped(self.why_no_access(connection).await?))
+            }
+            pushed => {
+                let _: Pushed = pushed?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn why_no_access(&self, connection: &Connection) -> Result<Stopped, Failure> {
+        let ask = || connection.send(Method::GET, "/device", None::<&()>);
+        let mut device: OwnDevice = ask().await?;
+        if device.vault.is_none() {
+            sleep(REPLACEMENT_TIME).await;
+            device = ask().await?;
+        }
+        let own = self.run(|vault| Ok(vault.id())).await?;
+        Ok(match device.vault {
+            None => Stopped::VaultDeleted,
+            Some(vault) => Stopped::NeedsApproval {
+                is_other: vault != own,
+            },
+        })
     }
 
     /// Merges the latest state of the Sync Server into the Vault, unless that is an
@@ -309,16 +339,13 @@ impl From<SyncError> for Failure {
             SyncError::Unreachable(reason) => return Self::Unreachable(reason),
             SyncError::UpdateApp => Stopped::UpdateApp,
             SyncError::UpdateServer => Stopped::UpdateServer,
-            SyncError::Refused(ErrorCode::SignedOut | ErrorCode::UnknownDevice) => {
-                Stopped::SignedOut
-            }
-            SyncError::Refused(ErrorCode::NotApproved | ErrorCode::VaultExists) => {
-                Stopped::NeedsApproval
-            }
+            SyncError::Refused(ErrorCode::SignedOut) => Stopped::SignedOut,
+            SyncError::Refused(ErrorCode::UnknownDevice) => Stopped::UnknownDevice,
             SyncError::Refused(ErrorCode::Removed) => Stopped::Removed { verified: false },
             SyncError::Refused(ErrorCode::NoVault) => Stopped::VaultDeleted,
             SyncError::Refused(ErrorCode::TooLarge) => Stopped::TooLarge,
-            // Such as a network that shows a page of its own until one signs in.
+            // Such as a network that shows a page of its own until one signs in. A device
+            // that has just lost its access learns why when it connects again.
             _ => return Self::Unreachable(Unreachable::ServerProblem),
         })
     }
@@ -327,7 +354,7 @@ impl From<SyncError> for Failure {
 impl From<SealedError> for Failure {
     fn from(error: SealedError) -> Self {
         match error {
-            SealedError::OtherKey => Self::Stopped(Stopped::NeedsApproval),
+            SealedError::OtherKey => Self::Stopped(Stopped::NeedsApproval { is_other: false }),
             SealedError::NewerVersion => Self::Stopped(Stopped::UpdateApp),
             SealedError::Damaged => Self::Unreachable(Unreachable::ServerProblem),
         }

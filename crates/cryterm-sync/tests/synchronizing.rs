@@ -405,11 +405,11 @@ async fn only_one_of_two_first_devices_creates_the_vault() {
     let [one, other] = &mut devices;
     tokio::select! {
         reason = one.stopped() => {
-            assert_eq!(reason, Stopped::NeedsApproval);
+            assert_eq!(reason, Stopped::NeedsApproval { is_other: true });
             other.wait_until_up_to_date().await;
         }
         reason = other.stopped() => {
-            assert_eq!(reason, Stopped::NeedsApproval);
+            assert_eq!(reason, Stopped::NeedsApproval { is_other: true });
             one.wait_until_up_to_date().await;
         }
     }

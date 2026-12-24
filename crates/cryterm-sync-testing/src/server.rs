@@ -193,6 +193,14 @@ impl TestServer {
             .expect("the tables exist");
     }
 
+    /// Only for 10 minutes after signing in, a device without access can delete the Vault.
+    pub async fn let_sign_ins_age(&self) {
+        sqlx::query("UPDATE devices SET signed_in_at = now() - interval '601 seconds'")
+            .execute(&self.database.pool)
+            .await
+            .expect("the tables exist");
+    }
+
     pub async fn snapshot(&self) -> Snapshot {
         Snapshot {
             schema: self.database.copy_tables().await,

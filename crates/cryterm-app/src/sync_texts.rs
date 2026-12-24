@@ -14,7 +14,7 @@ pub(crate) fn why_no_address(error: AddressError) -> &'static str {
     }
 }
 
-/// Why signing in has not worked.
+/// Why signing in, or what a device can do right after it, has not worked.
 pub(crate) fn why_not_signed_in(error: SyncError) -> &'static str {
     match error {
         SyncError::NoSyncServer => "There is no CryTerm sync server at this address.",
@@ -50,6 +50,10 @@ pub(crate) fn why_not_signed_in(error: SyncError) -> &'static str {
         SyncError::Refused(ErrorCode::UnknownDevice) => {
             "The sync server does not know this device any more."
         }
+        SyncError::Refused(ErrorCode::WrongProof) => WRONG_RECOVERY_CODE,
+        SyncError::Refused(ErrorCode::TooManyRecoveryAttempts) => {
+            "A wrong recovery code was tried too often. Wait up to an hour, and try it again."
+        }
         SyncError::Refused(_) => TURNED_DOWN,
     }
 }
@@ -81,6 +85,7 @@ fn why_unreachable(reason: Unreachable) -> &'static str {
     }
 }
 
+pub(crate) const WRONG_RECOVERY_CODE: &str = "This is not the recovery code of this vault.";
 pub(crate) const TURNED_DOWN: &str = "The sync server has turned this down. Try it again.";
 const UPDATE_APP: &str = "The sync server is newer than this CryTerm. Update CryTerm.";
 const UPDATE_SERVER: &str = "The sync server is older than this CryTerm. It needs an update.";
@@ -102,15 +107,26 @@ pub(crate) fn describe(status: &SyncStatus) -> (String, bool) {
 pub(crate) fn why_stopped(reason: Stopped) -> &'static str {
     match reason {
         Stopped::SignedOut => "The sync has stopped, because you are not signed in any more.",
-        Stopped::NeedsApproval => {
-            "There is a vault of yours on this server already. Another device of yours has to \
-             approve this one before both have the same."
+        Stopped::NeedsApproval { is_other: false } => {
+            "The sync has stopped, because this device has no access to the vault on the server \
+             any more, such as after starting over on another device. What is here stays. \
+             Another device of yours has to approve this one before both have the same."
+        }
+        Stopped::NeedsApproval { is_other: true } => {
+            "There is another vault on the server than the one that this device was synced with, \
+             such as after starting over on another device. What is here stays. If this device \
+             joins, both vaults become one."
+        }
+        Stopped::UnknownDevice => {
+            "The sync has stopped, because the sync server does not know this device any more. \
+             Sign in again to go on. Nothing here gets lost."
         }
         Stopped::UpdateApp => UPDATE_APP,
         Stopped::UpdateServer => UPDATE_SERVER,
         Stopped::Removed { .. } => "The sync has stopped, because this device was removed.",
         Stopped::VaultDeleted => {
-            "The sync has stopped, because the vault on the server was deleted. This one stays."
+            "The sync has stopped, because there is no vault on the server any more. This one stays, \
+             and it can take its place."
         }
         Stopped::TooLarge => "The sync has stopped, because the vault is too large for it.",
     }

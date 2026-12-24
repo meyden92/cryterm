@@ -107,11 +107,8 @@ impl TestDevice {
 
     /// Has turned the sync on, but the server knows nothing of its Vault yet.
     pub async fn before_first_contact(server: &TestServer) -> Self {
-        let network = Network::new(server.address(), server.database()).await;
-        let join = network.sign_in().await;
-        Self::open(network, join, |dir, join| {
-            Vault::create_synced(dir, join, &RecoveryCode::random())
-        })
+        let new = NewTestDevice::sign_in(server).await;
+        new.has_own_vault(&RecoveryCode::random())
     }
 
     /// Has the Vault of the other one, as if it had been approved.
@@ -200,6 +197,24 @@ impl TestDevice {
             .execute(&self.network.database)
             .await
             .expect("the tables exist");
+    }
+
+    /// The server has lost the device, such as with an old backup.
+    pub async fn is_forgotten(&self) {
+        sqlx::query("DELETE FROM devices WHERE id = $1")
+            .bind(self.id.0)
+            .execute(&self.network.database)
+            .await
+            .expect("the tables exist");
+    }
+
+    /// Signs in as a new device with the same Vault.
+    pub async fn register_again(&mut self) {
+        let JoinSync { keys, token, .. } = self.network.sign_in().await;
+        self.id = keys.id;
+        self.unlock_secret = keys.unlock_secret.clone();
+        self.with_vault(|vault| vault.register_again(keys, token))
+            .unwrap();
     }
 
     /// The Sign-in Service no longer lets the user in, which the server tells every
@@ -309,6 +324,18 @@ impl TestDevice {
 }
 
 impl NewTestDevice {
+    /// Has turned the sync on, but the server knows nothing of its Vault yet.
+    pub fn has_own_vault(self, code: &RecoveryCode) -> TestDevice {
+        TestDevice::open(self.network, self.join, |dir, join| {
+            Vault::create_synced(dir, join, code)
+        })
+    }
+
+    pub fn connection(&self) -> Connection {
+        let (server, token) = (self.join.server.clone(), self.join.token.clone());
+        Connection::new(server, token).unwrap()
+    }
+
     pub async fn sign_in(server: &TestServer) -> Self {
         let network = Network::new(server.address(), server.database()).await;
         Self {
@@ -319,8 +346,7 @@ impl NewTestDevice {
 
     /// Whether the server gives it the Vault, sealed as it is.
     pub async fn has_access(&self) -> bool {
-        let (server, token) = (self.join.server.clone(), self.join.token.clone());
-        let connection = Connection::new(server, token).unwrap();
+        let connection = self.connection();
         let answer = connection.send(Method::GET, "/vault", None::<&()>).await;
         match answer {
             Ok::<StoredVault, _>(_) => true,
@@ -366,11 +392,7 @@ impl Network {
     /// Signs a new device in through the browser.
     async fn sign_in(&self) -> JoinSync {
         let keys = DeviceKeys::random();
-        let new_device = SignInFor::NewDevice {
-            id: keys.id,
-            public_key: keys.private_key.public_key(),
-            unlock_secret: keys.unlock_secret.clone(),
-        };
+        let new_device = SignInFor::new_device(&keys);
         let server = ServerAddress::parse(&format!("http://{}", self.relay_address)).unwrap();
         let sign_in = SignIn::start(server.clone(), new_device).await.unwrap();
         let browser_url = sign_in.browser_url().to_owned();

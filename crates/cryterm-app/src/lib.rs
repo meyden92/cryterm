@@ -15,6 +15,7 @@ mod command_palette;
 mod conflict_section;
 mod delete_key_dialog;
 mod deleted_notice;
+mod deletion_form;
 mod disputed_way;
 #[cfg(debug_assertions)]
 pub mod example_hosts;
@@ -75,6 +76,7 @@ mod sync_state;
 mod sync_texts;
 mod trash_area;
 mod turn_on_sync;
+mod upload_view;
 mod vault_form;
 mod vault_state;
 

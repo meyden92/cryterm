@@ -130,7 +130,7 @@ impl Render for Setup {
                 .child(form.clone())
                 .child(Self::back_button(is_busy, cx)),
             // It has the title of the Recovery Code.
-            Form::Sync(form) if form.read(cx).shows_code() => {
+            Form::Sync(form) if form.read(cx).shows_code(cx) => {
                 div().w(WIDTH).m_auto().child(form.clone())
             }
             Form::Sync(form) => vault_form("Sync with a server")

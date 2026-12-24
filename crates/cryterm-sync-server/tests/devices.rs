@@ -217,6 +217,7 @@ async fn a_removed_device_learns_only_that() {
         Ok(OwnDevice {
             state: DeviceState::Removed,
             notice: Some(notice),
+            vault: Some(user.vault),
         })
     };
     assert_eq!(removed.own().await, own(first));
@@ -380,6 +381,7 @@ async fn a_device_that_signs_off_is_forgotten() {
     let own = |state| OwnDevice {
         state,
         notice: None,
+        vault: Some(user.vault),
     };
     let unknown = (StatusCode::UNAUTHORIZED, ErrorCode::UnknownDevice);
     for (device, state) in [

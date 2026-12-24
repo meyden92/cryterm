@@ -1,8 +1,9 @@
 use cryterm_sync_protocol::{DeviceToken, ServerAddress};
 use cryterm_sync_testing::{
-    Misbehavior, NewTestDevice, TestDevice, TestProvider, TestServer, browse,
+    Misbehavior, NewTestDevice, TestDevice, TestProvider, TestServer, browse, host,
 };
-use cryterm_vault::{AutoLock, DeviceKeys, JoinSync, RecoveryCode, Vault};
+use cryterm_vault::{AutoLock, Contents, DeviceKeys, JoinSync, RecoveryCode, Vault};
+use gpui_kit::TestAppContext;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -63,7 +64,7 @@ impl TestSync {
 
     /// The user has begun anew with another Vault on this device.
     pub fn begin_anew(&self) -> TestDevice {
-        self.run(self.server.delete_vaults());
+        self.lose_vaults();
         self.first_device()
     }
 
@@ -76,6 +77,21 @@ impl TestSync {
     pub fn take_access(&self, device: &TestDevice) {
         self.run(device.needs_approval_again());
         self.server.cut_connections();
+    }
+
+    pub fn lose_vaults(&self) {
+        self.run(self.server.delete_vaults());
+    }
+
+    /// The server has lost the device, and everyone connects anew.
+    pub fn forget(&self, device: &TestDevice) {
+        self.run(device.is_forgotten());
+        self.server.cut_connections();
+    }
+
+    /// Whoever signs in only now can still delete the Vault.
+    pub fn let_sign_ins_age(&self) {
+        self.run(self.server.let_sign_ins_age());
     }
 
     /// The Sign-in Service no longer lets the user in, and everyone connects anew.
@@ -103,11 +119,24 @@ impl TestSync {
         self.runtime.block_on(TestDevice::first(&self.server))
     }
 
+    /// The same with this Recovery Code.
+    pub fn first_device_with(&self, code: &RecoveryCode) -> TestDevice {
+        let new = self.new_device();
+        self.runtime.block_on(async {
+            let mut device = new.has_own_vault(code);
+            device.start();
+            device.wait_until_up_to_date().await;
+            device
+        })
+    }
+
     /// Another device of the same user, on which the app does not run, and the
     /// credential store that opens the Vault there.
     pub fn another_device(&self, first: &TestDevice) -> (TestDevice, TestKeyStore) {
         let mut device = self.runtime.block_on(TestDevice::another(first));
         device.change(|contents| contents.settings.auto_lock = AutoLock::Never);
+        // Otherwise what is still on its way changes what the test looks at.
+        self.runtime.block_on(first.wait_until_equal(&device));
         let id = device.with_vault(|vault| vault.id());
         let key = self.runtime.block_on(device.quit());
         let store = TestKeyStore::default();
@@ -132,4 +161,51 @@ impl TestSync {
         self.runtime
             .block_on(browse(&window.opened_url().expect("it is open")));
     }
+}
+
+pub fn add_host(device: &TestDevice, name: &str) {
+    device.change(|contents| contents.hosts.push(host(name)));
+}
+
+pub fn host_names(contents: &Contents) -> Vec<String> {
+    let mut names: Vec<_> = contents.hosts.iter().map(|it| it.name.clone()).collect();
+    names.sort();
+    names
+}
+
+pub fn shown_names(window: &mut Window) -> Vec<String> {
+    window.vault(|vault, _| host_names(vault.contents().unwrap()))
+}
+
+/// Opens the settings, where everything is in reach without scrolling.
+pub fn open_settings(window: &mut Window) {
+    window.click_area("Settings");
+    window.resize(1280., 2000.);
+}
+
+/// Signs in at the server until it is clear that the Vault is there already.
+pub fn sign_in(window: &mut Window, sync: &TestSync) {
+    window.input(&sync.url());
+    window.press("enter");
+    sync.sign_in(window);
+    window.wait_until("it asks for another device", |window| {
+        window.is_there("join-sync")
+    });
+}
+
+pub fn wait_until_up_to_date(window: &mut Window) {
+    window.wait_until("the vault is up to date", |window| {
+        window.label("sync-status").as_deref() == Some("Up to date")
+    });
+}
+
+/// The app on a device that has the Vault of the other one.
+pub async fn approver<'a>(
+    device: &TestDevice,
+    store: &TestKeyStore,
+    cx: &'a mut TestAppContext,
+) -> Window<'a> {
+    let mut window = Window::start_with_key_store(device.dir(), store, cx).await;
+    window.wait_until("the vault is open", |window| !window.is_locked());
+    window
 }
