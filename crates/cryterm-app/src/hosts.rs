@@ -88,8 +88,8 @@ impl Hosts {
 
     /// The Hosts that have this one as their Jump Host.
     pub fn dependents(&self, id: HostId, cx: &App) -> Vec<Host> {
-        let dependents = self.list(cx).filter(|host| host.jump_host == Some(id));
-        dependents.cloned().collect()
+        let contents = self.contents(cx);
+        contents.map_or(Vec::new(), |contents| route::dependents(contents, id))
     }
 
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
