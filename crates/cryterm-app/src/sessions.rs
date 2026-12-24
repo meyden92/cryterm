@@ -161,8 +161,7 @@ impl Sessions {
         }
     }
 
-    /// Lets the question about the host key of the shown tab go ahead that has
-    /// waited for a dialog. Whoever closes one calls this.
+    /// Lets the question of the shown tab go ahead that has waited for a dialog. Whoever closes one calls this.
     pub(crate) fn review_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = self.active() {
             shown.update(cx, |shown, cx| shown.review_question(window, cx));
