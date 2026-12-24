@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use cryterm_ssh::{
     EndReason, PrivateKey, PublicKey, SessionEvent, SessionEvents, SessionHandle, SignaturePrompt,
-    SignaturePurpose, load_private_key, open,
+    SignaturePurpose, Stop, load_private_key, open,
 };
 use russh::{
     Channel, ChannelId, ChannelMsg, Pty,
@@ -154,7 +154,10 @@ impl Connection {
         let (session, mut events) = open(options, &runtime::Handle::current());
         loop {
             match events.next().await.expect("the session begins") {
-                SessionEvent::HostKey(prompt) => prompt.accept(),
+                SessionEvent::HostKey {
+                    stop: Stop::Target,
+                    prompt,
+                } => prompt.accept(),
                 SessionEvent::Connected => break,
                 event => panic!("expected the shell, got {event:?}"),
             }
@@ -778,7 +781,13 @@ async fn ends_with_an_open_request() {
     connection.session.close();
     let event = connection.next().await;
     assert!(
-        matches!(event, SessionEvent::Ended(EndReason::ClosedByUser)),
+        matches!(
+            event,
+            SessionEvent::Ended {
+                stop: Stop::Target,
+                reason: EndReason::ClosedByUser
+            }
+        ),
         "{event:?}"
     );
     withdrawn(prompt).await;

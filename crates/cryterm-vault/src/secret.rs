@@ -1,5 +1,6 @@
 use std::array;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
@@ -44,6 +45,7 @@ impl Password {
 }
 
 /// The Recovery Code: 160 random bits as 32 digits.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryCode(Zeroizing<String>);
 
 impl RecoveryCode {
@@ -91,25 +93,73 @@ impl RecoveryCode {
     }
 }
 
+impl Serialize for RecoveryCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RecoveryCode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Zeroizing::new(String::deserialize(deserializer)?);
+        Self::parse(&text).ok_or_else(|| D::Error::custom("not a recovery code"))
+    }
+}
+
 /// The key that the content of one Vault is encrypted with.
-///
-/// It is boxed and written only in there, because moving an array leaves a copy
-/// behind.
-pub struct VaultKey(Box<Zeroizing<[u8; 32]>>);
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct VaultKey(SecretBytes);
 
 impl VaultKey {
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
-        let mut key = Self::zeros();
+        let mut key = SecretBytes::zeros();
         key.0.copy_from_slice(bytes);
-        key
+        Self(key)
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        self.0.as_bytes()
     }
 
     /// The key as text, for a store that takes nothing else.
     pub fn to_hex(&self) -> SecretText {
+        self.0.to_hex()
+    }
+
+    /// `None` if the text does not come from [`VaultKey::to_hex`].
+    pub fn from_hex(text: &SecretText) -> Option<Self> {
+        SecretBytes::from_hex(text).map(Self)
+    }
+
+    pub(crate) fn random() -> Self {
+        Self(SecretBytes::random())
+    }
+}
+
+/// A key of 32 bytes, as hexadecimal text in the file.
+///
+/// It is boxed and written only in there, because moving an array leaves a copy
+/// behind.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SecretBytes(Box<Zeroizing<[u8; 32]>>);
+
+impl SecretBytes {
+    pub(crate) fn random() -> Self {
+        let mut bytes = Self::zeros();
+        fill_random(bytes.0.as_mut_slice());
+        bytes
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    fn zeros() -> Self {
+        Self(Box::new(Zeroizing::new([0; 32])))
+    }
+
+    fn to_hex(&self) -> SecretText {
         // A String that grows would leave a part of the key behind.
         let mut digits = Zeroizing::new(String::with_capacity(64));
         for byte in self.as_bytes() {
@@ -120,8 +170,7 @@ impl VaultKey {
         SecretText(digits)
     }
 
-    /// `None` if the text does not come from [`VaultKey::to_hex`].
-    pub fn from_hex(text: &SecretText) -> Option<Self> {
+    fn from_hex(text: &SecretText) -> Option<Self> {
         let value = |digit: &u8| HEX_DIGITS.iter().position(|known| known == digit);
         let digits = text.as_str().as_bytes();
         if digits.len() != 64 {
@@ -133,15 +182,18 @@ impl VaultKey {
         }
         Some(key)
     }
+}
 
-    pub(crate) fn random() -> Self {
-        let mut key = Self::zeros();
-        fill_random(key.0.as_mut_slice());
-        key
+impl Serialize for SecretBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.to_hex().as_str())
     }
+}
 
-    fn zeros() -> Self {
-        Self(Box::new(Zeroizing::new([0; 32])))
+impl<'de> Deserialize<'de> for SecretBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = SecretText::new(String::deserialize(deserializer)?);
+        Self::from_hex(&text).ok_or_else(|| D::Error::custom("not a key in hex"))
     }
 }
 

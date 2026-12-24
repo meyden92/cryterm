@@ -4,9 +4,10 @@ mod support;
 
 use std::time::SystemTime;
 
-use cryterm_vault::{HostLogin, KeyId, SecretText, VaultError};
+use cryterm_vault::{HostId, HostLogin, KeyId, SecretText, VaultError};
 use support::{
-    HOST_PASSWORD, IDENTITY_PASSWORD, PASSWORD, PRIVATE_KEY, contents, create, password,
+    EXAMPLE_CODE, HOST_PASSWORD, IDENTITY_PASSWORD, OTHER_PASSWORD, PASSWORD, PAST_PASSWORD,
+    PRIVATE_KEY, SYNCED_PASSWORD, contents, create, fill_with_sync, password,
 };
 
 #[test]
@@ -37,12 +38,12 @@ fn a_key_that_does_not_exist_is_missing() {
 fn debug_shows_neither_secrets_nor_addresses() {
     let dir = tempfile::tempdir().unwrap();
     let (mut vault, code) = create(dir.path());
-    let filled = contents(&vault);
-    vault.change(|contents| *contents = filled).unwrap();
+    fill_with_sync(&mut vault);
     let contents = vault.contents();
     let HostLogin::Own(login) = &contents.hosts[1].login else {
         panic!("the second host has a login of its own");
     };
+    let sync = contents.sync.as_ref().unwrap();
     let output = [
         format!("{vault:?}"),
         format!("{contents:#?}"),
@@ -56,6 +57,17 @@ fn debug_shows_neither_secrets_nor_addresses() {
         format!("{code:?}"),
         format!("{:?}", vault.key()),
         format!("{:?}", login.password),
+        format!("{:?}", contents.devices),
+        format!("{:?}", contents.conflicts),
+        format!("{:?}", contents.history),
+        format!("{:?}", contents.history[0].before),
+        format!("{:?}", contents.recovery),
+        format!("{sync:?}"),
+        format!("{:?}", sync.private_key),
+        format!("{:?}", sync.base),
+        format!("{:?}", sync.sent),
+        format!("{:?}", sync.pending_key),
+        format!("{:?}", contents.shared()),
     ]
     .join("\n");
     for text in [
@@ -63,12 +75,21 @@ fn debug_shows_neither_secrets_nor_addresses() {
         PRIVATE_KEY,
         HOST_PASSWORD,
         IDENTITY_PASSWORD,
+        PAST_PASSWORD,
+        OTHER_PASSWORD,
+        SYNCED_PASSWORD,
         code.groups()[0],
+        &EXAMPLE_CODE[..4],
+        "harbor computer",
         "192.0.2.17",
         "example",
         "ferryman",
         "bosun",
         "invented",
+        // Bytes of what the sync keeps secret.
+        "6, 6",
+        "7, 7",
+        "9, 9",
     ] {
         assert!(!output.contains(text), "{text} in {output}");
     }
@@ -76,4 +97,40 @@ fn debug_shows_neither_secrets_nor_addresses() {
     assert!(!output.contains(key.trim_matches(['[', ']'])));
     assert_eq!(format!("{:?}", vault.key()), "VaultKey");
     assert_eq!(format!("{:?}", login.password), "Some(SealedSecret)");
+}
+
+/// When something was last used stays on this device.
+#[test]
+fn what_is_shared_says_nothing_about_when_it_was_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut vault, _) = create(dir.path());
+    fill_with_sync(&mut vault);
+    let own = vault.contents().clone();
+    let shared = own.shared();
+    assert!(shared.hosts.iter().all(|host| host.last_used.is_none()));
+    assert!(shared.keys.iter().all(|key| key.last_used.is_none()));
+
+    let mut again = own.clone();
+    again.set_shared(shared.clone());
+    assert!(again == own, "nothing is lost");
+
+    let (new_host, new_key) = (HostId::random(), KeyId::random());
+    let mut other = shared.clone();
+    other.hosts.insert(0, other.hosts[0].clone());
+    other.hosts[0].id = new_host;
+    other.keys[0].id = new_key;
+    other.identities.clear();
+    other.known_hosts.clear();
+    other.devices.pop();
+    other.conflicts.clear();
+    other.history.clear();
+    other.recovery = None;
+    again.set_shared(other.clone());
+    assert!(again.shared() == other);
+    let last_used = again.hosts.iter().map(|host| host.last_used);
+    let own_last_used = own.hosts.iter().map(|host| host.last_used);
+    assert!(last_used.eq([None].into_iter().chain(own_last_used)));
+    assert_eq!(again.keys[0].last_used, None);
+    assert_eq!(again.settings, own.settings);
+    assert!(again.sync == own.sync);
 }

@@ -104,7 +104,7 @@ async fn offers_the_types_of_known_keys_first() {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut options = options(listener.local_addr().unwrap().port(), &key);
-    options.known_host_keys = known.to_vec();
+    options.target.known_host_keys = known.to_vec();
     let _session = open(options, &Handle::current());
     let offered = timeout(Duration::from_secs(10), offered_algorithms(listener))
         .await

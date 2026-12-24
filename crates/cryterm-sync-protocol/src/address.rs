@@ -5,7 +5,7 @@ use url::{Host, Url};
 
 /// The address of a Sync Server or a Sign-in Service, without a slash at the
 /// end, so that a path can be appended.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ServerAddress(String);
 
@@ -53,6 +53,13 @@ impl ServerAddress {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Leaves the address out: it tells where the user's server is.
+impl fmt::Debug for ServerAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerAddress")
     }
 }
 

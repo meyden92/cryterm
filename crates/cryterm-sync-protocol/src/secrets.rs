@@ -8,7 +8,7 @@ use crate::encoding::{DecodeError, base64};
 macro_rules! secret {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone)]
+        #[derive(Clone, PartialEq, Eq)]
         pub struct $name([u8; 32]);
 
         impl $name {
