@@ -145,6 +145,8 @@ async fn works_with_the_keyboard_alone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn puts_every_detail_into_words(cx: &mut TestAppContext) {
     let mut window = open(host("words"), cx).await;
+    // Enough for all rows.
+    window.resize(1280., 1600.);
     let crew = IdentityId::random();
     let identity = Identity {
         id: crew,
@@ -323,7 +325,8 @@ async fn leaves_the_side_panel_usable(cx: &mut TestAppContext) {
         let notes = format!("note {number}\n{}", "a long line of notes ".repeat(200));
         change(&mut window, |contents| contents.hosts[0].notes = notes).await;
     }
-    window.click("show-all-changes");
+    window.focus("show-all-changes");
+    window.press("enter");
     assert_eq!(rows(&mut window).len(), 20);
     window.draw();
     window.update(|window, _| {
@@ -363,6 +366,34 @@ async fn shows_the_past_of_a_key(cx: &mut TestAppContext) {
         Some("work laptop")
     );
     assert_eq!(past(&mut window), ["Name: old laptop", "Name: work laptop"]);
+}
+
+#[gpui_kit::test]
+async fn shows_the_past_of_an_identity(cx: &mut TestAppContext) {
+    let mut window = Window::open_with(Vec::new(), cx).await;
+    window.click_area("Keys");
+    let login = |user: &str| Login {
+        user: user.to_owned(),
+        key: None,
+        password: None,
+    };
+    let crew = Identity {
+        id: IdentityId::random(),
+        name: "crew".to_owned(),
+        login: login("alice"),
+        deleted_at: None,
+    };
+    change(&mut window, |contents| contents.identities.push(crew)).await;
+    select(&mut window);
+    assert!(!window.is_there("history"));
+    let other = login("bob");
+    change(&mut window, |contents| contents.identities[0].login = other).await;
+    assert_eq!(past(&mut window), ["Login: alice, no key"]);
+    bring_back(&mut window, 0);
+    let details = window.label("identity-details").unwrap();
+    assert!(details.starts_with("User: alice\n"), "{details}");
+    let expected = ["Login: bob, no key", "Login: alice, no key"];
+    assert_eq!(past(&mut window), expected);
 }
 
 #[gpui_kit::test]

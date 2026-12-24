@@ -1,15 +1,18 @@
+use std::collections::HashSet;
+
 use cryterm_ui::{SectionHeading, tokens};
-use cryterm_vault::{Host, HostId, HostLogin, KeyId};
+use cryterm_vault::{Host, HostId, HostLogin, IdentityId, KeyId, Login};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render,
-    Subscription, Task, Window,
+    Role, SharedString, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
-        scroll::ScrollableElement,
+        radio::{Radio, RadioGroup},
     },
     div,
     prelude::*,
@@ -18,6 +21,9 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run,
     hosts::{DEFAULT_PORT, blank_host, key_name},
+    login_form::LoginForm,
+    login_owner::LoginOwner,
+    panel_form::{labelled, panel_form},
     vault_form::named_problem,
 };
 
@@ -34,21 +40,25 @@ pub(crate) struct HostForm {
     context: AreaContext,
     /// `None` for a new one.
     host: Option<HostId>,
-    /// Whether the login belongs to an Identity, so that it cannot be changed
-    /// here.
-    has_identity: bool,
     /// What the fields contained at the beginning.
     original: Fields,
     name: Entity<InputState>,
     address: Entity<InputState>,
     port: Entity<InputState>,
-    user: Entity<InputState>,
     group: Entity<InputState>,
-    key: Option<KeyId>,
+    /// What is chosen on the other side stays until the Host is saved.
+    uses_identity: bool,
+    identity: Option<IdentityId>,
+    own_login: Entity<LoginForm>,
+    /// Whether the Host may use keys through agent forwarding.
+    forwards_agent: bool,
+    /// What is chosen stays while forwarding is off, until the Host is saved.
+    forwarded_keys: HashSet<KeyId>,
     problems: Problems,
     saving: Option<Task<()>>,
     focus: FocusHandle,
-    _enter: [Subscription; 5],
+    _enter: [Subscription; 4],
+    _submitted: Subscription,
 }
 
 /// What has been typed and chosen, without spaces around it.
@@ -58,9 +68,11 @@ struct Fields {
     name: String,
     address: String,
     port: String,
-    user: String,
     group: String,
-    key: Option<KeyId>,
+    uses_identity: bool,
+    identity: Option<IdentityId>,
+    /// In the order of the Vault.
+    forwarded_keys: Vec<KeyId>,
 }
 
 /// What is wrong with each field.
@@ -68,7 +80,8 @@ struct Fields {
 struct Problems {
     address: Option<&'static str>,
     port: Option<&'static str>,
-    user: Option<&'static str>,
+    identity: Option<&'static str>,
+    forwarded_keys: Option<&'static str>,
 }
 
 impl HostForm {
@@ -79,8 +92,15 @@ impl HostForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let forwarded_keys: HashSet<_> = host
+            .into_iter()
+            .flat_map(|host| host.forwarded_keys.iter().copied())
+            .collect();
         let original = match host {
-            Some(host) => Fields::of(host, &context, cx),
+            Some(host) => Fields {
+                forwarded_keys: in_order(&context, &forwarded_keys, cx),
+                ..Fields::of(host)
+            },
             None => Fields {
                 port: DEFAULT_PORT.to_string(),
                 ..Fields::default()
@@ -96,25 +116,36 @@ impl HostForm {
         let name = field(&original.name, "Same as the address");
         let address = field(&original.address, "Host name or IP address");
         let port = field(&original.port, "");
-        let user = field(&original.user, "");
         let group = field(&original.group, "No group");
-        let enter = [&name, &address, &port, &user, &group].map(|field| {
+        let enter = [&name, &address, &port, &group].map(|field| {
             cx.subscribe_in(field, window, |form: &mut Self, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     form.save(window, cx);
                 }
             })
         });
+        let own_login = host.and_then(|host| match &host.login {
+            HostLogin::Own(login) => Some((LoginOwner::Host(host.id), login)),
+            HostLogin::Identity(_) => None,
+        });
+        let form_context = context.clone();
+        let own_login =
+            cx.new(|cx| LoginForm::new(form_context, "host-user", own_login, window, cx));
         Self {
             context,
             host: host.map(|host| host.id),
-            has_identity: host.is_some_and(|host| matches!(host.login, HostLogin::Identity(_))),
-            key: original.key,
+            uses_identity: original.uses_identity,
+            identity: original.identity,
+            _submitted: cx.subscribe_in(&own_login, window, |form, _, _, window, cx| {
+                form.save(window, cx);
+            }),
+            own_login,
+            forwards_agent: !original.forwarded_keys.is_empty(),
+            forwarded_keys,
             original,
             name,
             address,
             port,
-            user,
             group,
             problems: Problems::default(),
             saving: None,
@@ -140,7 +171,7 @@ impl HostForm {
     /// Whether something would be lost with the form. That includes what is just
     /// being saved, because it may fail.
     pub fn has_changes(&self, cx: &App) -> bool {
-        self.fields(cx) != self.original
+        self.fields(cx) != self.original || self.own_login.read(cx).has_changes(cx)
     }
 
     /// Until it is known whether the Host is saved, the form has to stay.
@@ -160,9 +191,13 @@ impl HostForm {
             name: text(&self.name),
             address: text(&self.address),
             port: text(&self.port),
-            user: text(&self.user),
             group: text(&self.group),
-            key: self.key,
+            uses_identity: self.uses_identity,
+            identity: self.identity,
+            forwarded_keys: match self.forwards_agent {
+                true => in_order(&self.context, &self.forwarded_keys, cx),
+                false => Vec::new(),
+            },
         }
     }
 
@@ -172,6 +207,9 @@ impl HostForm {
         }
         let fields = self.fields(cx);
         let port = fields.port.parse().ok().filter(|port| *port != 0);
+        let has_same_login = fields.login() == self.original.login();
+        let identities = self.context.identities.read(cx);
+        let chosen = fields.identity.and_then(|id| identities.get(id, cx));
         self.problems = Problems {
             address: fields
                 .address
@@ -180,22 +218,33 @@ impl HostForm {
             port: port
                 .is_none()
                 .then_some("The port is a number from 1 to 65535."),
-            user: (fields.user.is_empty() && !self.has_identity).then_some("The user is missing."),
+            // One that was there before may be in the trash.
+            identity: (fields.uses_identity && !has_same_login && chosen.is_none())
+                .then_some("Choose an identity."),
+            forwarded_keys: (self.forwards_agent && fields.forwarded_keys.is_empty())
+                .then_some("Choose at least one key."),
         };
         let wrong = [
             (self.problems.address, &self.address),
             (self.problems.port, &self.port),
-            (self.problems.user, &self.user),
         ];
-        let first_wrong = wrong.into_iter().find(|(problem, _)| problem.is_some());
-        if let Some((_, field)) = first_wrong {
+        let wrong = wrong.into_iter().find(|(problem, _)| problem.is_some());
+        let wrong = wrong.map(|(_, field)| field.clone());
+        let wrong_login = match fields.uses_identity {
+            true => None,
+            false => self.own_login.update(cx, LoginForm::check),
+        };
+        let first_wrong = wrong.or(wrong_login);
+        if let Some(field) = &first_wrong {
             field.update(cx, |field, cx| field.focus(window, cx));
         }
         cx.notify();
-        let (None, Some(port)) = (first_wrong, port) else {
+        let chosen_wrong = self.problems.identity.or(self.problems.forwarded_keys);
+        let (None, None, Some(port)) = (first_wrong, chosen_wrong, port) else {
             return;
         };
 
+        let own_login = self.own_login.read(cx).changes(cx);
         let hosts = self.context.hosts.clone();
         let (id, saved) = match self.host {
             Some(id) => {
@@ -203,27 +252,38 @@ impl HostForm {
                 let update = move |host: &mut Host| fields.apply(&original, port, host);
                 (
                     id,
-                    hosts.update(cx, |hosts, cx| hosts.update(id, update, cx)),
+                    hosts.update(cx, |hosts, cx| hosts.update(id, update, own_login, cx)),
                 )
             }
             None => {
                 let mut host = blank_host();
                 fields.apply(&Fields::default(), port, &mut host);
-                (host.id, hosts.update(cx, |hosts, cx| hosts.add(host, cx)))
+                (
+                    host.id,
+                    hosts.update(cx, |hosts, cx| hosts.add(host, own_login, cx)),
+                )
             }
         };
-        self.saving = Some(cx.spawn(async move |form, cx| {
+        let saving = cx.spawn(async move |form, cx| {
             let result = saved.await;
             // Fails when the window is gone.
             let _ = form.update(cx, |form, cx| {
-                form.saving = None;
+                form.set_saving(None, cx);
                 cx.emit(match result {
                     Ok(()) => HostFormEvent::Saved(id),
                     Err(_) => HostFormEvent::NotSaved,
                 });
-                cx.notify();
             });
-        }));
+        });
+        self.set_saving(Some(saving), cx);
+    }
+
+    fn set_saving(&mut self, saving: Option<Task<()>>, cx: &mut Context<Self>) {
+        let is_readonly = saving.is_some();
+        self.saving = saving;
+        self.own_login
+            .update(cx, |login, cx| login.set_readonly(is_readonly, cx));
+        cx.notify();
     }
 
     /// Lets the user choose among the Groups that exist.
@@ -252,55 +312,162 @@ impl HostForm {
         Some(menu)
     }
 
-    /// Lets the user choose among the keys in the Vault, or leads to where they
-    /// are imported. What has been typed is still there after that.
-    fn key_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let vault = self.context.vault.clone();
-        let contents = vault.read(cx).contents();
-        let name = contents.map(|contents| key_name(contents, self.key));
-        let name = name.unwrap_or_default();
-        let chosen = self.key;
+    /// Lets the user choose between a login of its own and an Identity.
+    fn login_choice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        RadioGroup::horizontal("login-choice")
+            .child(Radio::new("own-login").label("Own login"))
+            .child(Radio::new("use-identity").label("Identity"))
+            .selected_index(Some(self.uses_identity.into()))
+            .disabled(self.is_saving())
+            .on_change(cx.listener(|form, index, _, cx| {
+                form.uses_identity = *index == 1;
+                form.problems.identity = None;
+                cx.notify();
+            }))
+    }
+
+    /// Lets the user choose among the Identities, or leads to where they are made.
+    /// What has been typed is still there after that.
+    fn identity_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let identities = self.context.identities.clone();
+        let name = |id| identities.read(cx).name(id, cx);
+        let name = self.identity.and_then(name);
+        let name = name.unwrap_or_else(|| "None".to_owned());
+        let chosen = self.identity;
         let form = cx.weak_entity();
-        Button::new("choose-key")
+        Button::new("choose-identity")
             .outline()
             .label(name.clone())
-            .accessibility_label(format!("Key: {name}"))
+            .accessibility_label(format!("Identity: {name}"))
             .dropdown_caret(true)
-            .disabled(self.has_identity || self.is_saving())
+            .disabled(self.is_saving())
             .dropdown_menu(move |menu, _, cx| {
-                let contents = vault.read(cx).contents();
-                let keys = contents.into_iter().flat_map(|contents| &contents.keys);
-                let keys = keys.filter(|key| key.deleted_at.is_none());
-                let keys = keys.map(|key| (Some(key.id), key.name.clone()));
-                let items = [(None, "None".to_owned())].into_iter().chain(keys);
-                let items = items.map(|(key, name)| {
+                let items = identities.read(cx).list(cx).map(|identity| {
                     let form = form.clone();
-                    PopupMenuItem::new(name)
-                        .checked(key == chosen)
+                    let id = identity.id;
+                    PopupMenuItem::new(format!("{} ({})", identity.name, identity.login.user))
+                        .checked(chosen == Some(id))
                         .on_click(move |_, _, cx| {
                             // The menu closes with the form.
                             let _ = form.update(cx, |form, cx| {
-                                form.key = key;
+                                form.identity = Some(id);
                                 cx.notify();
                             });
                         })
                 });
+                let items: Vec<_> = items.collect();
+                let has_items = !items.is_empty();
                 items
+                    .into_iter()
                     .fold(menu.scrollable(true), |menu, item| menu.item(item))
-                    .separator()
+                    .when(has_items, |menu| menu.separator())
                     .item(
-                        PopupMenuItem::new("Import a key…").on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(Run(Command::ShowKeys)), cx);
+                        PopupMenuItem::new("New identity…").on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(Run(Command::NewIdentity)), cx);
                         }),
                     )
             })
     }
+
+    /// Begins with the key of the login, because that is the one the Host knows
+    /// already. Another login later changes nothing here.
+    fn set_forwards_agent(&mut self, forwards_agent: bool, cx: &mut Context<Self>) {
+        self.forwards_agent = forwards_agent;
+        self.problems.forwarded_keys = None;
+        if forwards_agent && self.forwarded_keys.is_empty() {
+            let identity = self
+                .identity
+                .and_then(|id| self.context.identities.read(cx).get(id, cx));
+            let key = match self.uses_identity {
+                true => identity.and_then(|identity| identity.login.key),
+                false => self.own_login.read(cx).key(),
+            };
+            let hosts = self.context.hosts.read(cx);
+            let key = key.filter(|key| hosts.usable_key(*key, cx).is_some());
+            self.forwarded_keys.extend(key);
+        }
+        cx.notify();
+    }
+
+    fn forwarding(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let hint = |text: &'static str| {
+            div()
+                .text_size(tokens::FONT_SIZE_S)
+                .text_color(tokens::TEXT_MUTED)
+                .child(text)
+        };
+        let contents = self.context.vault.read(cx).contents();
+        let keys = contents.into_iter().flat_map(|contents| {
+            // One in the Trash can only be taken away.
+            let keys = contents.keys.iter().filter(|key| {
+                key.deleted_at.is_none() || self.original.forwarded_keys.contains(&key.id)
+            });
+            keys.map(|key| (key.id, key_name(contents, Some(key.id))))
+        });
+        let keys = keys.map(|(id, name)| {
+            Checkbox::new(SharedString::from(format!("forward-{id:?}")))
+                .label(name)
+                .checked(self.forwarded_keys.contains(&id))
+                .disabled(self.is_saving())
+                .on_change(cx.listener(move |form, is_chosen, _, cx| {
+                    match is_chosen {
+                        true => form.forwarded_keys.insert(id),
+                        false => form.forwarded_keys.remove(&id),
+                    };
+                    form.problems.forwarded_keys = None;
+                    cx.notify();
+                }))
+        });
+        let keys: Vec<_> = keys.collect();
+        let problem = self.problems.forwarded_keys;
+        let choice = self.forwards_agent.then(|| {
+            div()
+                .id("forwarded-keys")
+                .test_support()
+                .role(Role::Group)
+                .aria_label("Keys for agent forwarding")
+                .pl(tokens::SPACE_L)
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_S)
+                .when(keys.is_empty(), |choice| {
+                    choice.child(hint("There are no keys in the vault yet."))
+                })
+                .children(keys)
+                .children(problem.map(|text| named_problem("forwarding-problem", text)))
+        });
+        labelled(
+            "Agent forwarding",
+            Checkbox::new("forward-agent")
+                .label("Let this host use keys")
+                .checked(self.forwards_agent)
+                .disabled(self.is_saving())
+                .on_change(cx.listener(|form, forwards_agent, _, cx| {
+                    form.set_forwards_agent(*forwards_agent, cx);
+                })),
+        )
+        .child(hint(
+            "Turn this on only for hosts you trust. CryTerm asks before a host uses a key.",
+        ))
+        .children(choice)
+    }
+}
+
+/// The order decides which key a program on the Host tries first.
+fn in_order(context: &AreaContext, chosen: &HashSet<KeyId>, cx: &App) -> Vec<KeyId> {
+    let contents = context.vault.read(cx).contents().into_iter();
+    let keys = contents.flat_map(|contents| &contents.keys);
+    let keys = keys.map(|key| key.id).filter(|id| chosen.contains(id));
+    keys.collect()
 }
 
 impl Fields {
-    fn of(host: &Host, context: &AreaContext, cx: &App) -> Self {
-        let contents = context.vault.read(cx).contents();
-        let login = contents.and_then(|contents| contents.login(host));
+    /// Leaves out the keys for agent forwarding, whose order the Host does not know.
+    fn of(host: &Host) -> Self {
+        let identity = match host.login {
+            HostLogin::Identity(id) => Some(id),
+            HostLogin::Own(_) => None,
+        };
         Self {
             name: match host.name == host.address {
                 true => String::new(),
@@ -308,10 +475,16 @@ impl Fields {
             },
             address: host.address.clone(),
             port: host.port.to_string(),
-            user: login.map(|login| login.user.clone()).unwrap_or_default(),
             group: host.group.clone().unwrap_or_default(),
-            key: login.and_then(|login| login.key),
+            uses_identity: identity.is_some(),
+            identity,
+            forwarded_keys: Vec::new(),
         }
+    }
+
+    /// The Identity that the Host is to use, or `None` for a login of its own.
+    fn login(&self) -> Option<Option<IdentityId>> {
+        self.uses_identity.then_some(self.identity)
     }
 
     /// Changes only what differs from `original`. The Host may have changed
@@ -334,13 +507,21 @@ impl Fields {
         if self.group != original.group {
             host.group = Some(self.group).filter(|group| !group.is_empty());
         }
-        if let HostLogin::Own(login) = &mut host.login {
-            if self.user != original.user {
-                login.user = self.user;
+        if self.forwarded_keys != original.forwarded_keys {
+            host.forwarded_keys = self.forwarded_keys;
+        }
+        match (self.uses_identity, self.identity) {
+            (true, Some(id)) if !original.uses_identity || original.identity != Some(id) => {
+                host.login = HostLogin::Identity(id);
             }
-            if self.key != original.key {
-                login.key = self.key;
+            (false, _) if original.uses_identity => {
+                host.login = HostLogin::Own(Login {
+                    user: String::new(),
+                    key: None,
+                    password: None,
+                });
             }
+            _ => {}
         }
     }
 }
@@ -351,80 +532,55 @@ impl Render for HostForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_saving = self.is_saving();
         let input = |label, state| Input::new(state).aria_label(label).readonly(is_saving);
-        let login = |label, state| input(label, state).disabled(self.has_identity);
-        let row = |label: &'static str, field: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(tokens::SPACE_XS)
-                .child(
-                    div()
-                        .text_size(tokens::FONT_SIZE_S)
-                        .text_color(tokens::TEXT_MUTED)
-                        .child(label),
-                )
-                .child(field)
-        };
         let Problems {
             address,
             port,
-            user,
+            identity,
+            forwarded_keys: _,
         } = self.problems;
-        let fields = div()
-            .size_full()
-            .px(tokens::SPACE_L)
-            .py(tokens::SPACE_XS)
-            .flex()
-            .flex_col()
-            .gap(tokens::SPACE_M)
-            .child(row(
-                "Name",
-                input("Name", &self.name).id("host-name").into_any_element(),
-            ))
-            .child(
-                row(
-                    "Address",
-                    input("Address", &self.address)
-                        .id("host-address")
-                        .into_any_element(),
-                )
-                .children(address.map(|text| named_problem("address-problem", text))),
+        let login: AnyElement = match self.uses_identity {
+            true => labelled("Identity", self.identity_menu(cx))
+                .children(identity.map(|text| named_problem("identity-problem", text)))
+                .into_any_element(),
+            false => self.own_login.clone().into_any_element(),
+        };
+        let fields: [AnyElement; 7] = [
+            labelled("Name", input("Name", &self.name).id("host-name")).into_any_element(),
+            labelled(
+                "Address",
+                input("Address", &self.address).id("host-address"),
             )
-            .child(
-                row(
-                    "Port",
-                    input("Port", &self.port).id("host-port").into_any_element(),
-                )
-                .children(port.map(|text| named_problem("port-problem", text))),
-            )
-            .child(
-                row(
-                    "User",
-                    login("User", &self.user).id("host-user").into_any_element(),
-                )
-                .children(user.map(|text| named_problem("user-problem", text))),
-            )
-            .child(row(
+            .children(address.map(|text| named_problem("address-problem", text)))
+            .into_any_element(),
+            labelled("Port", input("Port", &self.port).id("host-port"))
+                .children(port.map(|text| named_problem("port-problem", text)))
+                .into_any_element(),
+            labelled(
                 "Group",
                 input("Group", &self.group)
                     .id("host-group")
-                    .when_some(self.group_menu(cx), Input::suffix)
-                    .into_any_element(),
-            ))
-            .child(row("Key", self.key_menu(cx).into_any_element()))
-            .when(self.has_identity, |fields| {
-                fields.child(
-                    div()
-                        .text_color(tokens::TEXT_MUTED)
-                        .child("User and key come from the identity of this host."),
-                )
-            })
-            .overflow_y_scrollbar();
+                    .when_some(self.group_menu(cx), Input::suffix),
+            )
+            .into_any_element(),
+            labelled("Login", self.login_choice(cx)).into_any_element(),
+            login,
+            self.forwarding(cx).into_any_element(),
+        ];
         let title = match self.host {
             Some(_) => "Edit host",
             None => "New host",
         };
-        div()
+        let save = Button::new("save-host")
+            .primary()
+            .label("Save")
+            .disabled(is_saving)
+            .on_click(cx.listener(|form, _, window, cx| form.save(window, cx)));
+        let cancel = Button::new("cancel-host")
+            .label("Cancel")
+            .disabled(is_saving)
+            .on_click(cx.listener(|form, _, _, cx| form.cancel(cx)));
+        let title = SectionHeading::new("host-form-title", title);
+        panel_form(title, fields, save, cancel)
             .id("host-form")
             .track_focus(&self.focus)
             // The fields leave Escape to the elements around them.
@@ -434,38 +590,5 @@ impl Render for HostForm {
                     form.cancel(cx);
                 }
             }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(tokens::SPACE_L)
-            .child(SectionHeading::new("host-form-title", title))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    // As wide as the panel, so that the scrollbar covers no field and
-                    // the focus ring is not cut off.
-                    .mx(-tokens::SPACE_L)
-                    .child(fields),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .gap(tokens::SPACE_S)
-                    .child(
-                        Button::new("save-host")
-                            .primary()
-                            .label("Save")
-                            .disabled(is_saving)
-                            .on_click(cx.listener(|form, _, window, cx| form.save(window, cx))),
-                    )
-                    .child(
-                        Button::new("cancel-host")
-                            .label("Cancel")
-                            .disabled(is_saving)
-                            .on_click(cx.listener(|form, _, _, cx| form.cancel(cx))),
-                    ),
-            )
     }
 }
