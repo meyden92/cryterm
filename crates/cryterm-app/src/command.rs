@@ -1,4 +1,4 @@
-use cryterm_vault::HostId;
+use cryterm_vault::{HostId, IdentityId};
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
@@ -18,6 +18,8 @@ pub enum Command {
     NewHost,
     /// Shows what can be taken over from an SSH config.
     ImportHosts,
+    /// Gives the keyboard to the question whether the Host may use a key.
+    AnswerKeyRequest,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
     ToggleSidePanel,
@@ -25,6 +27,10 @@ pub enum Command {
     ShowArea(usize),
     /// Shows the Area "Keys".
     ShowKeys,
+    /// Shows the Identity there.
+    ShowIdentity(IdentityId),
+    /// Opens the form for a new Identity there.
+    NewIdentity,
     /// Shows the Host instead if nobody can log in to it.
     Connect(HostId),
     ShowSession(EntityId),
@@ -116,6 +122,18 @@ pub const COMMANDS: &[CommandEntry] = &[
         icon: IconName::Import,
         shortcut: None,
         is_offered: |_, _| true,
+    },
+    CommandEntry {
+        command: Command::AnswerKeyRequest,
+        title: "Answer key request",
+        icon: IconName::KeyRound,
+        shortcut: None,
+        is_offered: |window, cx| {
+            let sessions = window.sessions().read(cx);
+            sessions
+                .active()
+                .is_some_and(|tab| tab.read(cx).wants_key(cx))
+        },
     },
     CommandEntry {
         command: Command::CloseTab,

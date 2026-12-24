@@ -1,9 +1,15 @@
 use std::{collections::BTreeSet, time::SystemTime};
 
-use cryterm_vault::{Contents, Host, HostId, HostLogin, KeyId, Login, SecretText, VaultError};
+use cryterm_vault::{
+    Contents, Host, HostId, HostLogin, KeyId, Login, SealedSecret, SecretText, SshKey, Vault,
+    VaultError,
+};
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
-use crate::{KnownHosts, VaultState, hosts_area::HostsArea};
+use crate::{
+    KnownHosts, VaultState, hosts_area::HostsArea, identities::hosts_with_identity,
+    login_dialog::SavePlace, login_form::LoginChange, login_owner::LoginOwner,
+};
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
 
@@ -15,17 +21,11 @@ pub struct Hosts {
     _vault_changes: Subscription,
 }
 
-/// What a Session needs from the Vault to log in to a Host.
-pub(crate) struct Access {
-    pub user: String,
-    pub key: KeyId,
-}
-
 /// Why nobody can log in to a Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum NoAccess {
-    #[error("This host has no key to log in with.")]
-    NoKey,
+    #[error("This host has no user to log in as.")]
+    NoUser,
     #[error("The key of this host is in the trash.")]
     KeyInTrash,
     #[error("The identity of this host is in the trash.")]
@@ -116,7 +116,11 @@ impl Hosts {
 
     /// The usual way to write who logs in where, such as "root@192.0.2.1".
     pub(crate) fn user_at_host(&self, host: &Host, cx: &App) -> String {
-        format!("{}@{}", self.user(host, cx), host.address)
+        let user = self.user(host, cx);
+        match user.is_empty() {
+            true => host.address.clone(),
+            false => format!("{user}@{}", host.address),
+        }
     }
 
     /// Names the key of the Host for the user.
@@ -128,20 +132,29 @@ impl Hosts {
     }
 
     /// How to log in to the Host the next time, also if it is in the Trash itself.
-    pub(crate) fn access(&self, host: &Host, cx: &App) -> Result<Access, NoAccess> {
+    pub(crate) fn access<'a>(&self, host: &'a Host, cx: &'a App) -> Result<&'a Login, NoAccess> {
         let login = self
             .login(self.current(host, cx), cx)
             .ok_or(NoAccess::IdentityInTrash)?;
-        let key = login.key.ok_or(NoAccess::NoKey)?;
         let mut keys = self.contents(cx).into_iter().flat_map(|c| &c.keys);
-        match keys.find(|other| other.id == key) {
-            None => Err(NoAccess::NoKey),
-            Some(key) if key.deleted_at.is_some() => Err(NoAccess::KeyInTrash),
-            Some(_) => Ok(Access {
-                user: login.user.clone(),
-                key,
-            }),
+        let key = keys.find(|key| Some(key.id) == login.key);
+        if login.user.is_empty() {
+            Err(NoAccess::NoUser)
+        } else if key.is_some_and(|key| key.deleted_at.is_some()) {
+            Err(NoAccess::KeyInTrash)
+        } else {
+            Ok(login)
         }
+    }
+
+    pub(crate) fn is_open(&self, cx: &App) -> bool {
+        self.contents(cx).is_some()
+    }
+
+    /// The key, unless it is gone or in the Trash or the Vault is locked.
+    pub(crate) fn usable_key<'a>(&self, id: KeyId, cx: &'a App) -> Option<&'a SshKey> {
+        let mut keys = self.contents(cx)?.keys.iter();
+        keys.find(|key| key.id == id && key.deleted_at.is_none())
     }
 
     /// See [`VaultState::private_key`].
@@ -153,27 +166,102 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.private_key(id, cx))
     }
 
-    pub fn add(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        let add = |contents: &mut Contents| {
-            let mut host = host;
-            leave_out_missing_key(&mut host, contents);
-            contents.hosts.push(host);
-        };
-        self.change(add, cx)
+    /// See [`VaultState::unseal`].
+    pub(crate) fn unseal(
+        &self,
+        secret: &SealedSecret,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<SecretText, VaultError>> {
+        self.vault.update(cx, |vault, cx| vault.unseal(secret, cx))
     }
 
-    pub fn update(
+    /// `own_login` only counts if the Host has a login of its own.
+    pub(crate) fn add(
+        &self,
+        mut host: Host,
+        own_login: LoginChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let add = |vault: &mut Vault| {
+            own_login.seal(vault).apply_to_own(&mut host);
+            vault.change(|contents| {
+                leave_out_missing_keys(&mut host, contents);
+                contents.hosts.push(host);
+            })
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(add, cx))
+    }
+
+    /// The same for one that is there. `update` comes first.
+    pub(crate) fn update(
         &self,
         id: HostId,
         update: impl FnOnce(&mut Host) + Send + 'static,
+        own_login: LoginChange,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change(update_host(id, update), cx)
+        let update = move |vault: &mut Vault| {
+            let own_login = own_login.seal(vault);
+            vault.change(update_host(id, |host| {
+                update(host);
+                own_login.apply_to_own(host);
+            }))
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(update, cx))
+    }
+
+    /// Where the password of this user can be saved. `None` if the Host, which the
+    /// caller has kept for a while, has another address, user or place for its login by
+    /// now, or if one of them is in the Trash.
+    pub(crate) fn save_place(&self, host: &Host, user: &str, cx: &App) -> Option<SavePlace> {
+        let contents = self.contents(cx)?;
+        if !uses_login(contents, host, user) {
+            return None;
+        }
+        match LoginOwner::of(host) {
+            LoginOwner::Host(_) => Some(SavePlace::Host),
+            LoginOwner::Identity(id) => {
+                let mut identities = contents.identities.iter();
+                let identity = identities.find(|identity| identity.id == id)?;
+                let hosts = hosts_with_identity(contents, id).count();
+                Some(SavePlace::Identity(identity.name.clone(), hosts))
+            }
+        }
+    }
+
+    /// Saves the password with which this user has logged in to the Host, but only
+    /// where [`Self::save_place`] allows it.
+    pub(crate) fn save_password(
+        &self,
+        host: &Host,
+        user: String,
+        password: SecretText,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        // Nobody has to hear of a change that is none.
+        if self.save_place(host, &user, cx).is_none() {
+            return Task::ready(Ok(()));
+        }
+        let host = host.clone();
+        let save = move |vault: &mut Vault| {
+            // Another change may have come before.
+            if !uses_login(vault.contents(), &host, &user) {
+                return Ok(());
+            }
+            let password = vault.seal(&password);
+            vault.change(|contents| {
+                if let Some(login) = LoginOwner::of(&host).login_mut(contents) {
+                    login.password = Some(password);
+                }
+            })
+        };
+        self.vault.update(cx, |vault, cx| vault.edit(save, cx))
     }
 
     /// Moves the Host to the Trash. Its Sessions go on.
     pub fn delete(&self, id: HostId, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
-        self.update(id, |host| host.deleted_at = Some(SystemTime::now()), cx)
+        let delete = |host: &mut Host| host.deleted_at = Some(SystemTime::now());
+        self.change(update_host(id, delete), cx)
     }
 
     /// Joins the Group with the one that has the new name already, if there is
@@ -229,7 +317,8 @@ impl Hosts {
         self.vault.update(cx, |vault, cx| vault.change(change, cx))
     }
 
-    fn login<'a>(&self, host: &'a Host, cx: &'a App) -> Option<&'a Login> {
+    /// `None` if its Identity is in the Trash.
+    pub(crate) fn login<'a>(&self, host: &'a Host, cx: &'a App) -> Option<&'a Login> {
         self.contents(cx)?.login(host)
     }
 
@@ -238,23 +327,42 @@ impl Hosts {
     }
 }
 
+/// Whether the Host is still at the same address and takes its login from the same
+/// place, for this user. Not if one of them is in the Trash.
+fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
+    let mut hosts = contents.hosts.iter();
+    let host = hosts.find(|host| host.id == kept.id && host.deleted_at.is_none());
+    host.is_some_and(|host| {
+        let login = contents.login(host);
+        (&host.address, host.port) == (&kept.address, kept.port)
+            && LoginOwner::of(host) == LoginOwner::of(kept)
+            && login.is_some_and(|login| login.user == user)
+    })
+}
+
 fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut Contents) {
     move |contents| {
         if let Some(position) = contents.hosts.iter().position(|host| host.id == id) {
             let mut host = contents.hosts[position].clone();
             update(&mut host);
-            leave_out_missing_key(&mut host, contents);
+            leave_out_missing_keys(&mut host, contents);
             contents.hosts[position] = host;
         }
     }
 }
 
-/// The user may have deleted the key for good after choosing it for the Host.
-fn leave_out_missing_key(host: &mut Host, contents: &Contents) {
+fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
     if let HostLogin::Own(login) = &mut host.login {
-        let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
-        login.key = login.key.filter(is_there);
+        leave_out_missing_key(login, contents);
     }
+    let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+    host.forwarded_keys.retain(is_there);
+}
+
+/// The user may have deleted the key for good after choosing it.
+pub(crate) fn leave_out_missing_key(login: &mut Login, contents: &Contents) {
+    let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
+    login.key = login.key.filter(is_there);
 }
 
 /// A new Host about which nothing is known.
