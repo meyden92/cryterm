@@ -3,11 +3,14 @@
 
 mod support;
 
+use std::time::SystemTime;
+
 use cryterm_app::StoredKeys;
 use cryterm_sync::{Stopped, recover};
 use cryterm_sync_testing::TestDevice;
 use cryterm_vault::{
-    Contents, HostLogin, Identity, IdentityId, Login, RecoveryCode, SecretText, Vault,
+    Conflict, ConflictId, Contents, EntryValue, HostLogin, HostValue, Identity, IdentityId, Login,
+    RecoveryCode, SecretText, Vault,
 };
 use gpui_kit::TestAppContext;
 use support::{
@@ -35,9 +38,15 @@ fn key(device: &TestDevice) -> [u8; 32] {
     device.with_vault(|vault| *vault.key().as_bytes())
 }
 
+fn switch_on_quick_unlock(device: &TestDevice, code: &RecoveryCode) -> TestQuickUnlock {
+    let quick_unlock = TestQuickUnlock::default();
+    quick_unlock.switch_on(&Vault::unlock_with_recovery_code(device.dir(), code).unwrap());
+    quick_unlock
+}
+
 /// One Host with a key and a password of its own, and one with those of an Identity.
 fn fill(device: &TestDevice) {
-    let (hosts, identity) = device.with_vault(|vault| {
+    let (hosts, identity, other) = device.with_vault(|vault| {
         let seal = |text: &str| vault.seal(&SecretText::new(text.to_owned()));
         let (mut atlas, mut borealis) = (target("lost_atlas", 22), target("lost_borealis", 23));
         atlas.name = "atlas".to_owned();
@@ -57,13 +66,23 @@ fn fill(device: &TestDevice) {
         };
         atlas.login = HostLogin::Own(login(&atlas, "invented host password"));
         borealis.login = HostLogin::Identity(identity.id);
-        (vec![atlas, borealis], identity)
+        let other = HostLogin::Own(login(&atlas, "another invented password"));
+        (vec![atlas, borealis], identity, other)
     });
     let add = device.with_vault(|vault| -> Box<dyn FnOnce(&mut Contents)> {
         Box::new(vault_host::add(hosts, |text| vault.seal(text)))
     });
     device.change(add);
-    device.change(|contents| contents.identities.push(identity));
+    device.change(|contents| {
+        // Another device had another password for the first one.
+        contents.conflicts.push(Conflict {
+            id: ConflictId::random(),
+            at: SystemTime::now(),
+            device: None,
+            other: EntryValue::Host(contents.hosts[0].id, HostValue::Login(other)),
+        });
+        contents.identities.push(identity);
+    });
 }
 
 #[gpui_kit::test]
@@ -96,6 +115,7 @@ async fn a_lost_device_costs_a_new_key_and_shows_what_to_replace(cx: &mut TestAp
         "SSH key: buoy: borealis",
         "Password: Host atlas",
         "Password: Identity harbor: borealis",
+        "Password: Host atlas, the other value of a conflict",
     ];
     assert_eq!(window.label("lost-secrets"), Some(secrets.join("\n")));
     window.click("close-lost-secrets");
@@ -122,10 +142,7 @@ async fn a_new_recovery_code_waits_until_the_server_has_it(cx: &mut TestAppConte
     let old_code = RecoveryCode::random();
     let first = sync.first_device_with(&old_code);
     let (mut device, store) = sync.another_device(&first);
-    let quick_unlock = TestQuickUnlock::default();
-    let vault = Vault::unlock_with_recovery_code(device.dir(), &old_code).unwrap();
-    quick_unlock.switch_on(&vault);
-    drop(vault);
+    let quick_unlock = switch_on_quick_unlock(&device, &old_code);
     cx.update(|cx| cx.set_global(StoredKeys::new(Box::new(store.clone()))));
     let mut window = Window::start_with_quick_unlock(device.dir(), &quick_unlock, cx).await;
     window.wait_until("the vault is open", |window| !window.is_locked());
@@ -156,10 +173,14 @@ async fn a_new_recovery_code_waits_until_the_server_has_it(cx: &mut TestAppConte
 #[ignore = "needs Docker"]
 async fn a_key_from_another_device_needs_nothing_of_the_user(cx: &mut TestAppContext) {
     let sync = TestSync::start();
-    let first = sync.first_device();
+    let code = RecoveryCode::random();
+    let first = sync.first_device_with(&code);
     let (device, store) = sync.another_device(&first);
+    let quick_unlock = switch_on_quick_unlock(&device, &code);
     let id = first.with_vault(|vault| vault.id());
-    let mut window = approver(&device, &store, cx).await;
+    cx.update(|cx| cx.set_global(StoredKeys::new(Box::new(store.clone()))));
+    let mut window = Window::start_with_quick_unlock(device.dir(), &quick_unlock, cx).await;
+    window.wait_until("the vault is open", |window| !window.is_locked());
     open_settings(&mut window);
     wait_until_up_to_date(&mut window);
 
@@ -170,6 +191,9 @@ async fn a_key_from_another_device_needs_nothing_of_the_user(cx: &mut TestAppCon
             .is_some_and(|it| *it.as_bytes() == key(&first))
     });
     assert!(!window.is_there("recovery-code"));
+    window.wait_until("quick unlock is offered again", |window| {
+        window.is_there("quick-unlock-notice")
+    });
 
     // A code that another device has made useless goes away by itself.
     window.click("new-recovery-code");
