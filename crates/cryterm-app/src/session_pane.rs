@@ -32,7 +32,7 @@ use crate::{
     login_way::{HostQuestion, LoginWay, NoStart},
     output::FeedTime,
     risky_input::{Risk, Typed},
-    route::ARROW,
+    route::{ARROW, Leg},
     runtime::RUNTIME,
     vault_state::explain,
 };
@@ -172,6 +172,8 @@ pub struct SessionPane {
     hosts: Entity<Hosts>,
     /// Whether the Host has not been in the Vault since the terminal was opened.
     is_unsaved: bool,
+    /// How the Vault leads to the Host. `None` if it was never there.
+    way: Option<Vec<Leg>>,
     timings: SessionTimings,
     state: SessionState,
     /// Whether the Vault is locked, so that nobody can type.
@@ -226,14 +228,7 @@ impl SessionPane {
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
-            let hosts = pane.hosts.read(cx);
-            pane.is_unsaved &= !hosts.is_known(pane.host.id, cx);
-            // It gets another ID when this device joins a sync that has the same Host.
-            if !pane.is_unsaved
-                && let Some(id) = hosts.saved_as(&pane.host, cx)
-            {
-                pane.host.id = id;
-            }
+            pane.follow_host(cx);
             pane.follow_terminal_settings(cx);
             pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
@@ -249,6 +244,7 @@ impl SessionPane {
         cx.on_release(|pane, _| pane.disconnect()).detach();
         let pane = Self {
             is_unsaved: !hosts.read(cx).is_known(host.id, cx),
+            way: hosts.read(cx).way_to(host.id, cx),
             host,
             login_way,
             title,
@@ -277,6 +273,20 @@ impl SessionPane {
         };
         pane.follow_terminal_settings(cx);
         pane
+    }
+
+    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID.
+    fn follow_host(&mut self, cx: &App) {
+        let hosts = self.hosts.read(cx);
+        if let Some(host) = hosts.find(self.host.id, cx) {
+            self.is_unsaved = false;
+            self.host.is_production = host.is_production;
+            self.way = hosts.way_to(host.id, cx);
+        } else if let Some(way) = &self.way
+            && let Some(host) = hosts.at_the_end_of(way, cx)
+        {
+            self.host = host.clone();
+        }
     }
 
     /// While the Vault is locked, the terminal stays as it is.
@@ -597,6 +607,7 @@ impl SessionPane {
             self.host = hosts.current(&self.host, cx).clone();
             if let Some(coming_back) = &mut self.coming_back {
                 coming_back.due = None;
+                coming_back.is_by_hand = false;
             }
             self.connect(Start::Automatic, window, cx);
         }

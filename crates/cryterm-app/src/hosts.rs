@@ -16,7 +16,7 @@ use crate::{
     login_dialog::SavePlace,
     login_form::LoginChange,
     login_owner::LoginOwner,
-    route::{self, Obstacle, RouteError, Waypoint},
+    route::{self, Leg, Obstacle, RouteError, Waypoint},
     terminal_settings::for_terminal,
 };
 
@@ -140,6 +140,18 @@ impl Hosts {
             .list(cx)
             .find(|other| self.is_same_way(other, host, cx));
         same.map(|host| host.id)
+    }
+
+    /// The Host that leads there, for one that has got another ID.
+    pub(crate) fn at_the_end_of<'a>(&self, way: &[Leg], cx: &'a App) -> Option<&'a Host> {
+        let contents = self.contents(cx)?;
+        self.list(cx).find(|host| route::way(contents, host) == way)
+    }
+
+    /// See [`route::way`]. `None` for a Host that is not in the Vault.
+    pub(crate) fn way_to(&self, id: HostId, cx: &App) -> Option<Vec<Leg>> {
+        let contents = self.contents(cx)?;
+        self.find(id, cx).map(|host| route::way(contents, host))
     }
 
     /// Whether both lead to the same address for the same user.
@@ -393,7 +405,7 @@ impl Hosts {
         let add = |vault: &mut Vault| {
             own_login.seal(vault).apply_to_own(&mut host);
             vault.change(|contents| {
-                leave_out_missing_keys(&mut host, contents);
+                leave_out_what_is_missing(&mut host, contents);
                 let id = host.id;
                 contents.hosts.push(host);
                 spell_tags_like_others(contents, id);
@@ -467,7 +479,7 @@ impl Hosts {
             update(&mut host);
             own_login.apply_to_own(&mut host);
             vault.change(|contents| {
-                leave_out_missing_keys(&mut host, contents);
+                leave_out_what_is_missing(&mut host, contents);
                 contents.hosts.push(host);
                 spell_tags_like_others(contents, id);
             })
@@ -696,7 +708,7 @@ fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut C
         if let Some(position) = contents.hosts.iter().position(|host| host.id == id) {
             let mut host = contents.hosts[position].clone();
             update(&mut host);
-            leave_out_missing_keys(&mut host, contents);
+            leave_out_what_is_missing(&mut host, contents);
             contents.hosts[position] = host;
         }
     }
@@ -753,9 +765,14 @@ fn spell_tags_like_others(contents: &mut Contents, id: HostId) {
     }
 }
 
-fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
-    if let HostLogin::Own(login) = &mut host.login {
-        leave_out_missing_key(login, contents);
+fn leave_out_what_is_missing(host: &mut Host, contents: &Contents) {
+    match &mut host.login {
+        HostLogin::Own(login) => leave_out_missing_key(login, contents),
+        HostLogin::Identity(id) => {
+            if !contents.identities.iter().any(|other| other.id == *id) {
+                host.login = blank_host().login;
+            }
+        }
     }
     let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
     host.forwarded_keys.retain(is_there);
@@ -764,12 +781,7 @@ fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
 /// See [`Hosts::save`].
 pub(crate) fn add_missing_host(mut host: Host, contents: &mut Contents) {
     if !contents.hosts.iter().any(|other| other.id == host.id) {
-        leave_out_missing_keys(&mut host, contents);
-        if let HostLogin::Identity(id) = host.login
-            && !contents.identities.iter().any(|other| other.id == id)
-        {
-            host.login = blank_host().login;
-        }
+        leave_out_what_is_missing(&mut host, contents);
         // It may have been in the Trash before it was gone for good.
         host.deleted_at = None;
         contents.hosts.push(host);

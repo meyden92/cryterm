@@ -88,12 +88,15 @@ fn files(window: &Window) -> Vec<std::path::PathBuf> {
 async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
     let hosts = start("restart-tabs", ["atlas", "harbor", "delta"]);
     let mut window = with_tabs(&hosts, cx).await;
-    window.click_tab(2);
     split_known(&mut window, SPLIT_RIGHT, "atlas");
-    split_known(&mut window, SPLIT_BELOW, "delta");
+    split_known(&mut window, SPLIT_BELOW, "harbor");
     window.click_pane("atlas 2");
     hosts[0].0.write("\x1b[31mred\x1b[0m");
-    write(&mut window, &hosts[0].0, " and plain");
+    hosts[0].0.write(" and plain");
+    window.wait_until("both terminals show it", |window| {
+        let histories = histories(window).into_iter();
+        histories.filter(|it| it.contains(" and plain")).count() == 2
+    });
     let (titles, shown, panes) = (window.titles(), window.shown_tab(), window.panes());
     let histories_before = histories(&mut window);
     assert!(histories_before[0].contains("31"), "{histories_before:?}");
@@ -114,8 +117,8 @@ async fn brings_back_the_tabs_with_what_was_in_them(cx: &mut TestAppContext) {
 
     // Only once: what the user closes after that is gone.
     window.press_keys(FOCUS_MODE);
-    window.click_tab(3);
-    window.close_tab(3);
+    window.click_tab(1);
+    window.close_tab(1);
     window.press_lock();
     window.unlock();
     assert_eq!(window.titles().len(), 3);
@@ -320,6 +323,38 @@ async fn opens_everything_after_the_master_password_has_changed(cx: &mut TestApp
     window.wait_for_state(SessionState::Connected);
 }
 
+/// The tabs only come back when the user has written the new Recovery Code down.
+#[gpui_kit::test]
+async fn keeps_everything_while_the_recovery_code_is_shown(cx: &mut TestAppContext) {
+    let hosts = start("restart-code", ["atlas"]);
+    let mut window = with_tabs(&hosts, cx).await;
+    write(&mut window, &hosts[0].0, "from the last time");
+    window.advance_clock(A_WHILE);
+    let password = || Password::new(MASTER_PASSWORD).unwrap();
+    window.vault(|vault, cx| vault.change_password(password(), password(), cx).detach());
+    window.settle();
+    let code = confirm_recovery_code(&mut window);
+
+    let mut window = window.crash_and_restart().await;
+    window.click("forgot-password");
+    window.click("password-proof");
+    for text in [&code, MASTER_PASSWORD, MASTER_PASSWORD] {
+        window.input(text);
+        window.press("tab");
+    }
+    window.click("set-new-password");
+    window.advance_clock(A_WHILE);
+    window.press_lock();
+    window.unlock();
+    window.advance_clock(A_WHILE);
+    confirm_recovery_code(&mut window);
+    assert_eq!(histories(&mut window), ["from the last time"]);
+    // It is still in the file as well.
+    let mut window = window.crash_and_restart().await;
+    window.unlock();
+    assert_eq!(histories(&mut window), ["from the last time"]);
+}
+
 #[gpui_kit::test]
 async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
     let log = support::log::Log::default();
@@ -334,6 +369,8 @@ async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
     let mut window = Window::open_with(targets.collect(), cx).await;
     // No file can take the place of a folder.
     let in_the_way = window.data_dir().join("vault.cryterm.tabs");
+    window.wait_until("they are saved", |_| in_the_way.is_file());
+    fs::remove_file(&in_the_way).unwrap();
     fs::create_dir(&in_the_way).unwrap();
     log_in_once(&mut window, &hosts);
     open(&mut window, &hosts[0].1);
@@ -358,6 +395,7 @@ async fn goes_on_when_nothing_can_be_saved(cx: &mut TestAppContext) {
         window.advance_clock(A_WHILE);
     }
     assert_eq!(log.text().matches("the open tabs are not saved").count(), 2);
+    fs::remove_dir(&in_the_way).unwrap();
     let mut window = window.crash_and_restart().await;
     window.unlock();
     assert_eq!(window.titles(), ["Vault", "atlas"]);
@@ -384,7 +422,7 @@ async fn knows_the_hosts_that_are_deleted_or_were_never_saved(cx: &mut TestAppCo
     let mut window = with_tabs(&hosts, cx).await;
     let elsewhere = LoginHost::new("restart-hosts-quick", PASSWORD);
     window.toggle_palette();
-    window.choose(&format!("bob@127.0.0.1:{}", elsewhere.port()));
+    window.quick_connect(elsewhere.port());
     log_in(&mut window);
     write(&mut window, &hosts[0].0, "from atlas");
     write(&mut window, &elsewhere, "from bob");
@@ -413,8 +451,9 @@ async fn knows_the_hosts_that_are_deleted_or_were_never_saved(cx: &mut TestAppCo
     assert_eq!(notice.as_deref(), Some("This host is in the trash."));
     // One that is gone for good is like one that was never saved.
     window.change_elsewhere(move |contents| contents.purge_host(atlas));
+    window.look_at_shown();
     window.click("reconnect");
-    window.wait_for_state(SessionState::AwaitingLogin);
+    window.wait_for_state(SessionState::Connected);
 }
 
 #[gpui_kit::test]

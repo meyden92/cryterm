@@ -5,7 +5,6 @@ mod support;
 use std::time::{Duration, Instant};
 
 use cryterm_app::SessionState;
-use cryterm_terminal::{TerminalViewEvent, UserInput};
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
@@ -235,7 +234,7 @@ async fn goes_on_unseen_while_the_vault_is_locked(cx: &mut TestAppContext) {
         let wait = format!("until [ -e {} ]; do sleep 0.05; done", go_on.display());
         window.run_command(&format!("{wait}; echo mean''while"));
     }
-    window.press_lock();
+    window.press_lock_and_type_on("unseen");
     window.assert_only_the_lock_screen_is_there();
     std::fs::write(&go_on, "").unwrap();
     if cfg!(unix) {
@@ -244,14 +243,6 @@ async fn goes_on_unseen_while_the_vault_is_locked(cx: &mut TestAppContext) {
             String::from_utf8_lossy(&history).contains("meanwhile")
         });
     }
-    window.update(|_, cx| {
-        terminal.update(cx, |_, cx| {
-            cx.emit(TerminalViewEvent::Input(UserInput::Text(
-                "echo un''seen\r".into(),
-            )));
-        });
-    });
-    window.settle();
     window.unlock();
     assert_eq!(state(&mut window), "Running");
     run(&mut window, "echo after", "\nafter");

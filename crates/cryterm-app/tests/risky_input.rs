@@ -3,7 +3,7 @@
 mod support;
 
 use cryterm_app::{SessionState, logging};
-use gpui_kit::{KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
+use gpui_kit::{KeyDownEvent, Keystroke, OperatingSystem, PlatformInput, TestAppContext};
 use support::{
     log::Log,
     login_host::LoginHost,
@@ -245,6 +245,39 @@ async fn takes_keys_that_stay_down_for_no_answer(cx: &mut TestAppContext) {
     assert_typed(&mut window, &host, "\r\x1b");
 }
 
+/// X11 can lose that Enter is let go when Ctrl goes at the same moment.
+#[gpui_kit::test]
+async fn takes_enter_after_other_keys_when_its_release_got_lost(cx: &mut TestAppContext) {
+    let host = LoginHost::new("risky-lost-release", PASSWORD);
+    let mut window = connected(production(host.target("atlas")), cx).await;
+    show_line(&mut window, &host, "$ reboot");
+    window.press("enter");
+    window.key_down(CONFIRM);
+    assert_eq!(question(&mut window), None);
+    assert_typed(&mut window, &host, "\r");
+    show_line(&mut window, &host, "$ ");
+    window.press("w");
+    window.press("enter");
+    assert_typed(&mut window, &host, "\rw\r");
+}
+
+/// macOS does not tell that Enter is let go while Cmd is down.
+#[gpui_kit::test]
+async fn takes_the_next_enter_after_an_answer_on_macos(cx: &mut TestAppContext) {
+    let host = LoginHost::new("risky-macos", PASSWORD);
+    let mut window = connected(production(host.target("atlas")), cx).await;
+    window.run_on(OperatingSystem::Mac);
+    show_line(&mut window, &host, "$ reboot");
+    window.press("enter");
+    window.key_down("ctrl-enter");
+    assert_eq!(question(&mut window), None);
+    hold(&mut window, "enter");
+    assert_typed(&mut window, &host, "\r");
+    show_line(&mut window, &host, "$ ");
+    window.key_down("enter");
+    assert_typed(&mut window, &host, "\r\r");
+}
+
 #[gpui_kit::test]
 async fn asks_about_typed_text_that_the_host_has_not_shown(cx: &mut TestAppContext) {
     let log = Log::default();
@@ -388,6 +421,13 @@ async fn follows_the_mark_and_the_own_patterns(cx: &mut TestAppContext) {
         question.ends_with("It matches “deploy* * --force”."),
         "{question}"
     );
+    window.press("escape");
+
+    // The session of a Host that is gone keeps its protection.
+    window.change_elsewhere(|contents| contents.purge_host(contents.hosts[0].id));
+    show_line(&mut window, &host, "$ reboot");
+    window.press("enter");
+    assert_asks(&mut window);
 }
 
 #[gpui_kit::test]
@@ -459,6 +499,7 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     );
     window.press("escape");
     window.press("ctrl-u");
+    window.wait_for_prompt();
 
     // Completed by the shell.
     window.run_command("clear; echo echo do''ne > deploy-all; chmod +x deploy-all");
@@ -479,9 +520,8 @@ async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     });
     window.wait_for_prompt();
 
-    window.run_command("vim -u NONE");
+    window.run_command("vim -u NONE -c startinsert");
     window.wait_until("vim runs", |window| window.screen().contains("VIM"));
-    window.press("i");
     window.paste("first\nreboot".to_owned());
     window.wait_until("vim shows the text", |window| {
         window.screen().starts_with("first\nreboot\n")

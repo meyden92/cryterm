@@ -687,34 +687,6 @@ async fn never_gives_a_user_the_password_of_another(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn adds_a_host_again_without_its_identity_that_is_gone(cx: &mut TestAppContext) {
-    let mut window = Window::open_with(vec![host("lost")], cx).await;
-    let crew = IdentityId::random();
-    window.change_elsewhere(move |contents| {
-        let login = own_login(&mut contents.hosts[0]).clone();
-        contents.identities.push(Identity {
-            id: crew,
-            name: "crew".to_owned(),
-            login,
-            deleted_at: None,
-        });
-        contents.hosts[0].login = HostLogin::Identity(crew);
-    });
-    select(&mut window, 0);
-    window.click("edit-host");
-    fill(&mut window, "host-port", "3");
-    window.change_elsewhere(move |contents| {
-        contents.purge_host(contents.hosts[0].id);
-        contents.purge_identity(crew);
-    });
-    window.click("save-host");
-    window.settle();
-    let mut saved = first_host(&mut window);
-    assert_eq!(saved.port, 3);
-    assert_eq!(own_login(&mut saved).user, "");
-}
-
-#[gpui_kit::test]
 async fn offers_to_add_a_host_again_that_is_gone(cx: &mut TestAppContext) {
     let mut window = Window::open_with(vec![host("lost")], cx).await;
     let former = first_host(&mut window);

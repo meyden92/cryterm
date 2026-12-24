@@ -191,7 +191,7 @@ impl OpenTabsKeeper {
         }
         self.follow(cx);
         // A crash may have left more behind than belongs to them.
-        self.save_tabs(cx);
+        self.save_tabs(cx).detach();
     }
 
     /// Notes which tabs are open now, and saves that soon if it has changed.
@@ -214,12 +214,12 @@ impl OpenTabsKeeper {
         self.terminals.retain(|terminal, _| left.contains(terminal));
         // Nothing stays of a terminal that is closed.
         if self.terminals.len() < before {
-            return self.save_tabs(cx);
+            return self.save_tabs(cx).detach();
         }
         self.saving_tabs = cx.spawn(async move |keeper, cx| {
             cx.background_executor().timer(TABS_DELAY).await;
             // Fails when the window is gone.
-            let _ = keeper.update(cx, Self::save_tabs);
+            let _ = keeper.update(cx, |keeper, cx| keeper.save_tabs(cx).detach());
         });
     }
 
@@ -311,12 +311,14 @@ impl OpenTabsKeeper {
         }
     }
 
-    fn save_tabs(&mut self, cx: &mut Context<Self>) {
+    /// Before they are restored, the file still has those from the last time.
+    fn save_tabs(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
         self.saving_tabs = Task::ready(());
-        if self.vault.read(cx).contents().is_some() {
-            let unsaved = self.take_unsaved();
-            self.write(unsaved, cx).detach();
+        if !matches!(self.restoring, Restoring::Done) || self.vault.read(cx).contents().is_none() {
+            return Task::ready(Ok(()));
         }
+        let unsaved = self.take_unsaved();
+        self.write(unsaved, cx)
     }
 
     fn write(&self, unsaved: Unsaved, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
@@ -374,9 +376,13 @@ impl Outcome {
 
     /// Whether something has failed since the last time.
     fn take_failure(&self) -> bool {
+        mem::take(&mut self.0.lock().unwrap().is_new)
+    }
+
+    /// Everything was tried again.
+    fn end_round(&self) {
         let mut failure = self.0.lock().unwrap();
         failure.is_logged &= failure.is_new;
-        mem::take(&mut failure.is_new)
     }
 }
 
@@ -406,21 +412,22 @@ fn read(vault: &Vault) -> Option<Former> {
 async fn save_regularly(keeper: WeakEntity<OpenTabsKeeper>, cx: &mut AsyncApp) {
     loop {
         cx.background_executor().timer(HISTORY_INTERVAL).await;
+        // The window is gone if this fails.
+        let Ok(saving) = keeper.update(cx, OpenTabsKeeper::save_tabs) else {
+            return;
+        };
+        // It fails only when the Vault has locked, which saves everything itself.
+        let _ = saving.await;
         let terminals = keeper.update(cx, |keeper, cx| {
-            keeper.save_tabs(cx);
             let sessions = keeper.sessions.read(cx);
             sessions.terminals(cx).cloned().collect::<Vec<_>>()
         });
-        // The window is gone.
-        let Ok(terminals) = terminals else {
-            return;
-        };
-        for terminal in terminals {
+        for terminal in terminals.unwrap_or_default() {
             let saving = keeper.update(cx, |keeper, cx| keeper.save_history(&terminal, cx));
             if let Ok(Some(saving)) = saving {
-                // It fails only when the Vault has locked, which saves everything itself.
                 let _ = saving.await;
             }
         }
+        let _ = keeper.update(cx, |keeper, _| keeper.outcome.end_round());
     }
 }

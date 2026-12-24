@@ -212,6 +212,7 @@ impl Render for RiskBar {
                 div()
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap(tokens::SPACE_S)
                     .child(
                         Button::new("discard-risky")

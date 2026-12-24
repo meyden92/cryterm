@@ -2,12 +2,16 @@
 
 mod support;
 
-use std::time::{Duration, SystemTime};
+use std::{
+    mem,
+    time::{Duration, SystemTime},
+};
 
 use cryterm_app::{Need, SessionState, workspace_element_id};
 use cryterm_vault::{
-    Conflict, ConflictId, Contents, Device, DeviceKeys, EntryValue, HostId, HostValue, Layout,
-    LayoutPart, SavedTerminal, SplitAxis, Workspace, WorkspaceId, WorkspaceValue, WorkspaceView,
+    Conflict, ConflictId, Contents, Device, DeviceKeys, EntryValue, Host, HostId, HostLogin,
+    HostValue, Identity, IdentityId, Layout, LayoutPart, SavedTerminal, SplitAxis, Workspace,
+    WorkspaceId, WorkspaceValue, WorkspaceView,
 };
 use gpui_kit::{Role, TestAppContext, point, px, test::TestWindowExt};
 use support::{
@@ -39,7 +43,6 @@ async fn known<'a, const N: usize>(
 fn save_as(window: &mut Window, name: &str) {
     window.press_keys(SAVE);
     assert_eq!(window.form_dialog().as_deref(), Some("Save workspace"));
-    window.press("secondary-a");
     window.input(name);
     window.click("submit-form");
 }
@@ -63,6 +66,13 @@ fn workspace(name: &str, terminals: &[SavedTerminal]) -> Workspace {
         view: WorkspaceView::Split,
         deleted_at: None,
     }
+}
+
+/// Only a tab with several terminals can be saved.
+fn split_with_shell(window: &mut Window) {
+    window.sessions(|sessions, _, _| sessions.set_local_shell(vec!["cat".into()]));
+    window.press_keys(SPLIT_RIGHT);
+    window.choose("local shell");
 }
 
 fn workspace_of(name: &str, hosts: &[&VaultHost]) -> Workspace {
@@ -275,12 +285,10 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     let mut window = known(&hosts, cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
     let elsewhere = LoginHost::new("workspaces-unsaved-quick", PASSWORD);
-    let target = format!("bob@127.0.0.1:{}", elsewhere.port());
     // Two of the same are one Host.
     for keys in [SPLIT_RIGHT, SPLIT_BELOW] {
         window.press_keys(keys);
-        window.choose(&target);
-        window.look_at_shown();
+        window.quick_connect(elsewhere.port());
         window.wait_until("the host answers", |window| {
             window.state() != SessionState::Connecting
         });
@@ -294,14 +302,10 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     }
 
     window.press_keys(SAVE);
-    let listed = |window: &mut Window| {
-        window.draw();
-        window.update(|window, _| {
-            let list = window.within("unsaved-hosts");
-            list.try_find_by_label("bob@127.0.0.1").is_some()
-        })
+    let is_listed = |window: &mut Window| {
+        window.label("unsaved-hosts").as_deref() == Some("Host: bob@127.0.0.1")
     };
-    assert!(listed(&mut window));
+    assert!(is_listed(&mut window));
     window.click("cancel-form");
     assert_eq!(contents(&mut window, |it| it.hosts.len()), 2);
     assert!(stored(&mut window).is_empty());
@@ -327,7 +331,7 @@ async fn saves_hosts_that_are_not_in_the_vault(cx: &mut TestAppContext) {
     assert_eq!(window.label("changed").as_deref(), CHANGED);
     window.press_keys(SAVE);
     assert_eq!(window.dialogs(), ["Save the hosts as well?"]);
-    assert!(listed(&mut window));
+    assert!(is_listed(&mut window));
     window.click("answer-yes");
     assert_eq!(window.label("changed"), None);
     assert_eq!(contents(&mut window, |it| it.hosts.len()), 3);
@@ -343,7 +347,11 @@ async fn leaves_out_a_host_that_goes_while_it_gets_its_name(cx: &mut TestAppCont
     window.press("secondary-a");
     window.input("project");
     let [atlas, harbor] = hosts.each_ref().map(|(_, target)| target.id);
-    window.change_elsewhere(move |contents| contents.purge_host(harbor));
+    // The window does not know of it yet.
+    window.vault(|vault, cx| {
+        let purge = move |contents: &mut Contents| contents.purge_host(harbor);
+        vault.change(purge, cx).detach();
+    });
     window.click("submit-form");
     let saved = stored(&mut window);
     assert!(
@@ -358,26 +366,91 @@ async fn leaves_out_a_host_that_goes_while_it_gets_its_name(cx: &mut TestAppCont
     assert_eq!(names(&mut window), ["atlas"]);
 }
 
+/// The session goes on without them.
+#[gpui_kit::test]
+async fn saves_a_host_without_its_identity_that_is_gone(cx: &mut TestAppContext) {
+    let hosts = start("workspaces-identity", ["atlas"]);
+    let mut window = known(&hosts, cx).await;
+    let crew = IdentityId::random();
+    window.change_elsewhere(move |contents| {
+        let login = HostLogin::Identity(crew);
+        let HostLogin::Own(own) = mem::replace(&mut contents.hosts[0].login, login) else {
+            panic!("it has an identity already");
+        };
+        contents.identities.push(Identity {
+            id: crew,
+            name: "crew".to_owned(),
+            login: own,
+            deleted_at: None,
+        });
+    });
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    window.look_at_shown();
+    window.wait_for_state(SessionState::Connected);
+    split_with_shell(&mut window);
+    window.change_elsewhere(move |contents| {
+        contents.purge_host(contents.hosts[0].id);
+        contents.purge_identity(crew);
+    });
+    save_as(&mut window, "project");
+    let saved = contents(&mut window, |it| it.hosts[0].clone());
+    let HostLogin::Own(login) = saved.login else {
+        panic!("its identity is gone");
+    };
+    assert_eq!(login.user, "");
+    assert_eq!(stored(&mut window).len(), 1);
+}
+
 #[gpui_kit::test]
 async fn takes_the_new_id_of_its_host(cx: &mut TestAppContext) {
     let hosts = start("workspaces-new-id", ["atlas"]);
     let mut window = known(&hosts, cx).await;
     window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
-    // That is what happens when this device joins a sync that has the same Host.
+    split_with_shell(&mut window);
+    let (gate, crew) = (HostId::random(), IdentityId::random());
+    window.change_elsewhere(move |contents| {
+        let host = &mut contents.hosts[0];
+        let own = mem::replace(&mut host.login, HostLogin::Identity(crew));
+        host.jump_host = Some(gate);
+        let jump_host = Host {
+            id: gate,
+            login: own.clone(),
+            address: "192.0.2.1".to_owned(),
+            jump_host: None,
+            ..host.clone()
+        };
+        contents.hosts.push(jump_host);
+        let HostLogin::Own(login) = own else {
+            panic!("it has an identity already");
+        };
+        contents.identities.push(Identity {
+            id: crew,
+            name: "crew".to_owned(),
+            login,
+            deleted_at: None,
+        });
+    });
+    // That is what happens when this device joins a sync that has the same ones.
     let id = HostId::random();
     window.change_elsewhere(move |contents| {
-        let mut host = contents.hosts[0].clone();
-        contents.purge_host(host.id);
-        host.id = id;
-        contents.hosts.push(host);
+        let (gate, crew) = (HostId::random(), IdentityId::random());
+        contents.hosts[0].id = id;
+        contents.hosts[0].jump_host = Some(gate);
+        contents.hosts[0].login = HostLogin::Identity(crew);
+        contents.hosts[1].id = gate;
+        contents.identities[0].id = crew;
     });
     save_as(&mut window, "project");
     assert_eq!(window.dialogs(), [] as [&str; 0]);
     let layout = &stored(&mut window)[0].layout;
-    assert!(layout.terminals().eq(&[SavedTerminal::Host(id)]));
-    assert_eq!(contents(&mut window, |it| it.hosts.len()), 1);
+    assert!(
+        layout
+            .terminals()
+            .eq(&[SavedTerminal::Host(id), SavedTerminal::LocalShell])
+    );
+    assert_eq!(contents(&mut window, |it| it.hosts.len()), 2);
     let host = window.sessions(|sessions, _, cx| {
-        let terminal = sessions.active_terminal(cx).unwrap();
+        let terminal = sessions.terminals(cx).next().unwrap();
         terminal.session().unwrap().read(cx).host().id
     });
     assert_eq!(host, id);

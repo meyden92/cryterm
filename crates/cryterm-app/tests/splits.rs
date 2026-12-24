@@ -4,13 +4,14 @@ mod support;
 
 use cryterm_app::{PaneTarget, SessionState};
 use cryterm_vault::Side;
-use gpui_kit::{TestAppContext, point, px};
+use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, TestAppContext, point, px};
 use support::{
     session::Window,
     splits::{
         PASSWORD, SPLIT_BELOW, SPLIT_RIGHT, assert_hosts_know_the_sizes, log_in, names, open,
         place, split, start,
     },
+    test_host::TestHost,
 };
 
 #[gpui_kit::test]
@@ -102,6 +103,35 @@ async fn survives_that_a_dragged_divider_goes_away(cx: &mut TestAppContext) {
     window.move_dragged(harbor.center());
     window.release_mouse();
     assert_eq!(names(&mut window), ["atlas", "harbor"]);
+}
+
+/// ```text
+/// atlas | harbor | delta
+///                |======
+///                | gamma
+/// ```
+#[gpui_kit::test]
+async fn survives_a_moved_divider_right_after_a_terminal_goes(cx: &mut TestAppContext) {
+    let hosts = start("splits-divider-late", ["atlas", "harbor", "delta", "gamma"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    split(&mut window, SPLIT_RIGHT, "delta");
+    split(&mut window, SPLIT_BELOW, "gamma");
+    let delta = place(&mut window, "delta");
+    window.start_dragging(point(delta.center().x, delta.bottom()));
+    // Nothing is drawn in between.
+    window.sessions(|sessions, window, cx| {
+        let first = sessions.terminals(cx).next().unwrap().id();
+        sessions.close_terminal(first, window, cx);
+        let moved = MouseMoveEvent {
+            position: delta.center(),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        window.dispatch_event(moved.to_platform_input(), cx);
+    });
+    window.release_mouse();
+    assert_eq!(names(&mut window), ["harbor", "delta", "gamma"]);
 }
 
 #[gpui_kit::test]
@@ -372,4 +402,34 @@ async fn the_menu_is_about_its_own_terminal(cx: &mut TestAppContext) {
     window.press("enter");
     window.choose_in_menu("Close");
     assert_eq!(names(&mut window), ["harbor"]);
+}
+
+#[gpui_kit::test]
+#[ignore = "needs Docker"]
+async fn tells_two_real_shells_their_sizes(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let target = host.named("atlas");
+    let mut window = Window::connected_to(target, cx).await;
+    window.wait_for_size_on_host();
+    let alone = window.size();
+    window.press_keys(SPLIT_RIGHT);
+    window.choose("atlas");
+    window.look_at_shown();
+    window.wait_for_state(SessionState::Connected);
+    window.wait_for_prompt();
+    let both = |window: &mut Window| {
+        for name in ["atlas", "atlas 2"] {
+            window.click_pane(name);
+            window.look_at_shown();
+            assert!(window.size().columns < alone.columns);
+            window.wait_for_size_on_host();
+        }
+    };
+    both(&mut window);
+    window.resize(1000., 600.);
+    both(&mut window);
+    window.press_shortcut("w");
+    window.look_at_shown();
+    window.wait_for_size_on_host();
+    assert!(window.size().columns > alone.columns / 2);
 }

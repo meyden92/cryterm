@@ -973,7 +973,8 @@ async fn stops_when_a_new_recovery_code_is_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn tells_what_a_new_recovery_code_has_stopped(cx: &mut TestAppContext) {
     let mut outcomes = Vec::new();
-    for turns in 0..24 {
+    // Which of the two comes first is up to chance as well.
+    for turns in (0..4).cycle().take(24) {
         let mut window = Window::open_with(Vec::new(), cx).await;
         write_config(&window, "Host atlas\nHost harbor\n");
         open_import(&mut window);

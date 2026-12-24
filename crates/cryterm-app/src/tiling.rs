@@ -112,7 +112,7 @@ pub(crate) fn move_divider<T>(
     to: Pixels,
     length: Pixels,
 ) {
-    // The terminal behind the divider may be closed while the user drags it.
+    // The terminal behind the divider may be closed meanwhile.
     if after + 1 >= parts.len() {
         return;
     }

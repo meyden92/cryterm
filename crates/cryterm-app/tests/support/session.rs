@@ -333,7 +333,7 @@ impl<'a> Window<'a> {
     }
 
     /// Presses a key without letting it go. The second time, the system repeats it.
-    pub fn key_down(&mut self, key: &'static str) {
+    pub fn key_down(&mut self, key: &str) {
         let keystroke = self.keystroke(key);
         self.dispatch(KeyDownEvent {
             keystroke,
@@ -342,7 +342,7 @@ impl<'a> Window<'a> {
         });
     }
 
-    pub fn key_up(&mut self, key: &'static str) {
+    pub fn key_up(&mut self, key: &str) {
         let keystroke = self.keystroke(key);
         self.dispatch(KeyUpEvent { keystroke });
     }
@@ -362,9 +362,10 @@ impl<'a> Window<'a> {
     /// window has not been drawn since. The text comes as a key as well as from
     /// the system, which still knows the terminal.
     pub fn press_lock_and_type_on(&mut self, text: &'static str) {
-        let terminal = self
-            .session()
-            .read_with(self.cx, |session, _| session.terminal().clone());
+        let terminal = self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.terminal(cx)
+        });
         self.draw();
         let os = self.update(|_, cx| cx.platform_info().os);
         let key_down = |keys: &str| KeyDownEvent {
@@ -973,6 +974,11 @@ impl<'a> Window<'a> {
     }
 
     pub fn press(&mut self, key: &str) {
+        // As outside of tests, everything can react before the key is let go.
+        if self.keystroke(key).key == "enter" {
+            self.key_down(key);
+            return self.key_up(key);
+        }
         self.draw();
         self.update(|window, cx| window.press(key, cx));
         self.cx.run_until_parked();
@@ -1069,6 +1075,16 @@ impl<'a> Window<'a> {
     pub fn choose(&mut self, text: &str) {
         self.input(text);
         self.press("enter");
+    }
+
+    /// Connects from the command palette to this port as `bob`, with the first key if
+    /// there are several.
+    pub fn quick_connect(&mut self, port: u16) {
+        self.choose(&format!("bob@127.0.0.1:{port}"));
+        if self.palette().is_some() {
+            self.press("enter");
+        }
+        self.look_at_shown();
     }
 
     pub fn input(&mut self, text: &str) {

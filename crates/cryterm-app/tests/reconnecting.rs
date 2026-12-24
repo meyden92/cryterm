@@ -241,6 +241,17 @@ async fn asks_nothing_by_itself(cx: &mut TestAppContext) {
     assert_eq!(host.connections(), connections);
     window.click("reconnect");
     answer(&mut window);
+
+    // The user begins an attempt, but it is another one after the Vault was locked.
+    host.set_answers(false);
+    lose(&mut window, &host);
+    window.click("reconnect");
+    assert_eq!(window.state(), SessionState::Connecting);
+    window.press_lock();
+    host.set_answers(true);
+    window.unlock();
+    window.wait_for_state(SessionState::NeedsUser(Need::Answer));
+    assert_eq!(window.form_dialog(), None);
 }
 
 #[gpui_kit::test]
@@ -346,6 +357,8 @@ async fn brings_twelve_sessions_back_four_at_a_time(cx: &mut TestAppContext) {
     let host = LoginHost::new("return-twelve", PASSWORD);
     let atlas = host.target("atlas");
     let mut window = connected(&atlas, cx).await;
+    // Only now is its password in the Vault, for the others.
+    window.wait_for_state(SessionState::Connected);
     for _ in 1..12 {
         open(&mut window, &atlas);
     }

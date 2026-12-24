@@ -212,7 +212,9 @@ impl Typed {
                 {
                     return None;
                 }
-                let new = str::from_utf8(bytes).unwrap_or_default();
+                let new = str::from_utf8(bytes)
+                    .unwrap_or_default()
+                    .trim_end_matches('\u{f}');
                 let typed = Zeroizing::new([self.0.as_str(), new].concat());
                 risk_of_command(line, &typed, own)
             }
