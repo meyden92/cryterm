@@ -352,11 +352,7 @@ impl Vault {
         join: JoinSync,
         recovery_code: &RecoveryCode,
     ) -> Result<(), VaultError> {
-        let joined = match self.next_key() {
-            Ok((joined, _)) => joined,
-            // It has not been synced yet.
-            Err(_) => new_key(self.id(), 1),
-        };
+        let joined = new_key(self.id(), self.last_key_number() + 1);
         self.sync_with(join, joined, Some(recovery_code))
     }
 
@@ -375,6 +371,7 @@ impl Vault {
         contents.devices.clear();
         contents.recovery = None;
         contents.unconfirmed_recovery_code = None;
+        contents.last_key_number = self.last_key_number();
         self.protect_with(password, cost, contents)
     }
 
