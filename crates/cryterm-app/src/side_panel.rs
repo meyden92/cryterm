@@ -315,6 +315,7 @@ impl RenderOnce for SidePanel {
         let scroll = format!("about {:?}", host.id);
         let scroll = window.use_keyed_state(scroll, cx, |_, _| ScrollHandle::new());
         let scroll = scroll.read(cx).clone();
+        let tags = self.tags(&current);
         let note = note(&current, scroll.clone(), window, cx);
         // Only where the Host can be changed as well. An empty one would still take
         // the gap before it.
@@ -411,7 +412,26 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::ShowIdentity(id))), cx);
                 }))
         });
-        // Gives way to the buttons in a small window.
+        let panel = panel.child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .flex_col()
+                .gap(tokens::SPACE_XS)
+                .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                .children(status),
+        );
+        // The buttons come before what can be long.
+        let buttons = div()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_S)
+            .children(self.actions(host, live, window, cx))
+            .children(open_another)
+            .children(obstacle)
+            .children(show_identity)
+            .children(edit.into_iter().flatten())
+            .children(forget);
         let about = div()
             .id("about-host")
             .test_support()
@@ -432,25 +452,17 @@ impl RenderOnce for SidePanel {
                     )
                     .child(forwarding)
                     .children(known.map(known_host_keys))
-                    .children(self.tags(&current))
+                    .child(buttons)
+                    .children(tags)
                     .children(note)
                     .children(history),
             );
         panel
             .child(
                 div()
-                    .flex()
-                    .flex_shrink_0()
-                    .flex_col()
-                    .gap(tokens::SPACE_XS)
-                    .child(SectionHeading::new("side-panel-host", host.name.clone()))
-                    .children(status),
-            )
-            .child(
-                div()
                     .min_h_0()
                     // The other Sessions stay in reach beside a long note.
-                    .when(also_live.is_some(), |about| about.max_h(relative(0.5)))
+                    .when(also_live.is_some(), |about| about.max_h(relative(0.7)))
                     // As wide as the panel, so that the scrollbar covers no text and
                     // the focus ring is not cut off.
                     .mx(-tokens::SPACE_L)
@@ -459,19 +471,6 @@ impl RenderOnce for SidePanel {
                     .flex_col()
                     .child(about)
                     .vertical_scrollbar(&scroll),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .flex_col()
-                    .gap(tokens::SPACE_S)
-                    .children(self.actions(host, live, window, cx))
-                    .children(open_another)
-                    .children(obstacle)
-                    .children(show_identity)
-                    .children(edit.into_iter().flatten())
-                    .children(forget),
             )
             .children(also_live)
     }
