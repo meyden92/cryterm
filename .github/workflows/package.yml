@@ -44,29 +44,46 @@ jobs:
         run: just linux-packages
       - run: rustup toolchain install --no-self-update
       - run: cargo build --release --locked --package cryterm-app
-      # Artifacts lose the executable bit, a tarball inside them keeps it.
-      - name: Pack for macOS and Linux
-        if: runner.os != 'Windows'
+      - name: Collect the licenses
         run: |
           mkdir dist "$ARTIFACT"
-          cp target/release/cryterm LICENSE "$ARTIFACT"
+          cp LICENSE "$ARTIFACT"
           cp crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt "$ARTIFACT/LICENSE-Hanken-Grotesk"
           cp crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt "$ARTIFACT/LICENSE-JetBrains-Mono"
           cp crates/cryterm-ui/themes/LICENSE-* "$ARTIFACT"
+      - name: Pack for macOS
+        if: runner.os == 'macOS'
+        run: |
+          contents=CryTerm.app/Contents
+          mkdir -p "$contents/MacOS"
+          mv "$ARTIFACT" "$contents/Resources"
+          cp target/release/cryterm "$contents/MacOS"
+          cp crates/cryterm-app/icons/CryTerm.icns "$contents/Resources"
+          cp crates/cryterm-app/macos/Info.plist "$contents"
+          package=$(cargo pkgid --package cryterm-app)
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            plutil -insert "$key" -string "${package##*[#@]}" "$contents/Info.plist"
+          done
+          # Not a signature of a developer. Without any for the whole app, macOS
+          # calls a downloaded one damaged and offers no way to open it.
+          codesign --force --sign - CryTerm.app
+          codesign --verify --strict --verbose=2 CryTerm.app
+          ditto -c -k --keepParent CryTerm.app "dist/$ARTIFACT.zip"
+      - name: Pack for Linux
+        if: runner.os == 'Linux'
+        run: |
+          cp target/release/cryterm crates/cryterm-app/linux/cryterm.desktop "$ARTIFACT"
+          cp crates/cryterm-app/icons/CryTerm.png "$ARTIFACT/cryterm.png"
           tar -czf "dist/$ARTIFACT.tar.gz" "$ARTIFACT"
-      # The artifact itself is downloaded as a zip.
       - name: Pack for Windows
         if: runner.os == 'Windows'
         run: |
-          mkdir dist
-          cp target/release/cryterm.exe LICENSE dist
-          cp crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt dist/LICENSE-Hanken-Grotesk
-          cp crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt dist/LICENSE-JetBrains-Mono
-          cp crates/cryterm-ui/themes/LICENSE-* dist
+          cp target/release/cryterm.exe "$ARTIFACT"
+          7z a "dist/$ARTIFACT.zip" "$ARTIFACT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
-          path: dist
+          path: dist/*
+          archive: false
           if-no-files-found: error
           retention-days: 14
 
@@ -141,3 +158,29 @@ jobs:
           fi
           echo "${tags[@]}"
           docker buildx imagetools create "${tags[@]}" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+
+  # A run by hand only shows that the packages arrive here.
+  release:
+    needs: [package, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cryterm-*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      - run: ls -l dist
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          options=(--verify-tag --generate-notes --title "CryTerm ${GITHUB_REF_NAME#v}")
+          if [[ $GITHUB_REF_NAME == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" "${options[@]}"

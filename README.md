@@ -6,22 +6,27 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password, shows each shell in a tab and copies [files](#files) between your computer and the hosts. [Port forwards](#port-forwarding) reach services behind a host without a tab. Deleted hosts, identities, keys and port forwards move to a trash, from which they can be restored for 30 days. With a server of your own, a [sync](#sync) keeps the vault the same on all your devices.
 
-## Download a test build
+## Download
 
-There are no releases yet. The [Package workflow](https://github.com/meyden92/cryterm/actions/workflows/package.yml) builds the app for every tag that starts with `v`, and when a maintainer starts it with "Run workflow". It keeps each build for 14 days. To download one, sign in to GitHub, open a run and scroll down to "Artifacts":
+Every [release](https://github.com/meyden92/cryterm/releases) has the app for three systems:
 
-| Artifact | System |
+| File | System |
 | :-- | :-- |
-| `cryterm-macos-arm64` | macOS on Apple silicon |
-| `cryterm-windows-x64` | Windows |
-| `cryterm-linux-x64` | Linux, built on Ubuntu 24.04 |
+| `cryterm-macos-arm64.zip` | macOS 12 or newer on Apple silicon |
+| `cryterm-windows-x64.zip` | Windows |
+| `cryterm-linux-x64.tar.gz` | Linux, built on Ubuntu 24.04 |
 
-GitHub delivers every artifact as a zip. For macOS and Linux it contains a `tar.gz`, which keeps the app executable; unpack that as well.
+The app is not signed by a developer known to Apple or Microsoft, so both systems warn before the first start:
 
-The builds are not signed, so macOS and Windows warn before the first start:
+- **macOS:** move `CryTerm.app` to the folder Applications and open it. macOS blocks it. Then choose "Open Anyway" under System Settings > Privacy & Security.
+- **Windows:** unpack the zip and start `cryterm.exe`. When "Windows protected your PC" appears, choose "More info", then "Run anyway".
+- **Linux:** unpack the archive and start `cryterm`. For an entry with an icon in the menu of your desktop, run this in the unpacked folder. `~/.local/bin` has to be in your `PATH`:
 
-- **macOS** blocks the app. Allow it under System Settings > Privacy & Security with "Open Anyway", or remove the download mark with `xattr -d com.apple.quarantine cryterm`.
-- **Windows** shows "Windows protected your PC". Choose "More info", then "Run anyway".
+  ```sh
+  install -D cryterm ~/.local/bin/cryterm
+  install -D --mode=644 cryterm.png ~/.local/share/icons/cryterm.png
+  install -D --mode=644 cryterm.desktop ~/.local/share/applications/cryterm.desktop
+  ```
 
 ## Crates
 
@@ -495,9 +500,15 @@ In addition:
 
 `docker compose stop` stops the services. The first start creates the key pair for the test host in `.dev/`, which Git ignores. Its user `dev` logs in with that key, there and on `hidden-host`, and the user `guest` only with the password `development-only` and without agent forwarding.
 
-The CI runs `just check`, `just test` and `just test-e2e` on Linux, for every pull request and on `main`, unless only documents have changed. On Windows and macOS, `just test` runs only at night, in the Nightly workflow, if `main` has changed since it last passed. No pull request is tested there, so do that yourself before you open one, or start the workflow by hand for your branch. Start the Package workflow by hand before you push a release tag: only it builds the app in release mode and the image for arm64.
+The CI runs `just check`, `just test` and `just test-e2e` on Linux, for every pull request and on `main`, unless only documents have changed. On Windows and macOS, `just test` runs only at night, in the Nightly workflow, if `main` has changed since it last passed. No pull request is tested there, so do that yourself before you open one, or start the workflow by hand for your branch.
 
 The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by default. The app leaves out what its dependencies log below `info`, because that contains what the host sends.
+
+### Release a version
+
+1. Set `version` in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`. The app package and `/info` of the sync server name this version.
+2. Start the [Package workflow](https://github.com/meyden92/cryterm/actions/workflows/package.yml) by hand. Only it builds the app in release mode and the image for arm64. It publishes nothing then and keeps the packages for 14 days.
+3. Push the tag `vX.Y.Z` of that version. The same workflow then publishes the packages as a GitHub release and the [image of the sync server](docs/sync-server.md). A tag such as `v1.2.0-rc.1` makes a pre-release.
 
 ### Example hosts
 

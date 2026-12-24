@@ -94,16 +94,7 @@ POSTGRES_PASSWORD=
 
 `CRYTERM_VERSION` is a [release](https://github.com/meyden92/cryterm/releases) without its last number. The tag `X.Y` gets only corrections, while `latest` could turn a restart into an update to a new version. `X.Y.Z` stays on one release. A pre-release has only its full version, such as `1.2.0-rc.1`.
 
-Until the first release there is no published image. Build it in another folder, and set `CRYTERM_VERSION=0.1`. To update, fetch the newest code and build again instead of pulling the image:
-
-```sh
-git clone https://github.com/meyden92/cryterm.git
-cd cryterm
-docker build --file crates/cryterm-sync-server/Dockerfile \
-    --tag ghcr.io/meyden92/cryterm-sync-server:0.1 .
-```
-
-Then start both, back in the folder with `compose.yaml`:
+Then start both:
 
 ```sh
 docker compose up --detach --wait

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CryTerm
+GenericName=SSH Client
+Comment=Connect to your hosts over SSH
+Exec=cryterm
+Icon=cryterm
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;terminal;
+StartupWMClass=cryterm
