@@ -2,17 +2,19 @@ use std::{path::Path, time::SystemTime};
 
 use cryterm_ssh::{PrivateKey, generate_private_key};
 use cryterm_ui::{
-    EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
+    DetailList, EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, Host, HostId, KeyId, Login, SecretText, SshKey, VaultError};
+use cryterm_vault::{
+    Contents, Host, HostId, Identity, IdentityId, KeyId, Login, SecretText, SshKey, VaultError,
+};
 use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, IntoElement, KeyDownEvent,
+    AnyElement, App, AsyncWindowContext, Context, Div, Entity, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Role, SharedString, Subscription, Task, TestSupportExt, WeakEntity,
     Window,
     assets::IconName,
     component::{
         Disableable, Selectable, Sizable,
-        button::{Button, ButtonGroup},
+        button::{Button, ButtonGroup, ButtonVariants},
         scroll::ScrollableElement,
     },
     div,
@@ -27,17 +29,43 @@ use crate::{
     host_import::ImportClosed,
     host_key_import::HostKeyImport,
     host_keys_view::HostKeysView,
+    hosts::key_name,
     hosts_area::FILTER_MIN_WIDTH,
+    identity_details::host_names,
+    identity_form::{IdentityForm, IdentityFormEvent},
     key_export::{ExportEvent, KeyExport},
     key_import::{KeyText, PasteForm},
     name_form::NameForm,
     passphrase_form::open_key,
+    question::{Question, answer, ask},
     row_selection::RowSelection,
     vault_form::{NO_FILE_DIALOG, progress},
     vault_state::{explain, fingerprint},
 };
 
-const LIST_COLUMNS: [ListColumn; 4] = [
+/// What the user reads before the changes in the form are lost.
+const UNSAVED_IDENTITY: &str = "What you have typed about the identity is not saved.";
+
+const IDENTITY_COLUMNS: [ListColumn; 4] = [
+    ListColumn {
+        title: "Name",
+        share: 5.,
+    },
+    ListColumn {
+        title: "User",
+        share: 4.,
+    },
+    ListColumn {
+        title: "Key",
+        share: 5.,
+    },
+    ListColumn {
+        title: "Hosts",
+        share: 2.,
+    },
+];
+
+const KEY_COLUMNS: [ListColumn; 4] = [
     ListColumn {
         title: "Name",
         share: 5.,
@@ -62,14 +90,23 @@ enum KeysView {
     HostKeys,
 }
 
-/// The Area that shows all SSH keys, and in another view the confirmed host keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeysSelection {
+    Key(KeyId),
+    Identity(IdentityId),
+}
+
+/// The Area that shows all Identities and SSH keys, and in another view the
+/// confirmed host keys.
 pub struct KeysArea {
     context: AreaContext,
     view: KeysView,
     host_keys: Entity<HostKeysView>,
     /// Takes the place of the Area.
     host_key_import: Option<(Entity<HostKeyImport>, Subscription)>,
-    rows: RowSelection<KeyId>,
+    rows: RowSelection<KeysSelection>,
+    /// What the side panel shows instead of what is selected.
+    form: Option<OpenForm>,
     /// Goes through the chosen files, one after the other.
     importing: Option<Task<()>>,
     export: Entity<KeyExport>,
@@ -80,17 +117,39 @@ pub struct KeysArea {
     _subscriptions: [Subscription; 4],
 }
 
+struct OpenForm {
+    form: Entity<IdentityForm>,
+    /// Where the user wants to go once the Identity is saved.
+    next: Option<Next>,
+    _events: Subscription,
+}
+
+/// What comes after the form that is open now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Select(KeysSelection),
+    NewIdentity,
+}
+
 impl KeysArea {
     pub fn new(context: AreaContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let area = cx.weak_entity();
+        let identities = &context.identities;
+        identities.update(cx, |identities, _| identities.set_area(area));
         let export =
             cx.new(|cx| KeyExport::new(context.vault.clone(), context.sessions.clone(), cx));
         Self {
             _subscriptions: [
-                cx.subscribe(&context.vault, |area, _, event, _| {
+                cx.subscribe(&context.vault, |area, _, event, cx| {
                     if let VaultEvent::Locked | VaultEvent::Replaced = event {
                         area.importing = None;
                         area.host_key_import = None;
                         area.notes.clear();
+                    }
+                    // After restoring, the form is about an Identity as it was before.
+                    if let VaultEvent::Locked | VaultEvent::Restored = event {
+                        area.form = None;
+                        cx.notify();
                     }
                 }),
                 // The window shows a new Recovery Code in place of the app.
@@ -118,12 +177,13 @@ impl KeysArea {
             host_key_import: None,
             context,
             rows: RowSelection::default(),
+            form: None,
             importing: None,
             notes: Vec::new(),
         }
     }
 
-    pub fn selected(&self) -> Option<KeyId> {
+    pub fn selected(&self) -> Option<KeysSelection> {
         self.rows.selected
     }
 
@@ -174,8 +234,30 @@ impl KeysArea {
 
     /// `None` as well if the selected key is in the Trash or gone.
     pub(crate) fn selected_key<'a>(&self, cx: &'a App) -> Option<&'a SshKey> {
-        let selected = self.selected()?;
+        let KeysSelection::Key(selected) = self.selected()? else {
+            return None;
+        };
         self.keys(cx).find(|key| key.id == selected)
+    }
+
+    /// The same for an Identity.
+    pub(crate) fn selected_identity<'a>(&self, cx: &'a App) -> Option<&'a Identity> {
+        let KeysSelection::Identity(selected) = self.selected()? else {
+            return None;
+        };
+        self.context.identities.read(cx).get(selected, cx)
+    }
+
+    /// The form for an Identity while it is open.
+    pub(crate) fn form(&self) -> Option<&Entity<IdentityForm>> {
+        self.form.as_ref().map(|open| &open.form)
+    }
+
+    /// Tells the user what would be lost with the window or with the contents of the
+    /// Vault.
+    pub(crate) fn unsaved_input(&self, cx: &App) -> Option<&'static str> {
+        let has_changes = self.form()?.read(cx).has_changes(cx);
+        has_changes.then_some(UNSAVED_IDENTITY)
     }
 
     /// All keys but those in the Trash.
@@ -185,14 +267,154 @@ impl KeysArea {
         keys.filter(|key| key.deleted_at.is_none())
     }
 
-    /// Takes the hint about the deleted key away.
+    /// Everything that can be selected, in the order in which it is shown.
+    fn ids(&self, cx: &App) -> Vec<KeysSelection> {
+        let identities = self.context.identities.read(cx).list(cx);
+        let identities = identities.map(|identity| KeysSelection::Identity(identity.id));
+        let keys = self.keys(cx).map(|key| KeysSelection::Key(key.id));
+        identities.chain(keys).collect()
+    }
+
+    /// Takes the hint about what is deleted away.
     pub(crate) fn forget_deleted(&mut self, cx: &mut Context<Self>) {
         self.deleted_notice.update(cx, DeletedNotice::forget);
     }
 
-    fn select(&mut self, id: KeyId, cx: &mut Context<Self>) {
-        self.rows.selected = Some(id);
+    /// Shows the Identity in the side panel, unless there is a form with changes
+    /// that the user wants to keep.
+    pub(crate) fn show_identity(
+        &mut self,
+        id: IdentityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = KeysSelection::Identity(id);
+        self.show_my_keys(cx);
+        if self.go_to(Next::Select(selection), window, cx) {
+            self.focus_row(selection, window, cx);
+        }
+    }
+
+    /// Opens the form for a new Identity, with the same exception.
+    pub(crate) fn new_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_my_keys(cx);
+        self.go_to(Next::NewIdentity, window, cx);
+    }
+
+    /// Opens the form for the selected Identity.
+    pub(crate) fn edit_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(identity) = self.selected_identity(cx).cloned() {
+            self.open_identity_form(Some(&identity), window, cx);
+        }
+    }
+
+    /// Returns whether it is there already. Otherwise the form has to be saved
+    /// first, or the user has to decide whether to discard the changes in it.
+    fn go_to(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(open) = &mut self.form {
+            let form = open.form.read(cx);
+            if form.is_saving() {
+                open.next = Some(next);
+                return false;
+            }
+            if let Next::Select(KeysSelection::Identity(id)) = next
+                && form.identity() == Some(id)
+            {
+                return true;
+            }
+            if form.has_changes(cx) {
+                self.ask_to_discard(next, window, cx);
+                return false;
+            }
+        }
+        self.discard_form(next, window, cx);
+        true
+    }
+
+    fn discard_form(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        self.form = None;
+        match next {
+            Next::Select(selection) => self.rows.selected = Some(selection),
+            Next::NewIdentity => self.open_identity_form(None, window, cx),
+        }
         cx.notify();
+    }
+
+    fn ask_to_discard(&self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let area = cx.weak_entity();
+        let discard = move |window: &mut Window, cx: &mut App| {
+            // The Area lives as long as the window.
+            let _ = area.update(cx, |area, cx| {
+                area.discard_form(next, window, cx);
+                if let Next::Select(selection) = next {
+                    area.focus_row(selection, window, cx);
+                }
+            });
+        };
+        let question = Question {
+            title: "Discard your changes?".into(),
+            description: UNSAVED_IDENTITY.into(),
+            details: None,
+            yes: || answer("Discard"),
+        };
+        ask(question, discard, self.context.sessions.clone(), window, cx);
+    }
+
+    fn open_identity_form(
+        &mut self,
+        identity: Option<&Identity>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = cx.new(|cx| IdentityForm::new(self.context.clone(), identity, window, cx));
+        let events = cx.subscribe_in(&form, window, Self::handle_form_event);
+        form.update(cx, |form, cx| form.focus(window, cx));
+        self.form = Some(OpenForm {
+            form,
+            next: None,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn handle_form_event(
+        &mut self,
+        form: &Entity<IdentityForm>,
+        event: &IdentityFormEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_focus = form.read(cx).has_focus(window, cx);
+        let next = self.form.as_mut().and_then(|open| open.next.take());
+        let next = match event {
+            IdentityFormEvent::NotSaved => return,
+            IdentityFormEvent::Saved(id) => {
+                Some(next.unwrap_or(Next::Select(KeysSelection::Identity(*id))))
+            }
+            IdentityFormEvent::Cancelled => None,
+        };
+        self.form = None;
+        match next {
+            Some(Next::NewIdentity) => return self.open_identity_form(None, window, cx),
+            Some(Next::Select(selection)) => self.rows.selected = Some(selection),
+            None => {}
+        }
+        if let Some(selection) = self.visible_selection(cx)
+            && had_focus
+        {
+            self.focus_row(selection, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// What is selected, unless it is in the Trash or gone.
+    fn visible_selection(&self, cx: &App) -> Option<KeysSelection> {
+        let selected = self.selected()?;
+        self.ids(cx).contains(&selected).then_some(selected)
+    }
+
+    fn focus_row(&mut self, row: KeysSelection, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows.focus_handle(row, true, cx).focus(window, cx);
     }
 
     fn move_selection(
@@ -201,10 +423,11 @@ impl KeysArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<_> = self.keys(cx).map(|key| key.id).collect();
-        if self.rows.follow_key(event, &ids, window, cx) {
+        if let Some(row) = self.rows.next_row(event, &self.ids(cx), window) {
             cx.stop_propagation();
-            cx.notify();
+            if self.go_to(Next::Select(row), window, cx) {
+                self.focus_row(row, window, cx);
+            }
         }
     }
 
@@ -243,7 +466,52 @@ impl KeysArea {
         open_form(title, ("Rename", "Cancel"), form, sessions, window, cx);
     }
 
+    /// Asks whether to delete what is selected, and names what uses it.
     pub(crate) fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected() {
+            Some(KeysSelection::Key(_)) => self.ask_to_delete_key(window, cx),
+            Some(KeysSelection::Identity(_)) => self.ask_to_delete_identity(window, cx),
+            None => {}
+        }
+    }
+
+    fn ask_to_delete_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(identity) = self.selected_identity(cx) else {
+            return;
+        };
+        let (id, name) = (identity.id, identity.name.clone());
+        let hosts = host_names(identity, &self.context, cx);
+        let (description, details) = match hosts.is_empty() {
+            true => ("The identity moves to the trash.", None),
+            false => (
+                "The identity moves to the trash. You cannot connect to these hosts until you \
+                 restore it or give them another login:",
+                Some(DetailList::new("identity-users").row("Hosts", hosts.join(", "))),
+            ),
+        };
+        let question = Question {
+            title: format!("Delete “{name}”?").into(),
+            description: description.into(),
+            details,
+            yes: || {
+                Button::new("confirm-delete-identity")
+                    .danger()
+                    .label("Delete")
+            },
+        };
+        let identities = self.context.identities.clone();
+        let notice = self.deleted_notice.clone();
+        let delete = move |_: &mut Window, cx: &mut App| {
+            let deletion = identities.update(cx, |identities, cx| identities.delete(id, cx));
+            notice.update(cx, |notice, cx| {
+                let restore = move |contents: &mut Contents| contents.restore_identity(id);
+                notice.follow(name.clone(), deletion, restore, cx);
+            });
+        };
+        ask(question, delete, self.context.sessions.clone(), window, cx);
+    }
+
+    fn ask_to_delete_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vault = self.context.vault.read(cx);
         let (Some(key), Some(contents)) = (self.selected_key(cx), vault.contents()) else {
             return;
@@ -418,7 +686,13 @@ impl KeysArea {
                 });
             }
             // Fails when the window is gone.
-            let _ = area.update(cx, |area, cx| area.select(id, cx));
+            let _ = area.update(cx, |area, cx| {
+                // The user may have begun with an Identity meanwhile.
+                if area.form.is_none() {
+                    area.rows.selected = Some(KeysSelection::Key(id));
+                    cx.notify();
+                }
+            });
         })
     }
 
@@ -454,18 +728,70 @@ impl KeysArea {
         Some(notes)
     }
 
-    fn row(&mut self, key: SshKey, hosts: usize, is_tab_stop: bool, cx: &Context<Self>) -> ListRow {
-        let id = key.id;
-        let focus = self.rows.focus_handle(id, is_tab_stop, cx);
-        // No two keys have the same.
-        let row = SharedString::from(key.fingerprint.clone());
-        ListRow::new(row, key.name.clone(), &focus, &LIST_COLUMNS)
-            .selected(self.selected() == Some(id))
-            .child(TruncatedText::new("name", key.name))
-            .child(TruncatedText::new("type", key.algorithm))
-            .child(TruncatedText::new("fingerprint", key.fingerprint))
-            .child(TruncatedText::new("hosts", hosts.to_string()))
-            .on_click(cx.listener(move |area, _, _, cx| area.select(id, cx)))
+    /// Tab stops once in both lists, and the arrow keys lead to the other rows.
+    fn tab_stop(&self, cx: &App) -> Option<KeysSelection> {
+        self.visible_selection(cx)
+            .or_else(|| self.ids(cx).first().copied())
+    }
+
+    /// A row without its cells.
+    fn row(
+        &mut self,
+        selection: KeysSelection,
+        id: SharedString,
+        name: String,
+        columns: &'static [ListColumn],
+        cx: &mut Context<Self>,
+    ) -> ListRow {
+        let is_tab_stop = self.tab_stop(cx) == Some(selection);
+        let focus = self.rows.focus_handle(selection, is_tab_stop, cx);
+        ListRow::new(id, name.clone(), &focus, columns)
+            .selected(self.selected() == Some(selection))
+            .child(TruncatedText::new("name", name))
+            .on_click(cx.listener(move |area, _, window, cx| {
+                area.go_to(Next::Select(selection), window, cx);
+            }))
+    }
+
+    fn identities(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let identities = self.context.identities.read(cx).list(cx).cloned();
+        let identities: Vec<_> = identities.collect();
+        if identities.is_empty() {
+            let text = "An identity is a user with a key, a password or both that several hosts can \
+                        share. If one of them changes, you change it only here.";
+            return div()
+                .id("no-identities")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text)
+                .text_color(tokens::TEXT_MUTED)
+                .child(text)
+                .into_any_element();
+        }
+        let rows = identities.into_iter().map(|identity| {
+            let contents = self.context.vault.read(cx).contents();
+            let key = contents.map(|contents| key_name(contents, identity.login.key));
+            let hosts = self.context.identities.read(cx).hosts(identity.id, cx);
+            let row = SharedString::from(format!("{:?}", identity.id));
+            let selection = KeysSelection::Identity(identity.id);
+            self.row(selection, row, identity.name, &IDENTITY_COLUMNS, cx)
+                .child(TruncatedText::new("user", identity.login.user))
+                .child(TruncatedText::new("key", key.unwrap_or_default()))
+                .child(TruncatedText::new(
+                    "identity-hosts",
+                    hosts.len().to_string(),
+                ))
+        });
+        let rows: Vec<_> = rows.collect();
+        div()
+            .id("identities")
+            .role(Role::ListBox)
+            .aria_label("All identities")
+            .flex()
+            .flex_col()
+            .child(ListHeader::new(&IDENTITY_COLUMNS))
+            .children(rows)
+            .into_any_element()
     }
 
     fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -473,7 +799,7 @@ impl KeysArea {
         let hosts = |id| contents.map_or(0, |contents| hosts_with_key(contents, id).count());
         let keys = self.keys(cx).map(|key| (key.clone(), hosts(key.id)));
         let keys: Vec<_> = keys.collect();
-        let Some((first, _)) = keys.first() else {
+        if keys.is_empty() {
             return EmptyState::new(
                 "no-keys",
                 "No keys yet",
@@ -481,39 +807,62 @@ impl KeysArea {
             )
             .icon(IconName::KeyRound)
             .into_any_element();
-        };
-        // Tab stops once, and the arrow keys lead to the others.
-        let tab_stop = self.selected_key(cx).map_or(first.id, |key| key.id);
-        let rows: Vec<_> = keys
-            .into_iter()
-            .map(|(key, hosts)| {
-                let is_tab_stop = key.id == tab_stop;
-                self.row(key, hosts, is_tab_stop, cx)
-            })
-            .collect();
+        }
+        let rows = keys.into_iter().map(|(key, hosts)| {
+            // No two keys have the same.
+            let row = SharedString::from(key.fingerprint.clone());
+            self.row(KeysSelection::Key(key.id), row, key.name, &KEY_COLUMNS, cx)
+                .child(TruncatedText::new("type", key.algorithm))
+                .child(TruncatedText::new("fingerprint", key.fingerprint))
+                .child(TruncatedText::new("hosts", hosts.to_string()))
+        });
+        let rows: Vec<_> = rows.collect();
         div()
             .id("keys")
             .role(Role::ListBox)
             .aria_label("All keys")
-            .on_key_down(cx.listener(Self::move_selection))
             .flex()
             .flex_col()
-            .child(ListHeader::new(&LIST_COLUMNS))
+            .child(ListHeader::new(&KEY_COLUMNS))
             .children(rows)
             .into_any_element()
     }
 
     fn my_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let is_importing = self.importing.is_some();
+        let new_identity = Button::new("new-identity")
+            .icon(IconName::Plus)
+            .label("New identity")
+            .on_click(cx.listener(|area, _, window, cx| area.new_identity(window, cx)));
+        let import = Button::new("import-files")
+            .label("Import files")
+            .disabled(is_importing)
+            .on_click(cx.listener(|area, _, window, cx| area.import_files(window, cx)));
+        let paste = Button::new("paste-key")
+            .label("Paste key")
+            .disabled(is_importing)
+            .on_click(cx.listener(|area, _, window, cx| area.ask_for_text(window, cx)));
+        let new_key = Button::new("new-key")
+            .icon(IconName::Plus)
+            .label("New key")
+            .on_click(cx.listener(|area, _, window, cx| area.ask_for_new_key(window, cx)));
         let being_written = self.export.read(cx).being_written();
+        let being_written = being_written.map(|name| progress(format!("Saving “{name}”…")));
+        let list = self.identities(cx);
+        let identities = section("identities-heading", "Identities", [new_identity], list);
+        let list = self.list(cx);
+        let keys = section("keys-heading", "Keys", [import, paste, new_key], list);
         div()
+            .on_key_down(cx.listener(Self::move_selection))
             .size_full()
             .p(tokens::SPACE_XL)
             .flex()
             .flex_col()
             .gap(tokens::SPACE_L)
-            .children(being_written.map(|name| progress(format!("Saving “{name}”…"))))
+            .children(being_written)
             .children(self.notes(cx))
-            .child(div().flex_grow(1.).flex_shrink_0().child(self.list(cx)))
+            .child(identities)
+            .child(keys.flex_grow(1.))
             .overflow_y_scrollbar()
     }
 
@@ -536,35 +885,6 @@ impl KeysArea {
             .role(Role::Group)
             .aria_label("View")
             .child(buttons)
-    }
-
-    fn key_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let is_importing = self.importing.is_some();
-        div()
-            .flex()
-            .flex_shrink_0()
-            .ml_auto()
-            .gap(tokens::SPACE_S)
-            .child(
-                Button::new("import-files")
-                    .label("Import files")
-                    .disabled(is_importing)
-                    .on_click(cx.listener(|area, _, window, cx| area.import_files(window, cx))),
-            )
-            .child(
-                Button::new("paste-key")
-                    .label("Paste key")
-                    .disabled(is_importing)
-                    .on_click(cx.listener(|area, _, window, cx| area.ask_for_text(window, cx))),
-            )
-            .child(
-                Button::new("new-key")
-                    .icon(IconName::Plus)
-                    .label("New key")
-                    .on_click(cx.listener(|area, _, window, cx| {
-                        area.ask_for_new_key(window, cx);
-                    })),
-            )
     }
 }
 
@@ -593,33 +913,56 @@ fn hosts_with_key(contents: &Contents, id: KeyId) -> impl Iterator<Item = &Host>
     })
 }
 
+/// One kind of thing in the Area, with the buttons that add one.
+fn section(
+    id: &'static str,
+    title: &'static str,
+    buttons: impl IntoIterator<Item = Button>,
+    list: AnyElement,
+) -> Div {
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(tokens::SPACE_M)
+        .child(SectionHeading::new(id, title))
+        .child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .gap(tokens::SPACE_S)
+                .children(buttons),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(tokens::SPACE_S)
+        .child(head)
+        .child(div().flex_grow(1.).child(list))
+}
+
 impl Render for KeysArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((import, _)) = &self.host_key_import {
             return import.clone().into_any_element();
         }
         let shows_my_keys = self.view == KeysView::MyKeys;
-        let tools =
-            match self.view {
-                KeysView::MyKeys => self.key_buttons(cx).into_any_element(),
-                KeysView::HostKeys => {
-                    let filter = self
-                        .host_keys
-                        .update(cx, |host_keys, cx| host_keys.filter(cx));
-                    div()
-                        .flex_1()
-                        .min_w(FILTER_MIN_WIDTH)
-                        .flex()
-                        .gap(tokens::SPACE_M)
-                        .child(div().flex_1().child(filter))
-                        .child(Button::new("import-host-keys").label("Import").on_click(
-                            cx.listener(|area, _, window, cx| {
-                                area.import_host_keys(window, cx);
-                            }),
-                        ))
-                        .into_any_element()
-                }
-            };
+        let filter = (self.view == KeysView::HostKeys).then(|| {
+            let filter = self
+                .host_keys
+                .update(cx, |host_keys, cx| host_keys.filter(cx));
+            let import = Button::new("import-host-keys")
+                .label("Import")
+                .on_click(cx.listener(|area, _, window, cx| area.import_host_keys(window, cx)));
+            div()
+                .flex_1()
+                .min_w(FILTER_MIN_WIDTH)
+                .flex()
+                .gap(tokens::SPACE_M)
+                .child(div().flex_1().child(filter))
+                .child(import)
+        });
         let head = div()
             .flex()
             .flex_wrap()
@@ -630,9 +973,8 @@ impl Render for KeysArea {
             .py(tokens::SPACE_M)
             .border_b_1()
             .border_color(tokens::BORDER)
-            .child(SectionHeading::new("keys-heading", "Keys"))
             .child(self.view_switch(cx))
-            .child(tools);
+            .children(filter);
         let content = match self.view {
             KeysView::MyKeys => self.my_keys(cx).into_any_element(),
             KeysView::HostKeys => div()

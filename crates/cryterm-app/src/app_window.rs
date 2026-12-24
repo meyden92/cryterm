@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AreaContext, AutoLocker, Command, Hosts, Run, SecretClipboard, SessionState, Sessions,
-    VaultEvent, VaultPhase, VaultState,
+    AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
+    Sessions, VaultEvent, VaultPhase, VaultState,
     background::QUIT_LIMIT,
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
@@ -44,8 +44,8 @@ const ABOVE_DIALOGS: usize = 2500;
 /// The question whether to close the window.
 struct CloseQuestion {
     dialog: DialogId,
-    /// Of every tab and of the Area "Hosts", whose form may be saved and whose
-    /// import may be finished. While the question is open, no tab can be added.
+    /// Of every tab and of the Areas whose form may be saved or whose import may be
+    /// finished. While the question is open, no tab can be added.
     _changes: Vec<Subscription>,
 }
 
@@ -74,6 +74,7 @@ pub struct AppWindow {
     /// Which change of the Vault is lost, and why.
     unsaved: Option<String>,
     hosts: Entity<Hosts>,
+    identities: Entity<Identities>,
     sessions: Entity<Sessions>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
@@ -105,6 +106,7 @@ impl AppWindow {
     pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vault = cx.new(|cx| VaultState::new(data_dir, cx));
         let hosts = cx.new(|cx| Hosts::new(vault.clone(), cx));
+        let identities = cx.new(|cx| Identities::new(vault.clone(), cx));
         let sessions = cx.new(|_| Sessions::new(hosts.clone()));
         let app_window = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -123,6 +125,7 @@ impl AppWindow {
         let area_views = AREAS.iter().map(|area| {
             let context = AreaContext {
                 hosts: hosts.clone(),
+                identities: identities.clone(),
                 sessions: sessions.clone(),
                 vault: vault.clone(),
             };
@@ -148,6 +151,7 @@ impl AppWindow {
                 cx.observe_global::<SecretClipboard>(|_, cx| cx.notify()),
             ],
             hosts,
+            identities,
             sessions,
             auto_locker: cx.new(|cx| AutoLocker::new(vault.clone(), cx)),
             vault,
@@ -390,13 +394,12 @@ impl AppWindow {
             return;
         }
         // What the command shows would get the keyboard behind an open form.
-        let asks_for_host_key = self
+        let tab_asks = self
             .sessions
             .read(cx)
             .active()
             .is_some_and(|tab| tab.read(cx).is_asking());
-        let form_is_open =
-            window.has_active_dialog(cx) && self.palette.is_none() && !asks_for_host_key;
+        let form_is_open = window.has_active_dialog(cx) && self.palette.is_none() && !tab_asks;
         if form_is_open && command != Command::Quit {
             return;
         }
@@ -436,13 +439,18 @@ impl AppWindow {
                 }
             }
             Command::NewHost => {
-                let area = self.show_hosts(window, cx);
+                let area = self.show_with_side_panel::<HostsArea>(window, cx);
                 area.update(cx, |area, cx| area.new_host(window, cx));
             }
             Command::ImportHosts => {
                 let (index, area) = self.find_area::<HostsArea>();
                 self.show_area(index, window, cx);
                 area.update(cx, |area, cx| area.import_hosts(window, cx));
+            }
+            Command::AnswerKeyRequest => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| tab.focus_key_request(window, cx));
+                }
             }
             Command::CloseTab => self.sessions.update(cx, |sessions, cx| {
                 if let Some(tab) = sessions.active().map(Entity::entity_id) {
@@ -472,13 +480,21 @@ impl AppWindow {
                     area.show_host_keys(&address, port, jump_host, window, cx);
                 });
             }
+            Command::ShowIdentity(id) => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| area.show_identity(id, window, cx));
+            }
+            Command::NewIdentity => {
+                let area = self.show_with_side_panel::<KeysArea>(window, cx);
+                area.update(cx, |area, cx| area.new_identity(window, cx));
+            }
             Command::Connect(id) => {
                 let Some(host) = self.hosts.read(cx).get(id, cx).cloned() else {
                     return;
                 };
                 if self.sessions.read(cx).obstacle(&host, cx).is_some() {
                     // The side panel tells why.
-                    let area = self.show_hosts(window, cx);
+                    let area = self.show_with_side_panel::<HostsArea>(window, cx);
                     area.update(cx, |area, cx| area.select(id, window, cx));
                 } else {
                     self.sessions
@@ -523,11 +539,10 @@ impl AppWindow {
     /// Whether a Session is connected, or a Recovery Code, a half filled form, an
     /// unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
-        let (_, hosts_area) = self.find_area::<HostsArea>();
         self.sessions.read(cx).live(cx).next().is_some()
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
-            || hosts_area.read(cx).unsaved_input(cx).is_some()
+            || !self.context().unsaved_input(cx).is_empty()
     }
 
     /// Asks before closing if there is a reason to.
@@ -541,7 +556,11 @@ impl AppWindow {
             window.activate_window();
         }
         let (_, hosts_area) = self.find_area::<HostsArea>();
-        let area_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+        let hosts_changes = cx.observe_in(&hosts_area, window, |app_window, _, window, cx| {
+            app_window.review_close_question(window, cx);
+        });
+        let (_, keys_area) = self.find_area::<KeysArea>();
+        let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
         let tabs = self.sessions.read(cx).tabs().to_vec();
@@ -551,21 +570,21 @@ impl AppWindow {
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.chain([area_changes]).collect(),
-            dialog: ask_to_close(self, hosts_area, window, cx),
+            _changes: changes.chain([hosts_changes, keys_changes]).collect(),
+            dialog: ask_to_close(self, window, cx),
         });
         cx.notify();
     }
 
-    /// Takes the question back when there is nothing left to ask. But a question
-    /// about a host key would get the keys meant for this one.
+    /// Takes the question back when there is nothing left to ask. But the question
+    /// of a tab would get the keys meant for this one.
     fn review_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let host_key_waits = self
+        let tab_waits = self
             .sessions
             .read(cx)
             .active()
-            .is_some_and(|tab| tab.read(cx).state() == SessionState::AwaitingHostKey);
-        if !host_key_waits && !self.has_reason_to_ask(cx) {
+            .is_some_and(|tab| tab.read(cx).state().needs_answer());
+        if !tab_waits && !self.has_reason_to_ask(cx) {
             self.keep_open(window, cx);
         }
     }
@@ -639,9 +658,13 @@ impl AppWindow {
             .update(cx, |sessions, cx| sessions.show(None, window, cx));
     }
 
-    /// Shows the Area "Hosts" with its side panel.
-    fn show_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<HostsArea> {
-        let (index, area) = self.find_area::<HostsArea>();
+    /// Shows the Area with this view, and its side panel.
+    fn show_with_side_panel<V: Render>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<V> {
+        let (index, area) = self.find_area();
         self.side_panel_open = true;
         self.show_area(index, window, cx);
         cx.notify();
@@ -685,7 +708,7 @@ impl AppWindow {
             let id = tab.entity_id();
             Tab::new()
                 .label(session.title())
-                .prefix(state_mark(session.state()))
+                .prefix(state_mark(session.state(), session.needs_answer(cx)))
                 .suffix(
                     Button::new("close")
                         .small()
@@ -830,6 +853,7 @@ impl AppWindow {
     fn context(&self) -> AreaContext {
         AreaContext {
             hosts: self.hosts.clone(),
+            identities: self.identities.clone(),
             sessions: self.sessions.clone(),
             vault: self.vault.clone(),
         }
@@ -1059,9 +1083,9 @@ fn clipboard_notice(cx: &App) -> Option<impl IntoElement> {
     Some(notice("clipboard-notice", message, dismiss))
 }
 
-/// A bar at the top of the window. It takes the keyboard from nobody, because the
+/// A bar above the content of the window or of a tab. It takes the keyboard from nobody, because the
 /// reason for it may lie in the background.
-fn notice(
+pub(crate) fn notice(
     id: &'static str,
     message: impl Into<SharedString>,
     dismiss: Button,
@@ -1099,12 +1123,12 @@ fn above_dialogs(title_bar: impl InteractiveElement + IntoElement) -> impl IntoE
 /// end or be lost. Only its main button means yes.
 fn ask_to_close(
     app_window: &AppWindow,
-    hosts_area: Entity<HostsArea>,
     window: &mut Window,
     cx: &mut Context<AppWindow>,
 ) -> DialogId {
     let sessions = app_window.sessions.clone();
     let vault = app_window.vault.clone();
+    let context = app_window.context();
     let app_window = cx.weak_entity();
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let cancel = || {
@@ -1125,7 +1149,7 @@ fn ask_to_close(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",
         );
-        let input = hosts_area.read(cx).unsaved_input(cx);
+        let input = context.unsaved_input(cx);
         let backup = vault
             .read(cx)
             .is_saving_backup()
@@ -1166,32 +1190,32 @@ fn ask_to_close(
     })
 }
 
-/// A press on a tab leaves the keyboard with the terminal, because it may end as
-/// a drag or with another button. GPUI Kit's tab takes it before any handler of
-/// ours gets the press, unless this happens in the capture phase.
-fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+/// Leaves the keyboard with the terminal, for a press on a tab, which may end as a
+/// drag or with another button, and on what lies above the terminal. GPUI Kit's
+/// tab takes the keyboard before any handler of ours gets the press, unless this
+/// happens in the capture phase.
+pub(crate) fn leave_keyboard(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
 }
 
-/// Shows the state of a Session beside its name.
-fn state_mark(state: SessionState) -> AnyElement {
+/// Shows the state of a Session beside its name, but first of all whether it
+/// needs the user.
+fn state_mark(state: SessionState, needs_answer: bool) -> AnyElement {
     let mark = div()
         .id("state")
         .test_support()
         .role(Role::Image)
         .size(tokens::SPACE_S)
         .rounded_full();
-    match state {
-        SessionState::Connected => LiveDot::new("state").into_any_element(),
-        SessionState::AwaitingHostKey => mark
+    if needs_answer {
+        return mark
             .aria_label("Needs an answer")
             .bg(Hsla::from(tokens::TEXT))
-            .into_any_element(),
-        SessionState::Connecting
-        | SessionState::Ended(_)
-        | SessionState::WithoutKey
-        | SessionState::UnreadableHostKey
-        | SessionState::UnsavedHostKey(_) => mark
+            .into_any_element();
+    }
+    match state {
+        SessionState::Connected => LiveDot::new("state").into_any_element(),
+        _ => mark
             .aria_label(state.label())
             .border_1()
             .border_color(Hsla::from(tokens::TEXT_MUTED))

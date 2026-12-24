@@ -218,7 +218,7 @@ async fn takes_nothing_over_unless_the_user_goes_on(cx: &mut TestAppContext) {
     window.press_lock();
     window.unlock();
     window.click_area("Keys");
-    assert!(!window.is_there("host-key-import"));
+    assert!(!window.is_there("host-key-counts"));
     assert!(stored(&mut window).is_empty());
 }
 
