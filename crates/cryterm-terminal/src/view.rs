@@ -2,15 +2,16 @@ use std::{fmt, ops::Range, time::Duration};
 
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
-    Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt, TouchPhase,
-    UTF16Selection, Window, div, point, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, Render, Role, ScrollDelta, ScrollEvent, Size, Subscription, Task, TestSupportExt,
+    TouchPhase, UTF16Selection, Window, div, point, prelude::*, px,
 };
 
 use crate::{
-    Terminal, TerminalEvent, TerminalSize,
-    element::{TerminalElement, cell_size, terminal_font},
+    Terminal, TerminalEvent, TerminalSettings, TerminalSize,
+    blink::Blink,
+    element::{TerminalElement, cell_size},
     keys::{
         Copy, INPUT_KEY_CONTEXT, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll,
         wheel_bytes,
@@ -79,6 +80,9 @@ pub struct TerminalView {
     scroll_remainder: f32,
     reported_size: TerminalSize,
     pending_report: Option<Task<()>>,
+    blink: Entity<Blink>,
+    /// The text of a preview.
+    preview: Option<String>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -122,8 +126,32 @@ impl TerminalView {
             scroll_remainder: 0.,
             reported_size: size,
             pending_report: None,
+            blink: cx.new(|_| Blink::default()),
+            preview: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Draws `text`, the output of a program, like a terminal with the keyboard,
+    /// but takes neither keys nor the mouse. The part between the characters
+    /// `\x02` and `\x03` is selected.
+    pub fn preview(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(window, cx);
+        view.preview = Some(text.to_owned());
+        view.terminal.show_sample(text);
+        view
+    }
+
+    /// Changes how the terminal looks and what Backspace sends, at any time.
+    pub fn set_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
+        if settings != *self.terminal.settings() {
+            self.terminal.set_settings(settings);
+            cx.notify();
+        }
+    }
+
+    pub fn settings(&self) -> &TerminalSettings {
+        self.terminal.settings()
     }
 
     /// Shows output of the program. A character or control sequence may be
@@ -138,6 +166,7 @@ impl TerminalView {
                 TerminalEvent::Bell => {}
             }
         }
+        self.restart_blinking(cx);
         cx.notify();
     }
 
@@ -159,7 +188,13 @@ impl TerminalView {
         let bytes = match input {
             UserInput::Key(event) => {
                 let os = cx.platform_info().os;
-                key_bytes(event, self.terminal.application_cursor_keys(), os)?
+                let backspace = self.terminal.settings().backspace;
+                key_bytes(
+                    event,
+                    self.terminal.application_cursor_keys(),
+                    backspace,
+                    os,
+                )?
             }
             UserInput::Text(text) => text.as_bytes().to_vec(),
             UserInput::Paste(text) => self.terminal.paste_bytes(text),
@@ -220,25 +255,33 @@ impl TerminalView {
         &self.terminal
     }
 
+    pub(crate) fn blink(&self) -> &Entity<Blink> {
+        &self.blink
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub(crate) fn marked_text(&self) -> Option<&str> {
         self.marked_text.as_deref()
     }
 
     /// Fits the terminal into `area`.
-    pub(crate) fn fit(
-        &mut self,
-        area: Bounds<Pixels>,
-        cell_size: Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn fit(&mut self, area: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
         self.origin = area.origin;
-        self.cell_size = cell_size;
-        self.set_size(size_of(area.size, cell_size), cx);
+        self.cell_size = self.cell_size_in(window);
+        self.set_size(size_of(area.size, self.cell_size), cx);
+    }
+
+    fn cell_size_in(&self, window: &Window) -> Size<Pixels> {
+        let settings = self.terminal.settings();
+        cell_size(&settings.font, settings.font_size, window)
     }
 
     /// The rows and columns this terminal would have in an area of that size.
-    pub fn size_in(&self, area: Size<Pixels>, window: &Window, cx: &App) -> TerminalSize {
-        size_of(area, cell_size(&terminal_font(cx), window))
+    pub fn size_in(&self, area: Size<Pixels>, window: &Window) -> TerminalSize {
+        size_of(area, self.cell_size_in(window))
     }
 
     /// Changes the size of a terminal that is not drawn. One that is drawn takes
@@ -249,6 +292,10 @@ impl TerminalView {
             return;
         }
         self.terminal.resize(size);
+        if let Some(text) = &self.preview {
+            // The new size has ended the selection.
+            self.terminal.show_sample(text);
+        }
         if self.pending_report.is_none() {
             self.pending_report = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(RESIZE_INTERVAL).await;
@@ -443,7 +490,13 @@ impl TerminalView {
     fn prepare_for_input(&mut self, cx: &mut Context<Self>) {
         self.terminal.clear_selection();
         self.terminal.scroll_to_end();
+        self.restart_blinking(cx);
         cx.notify();
+    }
+
+    /// Keeps the cursor in sight while something happens.
+    fn restart_blinking(&self, cx: &mut Context<Self>) {
+        self.blink.update(cx, |blink, _| blink.restart());
     }
 }
 
@@ -473,6 +526,15 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_preview() {
+            return div()
+                .id("terminal-preview")
+                .test_support()
+                .role(Role::Image)
+                .aria_label("Preview of the terminal")
+                .size_full()
+                .child(TerminalElement::new(cx.entity()));
+        }
         div()
             .id("terminal")
             .test_support()

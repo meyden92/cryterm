@@ -6,6 +6,8 @@ use cryterm_vault::{
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
+use cryterm_terminal::TerminalSettings;
+
 use crate::{
     KnownHosts, QuickTarget, VaultState,
     disputed_way::{DisputedWay, disputed_way},
@@ -15,6 +17,7 @@ use crate::{
     login_form::LoginChange,
     login_owner::LoginOwner,
     route::{self, Obstacle, RouteError, Waypoint},
+    terminal_settings::for_terminal,
 };
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
@@ -139,6 +142,18 @@ impl Hosts {
     pub fn is_production(&self, id: HostId, cx: &App) -> bool {
         let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
         hosts.any(|host| host.id == id && host.is_production)
+    }
+
+    /// How the terminal of this Host looks and behaves now, or that of anything else. A
+    /// Host that is not in the Vault still has its own values. `None` while the Vault is
+    /// locked.
+    pub fn terminal_settings(&self, host: Option<&Host>, cx: &App) -> Option<TerminalSettings> {
+        let contents = self.contents(cx)?;
+        let settings = match host {
+            Some(host) => contents.terminal_settings(self.current(host, cx)),
+            None => contents.terminal.clone(),
+        };
+        Some(for_terminal(&settings, cx))
     }
 
     /// The Hosts that contain every word of the text, each in any of their details,

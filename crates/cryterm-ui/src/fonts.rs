@@ -4,7 +4,8 @@ use gpui_kit::App;
 
 /// The family names that the font files carry.
 pub(crate) const INTERFACE: &str = "Hanken Grotesk";
-pub(crate) const TERMINAL: &str = "JetBrains Mono";
+/// The embedded font of the terminal, which every device has.
+pub const TERMINAL_FONT: &str = "JetBrains Mono";
 
 macro_rules! embed {
     ($($file:literal),* $(,)?) => {

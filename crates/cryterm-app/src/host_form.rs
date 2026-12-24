@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
 use cryterm_ui::{SectionHeading, tokens};
-use cryterm_vault::{Host, HostId, HostLogin, IdentityId, KeyId, Login};
+use cryterm_vault::{Host, HostId, HostLogin, IdentityId, KeyId, Login, OwnTerminalSettings};
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, Render, Role, SharedString, Subscription, Task, TestSupportExt, Window,
     component::{
-        Disableable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{
@@ -30,6 +30,8 @@ use crate::{
     route::jump_host_name,
     suggestions::suggestions,
     tags_field::{Confirmed, TagsField},
+    terminal_dialog::open_terminal_dialog,
+    terminal_settings::{SAME_AS_IN_SETTINGS, summary},
     vault_form::named_problem,
 };
 
@@ -61,6 +63,7 @@ pub(crate) struct HostForm {
     tags: Entity<TagsField>,
     note: Entity<TextareaState>,
     is_production: bool,
+    terminal: OwnTerminalSettings,
     /// What is chosen on the other side stays until the Host is saved.
     uses_identity: bool,
     identity: Option<IdentityId>,
@@ -112,6 +115,7 @@ struct Fields {
     tags: Vec<String>,
     note: String,
     is_production: bool,
+    terminal: OwnTerminalSettings,
     uses_identity: bool,
     identity: Option<IdentityId>,
     /// In the order of the Vault.
@@ -224,6 +228,7 @@ impl HostForm {
             own_login,
             forwards_agent: !original.forwarded_keys.is_empty(),
             forwarded_keys,
+            terminal: original.terminal.clone(),
             original,
             name,
             address,
@@ -286,6 +291,7 @@ impl HostForm {
             tags: self.tags.read(cx).tags(cx),
             note: self.note.read(cx).value().trim_end().to_owned(),
             is_production: self.is_production,
+            terminal: self.terminal.clone(),
             uses_identity: self.uses_identity,
             identity: self.identity,
             forwarded_keys: match self.forwards_agent {
@@ -482,6 +488,57 @@ impl HostForm {
         cx.notify();
     }
 
+    /// The values of its own and the way to change them.
+    fn terminal_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let own = match summary(&self.terminal) {
+            own if own.is_empty() => SAME_AS_IN_SETTINGS.to_owned(),
+            own => own,
+        };
+        let change = Button::new("change-terminal")
+            .small()
+            .label("Change…")
+            .accessibility_label("Change the terminal settings of this host")
+            .disabled(self.is_saving())
+            .on_click(cx.listener(|form, _, window, cx| form.change_terminal(window, cx)));
+        let own = div()
+            .id("own-terminal")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(own.clone())
+            .min_w_0()
+            .child(own);
+        labelled(
+            "Terminal",
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(tokens::SPACE_S)
+                .child(own)
+                .child(change),
+        )
+    }
+
+    fn change_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match self.name.read(cx).value().trim() {
+            "" => match self.address.read(cx).value().trim() {
+                "" => "Terminal".to_owned(),
+                address => format!("Terminal of “{address}”"),
+            },
+            name => format!("Terminal of “{name}”"),
+        };
+        let form = cx.weak_entity();
+        let on_apply = move |chosen, _: &mut Window, cx: &mut App| {
+            // Fails when the form is gone.
+            let _ = form.update(cx, |form, cx| {
+                form.terminal = chosen;
+                cx.notify();
+            });
+        };
+        let (own, context) = (self.terminal.clone(), &self.context);
+        open_terminal_dialog(title, own, Box::new(on_apply), context, window, cx);
+    }
+
     fn forwarding(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let contents = self.context.vault.read(cx).contents();
         let keys = contents.into_iter().flat_map(|contents| {
@@ -622,6 +679,7 @@ impl Fields {
             tags: host.tags.clone(),
             note: host.notes.trim_end().to_owned(),
             is_production: host.is_production,
+            terminal: host.terminal.clone(),
             uses_identity: identity.is_some(),
             identity,
             forwarded_keys: Vec::new(),
@@ -665,6 +723,7 @@ impl Fields {
         if self.is_production != original.is_production {
             host.is_production = self.is_production;
         }
+        apply_terminal(self.terminal, &original.terminal, &mut host.terminal);
         if self.forwarded_keys != original.forwarded_keys {
             host.forwarded_keys = self.forwarded_keys;
         }
@@ -681,6 +740,36 @@ impl Fields {
             }
             _ => {}
         }
+    }
+}
+
+/// Changes only the values that differ from `original`.
+fn apply_terminal(
+    chosen: OwnTerminalSettings,
+    original: &OwnTerminalSettings,
+    host: &mut OwnTerminalSettings,
+) {
+    let OwnTerminalSettings {
+        theme,
+        font,
+        font_size,
+        cursor,
+        backspace,
+    } = chosen;
+    if theme != original.theme {
+        host.theme = theme;
+    }
+    if font != original.font {
+        host.font = font;
+    }
+    if font_size != original.font_size {
+        host.font_size = font_size;
+    }
+    if cursor != original.cursor {
+        host.cursor = cursor;
+    }
+    if backspace != original.backspace {
+        host.backspace = backspace;
     }
 }
 
@@ -705,7 +794,7 @@ impl Render for HostForm {
                 .into_any_element(),
             false => self.own_login.clone().into_any_element(),
         };
-        let fields: [AnyElement; 11] = [
+        let fields: [AnyElement; 12] = [
             labelled("Name", input("Name", &self.name).id("host-name")).into_any_element(),
             labelled(
                 "Address",
@@ -737,6 +826,7 @@ impl Render for HostForm {
             .into_any_element(),
             labelled("Tags", self.tags.clone()).into_any_element(),
             self.production_switch(cx).into_any_element(),
+            self.terminal_row(cx).into_any_element(),
             labelled(
                 "Note",
                 div()

@@ -310,7 +310,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app with your own vault |
-| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends. F12 switches to the next theme |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432`, an SSH server to test with on `127.0.0.1:52222` and a second one that only the first can reach, as `hidden-host`, in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
@@ -346,4 +346,14 @@ The sync server runs in Docker, with Postgres and a sign-in service such as Pock
 
 [GPL-3.0-only](LICENSE)
 
-The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Every package contains both license texts.
+The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Its terminal themes take their colors from these projects, all under the MIT License:
+
+- [Dracula for Alacritty](https://github.com/dracula/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Dracula))
+- [Nord for Alacritty](https://github.com/nordtheme/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Nord))
+- [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) ([license](crates/cryterm-ui/themes/LICENSE-Tokyo-Night))
+- [One Dark](https://github.com/atom/one-dark-syntax) ([license](crates/cryterm-ui/themes/LICENSE-One-Dark))
+- [Gruvbox](https://github.com/morhetz/gruvbox) ([license](crates/cryterm-ui/themes/LICENSE-Gruvbox))
+- [Solarized](https://github.com/altercation/solarized) ([license](crates/cryterm-ui/themes/LICENSE-Solarized))
+- [Catppuccin](https://github.com/catppuccin/palette) ([license](crates/cryterm-ui/themes/LICENSE-Catppuccin))
+
+Every package contains all of these license texts.

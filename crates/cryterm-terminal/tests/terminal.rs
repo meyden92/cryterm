@@ -1,4 +1,5 @@
-use cryterm_terminal::{Terminal, TerminalEvent, TerminalSize};
+use cryterm_terminal::{Terminal, TerminalEvent, TerminalSettings, TerminalSize};
+use cryterm_ui::terminal_themes;
 
 fn size(columns: u16, rows: u16) -> TerminalSize {
     TerminalSize {
@@ -139,6 +140,28 @@ fn answers_what_programs_ask() {
         ),
     ] {
         assert_eq!(reply(&mut terminal, request), answer, "to {request:?}");
+    }
+}
+
+#[test]
+fn answers_with_the_colors_of_the_theme_and_those_a_program_has_set() {
+    let mut terminal = terminal(80, 24);
+    terminal.feed(b"\x1b]4;1;#010203\x07");
+    terminal.set_settings(TerminalSettings {
+        colors: &terminal_themes::ONE_DARK,
+        ..Default::default()
+    });
+    for (request, color) in [
+        ("4;1", "0101/0202/0303"),
+        ("4;2", "9898/c3c3/7979"),
+        ("10", "abab/b2b2/bfbf"),
+        ("11", "2828/2c2c/3434"),
+        ("12", "5252/8b8b/ffff"),
+    ] {
+        assert_eq!(
+            reply(&mut terminal, &format!("\x1b]{request};?\x07")),
+            format!("\x1b]{request};rgb:{color}\x07")
+        );
     }
 }
 

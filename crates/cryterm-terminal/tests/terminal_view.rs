@@ -5,14 +5,15 @@ use std::{
 };
 
 use cryterm_terminal::{
-    Copy, Monitor, MonitorElement, Paste, TerminalSize, TerminalView, TerminalViewEvent, UserInput,
+    Backspace, Copy, CursorShape, CursorStyle, Monitor, MonitorElement, Paste, TerminalSettings,
+    TerminalSize, TerminalView, TerminalViewEvent, UserInput,
 };
-use cryterm_ui::tokens;
+use cryterm_ui::{terminal_themes, tokens};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     Focusable, Hsla, InputEvent, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
     OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Render, ScrollDelta, ScrollEvent,
-    Size, TestAppContext, Window, WindowBounds, WindowOptions, div, point,
+    Size, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div, point,
     prelude::*,
     px, rgb, size,
     test::{ClickOptions, TestEventExt, TestInput, TestWindowExt},
@@ -174,6 +175,11 @@ impl Fixture {
         clipboard(cx)
     }
 
+    fn set(&self, settings: TerminalSettings, cx: &mut TestAppContext) {
+        self.view
+            .update(cx, |view, cx| view.set_settings(settings, cx));
+    }
+
     fn resize_window(&self, size: Size<Pixels>, cx: &mut TestAppContext) {
         cx.simulate_window_resize(self.window, size);
         self.update(cx, |_, window, cx| window.render_frame(cx));
@@ -258,6 +264,30 @@ async fn sends_the_usual_bytes_for_special_keys(cx: &mut TestAppContext) {
                 ("f20", "\x1b[34~"),
                 ("shift-f1", "\x1b[1;2P"),
                 ("ctrl-f5", "\x1b[15;5~"),
+            ],
+            cx,
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn sends_the_chosen_character_for_backspace_and_the_other_one_with_ctrl(
+    cx: &mut TestAppContext,
+) {
+    let terminal = Fixture::open(cx).await;
+    let settings = TerminalSettings {
+        backspace: Backspace::ControlH,
+        ..Default::default()
+    };
+    terminal.set(settings, cx);
+    for os in DESKTOPS {
+        run_on(os, cx);
+        terminal.assert_keys(
+            &[
+                ("backspace", "\x08"),
+                ("ctrl-backspace", "\x7f"),
+                ("alt-backspace", "\x1b\x08"),
+                ("ctrl-alt-backspace", "\x1b\x7f"),
             ],
             cx,
         );
@@ -624,7 +654,7 @@ async fn sizes_a_terminal_that_is_not_drawn_like_one_that_is(cx: &mut TestAppCon
         .detach();
         hidden.update(cx, |view, cx| {
             let area = size(px(800.), px(600.));
-            assert_eq!(view.size_in(area, window, cx), drawn);
+            assert_eq!(view.size_in(area, window), drawn);
             let smaller = TerminalSize {
                 columns: 30,
                 ..drawn
@@ -1629,4 +1659,401 @@ async fn monitor_neither_resizes_the_terminal_nor_sends_input(cx: &mut TestAppCo
     assert_eq!(terminal.view.read_with(cx, |view, _| view.size()), size);
     assert_eq!(terminal.copied(cx), "before", "nothing is selected");
     terminal.assert_keys(&[("a", "a")], cx);
+}
+
+/// Two terminals side by side, each 400 pixels wide.
+struct TwoTerminals([Entity<TerminalView>; 2]);
+
+impl Render for TwoTerminals {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let halves = self.0.clone();
+        let halves = halves.map(|terminal| div().w(px(400.)).h_full().child(terminal));
+        div().size_full().flex().children(halves)
+    }
+}
+
+#[gpui_kit::test]
+async fn terminals_in_one_window_have_settings_of_their_own(cx: &mut TestAppContext) {
+    const LIGHT: &terminal_themes::TerminalColors = &terminal_themes::SOLARIZED_LIGHT;
+    cx.update(gpui_kit::init);
+    let (window, root) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let views = [(); 2].map(|_| cx.new(|cx| TerminalView::new(window, cx)));
+                cx.new(|_| TwoTerminals(views))
+            })
+        })
+        .await
+        .expect("open a window");
+    let [left, right] = root.read_with(cx, |root, _| root.0.clone());
+    let left = Fixture::focused(window, left, cx);
+    let right = Fixture::focused(window, right, cx);
+    right.resize_window(size(px(800.), px(608.)), cx);
+    let settings = TerminalSettings {
+        colors: LIGHT,
+        font_size: px(28.),
+        cursor: CursorStyle {
+            shape: CursorShape::Underline,
+            blinks: false,
+        },
+        ..Default::default()
+    };
+    right.set(settings, cx);
+    for terminal in [&left, &right] {
+        terminal.feed("\x1b[41m \x1b[m\x1b[1;1H", cx);
+    }
+    let sizes = [&left, &right].map(|terminal| {
+        // The headless font is as wide as 17 whole pixels at size 28, and 37 high.
+        filled(terminal, FOREGROUND, cx);
+        let size = terminal.view.read_with(cx, |view, _| view.size());
+        (size.columns, size.rows)
+    });
+    assert_eq!(sizes, [(50, 32), (23, 16)]);
+    let mut areas = |color: tokens::Color| filled(&left, color.to_hex(), cx);
+    assert_eq!(areas(tokens::SURFACE), [[0., 0., 400., 608.]]);
+    assert_eq!(areas(LIGHT.background), [[400., 0., 800., 608.]]);
+    assert_eq!(areas(LIGHT.ansi[1]), [[400., 0., 417., 37.]]);
+    // The strokes grow with the font.
+    assert_eq!(areas(LIGHT.cursor), [[400., 33., 417., 37.]]);
+}
+
+#[gpui_kit::test]
+async fn a_new_theme_recolors_the_history_but_nothing_a_program_has_set(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    // A color of the palette, one of the program and a redefined one.
+    terminal.feed(
+        "\x1b]4;2;#010203\x07\x1b[41m \x1b[48;2;4;5;6m \x1b[42m \x1b[m",
+        cx,
+    );
+    terminal.feed("\r\n".repeat(50), cx);
+    let settings = TerminalSettings {
+        colors: &terminal_themes::NORD,
+        ..Default::default()
+    };
+    terminal.set(settings, cx);
+    terminal.turn_wheel(20., cx);
+    let nord_red = terminal_themes::NORD.ansi[1].to_hex();
+    for (column, color) in [nord_red, 0x040506, 0x010203].into_iter().enumerate() {
+        let left = column as f32 * CELL.0;
+        assert_eq!(filled(&terminal, color, cx), [[left, 0., left + 8., 19.]]);
+    }
+}
+
+#[gpui_kit::test]
+async fn highlights_the_selection_in_the_color_of_the_theme(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let settings = TerminalSettings {
+        colors: &terminal_themes::DRACULA,
+        ..Default::default()
+    };
+    terminal.set(settings, cx);
+    terminal.feed("abc", cx);
+    terminal.drag(left_of(1, 0), right_of(1, 0), cx);
+    let selection = terminal_themes::DRACULA.selection.to_hex();
+    assert_eq!(filled(&terminal, selection, cx), [[8., 0., 16., 19.]]);
+}
+
+#[gpui_kit::test]
+async fn reports_the_last_of_many_font_sizes_once(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let with_font_size = |font_size| TerminalSettings {
+        font_size: px(font_size),
+        ..Default::default()
+    };
+    for font_size in 8..=28 {
+        terminal.set(with_font_size(font_size as f32), cx);
+        terminal.update(cx, |_, window, cx| window.render_frame(cx));
+    }
+    terminal.settle(cx);
+    let current = |cx: &mut TestAppContext| terminal.view.read_with(cx, |view, _| view.size());
+    let last = current(cx);
+    assert_eq!((last.columns, last.rows), (47, 16));
+    assert_eq!(terminal.events.take(), [TerminalViewEvent::Resized(last)]);
+
+    // The largest size in no space at all.
+    terminal.set(with_font_size(32.), cx);
+    terminal.resize_window(size(px(1.), px(1.)), cx);
+    terminal.feed("漢字\r\n漢", cx);
+    terminal.update(cx, |_, window, cx| window.render_frame(cx));
+    let smallest = current(cx);
+    assert_eq!((smallest.columns, smallest.rows), (2, 1));
+}
+
+#[gpui_kit::test]
+async fn the_chosen_cursor_applies_until_a_program_wants_another(cx: &mut TestAppContext) {
+    const BLOCK: Edges = [0., 0., 8., 19.];
+    const BAR: Edges = [0., 0., 2., 19.];
+    const UNDERLINE: Edges = [0., 17., 8., 19.];
+    let terminal = Fixture::open(cx).await;
+    let with_shape = |shape| TerminalSettings {
+        cursor: CursorStyle {
+            shape,
+            blinks: false,
+        },
+        ..Default::default()
+    };
+    terminal.feed("\x1b]2;title\x07", cx);
+    cx.run_until_parked();
+    terminal.events.take();
+    let cursor = |cx: &mut TestAppContext| filled(&terminal, FOREGROUND, cx);
+
+    terminal.set(with_shape(CursorShape::Bar), cx);
+    assert_eq!(cursor(cx), [BAR]);
+    terminal.feed("\x1b[4 q", cx);
+    assert_eq!(cursor(cx), [UNDERLINE]);
+    terminal.set(with_shape(CursorShape::Block), cx);
+    assert_eq!(cursor(cx), [UNDERLINE]);
+    terminal.feed("\x1b[0 q", cx);
+    assert_eq!(cursor(cx), [BLOCK]);
+    terminal.set(with_shape(CursorShape::Underline), cx);
+    terminal.view.update(cx, |view, cx| view.restart(cx));
+    assert_eq!(cursor(cx), [UNDERLINE]);
+
+    // Not even with the next output.
+    terminal.feed("a", cx);
+    terminal.settle(cx);
+    assert_eq!(*terminal.events.borrow(), [], "no new title");
+}
+
+#[gpui_kit::test]
+async fn monitor_shows_the_theme_of_its_terminal(cx: &mut TestAppContext) {
+    let terminal = open_monitored(cx).await;
+    terminal.feed("\x1b[41m  ", cx);
+    let settings = TerminalSettings {
+        colors: &terminal_themes::GRUVBOX_LIGHT,
+        ..Default::default()
+    };
+    terminal.set(settings, cx);
+    terminal.settle(cx);
+    let red = terminal_themes::GRUVBOX_LIGHT.ansi[1].to_hex();
+    assert_eq!(filled(&terminal, red, cx)[1], [400., 0., 408., 9.]);
+    let background = terminal_themes::GRUVBOX_LIGHT.background.to_hex();
+    assert_eq!(filled(&terminal, background, cx)[1], [400., 0., 600., 304.]);
+}
+
+#[gpui_kit::test]
+async fn preview_looks_like_a_terminal_with_the_keyboard_but_takes_nothing(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| TerminalView::preview("$ ls\r\na\x02bc\x03d\r\n$ ", window, cx))
+            })
+        })
+        .await
+        .expect("open a window");
+    let preview = Fixture::focused(window, view, cx);
+    preview.update(cx, |_, window, cx| window.blur(cx));
+    let settings = TerminalSettings {
+        colors: &terminal_themes::NORD,
+        ..Default::default()
+    };
+    preview.set(settings, cx);
+    let selection =
+        |cx: &mut TestAppContext| filled(&preview, terminal_themes::NORD.selection.to_hex(), cx);
+    let cursor =
+        |cx: &mut TestAppContext| filled(&preview, terminal_themes::NORD.cursor.to_hex(), cx);
+    // Every new size starts anew.
+    for width in [400., 160., 800.] {
+        preview.resize_window(size(px(width), px(300.)), cx);
+        assert_eq!(selection(cx), [[8., 19., 24., 38.]]);
+        assert_eq!(cursor(cx), [[16., 38., 24., 57.]], "filled");
+    }
+
+    preview.settle(cx);
+    preview.events.take();
+    preview.update(cx, |view, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_keystroke(Keystroke::parse("tab").expect("a valid keystroke"), cx);
+        assert!(!view.focus_handle(cx).is_focused(window));
+        // Even if it had the keyboard.
+        window.focus(&view.focus_handle(cx), cx);
+        window.render_frame(cx);
+    });
+    preview.press("a->a", cx);
+    preview.press("enter", cx);
+    preview.drag(left_of(0, 0), right_of(3, 0), cx);
+    assert_eq!(selection(cx), [[8., 19., 24., 38.]]);
+    assert_eq!(*preview.events.borrow(), []);
+}
+
+fn blinking(shape: CursorShape) -> TerminalSettings {
+    TerminalSettings {
+        cursor: CursorStyle {
+            shape,
+            blinks: true,
+        },
+        ..Default::default()
+    }
+}
+
+fn wait(milliseconds: u64, cx: &mut TestAppContext) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+}
+
+fn shows_cursor(terminal: &Fixture, cx: &mut TestAppContext) -> bool {
+    !filled(terminal, FOREGROUND, cx).is_empty()
+}
+
+#[gpui_kit::test]
+async fn blinks_in_every_shape(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    for shape in [CursorShape::Block, CursorShape::Bar, CursorShape::Underline] {
+        terminal.set(blinking(shape), cx);
+        terminal.feed("\r", cx);
+        for _ in 0..3 {
+            assert!(shows_cursor(&terminal, cx));
+            wait(499, cx);
+            assert!(shows_cursor(&terminal, cx));
+            wait(1, cx);
+            assert!(!shows_cursor(&terminal, cx));
+            wait(499, cx);
+            assert!(!shows_cursor(&terminal, cx));
+            wait(1, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn shows_the_cursor_while_something_happens(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    terminal.set(blinking(CursorShape::Block), cx);
+    let hide = |cx: &mut TestAppContext| {
+        assert!(shows_cursor(&terminal, cx));
+        wait(500, cx);
+        assert!(!shows_cursor(&terminal, cx));
+    };
+    hide(cx);
+    terminal.press("up", cx);
+    assert!(shows_cursor(&terminal, cx));
+    // For a whole turn after the last output, however often that comes.
+    for _ in 0..5 {
+        wait(400, cx);
+        terminal.feed("\r", cx);
+        assert!(shows_cursor(&terminal, cx));
+    }
+    wait(499, cx);
+    hide(cx);
+}
+
+#[gpui_kit::test]
+async fn blinks_as_the_program_wants_until_it_resets_that(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let blinks = |output: &str, cx: &mut TestAppContext| {
+        terminal.feed(output, cx);
+        assert!(shows_cursor(&terminal, cx));
+        wait(500, cx);
+        !shows_cursor(&terminal, cx)
+    };
+    for (output, expected) in [("", false), ("\x1b[5 q", true), ("\x1b[0 q", false)] {
+        assert_eq!(blinks(output, cx), expected, "{output:?}");
+    }
+    assert!(blinks("\x1b[?12h", cx));
+    assert!(!blinks("\x1b[?12l", cx));
+
+    terminal.set(blinking(CursorShape::Block), cx);
+    assert!(!blinks("\x1b[2 q", cx));
+    assert!(blinks("\x1b[0 q", cx));
+    // What `endwin` of ncurses sends, so that every program ends with it.
+    assert!(blinks("\x1b[?12l\x1b[?25h", cx));
+    terminal.set(blinking(CursorShape::Bar), cx);
+    assert!(blinks("", cx));
+    // The shape is not that mode's business.
+    terminal.feed("\x1b[4 q\x1b[?12l", cx);
+    assert_eq!(filled(&terminal, FOREGROUND, cx), [[0., 17., 8., 19.]]);
+
+    terminal.feed("\x1b[?25l", cx);
+    assert!(!shows_cursor(&terminal, cx));
+    wait(500, cx);
+    assert!(!shows_cursor(&terminal, cx));
+}
+
+/// Shows a terminal and counts how often it is drawn.
+struct CountingTerminal {
+    terminal: Entity<TerminalView>,
+    draws: Rc<Cell<usize>>,
+}
+
+impl Render for CountingTerminal {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.draws.set(self.draws.get() + 1);
+        self.terminal.clone()
+    }
+}
+
+#[gpui_kit::test]
+async fn only_a_terminal_with_the_keyboard_draws_again_to_blink(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let draws = Rc::new(Cell::new(0));
+    let (window, root) = cx
+        .update(|cx| {
+            let draws = draws.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let terminal = cx.new(|cx| TerminalView::new(window, cx));
+                cx.new(|_| CountingTerminal { terminal, draws })
+            })
+        })
+        .await
+        .expect("open a window");
+    let view = root.read_with(cx, |root, _| root.terminal.clone());
+    let terminal = Fixture::focused(window, view, cx);
+    let changes = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        let changes = changes.clone();
+        cx.observe(&terminal.view, move |_, _| changes.set(changes.get() + 1))
+            .detach();
+    });
+    let draws_in_three_seconds = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        draws.set(0);
+        changes.set(0);
+        for _ in 0..30 {
+            wait(100, cx);
+        }
+        // Whoever observes the terminal, such as a monitor, has nothing to do.
+        assert_eq!(changes.get(), 0);
+        draws.get()
+    };
+    assert_eq!(draws_in_three_seconds(cx), 0, "it does not blink");
+    terminal.set(blinking(CursorShape::Block), cx);
+    assert_eq!(draws_in_three_seconds(cx), 6);
+
+    terminal.update(cx, |_, window, cx| window.blur(cx));
+    assert_eq!(draws_in_three_seconds(cx), 0, "without the keyboard");
+    terminal.update(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    assert_eq!(draws_in_three_seconds(cx), 6);
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    assert_eq!(draws_in_three_seconds(cx), 0, "in an inactive window");
+    assert!(shows_cursor(&terminal, cx), "at least its outline");
+}
+
+#[gpui_kit::test]
+async fn preview_blinks_without_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| TerminalView::preview("", window, cx))
+            })
+        })
+        .await
+        .expect("open a window");
+    let preview = Fixture::focused(window, view, cx);
+    preview.update(cx, |_, window, cx| window.blur(cx));
+    preview.set(blinking(CursorShape::Block), cx);
+    for shown in [true, false, true, false] {
+        assert_eq!(shows_cursor(&preview, cx), shown);
+        wait(500, cx);
+    }
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    for _ in 0..3 {
+        assert!(shows_cursor(&preview, cx));
+        wait(500, cx);
+    }
 }

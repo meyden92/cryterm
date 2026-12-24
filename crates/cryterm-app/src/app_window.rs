@@ -38,6 +38,7 @@ use crate::{
     secret_clipboard::ClipboardProblem,
     settings_area::SettingsArea,
     setup::Setup,
+    shortcuts,
     side_panel::{SidePanel, Subject},
     sync_indicator::SyncIndicator,
     tab_drag::{TabDrag, TabDragPreview},
@@ -204,6 +205,7 @@ impl AppWindow {
 
     /// Changes to the screen that belongs to the state of the Vault.
     fn follow_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        shortcuts::follow(&self.vault, cx);
         self.change_screen(window, cx);
         self.finish_closing(window, cx);
         if self.close_question.is_some() {
