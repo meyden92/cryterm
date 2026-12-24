@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use cryterm_ssh::SessionTimings;
-use cryterm_vault::{ConflictId, Host, HostId};
+use cryterm_vault::{Conflict, EntryValue, Host, HostId};
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, SharedString, Window, component::button::Button,
 };
@@ -87,12 +87,12 @@ impl Sessions {
     }
 
     /// Begins the Session unless it goes on already. If two devices disagree on how
-    /// to connect, the user has to decide first. `accepted` is what they have read
-    /// about it and answered with the current values.
+    /// to connect, the user has to decide first. `accepted` are the values that they
+    /// have chosen, if they were asked already.
     fn begin(
         &mut self,
         beginning: Beginning,
-        accepted: Option<&DisputedWay>,
+        accepted: Option<&[EntryValue]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -103,9 +103,7 @@ impl Sessions {
                 _ => return,
             },
         };
-        if let Some(way) = self.hosts.read(cx).disputed_way(host, cx)
-            && accepted.is_none_or(|accepted| accepted.details != way.details)
-        {
+        if let Some(way) = self.hosts.read(cx).disputed_way(host, accepted, cx) {
             return self.ask_about(way, beginning, window, cx);
         }
         match beginning {
@@ -126,7 +124,7 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let sessions = cx.entity();
-        let alternative = way.others.clone().ok().map(|others| {
+        let alternative = way.others.clone().map(|others| {
             let (sessions, beginning) = (sessions.clone(), beginning.clone());
             Alternative {
                 button: || Button::new("use-others").label("Use this and connect"),
@@ -139,13 +137,13 @@ impl Sessions {
             }
         });
         let question = way.question();
-        let way = Rc::new(way);
+        let current: Rc<[_]> = way.current.into();
         let on_yes = {
             let sessions = sessions.clone();
             move |window: &mut Window, cx: &mut App| {
                 let beginning = beginning.clone();
                 sessions.update(cx, |sessions, cx| {
-                    sessions.begin(beginning, Some(&way), window, cx);
+                    sessions.begin(beginning, Some(&current), window, cx);
                 });
             }
         };
@@ -156,12 +154,13 @@ impl Sessions {
     /// tells.
     fn use_others(
         &self,
-        others: Vec<ConflictId>,
+        others: Vec<Conflict>,
         beginning: Beginning,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let hosts = self.hosts.clone();
+        let values: Vec<_> = others.iter().map(|it| it.other.clone()).collect();
         let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
         cx.spawn_in(window, async move |sessions, cx| {
             if written.await.is_err() {
@@ -171,7 +170,7 @@ impl Sessions {
             let _ = sessions.update_in(cx, |sessions, window, cx| {
                 // The Vault may have locked since.
                 if hosts.read(cx).is_open(cx) {
-                    sessions.begin(beginning, None, window, cx);
+                    sessions.begin(beginning, Some(&values), window, cx);
                 }
             });
         })

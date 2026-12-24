@@ -435,6 +435,38 @@ async fn asks_again_if_the_values_change_meanwhile(cx: &mut TestAppContext) {
     accept(&other);
 }
 
+/// Whatever the user has answered, they get the values that they have read.
+#[gpui_kit::test]
+async fn asks_again_if_another_device_decides_meanwhile(cx: &mut TestAppContext) {
+    let (current, atlas) = listening("decided");
+    let (other, port) = silent_host();
+    let current_port = atlas.port;
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    for (answer, chosen, decided) in [
+        ("use-others", port, current_port),
+        ("answer-yes", current_port, port),
+    ] {
+        window.change_elsewhere(move |contents| contents.hosts[0].port = current_port);
+        dispute_host(&mut window, HostValue::Port(port));
+        connect(&mut window);
+        window.change_elsewhere(move |contents| {
+            contents.conflicts.clear();
+            contents.hosts[0].port = decided;
+        });
+        window.click(answer);
+        window.settle();
+        assert_eq!(window.dialogs(), [QUESTION], "chose {chosen}");
+        let details = format!("Port: {decided}");
+        assert_eq!(window.label("disputed-way"), Some(details));
+        assert!(!window.is_there("use-others"));
+        assert_eq!(window.titles(), ["Vault"]);
+        window.press("escape");
+    }
+    assert_nobody_connects(&mut window, &current);
+    connect(&mut window);
+    accept(&other);
+}
+
 #[gpui_kit::test]
 async fn leaves_running_sessions_alone(cx: &mut TestAppContext) {
     let (listener, atlas) = listening("running");

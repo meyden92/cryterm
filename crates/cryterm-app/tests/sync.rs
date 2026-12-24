@@ -22,6 +22,8 @@ async fn settings<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
     let mut window = Window::start(dir, cx).await;
     window.unlock();
     window.click_area("Settings");
+    // Everything there is in reach without scrolling.
+    window.resize(1280., 1600.);
     window
 }
 

@@ -29,14 +29,6 @@ struct Section {
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
     Section {
-        title: "Sync",
-        hint: "Keeps the vault the same on all your devices, with a sync server that you or \
-               somebody you know runs. The server cannot read the vault. Instead of the master \
-               password, you sign in to open it.",
-        is_there: |_| true,
-        view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
-    },
-    Section {
         title: "Lock the vault",
         hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \
                on.",
@@ -79,6 +71,14 @@ const SECTIONS: &[Section] = &[
                is lost or the vault is damaged.",
         is_there: |_| true,
         view: |context, _, cx| cx.new(|cx| BackupSettings::new(context.clone(), cx)).into(),
+    },
+    Section {
+        title: "Sync",
+        hint: "Keeps the vault the same on all your devices, with a sync server that you or \
+               somebody you know runs. The server cannot read the vault. Instead of the master \
+               password, you sign in to open it.",
+        is_there: |_| true,
+        view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
     },
 ];
 
