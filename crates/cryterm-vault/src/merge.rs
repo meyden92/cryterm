@@ -8,7 +8,7 @@
 //! Server. Otherwise two devices would send each other the same Vault forever.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::SystemTime,
 };
 
@@ -17,15 +17,17 @@ use cryterm_sync_protocol::DeviceId;
 use crate::{
     contents::{
         Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
-        logins_mut,
+        PortForward, PortForwardId, SavedTerminal, SnippetId, Workspace, WorkspaceId, logins_mut,
     },
     hide_in_debug,
     history::{
         Change, Conflict, ConflictId, Entry, EntryId, EntryValue, HostValue, MissingReference,
-        Values, drop_oldest,
+        PortForwardValue, Values, WorkspaceValue, drop_oldest,
     },
+    layout::Layout,
     secret::VaultKey,
     sync::{Device, RemovalKind, Shared},
+    terminal::{Shortcuts, TerminalSettings},
     vault::VaultError,
 };
 
@@ -110,16 +112,38 @@ impl Shared {
             hosts: merge.entries(&base.hosts, &own.hosts, &server.hosts),
             identities: merge.entries(&base.identities, &own.identities, &server.identities),
             keys: merge.entries(&base.keys, &own.keys, &server.keys),
+            workspaces: merge.entries(&base.workspaces, &own.workspaces, &server.workspaces),
+            port_forwards: merge.entries(
+                &base.port_forwards,
+                &own.port_forwards,
+                &server.port_forwards,
+            ),
+            snippets: merge.entries(&base.snippets, &own.snippets, &server.snippets),
             known_hosts: known_hosts(
                 &base.known_hosts,
                 &merge.known_hosts_of(own, base),
                 &merge.known_hosts_of(server, base),
             ),
-            devices: devices(&base.devices, &own.devices, &server.devices),
-            recovery: match own.recovery != base.recovery && server.recovery == base.recovery {
-                true => own.recovery.clone(),
-                false => server.recovery.clone(),
+            risky_patterns: merge_set(
+                &base.risky_patterns,
+                &own.risky_patterns,
+                &server.risky_patterns,
+            ),
+            terminal: terminal_settings(&base.terminal, &own.terminal, &server.terminal),
+            shortcuts: Shortcuts {
+                mac: shortcuts(
+                    &base.shortcuts.mac,
+                    &own.shortcuts.mac,
+                    &server.shortcuts.mac,
+                ),
+                other: shortcuts(
+                    &base.shortcuts.other,
+                    &own.shortcuts.other,
+                    &server.shortcuts.other,
+                ),
             },
+            devices: devices(&base.devices, &own.devices, &server.devices),
+            recovery: newer(&base.recovery, &own.recovery, &server.recovery),
             conflicts: Vec::new(),
             history: Vec::new(),
             // These are not shared.
@@ -133,12 +157,18 @@ impl Shared {
                 EntryId::Host(id) => contents.purge_host(id),
                 EntryId::Identity(id) => contents.purge_identity(id),
                 EntryId::Key(id) => contents.purge_key(id),
+                EntryId::Workspace(id) => contents.purge_workspace(id),
+                EntryId::PortForward(id) => contents.purge_port_forward(id),
+                EntryId::Snippet(id) => contents.purge_snippet(id),
             }
         }
 
         let existing: HashSet<EntryId> = ids(&contents.hosts)
             .chain(ids(&contents.identities))
             .chain(ids(&contents.keys))
+            .chain(ids(&contents.workspaces))
+            .chain(ids(&contents.port_forwards))
+            .chain(ids(&contents.snippets))
             .collect();
         contents.history = merge.past(&base.history, &own.history, &server.history);
         contents
@@ -181,10 +211,27 @@ impl Shared {
                 Some((address, host.port, user.clone(), host.jump_host))
             });
             if hosts.is_empty() {
-                return own;
+                break;
             }
             own.replace_ids(&hosts);
         }
+        // These are only the same if their Hosts are.
+        let workspaces = pairs(&own.workspaces, &server.workspaces, |workspace| {
+            Some((workspace.name.clone(), workspace.layout.clone()))
+        });
+        own.replace_ids(&workspaces);
+        let port_forwards = pairs(&own.port_forwards, &server.port_forwards, |port_forward| {
+            let PortForward {
+                name, host, rule, ..
+            } = port_forward;
+            Some((name.clone(), *host, rule.clone()))
+        });
+        own.replace_ids(&port_forwards);
+        let snippets = pairs(&own.snippets, &server.snippets, |snippet| {
+            Some((snippet.name.clone(), snippet.command.clone()))
+        });
+        own.replace_ids(&snippets);
+        own
     }
 
     fn replace_ids(&mut self, new: &HashMap<EntryId, EntryId>) {
@@ -202,6 +249,28 @@ impl Shared {
             if let Some(EntryId::Key(new)) = new.get(&EntryId::Key(*id)) {
                 *id = *new;
             }
+        };
+        let workspace = |id: &mut WorkspaceId| {
+            if let Some(EntryId::Workspace(new)) = new.get(&EntryId::Workspace(*id)) {
+                *id = *new;
+            }
+        };
+        let port_forward = |id: &mut PortForwardId| {
+            if let Some(EntryId::PortForward(new)) = new.get(&EntryId::PortForward(*id)) {
+                *id = *new;
+            }
+        };
+        let snippet = |id: &mut SnippetId| {
+            if let Some(EntryId::Snippet(new)) = new.get(&EntryId::Snippet(*id)) {
+                *id = *new;
+            }
+        };
+        let in_layout = |layout: &mut Layout<SavedTerminal>| {
+            layout.for_each_mut(&mut |terminal| {
+                if let SavedTerminal::Host(id) = terminal {
+                    host(id);
+                }
+            });
         };
         let in_host_login = |login: &mut HostLogin| {
             if let HostLogin::Identity(id) = login {
@@ -222,6 +291,17 @@ impl Shared {
         for login in logins_mut(&mut self.hosts, &mut self.identities) {
             login.key.iter_mut().for_each(key);
         }
+        for own in &mut self.workspaces {
+            workspace(&mut own.id);
+            in_layout(&mut own.layout);
+        }
+        for own in &mut self.port_forwards {
+            port_forward(&mut own.id);
+            host(&mut own.host);
+        }
+        self.snippets
+            .iter_mut()
+            .for_each(|own| snippet(&mut own.id));
         for known in &mut self.known_hosts {
             known.jump_host.iter_mut().for_each(host);
         }
@@ -244,11 +324,30 @@ impl Shared {
                         | HostValue::Group(_)
                         | HostValue::Tags(_)
                         | HostValue::Notes(_)
+                        | HostValue::IsProduction(_)
+                        | HostValue::Theme(_)
+                        | HostValue::Font(_)
+                        | HostValue::FontSize(_)
+                        | HostValue::Cursor(_)
+                        | HostValue::Backspace(_)
                         | HostValue::DeletedAt(_) => {}
                     }
                 }
                 EntryValue::Identity(id, _) => identity(id),
                 EntryValue::Key(id, _) => key(id),
+                EntryValue::Workspace(id, value) => {
+                    workspace(id);
+                    if let WorkspaceValue::Layout(layout) = value {
+                        in_layout(layout);
+                    }
+                }
+                EntryValue::PortForward(id, value) => {
+                    port_forward(id);
+                    if let PortForwardValue::Host(id) = value {
+                        host(id);
+                    }
+                }
+                EntryValue::Snippet(id, _) => snippet(id),
             }
             if let Some(login) = value.login_mut() {
                 login.key.iter_mut().for_each(key);
@@ -339,6 +438,8 @@ fn references(shared: &Shared) -> HashSet<Reference> {
         tags: _,
         notes: _,
         jump_host,
+        is_production: _,
+        terminal: _,
         last_used: _,
         deleted_at: _,
     } in &shared.hosts
@@ -366,6 +467,31 @@ fn references(shared: &Shared) -> HashSet<Reference> {
         if let Some(key) = login.key {
             add(EntryId::Identity(*id), EntryId::Key(key), false);
         }
+    }
+    for Workspace {
+        id,
+        name: _,
+        layout,
+        view: _,
+        deleted_at: _,
+    } in &shared.workspaces
+    {
+        for terminal in layout.terminals() {
+            if let SavedTerminal::Host(host) = terminal {
+                add(EntryId::Workspace(*id), EntryId::Host(*host), false);
+            }
+        }
+    }
+    for PortForward {
+        id,
+        name: _,
+        host,
+        rule: _,
+        reconnects: _,
+        deleted_at: _,
+    } in &shared.port_forwards
+    {
+        add(EntryId::PortForward(*id), EntryId::Host(*host), false);
     }
     references
 }
@@ -647,6 +773,43 @@ fn is_known(conflicts: &[Conflict], new: &Conflict, key: Option<&VaultKey>) -> b
     })
 }
 
+/// What applies of something that has neither a History nor Conflicts.
+fn newer<T: Clone + PartialEq>(base: &T, own: &T, server: &T) -> T {
+    match own != base && server == base {
+        true => own.clone(),
+        false => server.clone(),
+    }
+}
+
+fn terminal_settings(
+    base: &TerminalSettings,
+    own: &TerminalSettings,
+    server: &TerminalSettings,
+) -> TerminalSettings {
+    TerminalSettings {
+        theme: newer(&base.theme, &own.theme, &server.theme),
+        font: newer(&base.font, &own.font, &server.font),
+        font_size: newer(&base.font_size, &own.font_size, &server.font_size),
+        cursor: newer(&base.cursor, &own.cursor, &server.cursor),
+        backspace: newer(&base.backspace, &own.backspace, &server.backspace),
+    }
+}
+
+/// Command by command. One that is missing has its default, which is a value as well.
+fn shortcuts(
+    base: &BTreeMap<String, Option<String>>,
+    own: &BTreeMap<String, Option<String>>,
+    server: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, Option<String>> {
+    let commands = own.keys().chain(server.keys());
+    commands
+        .filter_map(|id| {
+            let shortcut = newer(&base.get(id), &own.get(id), &server.get(id))?;
+            Some((id.clone(), shortcut.clone()))
+        })
+        .collect()
+}
+
 /// What the Sync Server has without what this device removed, then what this
 /// device added.
 fn merge_set<T: Clone + PartialEq>(base: &[T], own: &[T], server: &[T]) -> Vec<T> {
@@ -753,7 +916,7 @@ impl Contents {
     /// Saves what the user has made of the entry they were `shown`. Something
     /// else may have arrived from another device since. If it is about the same
     /// detail, the input applies, and the value that arrived becomes a Conflict.
-    /// Keys that were deleted for good since are left out.
+    /// Keys and Hosts that were deleted for good since are left out.
     pub fn apply_edit<E: Entry>(&mut self, shown: &E, edited: E) {
         let id = shown.id();
         let history = std::mem::take(&mut self.history);
@@ -791,6 +954,7 @@ impl Contents {
             }
         }
         self.history = history;
+        self.drop_missing_hosts();
     }
 }
 

@@ -1,17 +1,25 @@
 //! What the entries of a Vault were before, and the values that two devices
 //! disagree on.
 
-use std::{collections::HashMap, mem::discriminant, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    mem::{self, discriminant},
+    time::SystemTime,
+};
 
 use cryterm_sync_protocol::DeviceId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     contents::{
-        Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, Login, SshKey, ids,
+        Contents, ForwardRule, Host, HostId, HostLogin, Identity, IdentityId, KeyId, Login,
+        PortForward, PortForwardId, SavedTerminal, Snippet, SnippetId, SshKey, Workspace,
+        WorkspaceId, WorkspaceView, ids,
     },
     hide_in_debug,
+    layout::Layout,
     secret::VaultKey,
+    terminal::{Backspace, CursorStyle, FontSize, OwnTerminalSettings, TerminalFont, Theme},
 };
 
 /// How many changes the History keeps of each entry.
@@ -29,6 +37,9 @@ pub enum EntryId {
     Host(HostId),
     Identity(IdentityId),
     Key(KeyId),
+    Workspace(WorkspaceId),
+    PortForward(PortForwardId),
+    Snippet(SnippetId),
 }
 
 /// A past change of one detail of an entry.
@@ -61,6 +72,9 @@ pub enum EntryValue {
     Host(HostId, HostValue),
     Identity(IdentityId, IdentityValue),
     Key(KeyId, KeyValue),
+    Workspace(WorkspaceId, WorkspaceValue),
+    PortForward(PortForwardId, PortForwardValue),
+    Snippet(SnippetId, SnippetValue),
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +88,12 @@ pub enum HostValue {
     Tags(Vec<String>),
     Notes(String),
     JumpHost(Option<HostId>),
+    IsProduction(bool),
+    Theme(Option<Theme>),
+    Font(Option<TerminalFont>),
+    FontSize(Option<FontSize>),
+    Cursor(Option<CursorStyle>),
+    Backspace(Option<Backspace>),
     DeletedAt(Option<SystemTime>),
 }
 
@@ -90,6 +110,32 @@ pub enum KeyValue {
     DeletedAt(Option<SystemTime>),
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkspaceValue {
+    Name(String),
+    Layout(Layout<SavedTerminal>),
+    View(WorkspaceView),
+    DeletedAt(Option<SystemTime>),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PortForwardValue {
+    Name(String),
+    Host(HostId),
+    Rule(ForwardRule),
+    Reconnects(bool),
+    DeletedAt(Option<SystemTime>),
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnippetValue {
+    Name(String),
+    Command(String),
+    Group(Option<String>),
+    Defaults(BTreeMap<String, String>),
+    DeletedAt(Option<SystemTime>),
+}
+
 /// Why a value cannot be brought back: what it refers to was deleted for good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MissingReference {
@@ -97,6 +143,8 @@ pub enum MissingReference {
     Key,
     #[error("the value refers to an identity that no longer exists")]
     Identity,
+    #[error("the value refers to a host that no longer exists")]
+    Host,
 }
 
 impl EntryValue {
@@ -105,6 +153,9 @@ impl EntryValue {
             Self::Host(id, _) => EntryId::Host(*id),
             Self::Identity(id, _) => EntryId::Identity(*id),
             Self::Key(id, _) => EntryId::Key(*id),
+            Self::Workspace(id, _) => EntryId::Workspace(*id),
+            Self::PortForward(id, _) => EntryId::PortForward(*id),
+            Self::Snippet(id, _) => EntryId::Snippet(*id),
         }
     }
 
@@ -124,12 +175,15 @@ impl EntryValue {
         }
     }
 
-    /// `None` if this is another detail.
-    fn deleted_at(&self) -> Option<Option<SystemTime>> {
+    /// Since when the entry is in the Trash. `None` if this is another detail.
+    pub fn deleted_at(&self) -> Option<Option<SystemTime>> {
         match self {
             Self::Host(_, HostValue::DeletedAt(at))
             | Self::Identity(_, IdentityValue::DeletedAt(at))
-            | Self::Key(_, KeyValue::DeletedAt(at)) => Some(*at),
+            | Self::Key(_, KeyValue::DeletedAt(at))
+            | Self::Workspace(_, WorkspaceValue::DeletedAt(at))
+            | Self::PortForward(_, PortForwardValue::DeletedAt(at))
+            | Self::Snippet(_, SnippetValue::DeletedAt(at)) => Some(*at),
             _ => None,
         }
     }
@@ -149,6 +203,15 @@ impl EntryValue {
                     discriminant(own) == discriminant(other)
                 }
                 (Self::Key(_, own), Self::Key(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                (Self::Workspace(_, own), Self::Workspace(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                (Self::PortForward(_, own), Self::PortForward(_, other)) => {
+                    discriminant(own) == discriminant(other)
+                }
+                (Self::Snippet(_, own), Self::Snippet(_, other)) => {
                     discriminant(own) == discriminant(other)
                 }
                 _ => false,
@@ -198,12 +261,16 @@ mod sealed {
 }
 pub(crate) use sealed::Values;
 
-/// A [`Host`], an [`Identity`] or an [`SshKey`].
+/// A [`Host`], an [`Identity`], an [`SshKey`], a [`Workspace`], a [`PortForward`] or a
+/// [`Snippet`].
 pub trait Entry: Values {}
 
 impl Entry for Host {}
 impl Entry for Identity {}
 impl Entry for SshKey {}
+impl Entry for Workspace {}
+impl Entry for PortForward {}
+impl Entry for Snippet {}
 
 impl Values for Host {
     fn id(&self) -> EntryId {
@@ -223,6 +290,15 @@ impl Values for Host {
             tags,
             notes,
             jump_host,
+            is_production,
+            terminal:
+                OwnTerminalSettings {
+                    theme,
+                    font,
+                    font_size,
+                    cursor,
+                    backspace,
+                },
             last_used: _,
             deleted_at,
         } = self;
@@ -236,6 +312,12 @@ impl Values for Host {
             HostValue::Tags(tags.clone()),
             HostValue::Notes(notes.clone()),
             HostValue::JumpHost(*jump_host),
+            HostValue::IsProduction(*is_production),
+            HostValue::Theme(*theme),
+            HostValue::Font(font.clone()),
+            HostValue::FontSize(*font_size),
+            HostValue::Cursor(*cursor),
+            HostValue::Backspace(*backspace),
             HostValue::DeletedAt(*deleted_at),
         ]
         .map(|value| EntryValue::Host(*id, value))
@@ -256,6 +338,12 @@ impl Values for Host {
             HostValue::Tags(tags) => self.tags = tags,
             HostValue::Notes(notes) => self.notes = notes,
             HostValue::JumpHost(jump_host) => self.jump_host = jump_host,
+            HostValue::IsProduction(is_production) => self.is_production = is_production,
+            HostValue::Theme(theme) => self.terminal.theme = theme,
+            HostValue::Font(font) => self.terminal.font = font,
+            HostValue::FontSize(font_size) => self.terminal.font_size = font_size,
+            HostValue::Cursor(cursor) => self.terminal.cursor = cursor,
+            HostValue::Backspace(backspace) => self.terminal.backspace = backspace,
             HostValue::DeletedAt(at) => self.deleted_at = at,
         }
     }
@@ -367,6 +455,156 @@ impl Values for SshKey {
     }
 }
 
+impl Values for Workspace {
+    fn id(&self) -> EntryId {
+        EntryId::Workspace(self.id)
+    }
+
+    fn values(&self) -> Vec<EntryValue> {
+        let Self {
+            id,
+            name,
+            layout,
+            view,
+            deleted_at,
+        } = self;
+        [
+            WorkspaceValue::Name(name.clone()),
+            WorkspaceValue::Layout(layout.clone()),
+            WorkspaceValue::View(*view),
+            WorkspaceValue::DeletedAt(*deleted_at),
+        ]
+        .map(|value| EntryValue::Workspace(*id, value))
+        .to_vec()
+    }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::Workspace(_, value) = value else {
+            return;
+        };
+        match value {
+            WorkspaceValue::Name(name) => self.name = name,
+            WorkspaceValue::Layout(layout) => self.layout = layout,
+            WorkspaceValue::View(view) => self.view = view,
+            WorkspaceValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.workspaces
+    }
+}
+
+impl Values for PortForward {
+    fn id(&self) -> EntryId {
+        EntryId::PortForward(self.id)
+    }
+
+    fn values(&self) -> Vec<EntryValue> {
+        let Self {
+            id,
+            name,
+            host,
+            rule,
+            reconnects,
+            deleted_at,
+        } = self;
+        [
+            PortForwardValue::Name(name.clone()),
+            PortForwardValue::Host(*host),
+            PortForwardValue::Rule(rule.clone()),
+            PortForwardValue::Reconnects(*reconnects),
+            PortForwardValue::DeletedAt(*deleted_at),
+        ]
+        .map(|value| EntryValue::PortForward(*id, value))
+        .to_vec()
+    }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::PortForward(_, value) = value else {
+            return;
+        };
+        match value {
+            PortForwardValue::Name(name) => self.name = name,
+            PortForwardValue::Host(host) => self.host = host,
+            PortForwardValue::Rule(rule) => self.rule = rule,
+            PortForwardValue::Reconnects(reconnects) => self.reconnects = reconnects,
+            PortForwardValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.port_forwards
+    }
+}
+
+impl Values for Snippet {
+    fn id(&self) -> EntryId {
+        EntryId::Snippet(self.id)
+    }
+
+    fn values(&self) -> Vec<EntryValue> {
+        let Self {
+            id,
+            name,
+            command,
+            group,
+            defaults,
+            deleted_at,
+        } = self;
+        [
+            SnippetValue::Name(name.clone()),
+            SnippetValue::Command(command.clone()),
+            SnippetValue::Group(group.clone()),
+            SnippetValue::Defaults(defaults.clone()),
+            SnippetValue::DeletedAt(*deleted_at),
+        ]
+        .map(|value| EntryValue::Snippet(*id, value))
+        .to_vec()
+    }
+
+    fn set(&mut self, value: EntryValue) {
+        let EntryValue::Snippet(_, value) = value else {
+            return;
+        };
+        match value {
+            SnippetValue::Name(name) => self.name = name,
+            SnippetValue::Command(command) => self.command = command,
+            SnippetValue::Group(group) => self.group = group,
+            SnippetValue::Defaults(defaults) => self.defaults = defaults,
+            SnippetValue::DeletedAt(at) => self.deleted_at = at,
+        }
+    }
+
+    fn deleted_at(&self) -> Option<SystemTime> {
+        self.deleted_at
+    }
+
+    fn set_deleted_at(&mut self, deleted_at: Option<SystemTime>) {
+        self.deleted_at = deleted_at;
+    }
+
+    fn list(contents: &mut Contents) -> &mut Vec<Self> {
+        &mut contents.snippets
+    }
+}
+
 /// The values before of everything that is different after.
 fn changed<T: Values>(before: &[T], after: &[T], key: &VaultKey) -> Vec<EntryValue> {
     let before: HashMap<EntryId, &T> = before.iter().map(|entry| (entry.id(), entry)).collect();
@@ -436,6 +674,9 @@ impl Contents {
             EntryId::Host(_) => set_in(&mut self.hosts, value),
             EntryId::Identity(_) => set_in(&mut self.identities, value),
             EntryId::Key(_) => set_in(&mut self.keys, value),
+            EntryId::Workspace(_) => set_in(&mut self.workspaces, value),
+            EntryId::PortForward(_) => set_in(&mut self.port_forwards, value),
+            EntryId::Snippet(_) => set_in(&mut self.snippets, value),
         }
         Ok(())
     }
@@ -462,7 +703,10 @@ impl Contents {
         let entry = value.entry();
         let now = values_of(&self.hosts, entry)
             .or_else(|| values_of(&self.identities, entry))
-            .or_else(|| values_of(&self.keys, entry))?;
+            .or_else(|| values_of(&self.keys, entry))
+            .or_else(|| values_of(&self.workspaces, entry))
+            .or_else(|| values_of(&self.port_forwards, entry))
+            .or_else(|| values_of(&self.snippets, entry))?;
         now.into_iter().find(|now| now.is_same_detail(value))
     }
 
@@ -470,7 +714,8 @@ impl Contents {
     /// [`Self::bring_back`] needs it.
     ///
     /// What is in the Trash still exists. So does a Jump Host that does not: a
-    /// Host behind it keeps naming it, or it would be connected to directly.
+    /// Host behind it keeps naming it, or it would be connected to directly. The
+    /// Host of a Port Forward is no different.
     pub fn check_references(&self, value: &EntryValue) -> Result<(), MissingReference> {
         let keys: &[KeyId] = match value {
             EntryValue::Host(_, HostValue::Login(HostLogin::Identity(id))) => {
@@ -480,6 +725,12 @@ impl Contents {
                 };
             }
             EntryValue::Host(_, HostValue::ForwardedKeys(keys)) => keys,
+            EntryValue::Workspace(_, WorkspaceValue::Layout(layout)) => {
+                return match layout.terminals().all(|terminal| self.has_host(terminal)) {
+                    true => Ok(()),
+                    false => Err(MissingReference::Host),
+                };
+            }
             value => value.login().map_or(&[], |login| login.key.as_slice()),
         };
         match keys
@@ -488,6 +739,31 @@ impl Contents {
         {
             true => Ok(()),
             false => Err(MissingReference::Key),
+        }
+    }
+
+    /// Whether the Host of the terminal exists, if it is for one.
+    fn has_host(&self, terminal: &SavedTerminal) -> bool {
+        match terminal {
+            SavedTerminal::Host(id) => self.hosts.iter().any(|host| host.id == *id),
+            SavedTerminal::LocalShell => true,
+        }
+    }
+
+    /// Takes the Hosts that no longer exist out of all layouts. A Workspace of which
+    /// nothing is left is deleted for good.
+    pub(crate) fn drop_missing_hosts(&mut self) {
+        for mut workspace in mem::take(&mut self.workspaces) {
+            match workspace
+                .layout
+                .without(|terminal| !self.has_host(terminal))
+            {
+                Some(layout) => {
+                    workspace.layout = layout;
+                    self.workspaces.push(workspace);
+                }
+                None => self.forget(EntryId::Workspace(workspace.id)),
+            }
         }
     }
 
@@ -503,7 +779,14 @@ impl Contents {
         let hosts = changed(&before.hosts, &self.hosts, key);
         let identities = changed(&before.identities, &self.identities, key);
         let keys = changed(&before.keys, &self.keys, key);
-        let changed = hosts.into_iter().chain(identities).chain(keys);
+        let workspaces = changed(&before.workspaces, &self.workspaces, key);
+        let changed = hosts
+            .into_iter()
+            .chain(identities)
+            .chain(keys)
+            .chain(workspaces)
+            .chain(changed(&before.port_forwards, &self.port_forwards, key))
+            .chain(changed(&before.snippets, &self.snippets, key));
         self.history.extend(changed.map(|before| Change {
             id: ChangeId::random(),
             at,
@@ -545,5 +828,8 @@ hide_in_debug!(
     EntryValue,
     HostValue,
     IdentityValue,
-    KeyValue
+    KeyValue,
+    WorkspaceValue,
+    PortForwardValue,
+    SnippetValue
 );

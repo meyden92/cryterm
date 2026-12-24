@@ -84,7 +84,7 @@ impl TestSync {
     /// Somebody has put a Vault there that no device can read, because it seems to be of a
     /// newer app.
     pub fn block_with_newer_vault(&self) {
-        self.run(self.server.flip_byte_of_vaults(0));
+        self.run(self.server.flip_byte_of_vaults(1));
         self.server.cut_connections();
     }
 

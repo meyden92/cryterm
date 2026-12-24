@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,8 +6,10 @@ use crate::{
     crypto::SealedSecret,
     hide_in_debug,
     history::{Change, Conflict},
+    layout::Layout,
     secret::{RecoveryCode, VaultKey},
     sync::{Device, RecoveryRecord, Shared, SyncRecord},
+    terminal::{OwnTerminalSettings, Shortcuts, TerminalSettings},
     vault::VaultError,
 };
 
@@ -34,6 +36,12 @@ ids!(
     IdentityId,
     /// Stays the same for as long as the SSH key exists.
     KeyId,
+    /// Stays the same for as long as the Workspace exists.
+    WorkspaceId,
+    /// Stays the same for as long as the Port Forward exists.
+    PortForwardId,
+    /// Stays the same for as long as the Snippet exists.
+    SnippetId,
 );
 
 /// What the Vault keeps, the Trash included.
@@ -41,14 +49,34 @@ ids!(
 /// The names of the types' fields and variants are part of the file format. Any
 /// new one needs a new format version: an older app that dropped a field it does
 /// not know would delete it at its next save, so unknown fields are an error.
-/// The fields with a default came with version 2.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The fields with a default came with version 2, or with version 3 where it says so.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contents {
     pub hosts: Vec<Host>,
     pub identities: Vec<Identity>,
     pub keys: Vec<SshKey>,
+    /// Since version 3.
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    /// Since version 3.
+    #[serde(default)]
+    pub port_forwards: Vec<PortForward>,
+    /// Since version 3.
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
     pub known_hosts: Vec<KnownHost>,
+    /// What the user counts as risky on a production Host, beside what CryTerm knows.
+    /// Since version 3.
+    #[serde(default)]
+    pub risky_patterns: Vec<String>,
+    /// Since version 3.
+    #[serde(default)]
+    pub terminal: TerminalSettings,
+    /// Since version 3.
+    #[serde(default)]
+    pub shortcuts: Shortcuts,
+    /// Only for this device, unlike the ones above.
     pub settings: Settings,
     /// Every device the Vault has been on since it is synced.
     #[serde(default)]
@@ -80,7 +108,13 @@ impl Contents {
             hosts: Vec::new(),
             identities: Vec::new(),
             keys: Vec::new(),
+            workspaces: Vec::new(),
+            port_forwards: Vec::new(),
+            snippets: Vec::new(),
             known_hosts: Vec::new(),
+            risky_patterns: Vec::new(),
+            terminal: TerminalSettings::default(),
+            shortcuts: Shortcuts::default(),
             settings: Settings::new(),
             devices: Vec::new(),
             conflicts: Vec::new(),
@@ -184,6 +218,12 @@ pub struct Host {
     pub tags: Vec<String>,
     pub notes: String,
     pub jump_host: Option<HostId>,
+    /// Since version 3.
+    #[serde(default)]
+    pub is_production: bool,
+    /// Since version 3.
+    #[serde(default)]
+    pub terminal: OwnTerminalSettings,
     pub last_used: Option<SystemTime>,
     /// Since when the Host is in the Trash.
     pub deleted_at: Option<SystemTime>,
@@ -228,6 +268,89 @@ pub struct SshKey {
     pub deleted_at: Option<SystemTime>,
 }
 
+/// Terminals that the user opens together.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    /// Refers only to Hosts that exist, also if they are in the Trash.
+    pub layout: Layout<SavedTerminal>,
+    pub view: WorkspaceView,
+    /// Since when the Workspace is in the Trash.
+    pub deleted_at: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkspaceView {
+    /// All terminals side by side.
+    Split,
+    /// A list of them, and one in full size.
+    Focus,
+}
+
+/// What a terminal of a Workspace connects to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SavedTerminal {
+    Host(HostId),
+    LocalShell,
+}
+
+/// A port on this device or on a Host that leads to the other side.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortForward {
+    pub id: PortForwardId,
+    pub name: String,
+    /// Keeps naming the Host after that is deleted for good.
+    pub host: HostId,
+    pub rule: ForwardRule,
+    /// Whether it connects again by itself after the connection broke.
+    pub reconnects: bool,
+    /// Since when the Port Forward is in the Trash.
+    pub deleted_at: Option<SystemTime>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ForwardRule {
+    /// The port opens on this device, and the Host connects to the destination.
+    Local {
+        bind: Endpoint,
+        destination: Endpoint,
+    },
+    /// The port opens on the Host, and this device connects to the destination.
+    Remote {
+        bind: Endpoint,
+        destination: Endpoint,
+    },
+    /// The port opens on this device and speaks SOCKS5.
+    Dynamic { bind: Endpoint },
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub address: String,
+    pub port: u16,
+}
+
+/// A command that the user has saved.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snippet {
+    pub id: SnippetId,
+    pub name: String,
+    /// Can have several lines and variables.
+    pub command: String,
+    pub group: Option<String>,
+    /// What the variables start with, by their names. May name some that the command does
+    /// not have any more.
+    pub defaults: BTreeMap<String, String>,
+    /// Since when the Snippet is in the Trash.
+    pub deleted_at: Option<SystemTime>,
+}
+
 /// The confirmed host keys of one address, port and way there. There is one
 /// entry for each, whatever the case of the address.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,12 +363,16 @@ pub struct KnownHost {
     pub keys: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What applies only on this device. It is neither synced nor in a Backup.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub auto_lock: AutoLock,
     /// When the user last typed the Master Password.
     pub password_entered_at: SystemTime,
+    /// The programs that open files, by the type of the file. Since version 3.
+    #[serde(default)]
+    pub programs: BTreeMap<String, PathBuf>,
 }
 
 impl Settings {
@@ -254,6 +381,7 @@ impl Settings {
         Self {
             auto_lock: AutoLock::AfterMinutes(AutoLock::DEFAULT_MINUTES),
             password_entered_at: SystemTime::now(),
+            programs: BTreeMap::new(),
         }
     }
 }
@@ -271,4 +399,17 @@ impl AutoLock {
     pub const DEFAULT_MINUTES: u8 = 10;
 }
 
-hide_in_debug!(Host, Login, Identity, SshKey, KnownHost);
+hide_in_debug!(
+    Contents,
+    Host,
+    Login,
+    Identity,
+    SshKey,
+    Workspace,
+    PortForward,
+    ForwardRule,
+    Endpoint,
+    Snippet,
+    KnownHost,
+    Settings
+);

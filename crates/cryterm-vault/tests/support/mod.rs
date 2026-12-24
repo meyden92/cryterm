@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 
 use std::{
-    path::Path,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -10,10 +11,14 @@ use cryterm_sync_protocol::{
     Blob, DeviceId, DeviceToken, KeyGeneration, ServerAddress, StateId, UnlockSecret,
 };
 use cryterm_vault::{
-    AutoLock, Base, Conflict, ConflictId, Contents, Device, DeviceKeys, DevicePrivateKey,
-    EntryValue, Host, HostId, HostLogin, HostValue, Identity, IdentityId, IdentityValue, JoinSync,
-    KdfCost, KeyId, KnownHost, Login, Password, PendingKey, RecoveryCode, RecoveryRecord, Removal,
-    RemovalKind, SecretText, Settings, SshKey, SyncRecord, Vault, VaultKey,
+    AutoLock, Backspace, Base, Conflict, ConflictId, Contents, CursorShape, CursorStyle, Device,
+    DeviceKeys, DevicePrivateKey, Endpoint, EntryValue, FontSize, ForwardRule, Host, HostId,
+    HostLogin, HostValue, Identity, IdentityId, IdentityValue, JoinSync, KdfCost, KeyId, KnownHost,
+    Layout, LayoutPart, Login, OwnTerminalSettings, Password, PendingKey, PortForward,
+    PortForwardId, PortForwardValue, RecoveryCode, RecoveryRecord, Removal, RemovalKind,
+    SavedTerminal, SecretText, Settings, Shortcuts, Snippet, SnippetId, SnippetValue, SplitAxis,
+    SshKey, SyncRecord, TerminalFont, TerminalSettings, Theme, Vault, VaultKey, Workspace,
+    WorkspaceId, WorkspaceValue, WorkspaceView,
 };
 
 pub const PASSWORD: &str = "correct horse battery";
@@ -43,9 +48,128 @@ pub fn time(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
 }
 
+pub fn endpoint(address: &str, port: u16) -> Endpoint {
+    Endpoint {
+        address: address.to_owned(),
+        port,
+    }
+}
+
+pub fn split<const N: usize>(
+    axis: SplitAxis,
+    parts: [(u16, Layout<SavedTerminal>); N],
+) -> Layout<SavedTerminal> {
+    let parts = parts.map(|(share, layout)| LayoutPart { share, layout });
+    Layout::Split {
+        axis,
+        parts: parts.into(),
+    }
+}
+
+/// One terminal beside two others.
+pub fn nested_layout(first: HostId, second: HostId) -> Layout<SavedTerminal> {
+    let second = Layout::Terminal(SavedTerminal::Host(second));
+    let shell = Layout::Terminal(SavedTerminal::LocalShell);
+    let right = split(SplitAxis::Vertical, [(700, second), (300, shell)]);
+    let first = Layout::Terminal(SavedTerminal::Host(first));
+    split(SplitAxis::Horizontal, [(400, first), (600, right)])
+}
+
+pub fn own_terminal_settings() -> OwnTerminalSettings {
+    OwnTerminalSettings {
+        theme: Some(Theme::GruvboxLight),
+        font: Some(TerminalFont::JetBrainsMono),
+        font_size: FontSize::new(20),
+        cursor: Some(CursorStyle {
+            shape: CursorShape::Underline,
+            blinks: false,
+        }),
+        backspace: Some(Backspace::Delete),
+    }
+}
+
+pub fn terminal_settings() -> TerminalSettings {
+    TerminalSettings {
+        theme: Theme::Nord,
+        font: TerminalFont::Installed("invented font".to_owned()),
+        font_size: FontSize::new(11).unwrap(),
+        cursor: CursorStyle {
+            shape: CursorShape::Bar,
+            blinks: true,
+        },
+        backspace: Backspace::ControlH,
+    }
+}
+
+/// One that is changed and one that is removed.
+pub fn shortcuts() -> Shortcuts {
+    Shortcuts {
+        mac: BTreeMap::from([(
+            "invented_command".to_owned(),
+            Some("cmd-shift-i".to_owned()),
+        )]),
+        other: BTreeMap::from([("invented_command".to_owned(), None)]),
+    }
+}
+
+pub fn port_forwards(jump_host: HostId, host: HostId) -> [PortForward; 3] {
+    let port_forward = |name: &str, host, rule| PortForward {
+        id: PortForwardId::random(),
+        name: name.to_owned(),
+        host,
+        rule,
+        reconnects: true,
+        deleted_at: None,
+    };
+    let local = ForwardRule::Local {
+        bind: endpoint("127.0.0.1", 5432),
+        destination: endpoint("db.example", 5433),
+    };
+    let remote = ForwardRule::Remote {
+        bind: endpoint("0.0.0.0", 8080),
+        destination: endpoint("localhost", 3000),
+    };
+    let dynamic = ForwardRule::Dynamic {
+        bind: endpoint("127.0.0.1", 1080),
+    };
+    [
+        port_forward("harbor database", host, local),
+        PortForward {
+            reconnects: false,
+            ..port_forward("harbor preview", jump_host, remote)
+        },
+        PortForward {
+            deleted_at: Some(time(12)),
+            ..port_forward("harbor proxy", jump_host, dynamic)
+        },
+    ]
+}
+
+pub fn snippets() -> [Snippet; 2] {
+    [
+        Snippet {
+            id: SnippetId::random(),
+            name: "harbor log".to_owned(),
+            command: "cd /srv/harbor\ntail -n {{lines}} harbor.log".to_owned(),
+            group: Some("harbor group".to_owned()),
+            defaults: BTreeMap::from([("lines".to_owned(), "100".to_owned())]),
+            deleted_at: None,
+        },
+        Snippet {
+            id: SnippetId::random(),
+            name: "old harbor log".to_owned(),
+            command: "invented command".to_owned(),
+            group: None,
+            defaults: BTreeMap::new(),
+            deleted_at: Some(time(13)),
+        },
+    ]
+}
+
 /// Something in every field but those for the sync, sealed by `vault`.
 pub fn contents(vault: &Vault) -> Contents {
     let (key, identity, jump_host) = (KeyId::random(), IdentityId::random(), HostId::random());
+    let host = HostId::random();
     Contents {
         hosts: vec![
             Host {
@@ -59,11 +183,13 @@ pub fn contents(vault: &Vault) -> Contents {
                 tags: vec!["lighthouse tag".to_owned()],
                 notes: "Ask the harbor master\nbefore a restart.".to_owned(),
                 jump_host: None,
+                is_production: true,
+                terminal: own_terminal_settings(),
                 last_used: Some(time(1)),
                 deleted_at: None,
             },
             Host {
-                id: HostId::random(),
+                id: host,
                 name: "boathouse".to_owned(),
                 address: "192.0.2.17".to_owned(),
                 port: 2222,
@@ -77,6 +203,8 @@ pub fn contents(vault: &Vault) -> Contents {
                 tags: Vec::new(),
                 notes: String::new(),
                 jump_host: Some(jump_host),
+                is_production: false,
+                terminal: OwnTerminalSettings::default(),
                 last_used: None,
                 deleted_at: Some(time(2)),
             },
@@ -102,15 +230,39 @@ pub fn contents(vault: &Vault) -> Contents {
             last_used: Some(time(5)),
             deleted_at: Some(time(6)),
         }],
+        workspaces: vec![
+            Workspace {
+                id: WorkspaceId::random(),
+                name: "harbor watch".to_owned(),
+                layout: nested_layout(jump_host, host),
+                view: WorkspaceView::Focus,
+                deleted_at: None,
+            },
+            Workspace {
+                id: WorkspaceId::random(),
+                name: "old harbor watch".to_owned(),
+                layout: Layout::Terminal(SavedTerminal::LocalShell),
+                view: WorkspaceView::Split,
+                deleted_at: Some(time(11)),
+            },
+        ],
+        port_forwards: port_forwards(jump_host, host).into(),
+        snippets: snippets().into(),
         known_hosts: vec![KnownHost {
             address: "192.0.2.17".to_owned(),
             port: 2222,
             jump_host: Some(jump_host),
             keys: vec!["ssh-ed25519 invented-host-key".to_owned()],
         }],
+        risky_patterns: ["harborctl stop", "invented pattern"]
+            .map(str::to_owned)
+            .into(),
+        terminal: terminal_settings(),
+        shortcuts: shortcuts(),
         settings: Settings {
             auto_lock: AutoLock::AfterMinutes(25),
             password_entered_at: time(7),
+            programs: BTreeMap::from([("conf".to_owned(), PathBuf::from("/invented/editor"))]),
         },
         ..vault.contents().clone()
     }
@@ -126,6 +278,9 @@ pub fn fill_with_sync(vault: &mut Vault) {
         password: Some(vault.seal(&secret(password))),
     };
     past.identities[0].login = login(PAST_PASSWORD);
+    past.workspaces[0].layout = Layout::Terminal(SavedTerminal::Host(past.hosts[1].id));
+    past.port_forwards[0].rule = past.port_forwards[2].rule.clone();
+    past.snippets[0].command = "past harbor command".to_owned();
 
     let mut synced = current.clone();
     synced.identities[0].login = login(SYNCED_PASSWORD);
@@ -157,15 +312,29 @@ pub fn fill_with_sync(vault: &mut Vault) {
             }),
         ),
     ];
-    current.conflicts = vec![Conflict {
-        id: ConflictId::random(),
-        at: time(10),
-        device: Some(DeviceId([2; 16])),
-        other: EntryValue::Identity(
+    let first = Layout::Terminal(SavedTerminal::Host(current.hosts[0].id));
+    let others = [
+        EntryValue::Identity(
             current.identities[0].id,
             IdentityValue::Login(login(OTHER_PASSWORD)),
         ),
-    }];
+        EntryValue::Workspace(current.workspaces[0].id, WorkspaceValue::Layout(first)),
+        EntryValue::PortForward(
+            current.port_forwards[0].id,
+            PortForwardValue::Rule(current.port_forwards[1].rule.clone()),
+        ),
+        EntryValue::Snippet(
+            current.snippets[0].id,
+            SnippetValue::Command("other harbor command".to_owned()),
+        ),
+    ];
+    let conflicts = others.map(|other| Conflict {
+        id: ConflictId::random(),
+        at: time(10),
+        device: Some(DeviceId([2; 16])),
+        other,
+    });
+    current.conflicts = conflicts.into();
     current.recovery = Some(RecoveryRecord {
         envelope: Blob(vec![1, 2, 3]),
         proof_hash: [4; 32],

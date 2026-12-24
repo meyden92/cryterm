@@ -4,7 +4,10 @@ mod support;
 
 use std::time::SystemTime;
 
-use cryterm_vault::{HostId, HostLogin, KeyId, SecretText, VaultError};
+use cryterm_vault::{
+    Backspace, CursorShape, CursorStyle, FontSize, HostId, HostLogin, KeyId, SecretText,
+    TerminalFont, TerminalSettings, Theme, VaultError,
+};
 use support::{
     EXAMPLE_CODE, HOST_PASSWORD, IDENTITY_PASSWORD, OTHER_PASSWORD, PASSWORD, PAST_PASSWORD,
     PRIVATE_KEY, SYNCED_PASSWORD, contents, create, fill_with_sync, password,
@@ -24,6 +27,44 @@ fn finds_the_login_of_a_host() {
     assert_eq!(contents.login(&shared), None);
     contents.identities.clear();
     assert_eq!(contents.login(&shared), None);
+}
+
+#[test]
+fn a_host_has_the_global_values_where_it_has_none_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    assert_eq!(vault.contents().terminal, TerminalSettings::default());
+    let mut contents = contents(&vault);
+    let global = contents.terminal.clone();
+    assert_eq!(contents.terminal_settings(&contents.hosts[1]), global);
+    let expected = TerminalSettings {
+        theme: Theme::GruvboxLight,
+        font: TerminalFont::JetBrainsMono,
+        font_size: FontSize::new(20).unwrap(),
+        cursor: CursorStyle {
+            shape: CursorShape::Underline,
+            blinks: false,
+        },
+        backspace: Backspace::Delete,
+    };
+    assert_eq!(contents.terminal_settings(&contents.hosts[0]), expected);
+
+    contents.hosts[0].terminal.theme = None;
+    let expected = TerminalSettings {
+        theme: global.theme,
+        ..expected
+    };
+    assert_eq!(contents.terminal_settings(&contents.hosts[0]), expected);
+}
+
+#[test]
+fn a_font_size_out_of_range_cannot_be_read() {
+    for size in 0..=u8::MAX {
+        let is_allowed = (8..=32).contains(&size);
+        assert_eq!(FontSize::new(size).is_some(), is_allowed);
+        let read = serde_json::from_str::<FontSize>(&size.to_string());
+        assert_eq!(read.ok(), FontSize::new(size));
+    }
 }
 
 #[test]
@@ -68,6 +109,13 @@ fn debug_shows_neither_secrets_nor_addresses() {
         format!("{:?}", sync.sent),
         format!("{:?}", sync.pending_key),
         format!("{:?}", contents.shared()),
+        format!("{:?}", contents.workspaces),
+        format!("{:?}", contents.port_forwards),
+        format!("{:?}", contents.port_forwards[0].rule),
+        format!("{:?}", contents.snippets),
+        format!("{:?}", contents.terminal),
+        format!("{:?}", contents.shortcuts),
+        format!("{:?}", contents.settings),
     ]
     .join("\n");
     for text in [
@@ -80,7 +128,9 @@ fn debug_shows_neither_secrets_nor_addresses() {
         SYNCED_PASSWORD,
         code.groups()[0],
         &EXAMPLE_CODE[..4],
-        "harbor computer",
+        "harbor",
+        "{lines}",
+        "cmd-shift-i",
         "192.0.2.17",
         "example",
         "ferryman",
