@@ -23,6 +23,10 @@ use crate::{
 /// How many transfers copy at the same time. The others wait.
 const AT_ONCE: usize = 3;
 
+/// How many have a channel to the same Host, also while they wait for an answer. Together
+/// with the one to look around and the one for Working Copies, these are five.
+const FOR_EACH_HOST: usize = 3;
+
 /// How often the progress is looked at while something is copied.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -69,6 +73,8 @@ pub(crate) struct TransferEntry {
     has_connected: bool,
     copying: Option<Copying>,
     prompt: Option<ExistsPrompt>,
+    /// What the user has said to a question while others had taken its place.
+    answered: Option<(ExistsPrompt, ExistsAnswer, bool)>,
 }
 
 /// What a transfer waits for.
@@ -119,6 +125,7 @@ impl TransferEntry {
         }
         self.progress.is_waiting_for_answer = false;
         self.prompt = None;
+        self.answered = None;
         self.state = state;
         self.rest = rest;
     }
@@ -206,6 +213,7 @@ impl Transfers {
             has_connected: false,
             copying: None,
             prompt: None,
+            answered: None,
         };
         self.hold(&mut entry, cx);
         self.entries.push(entry);
@@ -364,9 +372,24 @@ impl Transfers {
                 return;
             }
             let entry = &mut self.entries[index];
+            if let Some((prompt, answer, for_all)) = entry.answered.take() {
+                prompt.answer(answer, for_all);
+                entry.progress.is_waiting_for_answer = false;
+                entry.state = TransferState::Running;
+                cx.notify();
+                continue;
+            }
             if !matches!(entry.state, TransferState::Waiting) || entry.copying.is_some() {
                 continue;
             }
+            let entry = &self.entries[index];
+            if entry
+                .hosts()
+                .any(|host| self.channels(host) >= FOR_EACH_HOST)
+            {
+                continue;
+            }
+            let entry = &mut self.entries[index];
             let hosts = entry.hosts();
             let files = self.files.read(cx);
             match files.next_step(hosts, &mut entry.has_connected, cx) {
@@ -380,6 +403,13 @@ impl Transfers {
                 }
             }
         }
+    }
+
+    fn channels(&self, host: HostId) -> usize {
+        let copying = self.entries.iter().filter(|entry| entry.copying.is_some());
+        copying
+            .filter(|entry| entry.hosts().any(|it| it == host))
+            .count()
     }
 
     fn connect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,7 +462,9 @@ impl Transfers {
         });
         let events = cx.spawn_in(window, async move |transfers, cx| {
             let opened = opened.await;
-            let begun = transfers.update(cx, |transfers, cx| transfers.opened(id, opened, cx));
+            let begun = transfers.update_in(cx, |transfers, window, cx| {
+                transfers.opened(id, opened, window, cx)
+            });
             if let Ok(Some(events)) = begun {
                 // Fails when the window is gone.
                 let _ = follow(id, events, transfers, cx).await;
@@ -450,6 +482,7 @@ impl Transfers {
         &mut self,
         id: TransferId,
         opened: Result<(Files, Files), FileError>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<TransferEvents> {
         let entry = self.entry(id)?;
@@ -459,6 +492,7 @@ impl Transfers {
                 let rest = entry.rest.take();
                 let reason = error.to_string();
                 entry.end(TransferState::Stopped { reason }, rest);
+                self.advance(window, cx);
                 cx.notify();
                 return None;
             }
@@ -476,7 +510,7 @@ impl Transfers {
             }
         };
         entry.copying.as_mut()?.handle = Some(handle);
-        self.watch_progress(cx);
+        self.watch_progress(window, cx);
         Some(events)
     }
 
@@ -513,15 +547,17 @@ impl Transfers {
         cx.notify();
     }
 
-    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+    fn watch_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.progress.is_some() {
             return;
         }
-        self.progress = Some(cx.spawn(async move |transfers, cx| {
+        self.progress = Some(cx.spawn_in(window, async move |transfers, cx| {
             loop {
                 cx.background_executor().timer(PROGRESS_INTERVAL).await;
-                let goes_on = transfers.update(cx, |transfers, cx| {
+                let goes_on = transfers.update_in(cx, |transfers, window, cx| {
                     let goes_on = transfers.look_at_progress();
+                    // One that only waits for an answer has made room.
+                    transfers.advance(window, cx);
                     if !goes_on {
                         transfers.progress = None;
                     }
@@ -546,6 +582,9 @@ impl Transfers {
             }) = &entry.copying
             {
                 entry.progress = handle.progress();
+                // It takes a moment until it has seen the answer.
+                entry.progress.is_waiting_for_answer &=
+                    entry.prompt.is_some() || entry.answered.is_some();
                 goes_on = true;
             }
         }
@@ -602,9 +641,14 @@ impl Transfers {
         if let Some(entry) = self.entry(id)
             && let Some(prompt) = entry.prompt.take()
         {
-            prompt.answer(answer, for_all);
-            entry.progress.is_waiting_for_answer = false;
-            entry.state = TransferState::Running;
+            if entry.takes_place() {
+                prompt.answer(answer, for_all);
+                entry.state = TransferState::Running;
+            } else {
+                entry.answered = Some((prompt, answer, for_all));
+                entry.state = TransferState::Waiting;
+                self.advance(window, cx);
+            }
         }
         cx.notify();
     }

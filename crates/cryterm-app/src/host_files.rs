@@ -6,12 +6,13 @@ use std::{
 
 use cryterm_files::Files;
 use cryterm_ssh::{
-    EndReason, FilesEnd, FilesEvent, FilesEvents, FilesHandle, FilesOptions, Hop, RemoteFiles,
-    RemotePath, SessionTimings,
+    EndReason, FilesEnd, FilesEvent, FilesEvents, FilesHandle, FilesOptions, Hop, RemoteFileError,
+    RemoteFiles, RemotePath, SessionTimings,
 };
 use cryterm_vault::{EntryValue, Host, HostId};
 use gpui_kit::{
     App, AsyncWindowContext, Context, Entity, EventEmitter, Subscription, Task, WeakEntity, Window,
+    component::{WindowExt, dialog::DialogId},
     prelude::*,
 };
 use tokio::sync::mpsc;
@@ -33,6 +34,8 @@ pub struct HostFiles {
     timings: SessionTimings,
     may_ask: bool,
     connections: HashMap<HostId, Connection>,
+    /// Hosts to connect to once the user has decided how, because two devices disagree.
+    undecided: Vec<Undecided>,
     held: HashMap<HostId, Weak<Held>>,
     released: mpsc::UnboundedSender<HostId>,
     _releases: Task<()>,
@@ -90,6 +93,13 @@ pub(crate) struct ClosedAll;
 
 impl EventEmitter<ClosedAll> for HostFiles {}
 
+struct Undecided {
+    host: Host,
+    /// The values that the user has chosen, if they were asked already.
+    accepted: Option<Rc<[EntryValue]>>,
+    dialog: Option<DialogId>,
+}
+
 struct Connection {
     /// As it was when the connection began. The Vault may have changed it since.
     host: Host,
@@ -99,8 +109,10 @@ struct Connection {
     handle: Option<FilesHandle>,
     home: Option<RemotePath>,
     /// For all who only look around, so that they do not need one each. `None` until it
-    /// is open.
-    channel: Option<RemoteFiles>,
+    /// is open, or has turned out not to open.
+    channel: Option<Result<RemoteFiles, RemoteFileError>>,
+    /// Opens it.
+    renewal: Task<()>,
     /// Gets the private key and the password first.
     events: Task<()>,
     _login_way: [Subscription; 2],
@@ -121,6 +133,7 @@ impl HostFiles {
             timings: SessionTimings::default(),
             may_ask: false,
             connections: HashMap::new(),
+            undecided: Vec::new(),
             held: HashMap::new(),
             released,
             _releases: cx.spawn(async move |files, cx| {
@@ -146,33 +159,89 @@ impl HostFiles {
         self.begin(host.clone(), None, window, cx);
     }
 
-    /// `accepted` are the values that the user has chosen, if they were asked already.
+    /// See [`Undecided::accepted`].
     fn begin(
         &mut self,
         host: Host,
-        accepted: Option<&[EntryValue]>,
+        accepted: Option<Rc<[EntryValue]>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_begin(host.id) {
             return;
         }
-        if let Some(way) = self.hosts.read(cx).disputed_way(host.id, accepted, cx) {
-            let files = cx.entity();
-            let on_decided = move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
-                files.update(cx, |files, cx| {
-                    files.begin(host.clone(), Some(&accepted), window, cx);
-                });
-            };
-            let (hosts, sessions) = (self.hosts.clone(), self.sessions.clone());
-            let words = WayWords::to_connect();
-            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
+        let hosts = self.hosts.read(cx);
+        let way = hosts.disputed_way(host.id, accepted.as_deref(), cx);
+        if way.is_some() {
+            self.undecided.push(Undecided {
+                host,
+                accepted,
+                dialog: None,
+            });
+            // The window lets it ask with its next frame. By then a menu that has led here
+            // is closed and does not take the keyboard from the dialog.
+            return cx.notify();
         }
         let id = host.id;
         let host = self.hosts.read(cx).current(&host, cx).clone();
         let connection = self.open_connection(host, window, cx);
         self.connections.insert(id, connection);
         cx.notify();
+    }
+
+    /// Asks about the first of those, but not twice, and not while it may not or while
+    /// another dialog has the keyboard.
+    fn ask_how_to_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Undecided {
+            host,
+            accepted,
+            dialog: None,
+        }) = self.undecided.first()
+        else {
+            return;
+        };
+        if !self.may_ask || window.has_active_dialog(cx) {
+            return;
+        }
+        let id = host.id;
+        let hosts = self.hosts.read(cx);
+        let Some(way) = hosts.disputed_way(id, accepted.as_deref(), cx) else {
+            // Another device has decided it meanwhile.
+            let Undecided { host, accepted, .. } = self.undecided.remove(0);
+            return self.begin(host, accepted, window, cx);
+        };
+        let files = cx.entity();
+        let on_decided = move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+            files.update(cx, |files, cx| {
+                if let Some(host) = files.take_undecided(id) {
+                    files.begin(host, Some(accepted), window, cx);
+                }
+            });
+        };
+        let files = cx.entity();
+        let on_declined = move |_: &mut Window, cx: &mut App| {
+            files.update(cx, |files, cx| {
+                files.take_undecided(id);
+                cx.notify();
+            });
+        };
+        let dialog = ask_about(
+            way,
+            WayWords::to_connect(),
+            self.hosts.clone(),
+            on_decided,
+            on_declined,
+            self.sessions.clone(),
+            window,
+            cx,
+        );
+        self.undecided[0].dialog = Some(dialog);
+    }
+
+    fn take_undecided(&mut self, host: HostId) -> Option<Host> {
+        let mut undecided = self.undecided.iter();
+        let index = undecided.position(|undecided| undecided.host.id == host)?;
+        Some(self.undecided.remove(index).host)
     }
 
     fn can_begin(&self, host: HostId) -> bool {
@@ -249,6 +318,7 @@ impl HostFiles {
             handle: None,
             home: None,
             channel: None,
+            renewal: Task::ready(()),
             events,
             _login_way: subscriptions,
         }
@@ -345,6 +415,9 @@ impl HostFiles {
     }
 
     pub fn state(&self, host: HostId) -> FilesState {
+        if self.undecided.iter().any(|it| it.host.id == host) {
+            return FilesState::AwaitingAnswer;
+        }
         let connection = self.connections.get(&host);
         connection.map_or(FilesState::Closed, |connection| connection.state.clone())
     }
@@ -352,7 +425,8 @@ impl HostFiles {
     /// Whether some connection goes on only after an answer of the user.
     pub fn needs_user(&self) -> bool {
         let mut connections = self.connections.values();
-        connections.any(|connection| connection.state == FilesState::AwaitingAnswer)
+        !self.undecided.is_empty()
+            || connections.any(|connection| connection.state == FilesState::AwaitingAnswer)
     }
 
     /// For somebody who needs these Hosts. `has_connected` tells whether it has asked for
@@ -393,8 +467,14 @@ impl HostFiles {
 
     /// The files over the channel that all share who only look around.
     pub fn files(&self, host: HostId) -> Option<Files> {
-        let channel = self.connected(host)?.channel.clone()?;
-        Some(Files::Host(channel))
+        let channel = self.connected(host)?.channel.as_ref()?;
+        Some(Files::Host(channel.as_ref().ok()?.clone()))
+    }
+
+    /// Why there are no [`Self::files`] although the Host is connected.
+    pub(crate) fn channel_error(&self, host: HostId) -> Option<RemoteFileError> {
+        let channel = self.connected(host)?.channel.as_ref()?;
+        channel.as_ref().err().cloned()
     }
 
     fn connected(&self, host: HostId) -> Option<&Connection> {
@@ -413,19 +493,21 @@ impl HostFiles {
         connection.channel = None;
         cx.notify();
         let channel = runtime::spawn(async move { handle.channel().await });
-        cx.spawn(async move |files, cx| {
-            // Otherwise the connection is over, which it tells itself.
-            if let Ok(channel) = channel.await {
-                // Fails when the window is gone.
-                let _ = files.update(cx, |files, cx| {
-                    if let Some(connection) = files.connections.get_mut(&host) {
-                        connection.channel = Some(channel);
-                        cx.notify();
-                    }
-                });
+        // Ends with the connection, so that the channel never comes to a later one.
+        connection.renewal = cx.spawn(async move |files, cx| {
+            let channel = channel.await;
+            // The whole connection is over, which it tells itself.
+            if let Err(RemoteFileError::ConnectionLost) = channel {
+                return;
             }
-        })
-        .detach();
+            // Fails when the window is gone.
+            let _ = files.update(cx, |files, cx| {
+                if let Some(connection) = files.connections.get_mut(&host) {
+                    connection.channel = Some(channel);
+                    cx.notify();
+                }
+            });
+        });
     }
 
     pub fn hold(&mut self, host: HostId) -> Hold {
@@ -447,6 +529,7 @@ impl HostFiles {
             return;
         }
         self.held.remove(&host);
+        self.take_undecided(host);
         if let Some(connection) = self.connections.remove(&host) {
             connection.close();
             cx.notify();
@@ -463,16 +546,26 @@ impl HostFiles {
                 .login_way
                 .update(cx, |way, cx| way.set_may_ask(may_ask, window, cx));
         }
+        if may_ask {
+            return cx.notify();
+        }
+        for undecided in &mut self.undecided {
+            if let Some(dialog) = undecided.dialog.take() {
+                window.close_dialog_by_id(dialog, cx);
+            }
+        }
     }
 
     /// Whether a question could open its dialog now if no other one is open.
     pub(crate) fn has_waiting_question(&self, cx: &App) -> bool {
         let mut connections = self.connections.values();
+        let is_undecided = self.undecided.first().is_some_and(|it| it.dialog.is_none());
         self.may_ask
-            && connections.any(|connection| {
-                let way = connection.login_way.read(cx);
-                way.is_waiting() && !way.is_asking()
-            })
+            && (is_undecided
+                || connections.any(|connection| {
+                    let way = connection.login_way.read(cx);
+                    way.is_waiting() && !way.is_asking()
+                }))
     }
 
     /// Lets the questions go ahead that have waited for a dialog. See
@@ -483,11 +576,13 @@ impl HostFiles {
                 .login_way
                 .update(cx, |way, cx| way.review(window, cx));
         }
+        self.ask_how_to_connect(window, cx);
     }
 
     /// Leaves only what is connected.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_may_ask(false, window, cx);
+        self.undecided.clear();
         for connection in self.connections.values_mut() {
             if !matches!(
                 connection.state,
@@ -509,6 +604,7 @@ impl HostFiles {
 
     /// Ends all connections without asking, whoever holds them.
     pub(crate) fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undecided.clear();
         for connection in mem::take(&mut self.connections).into_values() {
             connection.close();
             connection

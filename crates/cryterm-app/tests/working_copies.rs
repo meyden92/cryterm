@@ -348,6 +348,33 @@ async fn finishes_an_upload_before_it_ends(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn keeps_what_is_saved_while_it_ends(cx: &mut TestAppContext) {
+    let folder = folder();
+    fs::write(folder.path().join("hosts"), "old").unwrap();
+    let host = FileHost::start(folder.path(), PASSWORD);
+    let mut window = open(&host, cx).await;
+    let files = ["hosts", "nginx.conf"].map(|name| edit(&mut window, name));
+    for file in &files {
+        fs::write(file, "mine").unwrap();
+    }
+    window.wait_until("both have changed", |window| {
+        window.changed_files().len() == 2
+    });
+    host.delay(Duration::from_millis(100));
+    let bars = window.changed_files();
+    let index = bars.iter().position(|bar| bar == CHANGED).unwrap();
+    window.click_in_changed_file(index, "Upload");
+    window.press_quit();
+    window.click("close-sessions");
+    assert!(window.is_open());
+    fs::write(&files[0], "saved later").unwrap();
+    window.wait_until("the window is closed", |window| !window.is_open());
+    assert_eq!(read(&folder, "nginx.conf"), "mine");
+    assert_eq!(fs::read_to_string(&files[0]).unwrap(), "saved later");
+    assert!(!files[1].exists());
+}
+
+#[gpui_kit::test]
 async fn offers_what_is_left_from_last_time(cx: &mut TestAppContext) {
     let folder = folder();
     let host = FileHost::start(folder.path(), PASSWORD);

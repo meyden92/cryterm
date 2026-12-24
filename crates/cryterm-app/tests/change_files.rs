@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use cryterm_app::TrashForTests;
 use cryterm_files_testing::FileHost;
@@ -241,4 +241,38 @@ async fn copies_the_paths(cx: &mut TestAppContext) {
     let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
     let paths = [path("apple.txt"), path("berry.txt")].join("\n");
     assert_eq!(window.copied(), Some(paths));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn does_not_copy_a_path_with_a_line_break(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = show_folders(folder.path(), folder.path(), cx).await;
+    fs::write(folder.path().join("cherry\nreboot"), "").unwrap();
+    window.click_button_in(LEFT, "Reload");
+    window.wait_until("it is there", |window| window.file_names(LEFT).len() == 4);
+    window.click_file(LEFT, "berry.txt");
+    window.press("shift-down");
+    assert_eq!(window.selected_files(LEFT).len(), 2);
+    window.choose_for_file(LEFT, "berry.txt", "Copy path");
+    assert_eq!(window.copied(), None);
+    assert_eq!(
+        notice(&mut window).as_deref(),
+        Some("The path was not copied, because its name is not plain text.")
+    );
+}
+
+#[gpui_kit::test]
+async fn creates_only_one_folder_with_two_presses_of_enter(cx: &mut TestAppContext) {
+    let folder = folder();
+    let host = FileHost::start(folder.path(), PASSWORD);
+    let other = tempfile::tempdir().unwrap();
+    let mut window = show_with_host(other.path(), &host, PASSWORD, cx).await;
+    window.choose_for_half(RIGHT, "New folder");
+    host.delay(Duration::from_millis(100));
+    type_name(&mut window, "new");
+    window.press("enter");
+    window.wait_for_files(RIGHT, &["docs", "new", "apple.txt", "berry.txt"]);
+    window.settle();
+    assert_eq!(notice(&mut window), None);
 }

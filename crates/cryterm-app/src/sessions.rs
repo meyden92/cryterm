@@ -171,7 +171,18 @@ impl Sessions {
                 }
             };
             let hosts = self.hosts.clone();
-            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
+            let on_declined = |_: &mut Window, _: &mut App| {};
+            ask_about(
+                way,
+                words,
+                hosts,
+                on_decided,
+                on_declined,
+                sessions,
+                window,
+                cx,
+            );
+            return;
         }
         match beginning {
             Beginning::New(host, place) => self.connect_new(&host, place, window, cx),

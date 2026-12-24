@@ -34,7 +34,7 @@ impl FilePane {
                 let Some((place, paths)) = dragged.files().cloned() else {
                     return;
                 };
-                match dragged.half == self.half {
+                match dragged.half == self.half && self.place.as_ref() == Some(&place) {
                     true => self.move_into(paths, folder, window, cx),
                     false => self.copy_here(place, paths, folder, window, cx),
                 }

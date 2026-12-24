@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::{Sessions, file_texts::count};
+use crate::{Sessions, file_texts::count, first_click::first_click};
 
 pub(crate) struct Question<Yes = fn() -> Button> {
     pub title: SharedString,
@@ -139,10 +139,10 @@ pub(crate) fn open(
         let (confirm, on_yes) = (close.clone(), on_yes.clone());
         let alternative = alternative.clone().map(|alternative| {
             let close = close.clone();
-            (alternative.button)().on_click(move |_, window, cx| {
+            (alternative.button)().on_click(first_click(move |window, cx| {
                 close(window, cx);
                 (alternative.on_click)(window, cx);
-            })
+            }))
         });
         alert
             .title(question.title.clone())
@@ -171,10 +171,11 @@ pub(crate) fn open(
                             .on_click(move |_, window, cx| cancel(window, cx)),
                     )
                     .children(alternative)
-                    .child((question.yes)().on_click(move |_, window, cx| {
+                    // A double click may have opened the question.
+                    .child((question.yes)().on_click(first_click(move |window, cx| {
                         confirm(window, cx);
                         on_yes(window, cx);
-                    })),
+                    }))),
             )
     })
 }

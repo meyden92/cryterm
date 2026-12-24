@@ -124,6 +124,8 @@ pub(crate) struct WorkingCopyEntry {
     hold: Option<Hold>,
     problem: Option<CopyProblem>,
     conflict: Option<Conflict>,
+    /// What the user has agreed to lose by quitting.
+    given_up: Option<CopyState>,
 }
 
 impl WorkingCopyEntry {
@@ -143,6 +145,10 @@ impl WorkingCopyEntry {
                 // It is just being uploaded.
                 Err(_) => true,
             }
+    }
+
+    fn state(&self) -> Option<CopyState> {
+        self.copy.try_lock().ok()?.state().ok()
     }
 
     /// Whether the user should be asked to upload it, in every tab.
@@ -270,6 +276,7 @@ impl WorkingCopies {
             hold: None,
             problem: None,
             conflict: None,
+            given_up: None,
         });
         self.begin(id, Job::Fetch, window, cx);
         Ok(())
@@ -584,10 +591,19 @@ impl WorkingCopies {
         }
     }
 
-    /// Before quitting, when the user has agreed.
+    /// The user has agreed to lose what is not on the Host by now.
+    pub fn give_up(&mut self) {
+        for entry in &mut self.entries {
+            entry.given_up = entry.state();
+        }
+    }
+
+    /// Before quitting. What was saved after [`Self::give_up`] stays for the next start.
     pub fn delete_all(&mut self, cx: &mut Context<Self>) {
         for entry in mem::take(&mut self.entries) {
-            self.delete_file(entry);
+            if !entry.has_changes() || entry.state().is_some_and(|it| Some(it) == entry.given_up) {
+                self.delete_file(entry);
+            }
         }
         cx.notify();
     }

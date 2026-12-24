@@ -267,7 +267,7 @@ The area "Files" shows two folders side by side, on the left of this computer at
 The files of a host come over SFTP, which the host has to offer. CryTerm runs no commands there and has the rights of the user it logs in with. It uses a connection of its own, also over [jump hosts](#jump-hosts), which confirms the host key and logs in like a session. All files of a host share it, and it closes when nobody needs it any more. It never connects by itself: after a break, "Connect again" does.
 
 - **Going through folders:** double click or Enter opens a folder, Backspace goes up, and Tab changes to the other half. The path above the files takes you to every folder in it, and the button beside it lets you type one, also with `~`. Letters jump to a name. Hidden files appear with "Show hidden files" in the menu "…".
-- **Changing:** the menu of a file renames, deletes and copies its path, the menu "…" creates a folder or an empty file. Dragging onto a folder of the same place moves files, and nothing is ever overwritten that way. Deleted files of this computer go to its trash. **On a host they are gone at once**, so CryTerm asks before and names what goes with them.
+- **Changing:** the menu of a file renames, deletes and copies its path, the menu "…" creates a folder or an empty file. Dragging onto a folder within the same half moves files, and nothing is ever overwritten that way. Dragging to the other half always copies. Deleted files of this computer go to its trash. **On a host they are gone at once**, so CryTerm asks before and names what goes with them.
 - **Permissions…** sets who can read, write and execute, with boxes or as a number such as 644, also for several files. Where they differ, a box shows a dash and stays unchanged until you click it. "Apply to everything in this folder" makes no file executable that was not, and leaves folders open to everybody who can read them.
 
 ### Copying
@@ -290,7 +290,7 @@ A double click on a file of a host opens a copy of it on this computer, in the d
 - **Open with…** in the menu of a file lets you choose a program, which then opens all files of this type. The settings list these programs. They belong to this computer and are not synced.
 - CryTerm never opens a file that the system would run, such as a script or an installer. It asks for a program to show it with instead.
 
-**These copies are not encrypted.** They are in the cache folder of your user, which other users cannot read, and every program of yours can read them, also while the vault is locked. CryTerm deletes them when it quits and asks before if that loses changes. After a crash they stay, because they may hold the only version of a change. The next time you unlock the vault, CryTerm says so, and you can look at them or delete them.
+**These copies are not encrypted.** They are in the cache folder of your user, which other users cannot read, and every program of yours can read them, also while the vault is locked. CryTerm deletes them when it quits and asks before if that loses changes. What a program saves after your answer stays. After a crash they stay as well, because they may hold the only version of a change. The next time you unlock the vault, CryTerm says so, and you can look at them or delete them.
 
 ## Keyboard shortcuts
 
@@ -309,7 +309,7 @@ They work everywhere in the app, also in the terminal. While the vault is locked
 
 The command palette finds hosts, open sessions, areas and commands, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
 
-Quitting and closing the window ask first if sessions are connected, local shells run, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
+Quitting and closing the window ask first if sessions are connected, local shells run, a [transfer](#copying) is not finished, changes to an [open file](#editing-files-of-a-host) were not uploaded, a recovery code is not confirmed yet, the form of a host or an identity has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written, uploads of open files are done, half copied files are removed and the local shells have ended.
 
 ## Locking
 

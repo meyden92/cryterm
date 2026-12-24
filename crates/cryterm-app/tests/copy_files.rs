@@ -8,6 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use cryterm_app::FilesState;
 use cryterm_files_testing::FileHost;
 use cryterm_ssh::SessionTimings;
 use gpui_kit::{Role, TestAppContext};
@@ -265,6 +266,23 @@ async fn asks_about_every_existing_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn answers_only_one_question_with_a_double_click(cx: &mut TestAppContext) {
+    let (from, to) = with_same_names();
+    let mut window = show_folders(from.path(), to.path(), cx).await;
+    window.click_file(LEFT, "apple");
+    window.press("shift-down");
+    window.press("f5");
+    window.wait_until("it asks", is_asked);
+    window.click("replace-file");
+    window.wait_until("it asks again", is_asked);
+    window.click_again();
+    window.settle();
+    assert!(is_asked(&mut window));
+    window.click("skip-file");
+    window.wait_for_transfers(&["Done"]);
+}
+
+#[gpui_kit::test]
 async fn gives_one_answer_for_all(cx: &mut TestAppContext) {
     let (from, to) = with_same_names();
     let mut window = show_folders(from.path(), to.path(), cx).await;
@@ -311,6 +329,47 @@ async fn asks_for_one_transfer_after_the_other(cx: &mut TestAppContext) {
     window.wait_for_transfers(&["Done"; 2]);
     assert_eq!(text(there.path().join("apple")), "apple text");
     assert_eq!(text(there.path().join("berry")), "berry text");
+}
+
+#[gpui_kit::test]
+async fn others_go_ahead_of_one_that_waits_for_an_answer(cx: &mut TestAppContext) {
+    let (from, there) = with_same_names();
+    write_large(from.path(), &["one", "two", "three"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let host = FileHost::start(there.path(), PASSWORD);
+    let other = FileHost::start(elsewhere.path(), PASSWORD);
+    let hosts = vec![target(&host, "atlas"), target(&other, "harbor")];
+    let harbor = hosts[1].id;
+    let mut window = Window::open_with(hosts, cx).await;
+    window.click_area("Files");
+    window.show_folder(LEFT, from.path());
+    window.show_atlas(PASSWORD);
+    host.delay(Duration::from_secs(1));
+    copy(&mut window, "apple");
+    window.show_place(RIGHT, "harbor");
+    window.log_in_for_files(PASSWORD);
+    window.wait_until("harbor is connected", |window| {
+        window.files(|files, _, _| files.state(harbor)) == FilesState::Connected
+    });
+    other.delay(Duration::from_millis(100));
+    for file in ["one", "two", "three"] {
+        copy(&mut window, file);
+    }
+    assert!(window.transfers()[3].ends_with("Waiting for its turn"));
+    // Nothing else happens when the first one begins to wait.
+    window.wait_until("the other three are copied", |window| {
+        let transfers = window.transfers();
+        transfers[1..].iter().all(|it| it.contains(" of "))
+    });
+    assert!(is_asked(&mut window));
+    window.click("replace-file");
+    assert!(window.transfers()[0].ends_with("Waiting for its turn"));
+    host.delay(Duration::ZERO);
+    window.settle();
+    assert_eq!(text(there.path().join("apple")), "older");
+    other.delay(Duration::ZERO);
+    window.wait_for_transfers(&["Done"; 4]);
+    assert_eq!(text(there.path().join("apple")), "apple text");
 }
 
 #[gpui_kit::test]
@@ -362,8 +421,9 @@ async fn resumes_after_the_connection_was_lost(cx: &mut TestAppContext) {
     assert!(!parts(there.path()).is_empty());
     let before = host.transferred();
     window.click_in_transfer(0, "Resume");
-    window.click_in_transfer(1, "Resume");
+    // Its dialog would cover the other button.
     window.log_in_again(PASSWORD);
+    window.click_in_transfer(1, "Resume");
     window.wait_for_transfers(&["Done", "Done"]);
     assert_eq!(host.logins(), 2);
     // It has not begun anew.

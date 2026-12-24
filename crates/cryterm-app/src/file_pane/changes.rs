@@ -50,6 +50,8 @@ pub(crate) enum Named {
 pub(crate) struct Naming {
     pub named: Named,
     field: Entity<InputState>,
+    /// It is about to get the name.
+    is_under_way: bool,
     _events: Subscription,
 }
 
@@ -173,10 +175,12 @@ impl FilePane {
             FilePath::Device(path) => path.to_str(),
             FilePath::Host(path) => std::str::from_utf8(path.as_bytes()).ok(),
         });
+        // In a shell, the rest of a name behind a line break would be a command of its own.
+        let paths = paths.map(|path| path.filter(|path| !path.contains(char::is_control)));
         match paths.collect::<Option<Vec<_>>>() {
             Some(paths) => cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n"))),
             None => {
-                let text = "The path was not copied, because its name is not text.";
+                let text = "The path was not copied, because its name is not plain text.";
                 self.tell(text.to_owned(), cx);
             }
         }
@@ -223,6 +227,7 @@ impl FilePane {
             list.naming = Some(Naming {
                 named,
                 field,
+                is_under_way: false,
                 _events: events,
             });
             let row = list.naming_row();
@@ -257,6 +262,7 @@ impl FilePane {
 
     fn finish_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let naming = self.table.read(cx).delegate().naming.as_ref();
+        let naming = naming.filter(|naming| !naming.is_under_way);
         let Some((named, name)) =
             naming.map(|naming| (naming.named.clone(), naming.field.read(cx).value()))
         else {
@@ -269,6 +275,7 @@ impl FilePane {
         let (Some(files), Some(folder)) = (self.files(cx), self.folder.clone()) else {
             return;
         };
+        self.set_under_way(true, cx);
         let named_there = runtime::spawn({
             let (folder, named) = (folder.clone(), named.clone());
             async move {
@@ -296,11 +303,24 @@ impl FilePane {
                         }
                         pane.changed(place, vec![folder], vec![path], cx);
                     }
-                    Err(error) => pane.tell(error.to_string(), cx),
+                    Err(error) => {
+                        if is_open {
+                            pane.set_under_way(false, cx);
+                        }
+                        pane.tell(error.to_string(), cx);
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    fn set_under_way(&self, is_under_way: bool, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, _| {
+            if let Some(naming) = &mut table.delegate_mut().naming {
+                naming.is_under_way = is_under_way;
+            }
+        });
     }
 
     fn changed(
@@ -504,7 +524,11 @@ impl FilePane {
             let muted = &mut table.delegate_mut().muted;
             match is_muted {
                 true => muted.extend(paths.iter().cloned()),
-                false => muted.retain(|path| !paths.contains(path)),
+                false => {
+                    for path in paths {
+                        muted.remove(path);
+                    }
+                }
             }
             cx.notify();
         });

@@ -4,6 +4,7 @@ mod support;
 
 use std::{
     fs,
+    path::Path,
     time::{Duration, SystemTime},
 };
 
@@ -136,6 +137,42 @@ async fn shows_the_folder_chosen_last_of_a_slow_host(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn shows_no_folder_of_a_place_that_was_left(cx: &mut TestAppContext) {
+    let (_folder, host) = file_host();
+    let (_other, second) = file_host();
+    let hosts = [target(&host, "atlas"), target(&second, "harbor")];
+    let leave: [(bool, fn(&mut Window)); 2] = [
+        (true, |window| window.open_file(RIGHT, "srv")),
+        (false, |window| window.type_path(RIGHT, Path::new("/srv"))),
+    ];
+    for (knows_folder, leave) in leave {
+        cx.update(|cx| cx.clear_key_bindings());
+        let mut window = Window::open_with(hosts.to_vec(), cx).await;
+        window.click_area("Files");
+        if knows_folder {
+            window.show_place(RIGHT, "harbor");
+            window.log_in_for_files(PASSWORD);
+            window.wait_for_files(RIGHT, &AT_HOME);
+        }
+        window.show_atlas(PASSWORD);
+        window.wait_for_files(RIGHT, &AT_HOME);
+        // Keeps the connection.
+        window.show_place(LEFT, "atlas");
+        host.delay(Duration::from_millis(200));
+        leave(&mut window);
+        window.show_place(RIGHT, "harbor");
+        window.watch(Duration::from_secs(2));
+        assert_eq!(window.file_names(RIGHT), Vec::<String>::new());
+        match knows_folder {
+            true => window.log_in_again(PASSWORD),
+            false => window.log_in_for_files(PASSWORD),
+        }
+        window.wait_for_files(RIGHT, &AT_HOME);
+        host.delay(Duration::ZERO);
+    }
+}
+
+#[gpui_kit::test]
 async fn waits_to_ask_until_the_user_is_back(cx: &mut TestAppContext) {
     let (_folder, host) = file_host();
     let atlas = target(&host, "atlas");
@@ -262,22 +299,56 @@ async fn asks_first_if_two_devices_disagree_on_the_way(cx: &mut TestAppContext) 
     let atlas = target(&host, "atlas");
     let id = atlas.id;
     let mut window = Window::open_with(vec![atlas], cx).await;
+    disagree_on_the_port(&mut window, id);
+    window.click_area("Files");
+    window.show_place(RIGHT, "atlas");
+    let title = "Connect with the current values?".to_owned();
+    assert_eq!(window.dialogs(), [title]);
+    assert!(state(&mut window, id) == FilesState::AwaitingAnswer);
+    window.click("answer-yes");
+    window.log_in_for_files(PASSWORD);
+    window.wait_for_files(RIGHT, &AT_HOME);
+}
+
+fn disagree_on_the_port(window: &mut Window, host: HostId) {
     window.change_elsewhere(move |contents: &mut Contents| {
         contents.conflicts.push(Conflict {
             id: ConflictId::random(),
             at: SystemTime::now(),
             device: None,
-            other: EntryValue::Host(id, HostValue::Port(2200)),
+            other: EntryValue::Host(host, HostValue::Port(2200)),
         });
     });
+}
+
+#[gpui_kit::test]
+async fn waits_to_ask_which_way_until_the_user_is_back(cx: &mut TestAppContext) {
+    let (_folder, host) = file_host();
+    let atlas = target(&host, "atlas");
+    let mut window = Window::open_with(vec![atlas.clone()], cx).await;
+    disagree_on_the_port(&mut window, atlas.id);
+    // As a transfer does it.
+    let _hold = window.files(|files, window, cx| {
+        let hold = files.hold(atlas.id);
+        files.connect(&atlas, window, cx);
+        hold
+    });
+    window.settle();
+    assert_eq!(window.dialogs(), Vec::<String>::new());
+    assert!(needs_user(&mut window));
     window.click_area("Files");
+    let question = ["Connect with the current values?"];
+    assert_eq!(window.dialogs(), question);
+    window.press_lock();
+    assert_eq!(window.dialogs(), Vec::<String>::new());
+    assert!(state(&mut window, atlas.id) == FilesState::Closed);
+    window.unlock();
     window.show_place(RIGHT, "atlas");
-    let title = "Connect with the current values?".to_owned();
-    assert_eq!(window.dialogs(), [title]);
-    assert!(state(&mut window, id) == FilesState::Closed);
-    window.click("answer-yes");
-    window.log_in_for_files(PASSWORD);
-    window.wait_for_files(RIGHT, &AT_HOME);
+    assert_eq!(window.dialogs(), question);
+    window.press("escape");
+    assert!(state(&mut window, atlas.id) == FilesState::Closed);
+    assert!(!needs_user(&mut window));
+    assert_eq!(host.logins(), 0);
 }
 
 #[gpui_kit::test]

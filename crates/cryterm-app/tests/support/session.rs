@@ -127,7 +127,13 @@ impl<'a> Window<'a> {
         });
         let handle = cx
             .update(|cx| {
-                let working_copies = data_dir.join("working-copies");
+                // The setup has to find out itself that the folder is missing.
+                let folder = if data_dir.exists() {
+                    data_dir
+                } else {
+                    ssh_dir.path()
+                };
+                let working_copies = folder.join("working-copies");
                 cryterm_app::open_main_window(data_dir.to_owned(), working_copies, cx)
             })
             .await
@@ -787,6 +793,10 @@ impl<'a> Window<'a> {
 
     /// See [`Window::click_and_go_on`].
     pub fn click_area_and_go_on(&mut self, name: &str) {
+        if name == "Settings" {
+            // All sections are in view, so that the tests need not scroll.
+            self.resize(1280., 5000.);
+        }
         self.draw();
         self.update(|window, cx| {
             let item = window.within("navigation").find_by_label(name);

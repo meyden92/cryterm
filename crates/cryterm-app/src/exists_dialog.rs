@@ -15,6 +15,7 @@ use gpui_kit::{
 use crate::{
     Hosts,
     file_texts::{is_newer, modified_text, size_text},
+    first_click::first_click,
     transfers::{TransferEntry, Transfers},
 };
 
@@ -65,7 +66,8 @@ pub(crate) fn ask_about_existing(
             let answer = answer(choice, is_for_all);
             Button::new(name)
                 .label(label)
-                .on_click(move |_, window, cx| answer(window, cx))
+                // The next question comes to the same place.
+                .on_click(first_click(answer))
         };
         let check = for_all.clone();
         alert

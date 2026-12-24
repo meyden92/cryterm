@@ -902,6 +902,7 @@ impl AppWindow {
     /// the window. A Host that does not answer holds that up only for a while.
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(window, cx);
+        self.working_copies.update(cx, |copies, _| copies.give_up());
         self.transfers
             .update(cx, |transfers, cx| transfers.remove_all(window, cx));
         let (transfers, copies) = (self.transfers.read(cx), self.working_copies.read(cx));

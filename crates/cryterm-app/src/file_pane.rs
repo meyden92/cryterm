@@ -344,7 +344,9 @@ impl FilePane {
     /// Until the Host has told where its home folder is.
     fn wait_for_folder(&mut self, cx: &mut Context<Self>) {
         self.listing = Listing::Loading { is_slow: false };
+        // What is still on its way is about the old place.
         self.listing_task = Task::ready(());
+        self.typed_task = Task::ready(());
         self.path_bar
             .update(cx, |bar, cx| bar.set_path("", Vec::new(), cx));
         self.clear(cx);
@@ -377,6 +379,9 @@ impl FilePane {
             self.listing_task = Task::ready(());
             self.has_renewed = false;
             self.clear(cx);
+        } else if let Some(error) = self.context.files.read(cx).channel_error(host) {
+            self.listing = Listing::Failed(error.into());
+            self.clear(cx);
         }
         self.redraw(cx);
     }
@@ -389,6 +394,7 @@ impl FilePane {
             parts.find(|part| part.parent().as_ref() == Some(&folder))
         });
         self.select_next = came_from.into_iter().collect();
+        self.listing_task = Task::ready(());
         self.set_folder(folder, cx);
         self.listing = Listing::Loading { is_slow: false };
         self.clear(cx);
@@ -434,12 +440,15 @@ impl FilePane {
     /// Asks again for the same folder. What is selected stays selected.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.has_renewed = false;
-        if let (Listing::Failed(FileError::ConnectionLost), Some(host)) =
-            (&self.listing, self.host())
-        {
-            self.renew(host, cx);
-        } else {
-            self.list(window, cx);
+        let has_no_channel = |host| self.context.files.read(cx).channel_error(host).is_some();
+        let is_lost = matches!(self.listing, Listing::Failed(FileError::ConnectionLost));
+        match self.host().filter(|host| is_lost || has_no_channel(*host)) {
+            Some(host) => {
+                self.listing = Listing::Loading { is_slow: true };
+                self.renew(host, cx);
+                self.redraw(cx);
+            }
+            None => self.list(window, cx),
         }
     }
 
