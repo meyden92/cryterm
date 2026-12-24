@@ -14,7 +14,7 @@ use gpui_kit::{
         ElementExt, Selectable, Sizable,
         button::{Button, ButtonGroup, ButtonVariants},
         input::{Escape, IndentInline, MoveDown},
-        menu::PopupMenuItem,
+        menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
     },
     div,
@@ -552,7 +552,7 @@ impl HostsArea {
             from: shown.name.clone(),
             check: name_problem,
             // Several may have the same name.
-            find_other: |_, _, _, _| None,
+            find_other: |_: &str, _: &str, _: &App| None,
             merge_hint: "",
             rename: move |to, cx: &mut App| {
                 let shown = shown.clone();

@@ -39,7 +39,7 @@ enum Place {
 enum Beginning {
     New(Box<Host>, Place),
     /// In a new tab that is not shown. Runs this command once it is connected.
-    Run(Box<Host>, String),
+    Run(Box<Host>, CommandToRun),
     /// In a terminal that has had one.
     Again(EntityId),
 }

@@ -5,7 +5,7 @@ mod support;
 use std::{collections::BTreeMap, time::Duration};
 
 use cryterm_app::SessionState;
-use cryterm_vault::{Snippet, SnippetId};
+use cryterm_vault::{HostId, Snippet, SnippetId};
 use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 use support::{
     login_host::LoginHost,
@@ -41,7 +41,7 @@ async fn open<'a>(
     atlas.is_production = true;
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     window.change_elsewhere(|contents| contents.snippets = snippets);
-    window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
+    window.sessions(|sessions, window, cx| sessions.open_another(atlas.id, window, cx));
     log_in(&mut window);
     window.click("show-snippets");
     window
@@ -79,8 +79,7 @@ fn tick(window: &mut Window, name: &str) {
     window.settle();
 }
 
-fn mark(window: &mut Window, host: &VaultHost, is_production: bool) {
-    let id = host.id;
+fn mark(window: &mut Window, id: HostId, is_production: bool) {
     window.change_elsewhere(move |contents| {
         let mut hosts = contents.hosts.iter_mut();
         let host = hosts.find(|host| host.id == id).unwrap();
@@ -174,7 +173,7 @@ async fn runs_on_no_host_until_all_are_confirmed(cx: &mut TestAppContext) {
     log_in_once(&mut window, &hosts);
     let update = snippet("update", "apt upgrade");
     window.change_elsewhere(|contents| contents.snippets = vec![update]);
-    mark(&mut window, &hosts[1].1, true);
+    mark(&mut window, hosts[1].1.id, true);
     open_hosts_dialog(&mut window);
     let labels = hosts_to_choose(&mut window);
     assert!(labels[0].starts_with("atlas, alice@"), "{labels:?}");
@@ -213,15 +212,15 @@ async fn follows_a_mark_while_the_dialog_is_open(cx: &mut TestAppContext) {
     let host = LoginHost::new("snippets-production-mark", PASSWORD);
     let mut window = open(&host, vec![snippet("logs", "tail [[file]]")], cx).await;
     let atlas = window.vault(|vault, _| vault.contents().unwrap().hosts[0].clone());
-    mark(&mut window, &atlas, false);
+    mark(&mut window, atlas.id, false);
     select(&mut window, "logs");
     window.click("run-snippet");
     window.input("a");
     assert_eq!(asks_about(&mut window), None);
     window.advance_clock(TIME_TO_READ);
-    mark(&mut window, &atlas, true);
+    mark(&mut window, atlas.id, true);
     assert_waits(&mut window, &host, "");
-    mark(&mut window, &atlas, false);
+    mark(&mut window, atlas.id, false);
     window.press("enter");
     assert_typed(&mut window, &host, "tail a\r");
 }
@@ -236,7 +235,7 @@ async fn does_not_run_on_a_host_that_is_marked_while_it_connects(cx: &mut TestAp
     window.change_elsewhere(|contents| contents.snippets = vec![update]);
     let [atlas, birch] = hosts.each_ref().map(|(_, target)| target);
     // The user has confirmed it for this one only.
-    mark(&mut window, birch, true);
+    mark(&mut window, birch.id, true);
     for (host, _) in &hosts {
         host.set_answers(false);
     }
@@ -244,7 +243,7 @@ async fn does_not_run_on_a_host_that_is_marked_while_it_connects(cx: &mut TestAp
     tick(&mut window, "atlas");
     tick(&mut window, "birch");
     window.press(CONFIRM);
-    mark(&mut window, atlas, true);
+    mark(&mut window, atlas.id, true);
     for (host, _) in &hosts {
         host.set_answers(true);
     }
