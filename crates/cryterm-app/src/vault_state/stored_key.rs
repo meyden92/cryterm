@@ -6,7 +6,7 @@ use std::time::Duration;
 use cryterm_vault::{AutoLock, Vault, VaultError, VaultId, VaultKey};
 use gpui_kit::{Context, FutureExt, Task};
 
-use super::{VaultEvent, VaultPhase, VaultState, reveal};
+use super::{OpenedVault, VaultEvent, VaultPhase, VaultState, reveal};
 use crate::{
     background::QUIT_LIMIT,
     key_store::{Answer, KeyStoreError, StoredKeys},
@@ -281,12 +281,12 @@ impl VaultState {
                 }
                 let opened = vault.insert(opened);
                 let code = reveal(&unconfirmed_code, opened);
-                Ok(Some((opened.contents().clone(), code)))
+                Ok(Some(OpenedVault::new(opened, code)))
             },
             move |state, result, cx| match result {
-                Ok(Some((contents, code))) => {
+                Ok(Some(opened)) => {
                     state.stored_key.entry = Entry::Current(id);
-                    state.open(contents, code, cx);
+                    state.open(opened, cx);
                 }
                 Ok(None) => {
                     state.set_phase(VaultPhase::Locked(None), cx);

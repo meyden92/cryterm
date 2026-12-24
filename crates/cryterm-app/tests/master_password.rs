@@ -377,6 +377,28 @@ async fn starts_over_only_after_it_was_confirmed(cx: &mut TestAppContext) {
     }
 }
 
+/// Somebody at the unattended computer has put a Vault with their own password there.
+#[gpui_kit::test]
+async fn shows_no_session_to_who_opens_another_vault(cx: &mut TestAppContext) {
+    let (_listener, port) = silent_host();
+    let host = target("swapped", port);
+    let dir = data_dir_with_hosts(vec![host.clone()]);
+    let mut window = start(dir.path(), cx).await;
+    window.sessions(|sessions, window, cx| sessions.connect(&host, window, cx));
+    window.press_lock();
+    window.unlock();
+    window.sessions(|sessions, _, _| assert_eq!(sessions.tabs().len(), 1));
+    window.press_lock();
+    let other = data_dir_with_vault();
+    fs::copy(
+        other.path().join("vault.cryterm"),
+        dir.path().join("vault.cryterm"),
+    )
+    .unwrap();
+    window.unlock();
+    window.sessions(|sessions, _, _| assert!(sessions.tabs().is_empty()));
+}
+
 #[gpui_kit::test]
 async fn keeps_the_vault_if_it_cannot_start_over(cx: &mut TestAppContext) {
     let dir = data_dir_with_vault();
