@@ -6,7 +6,7 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, HostKey, HostKeyPrompt, Login, LoginPrompt, LoginQuestion, SessionEvent,
+    EndReason, Hop, HostKey, HostKeyPrompt, Login, LoginPrompt, LoginQuestion, SessionEvent,
     SessionEvents, SessionHandle, SessionOptions, SessionTimings, UnusableHostKey, WindowSize,
     parse_private_key,
 };
@@ -446,10 +446,13 @@ impl SessionTab {
             .key_requests
             .update(cx, |requests, cx| requests.begin(&self.host, cx));
         let options = SessionOptions {
-            host: self.host.address.clone(),
-            port: self.host.port,
-            login,
-            known_host_keys,
+            jump_hosts: Vec::new(),
+            target: Hop {
+                host: self.host.address.clone(),
+                port: self.host.port,
+                login,
+                known_host_keys,
+            },
             forwarded_keys,
             size: window_size(self.terminal.read(cx).reported_size()),
             timings: self.timings,
@@ -476,11 +479,11 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SessionEvent::HostKey(prompt) => {
+            SessionEvent::HostKey { prompt, .. } => {
                 self.state = SessionState::AwaitingHostKey;
                 self.ask(Prompt::HostKey(prompt), window, cx);
             }
-            SessionEvent::LoginQuestion(prompt) => {
+            SessionEvent::LoginQuestion { prompt, .. } => {
                 let is_over = match prompt.question() {
                     // The Host has not accepted the last one, or wants another.
                     LoginQuestion::Password(_) => true,
@@ -520,8 +523,8 @@ impl SessionTab {
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
             // The tab has given the reason for the end itself.
-            SessionEvent::Ended(_) if self.has_ended() => {}
-            SessionEvent::Ended(reason) => {
+            SessionEvent::Ended { .. } if self.has_ended() => {}
+            SessionEvent::Ended { reason, .. } => {
                 self.take_prompt(window, cx);
                 self.password_to_save = None;
                 self.forwarding_refused = false;
@@ -742,6 +745,12 @@ impl SessionTab {
             } => format!("The host closed the session with exit status {status}."),
             EndReason::Unreachable => {
                 format!("Cannot reach an SSH server at {address}, port {port}.")
+            }
+            EndReason::JumpRefused => {
+                "The jump host does not allow connections to the next host.".to_owned()
+            }
+            EndReason::UnreachableFromJumpHost => {
+                "The jump host cannot reach the next host.".to_owned()
             }
             EndReason::TimedOut => "The host did not answer in time.".to_owned(),
             EndReason::NegotiationFailed => {

@@ -6,7 +6,7 @@ use tokio::{
     time::{error::Elapsed, timeout},
 };
 
-use crate::SessionEvent;
+use crate::{SessionEvent, Stop};
 
 /// How long the Host may take to check an answer. It may wait for something in
 /// turn, such as a tap on a phone. OpenSSH allows as much for the whole login.
@@ -15,6 +15,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 /// Asks the owner of a session while it connects.
 #[derive(Clone)]
 pub(crate) struct Owner {
+    /// Which Host the questions are about.
+    pub(crate) stop: Stop,
     pub(crate) events: mpsc::Sender<SessionEvent>,
     /// Whether the owner is being asked, or the Host checks the answer. Neither
     /// counts as time for connecting.
