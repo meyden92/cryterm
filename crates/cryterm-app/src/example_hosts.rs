@@ -4,7 +4,8 @@ use std::path::Path;
 
 use cryterm_ssh::{KeyError, PrivateKey, load_private_key};
 use cryterm_vault::{
-    Endpoint, ForwardRule, Host, HostLogin, Login, PortForward, PortForwardId, Vault, VaultError,
+    Endpoint, FontSize, ForwardRule, Host, HostLogin, Login, OwnTerminalSettings, PortForward,
+    PortForwardId, Theme, Vault, VaultError,
 };
 use gpui_kit::Global;
 
@@ -121,6 +122,9 @@ const EXAMPLES: [Example; 12] = [
 /// The names of Hosts, each with that of its Jump Host.
 const JUMP_HOSTS: [(&str, &str); 2] = [("cellar", "atlas"), ("attic", "cellar")];
 
+/// The name of the Host whose terminals look different from the others.
+const WITH_OWN_TERMINAL: &str = "harbor";
+
 /// Names and rules of Port Forwards over the first Host. The first one leads to the
 /// database from compose.yaml, which answers there.
 fn example_forwards() -> [(&'static str, ForwardRule); 3] {
@@ -194,6 +198,15 @@ impl ExampleHosts {
                 .expect("an example")
                 .jump_host = id;
         }
+        let mut with_own = hosts.iter_mut();
+        with_own
+            .find(|host| host.name == WITH_OWN_TERMINAL)
+            .expect("an example")
+            .terminal = OwnTerminalSettings {
+            theme: Some(Theme::Dracula),
+            font_size: FontSize::new(16),
+            ..Default::default()
+        };
         let atlas = hosts[0].id;
         let forwards = example_forwards().map(|(name, rule)| PortForward {
             id: PortForwardId::random(),

@@ -31,7 +31,7 @@ use crate::{
     host_key_import::HostKeyImport,
     host_keys_view::HostKeysView,
     hosts::key_name,
-    hosts_area::{FILTER_MIN_WIDTH, label_with_marks, name_with_marks},
+    hosts_area::{FILTER_MIN_WIDTH, Marks},
     identity_details::host_names,
     identity_form::{IdentityForm, IdentityFormEvent},
     key_export::{ExportEvent, KeyExport},
@@ -762,10 +762,13 @@ impl KeysArea {
             KeysSelection::Key(id) => EntryId::Key(id),
             KeysSelection::Identity(id) => EntryId::Identity(id),
         };
-        let has_conflict = self.context.vault.read(cx).has_conflict(entry);
-        ListRow::new(id, label_with_marks(&name, has_conflict), &focus, columns)
+        let marks = Marks {
+            has_conflict: self.context.vault.read(cx).has_conflict(entry),
+            ..Marks::default()
+        };
+        ListRow::new(id, marks.label(&name), &focus, columns)
             .selected(self.selected() == Some(selection))
-            .child(name_with_marks(name, false, has_conflict))
+            .child(marks.beside(name))
             .on_click(cx.listener(move |area, _, window, cx| {
                 area.go_to(Next::Select(selection), window, cx);
             }))

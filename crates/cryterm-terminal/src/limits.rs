@@ -171,6 +171,38 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
         }));
     }
 
+    /// Without a mode for a blinking cursor, the chosen cursor decides, even one
+    /// that blinks: many programs unset the mode when they end, set or not. One that
+    /// the program wants steady stays so.
+    fn unset_private_mode(&mut self, mode: PrivateMode) {
+        if mode != NamedPrivateMode::BlinkingCursor.into() {
+            return self.0.unset_private_mode(mode);
+        }
+        let CursorStyle { shape, blinking } = self.0.cursor_style();
+        if !blinking {
+            return;
+        }
+        self.0.set_cursor_style(None);
+        let chosen = self.0.cursor_style();
+        if chosen.shape != shape {
+            self.0
+                .set_cursor_style(Some(CursorStyle { shape, ..chosen }));
+        }
+    }
+
+    /// To answer whether the cursor blinks, `Term` keeps the chosen one as if the program
+    /// had asked for it, which then no longer follows the settings.
+    fn report_private_mode(&mut self, mode: PrivateMode) {
+        let style = self.0.cursor_style();
+        self.0.report_private_mode(mode);
+        if mode == NamedPrivateMode::BlinkingCursor.into() {
+            self.0.set_cursor_style(None);
+            if self.0.cursor_style() != style {
+                self.0.set_cursor_style(Some(style));
+            }
+        }
+    }
+
     /// Nothing shows links, and `Term` would keep one per cell.
     fn set_hyperlink(&mut self, _link: Option<Hyperlink>) {}
 
@@ -213,8 +245,6 @@ impl<T: EventListener> Handler for LimitedTerm<'_, T> {
         unset_mode(mode: Mode);
         report_mode(mode: Mode);
         set_private_mode(mode: PrivateMode);
-        unset_private_mode(mode: PrivateMode);
-        report_private_mode(mode: PrivateMode);
         set_scrolling_region(top: usize, bottom: Option<usize>);
         set_keypad_application_mode();
         unset_keypad_application_mode();

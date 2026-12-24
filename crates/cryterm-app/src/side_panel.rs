@@ -18,14 +18,14 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, SMALLEST_WINDOW, SessionState, SessionTab,
+    AreaContext, Command, Run, SMALLEST_WINDOW, SessionPane, SessionState, ShellPane,
     conflict_section::conflicts,
     first_click::first_click,
     forwarding_area::ForwardingArea,
     history_section::history,
     host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
-    hosts_area::HostsArea,
+    hosts_area::{HostsArea, production_mark},
     identity_details::identity_details,
     key_details::key_details,
     keys_area::KeysArea,
@@ -34,14 +34,17 @@ use crate::{
     question::ask,
     running_time::live_for,
     tag_chip::tag_chip,
+    workspace_details::workspace_details,
 };
 
 /// What the side panel is about.
 pub enum Subject {
     /// The Host that is selected there, if there is one, or the form for one.
     Host(Entity<HostsArea>),
-    /// The Session whose tab is shown.
-    Session(Entity<SessionTab>),
+    /// The Session in the active terminal.
+    Session(Entity<SessionPane>),
+    /// The Local Shell there.
+    Shell(Entity<ShellPane>),
     /// The Identity or the key that is selected there, if there is one, or the form
     /// for an Identity.
     Key(Entity<KeysArea>),
@@ -64,49 +67,49 @@ impl SidePanel {
     pub(crate) fn host(&self, cx: &App) -> Option<Host> {
         match &self.subject {
             Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
-            Subject::Session(tab) => Some(tab.read(cx).host().clone()),
-            Subject::Key(_) | Subject::PortForward(_) => None,
+            Subject::Session(pane) => Some(pane.read(cx).host().clone()),
+            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => None,
         }
     }
 
     /// The connected Session that the panel is about, if there is one.
-    fn live_session(&self, host: HostId, cx: &App) -> Option<Entity<SessionTab>> {
+    fn live_session(&self, host: HostId, cx: &App) -> Option<Entity<SessionPane>> {
         match &self.subject {
-            Subject::Host(_) => self
-                .context
-                .sessions
-                .read(cx)
-                .live_session(host, cx)
-                .cloned(),
-            Subject::Session(tab) => {
-                (tab.read(cx).state() == SessionState::Connected).then(|| tab.clone())
+            Subject::Host(_) => self.context.sessions.read(cx).live_session(host, cx),
+            Subject::Session(pane) => {
+                (pane.read(cx).state() == SessionState::Connected).then(|| pane.clone())
             }
-            Subject::Key(_) | Subject::PortForward(_) => None,
+            Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => None,
         }
     }
 
     /// The title of the live Session, if the Host has others that could be meant.
-    fn ambiguous_title(&self, live: &Entity<SessionTab>, cx: &App) -> Option<SharedString> {
+    fn ambiguous_title(&self, live: &Entity<SessionPane>, cx: &App) -> Option<SharedString> {
         let Subject::Host(_) = self.subject else {
             return None;
         };
         let live = live.read(cx);
-        let tabs = self.context.sessions.read(cx).live(cx);
-        let is_ambiguous = tabs
-            .filter(|tab| tab.read(cx).host().id == live.host().id)
+        let sessions = self.context.sessions.read(cx).live(cx);
+        let is_ambiguous = sessions
+            .filter(|pane| pane.read(cx).host().id == live.host().id)
             .nth(1)
             .is_some();
         is_ambiguous.then(|| live.title())
     }
 
-    /// The connected Sessions besides the one whose tab is shown, if there are any.
+    /// The connected Sessions besides the one in the active terminal, if there are any.
     fn also_live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let Subject::Session(shown) = &self.subject else {
-            return None;
+        let shown = match &self.subject {
+            Subject::Session(shown) => Some(shown),
+            Subject::Shell(_) => None,
+            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => return None,
         };
         let sessions = &self.context.sessions;
-        let others = sessions.read(cx).live(cx).filter(|tab| *tab != shown);
-        let tiles = others.filter_map(|tab| monitor_tile(tab, sessions, cx));
+        let others = sessions
+            .read(cx)
+            .live(cx)
+            .filter(|pane| Some(*pane) != shown);
+        let tiles = others.filter_map(|pane| monitor_tile(pane, sessions, cx));
         let tiles: Vec<_> = tiles.map(MonitorTile::compact).collect();
         if tiles.is_empty() {
             return None;
@@ -138,7 +141,7 @@ impl SidePanel {
         let tags = host.tags.iter().enumerate();
         let chips = tags.map(|(index, tag)| match &self.subject {
             Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
-            Subject::Session(_) | Subject::Key(_) | Subject::PortForward(_) => {
+            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => {
                 TagChip::new(("tag", index), tag.clone()).into_any_element()
             }
         });
@@ -176,7 +179,7 @@ impl SidePanel {
     fn actions(
         self,
         host: Host,
-        live: Option<Entity<SessionTab>>,
+        live: Option<Entity<SessionPane>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Button> {
@@ -191,12 +194,12 @@ impl SidePanel {
         let obstacle = self.context.sessions.read(cx).obstacle(&host, cx);
         let on_main = |button: Button| button.when_some(main_focus.as_ref(), Button::track_focus);
         let mut actions = Vec::new();
-        let Some(tab) = live else {
-            // In its own tab, a Session that is being connected needs nothing.
+        let Some(pane) = live else {
+            // In its own terminal, a Session that is being connected needs nothing.
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
-                Subject::Session(tab) => tab.read(cx).has_ended(),
-                Subject::Key(_) | Subject::PortForward(_) => false,
+                Subject::Session(pane) => pane.read(cx).can_connect(cx),
+                Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => false,
             };
             if can_connect {
                 let connect = Button::new("connect")
@@ -213,14 +216,14 @@ impl SidePanel {
             return actions;
         };
         if let Subject::Host(_) = self.subject {
-            let id = tab.entity_id();
+            let id = pane.entity_id();
             let open = Button::new("open-terminal")
                 .primary()
                 .label("Open terminal")
                 .on_click(first_click(move |window, cx| {
                     self.context
                         .sessions
-                        .update(cx, |sessions, cx| sessions.show(Some(id), window, cx));
+                        .update(cx, |sessions, cx| sessions.show_terminal(id, window, cx));
                 }));
             actions.push(on_main(open));
         }
@@ -230,7 +233,7 @@ impl SidePanel {
             .label("Disconnect")
             .track_focus(&own_focus)
             .on_click(first_click(move |window, cx| {
-                tab.read(cx).disconnect();
+                pane.read(cx).disconnect();
                 // This button is about to go.
                 if let Some(main) = &main_focus
                     && own_focus.is_focused(window)
@@ -313,10 +316,31 @@ impl RenderOnce for SidePanel {
             let details = port_forward_details(forward, area, &self.context, cx);
             return panel.child(self.about_entry(entry, details, window, cx));
         }
+        if let Subject::Shell(pane) = &self.subject {
+            let shell = pane.read(cx);
+            let state = shell.state_label();
+            let about = div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_XS)
+                .child(SectionHeading::new("side-panel-shell", shell.title()))
+                .child(TruncatedText::new("shell-state", state));
+            return panel.child(about).children(self.also_live(cx));
+        }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
         {
             return panel.child(form.clone());
+        }
+        if let Subject::Host(area) = &self.subject
+            && let Some(workspace) = area.read(cx).selected_workspace(cx)
+        {
+            let entry = EntryId::Workspace(workspace.id);
+            let details = workspace_details(workspace, area, &self.context, cx);
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
+            let history = history(entry, &self.context.vault, window, cx);
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
         }
         let Some(host) = self.host(cx) else {
             return panel.child(EmptyState::new(
@@ -326,9 +350,9 @@ impl RenderOnce for SidePanel {
             ));
         };
         let live = self.live_session(host.id, cx);
-        let status = live.as_ref().and_then(|tab| {
-            let running_since = running_since(tab, cx)?;
-            let title = self.ambiguous_title(tab, cx);
+        let status = live.as_ref().and_then(|pane| {
+            let running_since = running_since(pane, cx)?;
+            let title = self.ambiguous_title(pane, cx);
             let status = div()
                 .flex()
                 .gap(tokens::SPACE_S)
@@ -369,7 +393,7 @@ impl RenderOnce for SidePanel {
                 .child(text)
         });
         let save = match &self.subject {
-            Subject::Session(tab) if tab.read(cx).can_save_host(cx) => {
+            Subject::Session(pane) if pane.read(cx).can_save_host(cx) => {
                 let (hosts, host) = (self.context.hosts.clone(), host.clone());
                 // If it fails, the window tells.
                 let save = move |_: &mut Window, cx: &mut App| {
@@ -384,12 +408,14 @@ impl RenderOnce for SidePanel {
         };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
-            Subject::Session(_) | Subject::Key(_) | Subject::PortForward(_) => None,
+            Subject::Session(_) | Subject::Shell(_) | Subject::Key(_) | Subject::PortForward(_) => {
+                None
+            }
         };
         // Beside a connected Session the other ones need the space, and there is
         // nothing to decide about its key.
-        let connected_tab = matches!(self.subject, Subject::Session(_)) && live.is_some();
-        let known = (!connected_tab).then(|| {
+        let is_connected = matches!(self.subject, Subject::Session(_)) && live.is_some();
+        let known = (!is_connected).then(|| {
             let known_hosts = hosts.known_hosts();
             known_hosts.keys(&host.address, host.port, host.jump_host, cx)
         });
@@ -404,15 +430,13 @@ impl RenderOnce for SidePanel {
                 }))
         });
         let login = match &self.subject {
-            Subject::Session(tab) => tab.read(cx).login(cx),
-            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => hosts.login(&host, cx),
+            Subject::Session(pane) => pane.read(cx).login(cx),
+            _ => hosts.login(&host, cx),
         };
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
         let through = match &self.subject {
-            Subject::Session(tab) => tab.read(cx).through(cx),
-            Subject::Host(_) | Subject::Key(_) | Subject::PortForward(_) => {
-                hosts.through(&host, cx)
-            }
+            Subject::Session(pane) => pane.read(cx).through(cx),
+            _ => hosts.through(&host, cx),
         };
         let contents = self.context.vault.read(cx).contents();
         let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
@@ -455,6 +479,7 @@ impl RenderOnce for SidePanel {
                     .min_w_0()
                     .child(TruncatedText::new("forwarded-keys", keys)),
             );
+        let production = production_mark(host.id, hosts, cx);
         let identity = identity.filter(|id| identities.get(*id, cx).is_some());
         let show_identity = identity.map(|id| {
             Button::new("show-identity")
@@ -469,7 +494,19 @@ impl RenderOnce for SidePanel {
                 .flex_shrink_0()
                 .flex_col()
                 .gap(tokens::SPACE_XS)
-                .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(tokens::SPACE_S)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(SectionHeading::new("side-panel-host", host.name.clone())),
+                        )
+                        .children(production),
+                )
                 .children(status),
         );
         // The buttons come before what can be long.
@@ -669,8 +706,8 @@ fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
     ]
 }
 
-fn running_since(tab: &Entity<SessionTab>, cx: &App) -> Option<impl IntoElement + use<>> {
-    let text = live_for(tab.read(cx), cx)?;
+fn running_since(pane: &Entity<SessionPane>, cx: &App) -> Option<impl IntoElement + use<>> {
+    let text = live_for(pane.read(cx), cx)?;
     let status = div()
         .id("running-time")
         .test_support()

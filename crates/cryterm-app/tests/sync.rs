@@ -39,8 +39,6 @@ async fn settings<'a>(dir: &Path, cx: &'a mut TestAppContext) -> Window<'a> {
     let mut window = Window::start(dir, cx).await;
     window.unlock();
     window.click_area("Settings");
-    // Everything there is in reach without scrolling.
-    window.resize(1280., 2000.);
     window
 }
 
@@ -282,7 +280,7 @@ async fn shows_how_the_sync_is_going(cx: &mut TestAppContext) {
     window.update(|window, _| {
         assert!(window.find("sign-in-again").bounds().bottom() < px(500.));
     });
-    window.resize(1280., 2000.);
+    window.resize(1280., 5000.);
     window.click("sign-in-again");
     window.click("cancel-signing-in-again");
     window.click("sign-in-again");

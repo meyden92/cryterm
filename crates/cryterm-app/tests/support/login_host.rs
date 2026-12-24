@@ -44,6 +44,8 @@ pub struct LoginHost {
     key: VaultKey,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    size: Arc<Mutex<(u32, u32)>>,
+    shells: Shells,
     logins: Arc<Mutex<Logins>>,
     /// Whether the Host answers those who want to log in.
     answers: watch::Sender<bool>,
@@ -53,8 +55,11 @@ pub struct LoginHost {
     is_online: watch::Sender<bool>,
     host_key: String,
     /// The Host lives in it.
-    _runtime: Runtime,
+    runtime: Runtime,
 }
+
+/// The terminals that have been opened.
+type Shells = Arc<Mutex<Vec<(server::Handle, ChannelId)>>>;
 
 /// The connections that have come.
 #[derive(Default)]
@@ -92,6 +97,8 @@ struct Handler {
     neighbours: Option<Neighbours>,
     received: Arc<Mutex<Vec<String>>>,
     typed: Arc<Mutex<Vec<u8>>>,
+    size: Arc<Mutex<(u32, u32)>>,
+    shells: Shells,
     logins: Arc<Mutex<Logins>>,
     /// Which one it is among them.
     connection: usize,
@@ -144,6 +151,8 @@ impl LoginHost {
         });
         let received = Arc::default();
         let typed = Arc::default();
+        let size = Arc::default();
+        let shells = Shells::default();
         let logins = Arc::<Mutex<Logins>>::default();
         let answers = watch::Sender::new(true);
         let handler = Handler {
@@ -152,6 +161,8 @@ impl LoginHost {
             neighbours,
             received: Arc::clone(&received),
             typed: Arc::clone(&typed),
+            size: Arc::clone(&size),
+            shells: Arc::clone(&shells),
             logins: Arc::clone(&logins),
             connection: 0,
             answers: answers.subscribe(),
@@ -193,12 +204,14 @@ impl LoginHost {
             key: VaultKey::generate(&format!("{name}-key")),
             received,
             typed,
+            size,
+            shells,
             logins,
             answers,
             hang_up,
+            runtime,
             is_online,
             host_key: public_key,
-            _runtime: runtime,
         }
     }
 
@@ -236,6 +249,20 @@ impl LoginHost {
     /// What has come from the terminals.
     pub fn typed(&self) -> String {
         String::from_utf8(self.typed.lock().unwrap().clone()).unwrap()
+    }
+
+    /// Writes this to every terminal.
+    pub fn write(&self, output: &str) {
+        for (session, channel) in self.shells.lock().unwrap().iter() {
+            let output = output.as_bytes().to_vec();
+            // Fails when the connection is over.
+            let _ = self.runtime.block_on(session.data(*channel, output));
+        }
+    }
+
+    /// The columns and rows that a terminal has reported last.
+    pub fn size(&self) -> (u32, u32) {
+        *self.size.lock().unwrap()
     }
 
     /// How many connections have come so far.
@@ -438,14 +465,28 @@ impl server::Handler for Handler {
         &mut self,
         channel: ChannelId,
         _term: &str,
-        _columns: u32,
-        _rows: u32,
+        columns: u32,
+        rows: u32,
         _pixel_width: u32,
         _pixel_height: u32,
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        *self.size.lock().unwrap() = (columns, rows);
         session.channel_success(channel)
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        columns: u32,
+        rows: u32,
+        _pixel_width: u32,
+        _pixel_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        *self.size.lock().unwrap() = (columns, rows);
+        Ok(())
     }
 
     async fn data(
@@ -463,6 +504,8 @@ impl server::Handler for Handler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        let shell = (session.handle(), channel);
+        self.shells.lock().unwrap().push(shell);
         session.channel_success(channel)
     }
 }

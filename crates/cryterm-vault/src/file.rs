@@ -605,7 +605,7 @@ pub fn encode(
     Ok(bytes)
 }
 
-fn to_padded_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+pub fn to_padded_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     // Counted first, because a Vec that grows leaves parts of the content
     // behind in memory.
     let mut length = Length(0);

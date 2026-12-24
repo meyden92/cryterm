@@ -1,14 +1,14 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, iter};
 
 use cryterm_ui::{
     Card, ConflictMark, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow,
-    LiveDot, MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
+    LiveDot, MonitorTile, ProductionMark, SectionHeading, TagRow, TruncatedText, tokens,
 };
-use cryterm_vault::{Contents, EntryId, Host, HostId};
+use cryterm_vault::{Contents, EntryId, Host, HostId, Workspace, WorkspaceId};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyDownEvent, KeyboardButton, Pixels, Render, Role, SharedString, Subscription, TestSupportExt,
-    Window,
+    KeyDownEvent, KeyboardButton, MouseButton, Pixels, Render, Role, SharedString, Subscription,
+    TestSupportExt, Window,
     assets::IconName,
     component::{
         ElementExt, Selectable, Sizable,
@@ -35,6 +35,7 @@ use crate::{
     renaming::Renaming,
     route::needed_by,
     tag_chip::tag_chip,
+    workspaces::{name_problem, workspace_element_id},
 };
 
 /// The cards share the width evenly, but none gets narrower than this.
@@ -80,21 +81,39 @@ const LIST_COLUMNS: [ListColumn; 5] = [
     },
 ];
 
+const WORKSPACE_COLUMNS: [ListColumn; 2] = [
+    ListColumn {
+        title: "Name",
+        share: 5.,
+    },
+    ListColumn {
+        title: "Terminals",
+        share: 15.,
+    },
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostsView {
     Cards,
     List,
 }
 
-/// The Area that shows all Hosts.
+/// What the user can choose here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Choice {
+    Host(HostId),
+    Workspace(WorkspaceId),
+}
+
+/// The Area that shows all Hosts, and the Workspaces with them.
 pub struct HostsArea {
     context: AreaContext,
     view: HostsView,
-    selected: Option<HostId>,
-    /// The Host that got the last first click of several in a row. That one may move
-    /// another Host there.
-    clicked: Option<HostId>,
-    focus: HashMap<HostId, FocusHandle>,
+    selected: Option<Choice>,
+    /// What got the last first click of several in a row. That one may move
+    /// something else there.
+    clicked: Option<Choice>,
+    focus: HashMap<Choice, FocusHandle>,
     columns: Columns,
     filter: Filter,
     /// Around all the Hosts, so that the keyboard can get to the first control there.
@@ -124,7 +143,7 @@ struct OpenForm {
 /// What comes after the form or the import that is open now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Next {
-    Select(HostId),
+    Select(Choice),
     NewHost,
     Import,
 }
@@ -182,7 +201,18 @@ impl HostsArea {
 
     /// `None` as well if the selected Host is in the Trash or gone.
     pub(crate) fn selected_host<'a>(&self, cx: &'a App) -> Option<&'a Host> {
-        self.context.hosts.read(cx).get(self.selected?, cx)
+        match self.selected? {
+            Choice::Host(id) => self.context.hosts.read(cx).get(id, cx),
+            Choice::Workspace(_) => None,
+        }
+    }
+
+    /// `None` as well if the selected Workspace is in the Trash or gone.
+    pub(crate) fn selected_workspace<'a>(&self, cx: &'a App) -> Option<&'a Workspace> {
+        match self.selected? {
+            Choice::Host(_) => None,
+            Choice::Workspace(id) => self.context.workspaces.read(cx).get(id, cx),
+        }
     }
 
     /// The form for a Host while it is open.
@@ -233,7 +263,7 @@ impl HostsArea {
     /// Shows the Host in the side panel, unless there is a form with changes that
     /// the user wants to keep.
     pub(crate) fn select(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        self.go_to(Next::Select(id), window, cx);
+        self.go_to(Next::Select(Choice::Host(id)), window, cx);
     }
 
     /// Opens the form for a new Host, with the same exception.
@@ -276,7 +306,7 @@ impl HostsArea {
                 open.next = Some(next);
                 return false;
             }
-            if let Next::Select(id) = next
+            if let Next::Select(Choice::Host(id)) = next
                 && form.host() == Some(id)
             {
                 return true;
@@ -294,7 +324,7 @@ impl HostsArea {
         self.form = None;
         self.end_import(cx);
         match next {
-            Next::Select(id) => self.selected = Some(id),
+            Next::Select(choice) => self.selected = Some(choice),
             Next::NewHost => self.open_form(None, window, cx),
             Next::Import => self.open_import(window, cx),
         }
@@ -312,8 +342,8 @@ impl HostsArea {
                     return;
                 }
                 area.discard_form(next, window, cx);
-                if let Next::Select(id) = next {
-                    area.focus_host(id, window, cx);
+                if let Next::Select(choice) = next {
+                    area.focus_choice(choice, window, cx);
                 }
             });
         };
@@ -369,7 +399,7 @@ impl HostsArea {
             HostFormEvent::NotSaved => return,
             HostFormEvent::Saved(id) => {
                 self.just_saved = Some(*id);
-                Some(next.unwrap_or(Next::Select(*id)))
+                Some(next.unwrap_or(Next::Select(Choice::Host(*id))))
             }
             HostFormEvent::Cancelled => None,
         };
@@ -377,24 +407,27 @@ impl HostsArea {
         match next {
             Some(Next::NewHost) => return self.open_form(None, window, cx),
             Some(Next::Import) => return self.open_import(window, cx),
-            Some(Next::Select(id)) => self.selected = Some(id),
+            Some(Next::Select(choice)) => self.selected = Some(choice),
             None => {}
         }
-        let selected = self.selected_host(cx).map(|host| host.id);
-        if let Some(id) = selected
+        let is_there = self.selected_host(cx).is_some() || self.selected_workspace(cx).is_some();
+        if let Some(choice) = self.selected.filter(|_| is_there)
             && had_focus
         {
-            self.focus_host(id, window, cx);
+            self.focus_choice(choice, window, cx);
         }
         cx.notify();
     }
 
-    /// Gives the keyboard to the Host, or takes it to where the Host would be if the
-    /// filter hides it. In the filter, Enter would connect to another one.
-    fn focus_host(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        let is_shown = self.matching(cx).any(|host| host.id == id);
+    /// Gives the keyboard to the Host or the Workspace, or takes it to where that would be
+    /// if the filter hides it. In the filter, Enter would connect to another one.
+    fn focus_choice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let is_shown = match choice {
+            Choice::Host(id) => self.matching(cx).any(|host| host.id == id),
+            Choice::Workspace(id) => self.workspaces(cx).iter().any(|it| it.id == id),
+        };
         let focus = match is_shown {
-            true => self.focus_handle(id, true, cx),
+            true => self.focus_handle(choice, true, cx),
             false => self.results.clone(),
         };
         focus.focus(window, cx);
@@ -425,7 +458,7 @@ impl HostsArea {
         let Some(id) = first(&self.sections(cx)) else {
             return;
         };
-        if self.go_to(Next::Select(id), window, cx) {
+        if self.go_to(Next::Select(Choice::Host(id)), window, cx) {
             window.dispatch_action(Box::new(Run(Command::Connect(id))), cx);
         }
     }
@@ -443,7 +476,7 @@ impl HostsArea {
     /// Moves the keyboard from the filter to the Hosts, if there are any.
     fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tab_stop(&self.sections(cx)) {
-            Some(id) => self.focus_host(id, window, cx),
+            Some(id) => self.focus_choice(Choice::Host(id), window, cx),
             None => cx.propagate(),
         }
     }
@@ -457,7 +490,7 @@ impl HostsArea {
     /// The Host that Tab leads to: the selected one if it is shown.
     fn tab_stop(&self, sections: &[Section]) -> Option<HostId> {
         let mut hosts = sections.iter().flat_map(|section| &section.hosts);
-        let selected = hosts.find(|host| self.selected == Some(host.id));
+        let selected = hosts.find(|host| self.selected == Some(Choice::Host(host.id)));
         selected.map(|host| host.id).or(first(sections))
     }
 
@@ -490,6 +523,192 @@ impl HostsArea {
             yes: || Button::new("confirm-delete-host").danger().label("Delete"),
         };
         ask(question, delete, self.context.sessions.clone(), window, cx);
+    }
+
+    /// The Workspaces that match the filter. None of them has a Tag.
+    fn workspaces<'a>(&self, cx: &'a App) -> Vec<&'a Workspace> {
+        let filter = self.filter.field.read(cx);
+        match filter.chips().is_empty() {
+            true => {
+                let workspaces = self.context.workspaces.read(cx);
+                workspaces.matching(&filter.text(cx), cx)
+            }
+            false => Vec::new(),
+        }
+    }
+
+    pub(crate) fn rename_workspace(
+        &self,
+        id: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspaces = self.context.workspaces.clone();
+        let Some(shown) = workspaces.read(cx).get(id, cx).cloned() else {
+            return;
+        };
+        let renaming = Renaming {
+            from: shown.name.clone(),
+            check: name_problem,
+            // Several may have the same name.
+            find_other: |_, _, _, _| None,
+            merge_hint: "",
+            rename: move |to, cx: &mut App| {
+                let shown = shown.clone();
+                workspaces.update(cx, |workspaces, cx| {
+                    workspaces.rename(shown, to, cx).detach();
+                });
+            },
+        };
+        renaming.ask(&self.context, window, cx);
+    }
+
+    /// Moves the Workspace to the Trash and tells about it.
+    pub(crate) fn delete_workspace(&self, id: WorkspaceId, cx: &mut Context<Self>) {
+        let workspaces = self.context.workspaces.clone();
+        let Some(name) = workspaces.read(cx).get(id, cx).map(|it| it.name.clone()) else {
+            return;
+        };
+        let deletion = workspaces.update(cx, |workspaces, cx| workspaces.delete(id, cx));
+        self.deleted_notice.update(cx, |notice, cx| {
+            let restore = move |contents: &mut Contents| contents.restore_workspace(id);
+            notice.follow(name, deletion, restore, cx);
+        });
+    }
+
+    fn workspace_menu(
+        &self,
+        workspace: &Workspace,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let area = cx.weak_entity();
+        let id = workspace.id;
+        let menu = Button::new("workspace-menu")
+            .ghost()
+            .xsmall()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("Menu for {}", workspace.name))
+            .dropdown_menu(move |menu, _, _| {
+                let (rename, delete) = (area.clone(), area.clone());
+                menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+                    let area = rename.clone();
+                    // The menu closes first and gives the keyboard back.
+                    window.defer(cx, move |window, cx| {
+                        // The Area lives as long as the window.
+                        let _ = area.update(cx, |area, cx| area.rename_workspace(id, window, cx));
+                    });
+                }))
+                .item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
+                    let _ = delete.update(cx, |area, cx| area.delete_workspace(id, cx));
+                }))
+            });
+        div()
+            .flex_none()
+            // A double click on it must not open the Workspace.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(menu)
+    }
+
+    /// The Workspaces that match the filter, if there are any.
+    fn workspaces_zone(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let workspaces: Vec<_> = self.workspaces(cx).into_iter().cloned().collect();
+        let first = workspaces.first()?.id;
+        // Tab stops once, and the arrow keys lead to the others.
+        let is_selected = |it: &&Workspace| self.selected == Some(Choice::Workspace(it.id));
+        let tab_stop = workspaces
+            .iter()
+            .find(is_selected)
+            .map_or(first, |it| it.id);
+        let choices: Vec<_> = workspaces
+            .iter()
+            .map(|it| Choice::Workspace(it.id))
+            .collect();
+        let columns = self.columns.cards;
+        let elements: Vec<_> = workspaces
+            .into_iter()
+            .map(|workspace| {
+                let is_tab_stop = tab_stop == workspace.id;
+                self.workspace(&workspace, is_tab_stop, cx)
+            })
+            .collect();
+        let list = div()
+            .id("workspaces")
+            .role(Role::ListBox)
+            .aria_label("Workspaces")
+            .on_key_down(cx.listener(move |area, event, window, cx| {
+                let rows = choices.chunks(area.cards_in_row()).collect();
+                area.move_selection(event, rows, window, cx);
+            }))
+            .map(|list| match self.view {
+                HostsView::Cards => list.grid().grid_cols(columns as u16).gap(tokens::SPACE_M),
+                HostsView::List => list
+                    .flex()
+                    .flex_col()
+                    .child(ListHeader::new(&WORKSPACE_COLUMNS)),
+            })
+            .children(elements);
+        let zone = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(tokens::SPACE_L)
+            .child(SectionHeading::new("workspaces-heading", "Workspaces"))
+            .child(list);
+        Some(zone)
+    }
+
+    /// As a card or as a row.
+    fn workspace(
+        &mut self,
+        workspace: &Workspace,
+        is_tab_stop: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let choice = Choice::Workspace(workspace.id);
+        let focus = self.focus_handle(choice, is_tab_stop, cx);
+        let is_selected = self.selected == Some(choice);
+        let entry = EntryId::Workspace(workspace.id);
+        let marks = Marks {
+            has_conflict: self.context.vault.read(cx).has_conflict(entry),
+            ..Marks::default()
+        };
+        let label = marks.label(&workspace.name);
+        let terminals = self.context.workspaces.read(cx).terminals(workspace, cx);
+        let terminals = TruncatedText::new("terminals", terminals.join(", "));
+        let name = div()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_S)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(marks.beside(workspace.name.clone())),
+            )
+            .child(self.workspace_menu(workspace, cx));
+        let id = workspace_element_id(workspace.id);
+        let on_click = cx.listener(move |area, click, window, cx| {
+            area.choose(choice, click, window, cx);
+        });
+        match self.view {
+            HostsView::Cards => Card::new(id, label, &focus)
+                .selected(is_selected)
+                .child(name)
+                .child(
+                    div()
+                        .text_size(tokens::FONT_SIZE_S)
+                        .text_color(tokens::TEXT_MUTED)
+                        .child(terminals),
+                )
+                .on_click(on_click)
+                .into_any_element(),
+            HostsView::List => ListRow::new(id, label, &focus, &WORKSPACE_COLUMNS)
+                .selected(is_selected)
+                .child(name)
+                .child(terminals)
+                .on_click(on_click)
+                .into_any_element(),
+        }
     }
 
     fn ask_for_group_name(&self, group: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -576,6 +795,11 @@ impl HostsArea {
     ) -> impl IntoElement + use<> {
         let area = cx.weak_entity();
         let hosts = self.context.hosts.clone();
+        let marks = hosts
+            .read(cx)
+            .list(cx)
+            .filter(|host| host.group.as_deref() == Some(group));
+        let marks: Vec<_> = marks.map(|host| host.is_production).collect();
         let group = group.to_owned();
         Button::new(("group-menu", index))
             .ghost()
@@ -603,37 +827,62 @@ impl HostsArea {
                         hosts.update(cx, |hosts, cx| hosts.dissolve_group(group, cx).detach());
                     }
                 };
+                let mark_all = |title, is_production| {
+                    let (hosts, group) = (hosts.clone(), group.clone());
+                    PopupMenuItem::new(title).on_click(move |_, _, cx| {
+                        let group = group.clone();
+                        hosts.update(cx, |hosts, cx| {
+                            hosts.mark_group(group, is_production, cx).detach();
+                        });
+                    })
+                };
                 menu.item(PopupMenuItem::new("Rename").on_click(rename))
+                    .when(marks.contains(&false), |menu| {
+                        menu.item(mark_all("Mark all as production", true))
+                    })
+                    .when(marks.contains(&true), |menu| {
+                        menu.item(mark_all("Unmark all", false))
+                    })
                     .item(PopupMenuItem::new("Dissolve").on_click(dissolve))
             })
     }
 
-    /// Moves the selection and the keyboard from the focused Host to the one
-    /// that lies in the direction of the arrow key.
+    fn cards_in_row(&self) -> usize {
+        match self.view {
+            HostsView::Cards => self.columns.cards,
+            HostsView::List => 1,
+        }
+    }
+
+    fn move_in_hosts(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let sections = self.sections(cx).into_iter().map(|section| {
+            let hosts = section.hosts.iter();
+            hosts.map(|host| Choice::Host(host.id)).collect::<Vec<_>>()
+        });
+        let sections: Vec<_> = sections.collect();
+        let rows = sections.iter();
+        let rows = rows.flat_map(|section| section.chunks(self.cards_in_row()));
+        self.move_selection(event, rows.collect(), window, cx);
+    }
+
+    /// Moves the selection and the keyboard from what has it in one of the rows to what
+    /// lies in the direction of the arrow key.
     fn move_selection(
         &mut self,
         event: &KeyDownEvent,
+        rows: Vec<&[Choice]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let columns = match self.view {
-            HostsView::Cards => self.columns.cards,
-            HostsView::List => 1,
-        };
-        let sections = self.sections(cx);
-        let rows: Vec<&[Host]> = sections
-            .iter()
-            .flat_map(|section| section.hosts.chunks(columns))
-            .collect();
-        let is_focused = |host: &Host| {
-            let focus = self.focus.get(&host.id);
+        let is_focused = |choice: &Choice| {
+            let focus = self.focus.get(choice);
             focus.is_some_and(|focus| focus.is_focused(window))
         };
-        let position = rows.iter().enumerate().find_map(|(row, hosts)| {
-            let column = hosts.iter().position(is_focused)?;
+        let position = rows.iter().enumerate().find_map(|(row, choices)| {
+            let column = choices.iter().position(is_focused)?;
             Some((row, column))
         });
         let Some((row, column)) = position else {
@@ -653,42 +902,46 @@ impl HostsArea {
             "left" | "right" => (row, column),
             _ => return,
         };
-        let id = rows[row][column.min(rows[row].len() - 1)].id;
-        if self.go_to(Next::Select(id), window, cx) {
-            self.focus_host(id, window, cx);
+        let choice = rows[row][column.min(rows[row].len() - 1)];
+        if self.go_to(Next::Select(choice), window, cx) {
+            self.focus_choice(choice, window, cx);
         }
         cx.stop_propagation();
     }
 
-    /// The keyboard stays with the Host when the view changes.
-    fn focus_handle(&mut self, id: HostId, is_tab_stop: bool, cx: &mut App) -> FocusHandle {
-        let focus = self.focus.entry(id);
+    /// The keyboard stays with the choice when the view changes.
+    fn focus_handle(&mut self, choice: Choice, is_tab_stop: bool, cx: &mut App) -> FocusHandle {
+        let focus = self.focus.entry(choice);
         let focus = focus.or_insert_with(|| cx.focus_handle());
         focus.clone().tab_stop(is_tab_stop)
     }
 
-    /// Selects the Host, or connects to it for a double click or Enter.
+    /// Selects this. A double click or Enter connects to the Host or opens the Workspace.
     fn choose(
         &mut self,
-        id: HostId,
+        choice: Choice,
         click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if click.click_count() <= 1 {
-            self.clicked = Some(id);
-        } else if self.clicked != Some(id) {
+            self.clicked = Some(choice);
+        } else if self.clicked != Some(choice) {
             return;
         }
-        if !self.go_to(Next::Select(id), window, cx) {
+        if !self.go_to(Next::Select(choice), window, cx) {
             return;
         }
-        let connects = match click {
+        let opens = match click {
             ClickEvent::Keyboard(click) => click.button == KeyboardButton::Enter,
             _ => click.click_count() == 2,
         };
-        if connects {
-            window.dispatch_action(Box::new(Run(Command::Connect(id))), cx);
+        if opens {
+            let command = match choice {
+                Choice::Host(id) => Command::Connect(id),
+                Choice::Workspace(id) => Command::OpenWorkspace(id),
+            };
+            window.dispatch_action(Box::new(Run(command)), cx);
         }
     }
 
@@ -710,14 +963,17 @@ impl HostsArea {
         cx: &mut Context<Self>,
     ) -> Card {
         let id = host.id;
-        let focus = self.focus_handle(id, is_tab_stop, cx);
+        let choice = Choice::Host(id);
+        let focus = self.focus_handle(choice, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
-        let has_conflict = self.has_conflict(id, cx);
-        let label = label_with_marks(&host.name, has_conflict);
-        let is_live = self.is_live(id, cx);
-        Card::new(host_element_id(id), label, &focus)
-            .selected(self.selected == Some(host.id))
-            .child(name_with_marks(host.name.clone(), is_live, has_conflict))
+        let marks = Marks {
+            is_live: self.is_live(id, cx),
+            production: production_mark(id, hosts, cx),
+            has_conflict: self.has_conflict(id, cx),
+        };
+        Card::new(host_element_id(id), marks.label(&host.name), &focus)
+            .selected(self.selected == Some(choice))
+            .child(marks.beside(host.name.clone()))
             .child(
                 div()
                     .text_size(tokens::FONT_SIZE_S)
@@ -727,33 +983,38 @@ impl HostsArea {
             // All cards are equally high, whatever Tags their Hosts have.
             .when(has_tags, |card| card.child(tag_row(&host, cx)))
             .on_click(cx.listener(move |area, click, window, cx| {
-                area.choose(id, click, window, cx);
+                area.choose(choice, click, window, cx);
             }))
     }
 
     fn row(&mut self, host: Host, is_tab_stop: bool, cx: &mut Context<Self>) -> ListRow {
         let id = host.id;
-        let focus = self.focus_handle(id, is_tab_stop, cx);
+        let choice = Choice::Host(id);
+        let focus = self.focus_handle(choice, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
         let is_live = self.is_live(host.id, cx);
         let last_used = match is_live {
             true => "Live".to_owned(),
             false => last_used(host.last_used),
         };
-        let has_conflict = self.has_conflict(id, cx);
+        let marks = Marks {
+            is_live,
+            production: production_mark(id, hosts, cx).map(ProductionMark::short),
+            has_conflict: self.has_conflict(id, cx),
+        };
         ListRow::new(
             host_element_id(id),
-            label_with_marks(&host.name, has_conflict),
+            marks.label(&host.name),
             &focus,
             &LIST_COLUMNS,
         )
-        .selected(self.selected == Some(host.id))
+        .selected(self.selected == Some(choice))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(tokens::SPACE_S)
-                .child(name_with_marks(host.name.clone(), is_live, has_conflict))
+                .child(marks.beside(host.name.clone()))
                 .when(!host.tags.is_empty(), |cell| {
                     cell.child(
                         div()
@@ -772,7 +1033,7 @@ impl HostsArea {
                 .child(TruncatedText::new("last-used", last_used)),
         )
         .on_click(cx.listener(move |area, click, window, cx| {
-            area.choose(id, click, window, cx);
+            area.choose(choice, click, window, cx);
         }))
     }
 
@@ -827,7 +1088,7 @@ impl HostsArea {
             .id("hosts")
             .role(Role::ListBox)
             .aria_label("All hosts")
-            .on_key_down(cx.listener(Self::move_selection))
+            .on_key_down(cx.listener(Self::move_in_hosts))
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XL)
@@ -885,8 +1146,8 @@ impl HostsArea {
     /// The connected Sessions in the order of their tabs, if there are any.
     fn live(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let sessions = &self.context.sessions;
-        let tabs = sessions.read(cx).live(cx);
-        let tiles = tabs.filter_map(|tab| monitor_tile(tab, sessions, cx));
+        let live = sessions.read(cx).live(cx);
+        let tiles = live.filter_map(|pane| monitor_tile(pane, sessions, cx));
         let tiles: Vec<_> = match self.view {
             HostsView::Cards => tiles.collect(),
             HostsView::List => tiles.map(MonitorTile::compact).collect(),
@@ -1002,32 +1263,45 @@ fn tag_row(host: &Host, cx: &Context<HostsArea>) -> TagRow {
     TagRow::new(&host.tags, chips.map(IntoElement::into_any_element))
 }
 
-/// What assistive technologies read about a card or a row.
-pub(crate) fn label_with_marks(name: &str, has_conflict: bool) -> String {
-    match has_conflict {
-        true => format!("{name}, has a conflict"),
-        false => name.to_owned(),
+/// What stands beside the name of an entry.
+#[derive(Default)]
+pub(crate) struct Marks {
+    /// Whether a Session is connected.
+    pub is_live: bool,
+    pub production: Option<ProductionMark>,
+    /// Whether two devices disagree.
+    pub has_conflict: bool,
+}
+
+impl Marks {
+    /// The name for assistive technologies.
+    pub fn label(&self, name: &str) -> String {
+        let production = self.production.as_ref().map(|_| ", production");
+        let conflict = self.has_conflict.then_some(", has a conflict");
+        let marks = [production, conflict].into_iter().flatten();
+        iter::once(name).chain(marks).collect()
+    }
+
+    pub fn beside(self, name: String) -> impl IntoElement + use<> {
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_S)
+            .font_weight(FontWeight::MEDIUM)
+            .when(self.is_live, |name| name.child(LiveDot::new("live")))
+            .child(TruncatedText::new("name", name))
+            .children(self.production)
+            .when(self.has_conflict, |name| {
+                name.child(ConflictMark::new("conflict"))
+            })
     }
 }
 
-/// The name of an entry, with a mark while a Session is connected and one as long as
-/// two devices disagree.
-pub(crate) fn name_with_marks(
-    name: String,
-    is_live: bool,
-    has_conflict: bool,
-) -> impl IntoElement + use<> {
-    div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(tokens::SPACE_S)
-        .font_weight(FontWeight::MEDIUM)
-        .when(is_live, |name| name.child(LiveDot::new("live")))
-        .child(TruncatedText::new("name", name))
-        .when(has_conflict, |name| {
-            name.child(ConflictMark::new("conflict"))
-        })
+/// The mark of the Host, if the user has marked it.
+pub(crate) fn production_mark(id: HostId, hosts: &Hosts, cx: &App) -> Option<ProductionMark> {
+    let is_production = hosts.is_production(id, cx);
+    is_production.then(|| ProductionMark::new("production"))
 }
 
 impl Columns {
@@ -1084,6 +1358,7 @@ impl Render for HostsArea {
             .flex_col()
             .gap(tokens::SPACE_XL)
             .children(self.live(cx))
+            .children(self.workspaces_zone(cx))
             .child(
                 div()
                     .flex_grow(1.)

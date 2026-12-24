@@ -103,6 +103,23 @@ pub(crate) fn route<'a>(
     error.map_or(Ok(hosts), Err)
 }
 
+/// Where a way goes along: the address in lower case, the port and the user.
+pub(crate) type Leg = (String, u16, String);
+
+/// The Host and its Jump Hosts without their IDs, which joining a sync may replace. `None`
+/// if one of them is missing: the rest may lead to another machine.
+pub(crate) fn way(contents: &Contents, host: &Host) -> Option<Vec<Leg>> {
+    let (hosts, None) = follow(contents, host) else {
+        return None;
+    };
+    let legs = hosts.into_iter().map(|host| {
+        let login = contents.login(host);
+        let user = login.map(|login| login.user.clone()).unwrap_or_default();
+        (host.address.to_lowercase(), host.port, user)
+    });
+    Some(legs.collect())
+}
+
 /// Those over which a way to the Host can lead, or `None` for a new Host.
 pub(crate) fn jump_host_choices(contents: &Contents, id: Option<HostId>) -> Vec<&Host> {
     let hosts = contents.hosts.iter();
@@ -168,7 +185,8 @@ pub(crate) fn sentences(sentences: [Option<String>; 2]) -> Option<String> {
 /// Tells before a Host is deleted which Port Forwards need it. `remedy` is what helps
 /// then. `None` if there are none.
 pub(crate) fn cannot_start(forwards: &[PortForward], host: &str, remedy: &str) -> Option<String> {
-    let names = enumeration(forwards.iter().map(|forward| forward.name.as_str()))?;
+    let names: Vec<_> = forwards.iter().map(|it| it.name.as_str()).collect();
+    let names = name_list(&names)?;
     let (forwards, need) = match forwards.len() {
         1 => ("forward", "needs"),
         _ => ("forwards", "need"),
@@ -178,24 +196,11 @@ pub(crate) fn cannot_start(forwards: &[PortForward], host: &str, remedy: &str) -
     ))
 }
 
-/// The first names and the number of the others. `None` if there are none.
-fn enumeration<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> Option<String> {
-    let count = names.len();
-    let mut names: Vec<_> = names.take(NAMED_DEPENDENTS).collect();
-    let more = match count - names.len() {
-        0 => names.pop()?.to_owned(),
-        more => format!("{more} more"),
-    };
-    Some(match names.is_empty() {
-        true => more,
-        false => format!("{} and {more}", names.join(", ")),
-    })
-}
-
 /// Tells before a Host is deleted who cannot connect without it. `remedy` is what
 /// helps then. `None` if nobody depends on it.
 pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Option<String> {
-    let names = enumeration(dependents.iter().map(|host| host.name.as_str()))?;
+    let names: Vec<_> = dependents.iter().map(|host| host.name.as_str()).collect();
+    let names = name_list(&names)?;
     let (connect, they) = match dependents.len() {
         1 => ("connects", "It"),
         _ => ("connect", "They"),
@@ -205,7 +210,20 @@ pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Opt
     ))
 }
 
-const NAMED_DEPENDENTS: usize = 5;
+const NAMED_IN_LIST: usize = 5;
+
+/// The names in a sentence, but not all of many. `None` without any.
+pub(crate) fn name_list(names: &[&str]) -> Option<String> {
+    let mut named: Vec<_> = names.iter().copied().take(NAMED_IN_LIST).collect();
+    let last = match names.len() - named.len() {
+        0 => named.pop()?.to_owned(),
+        more => format!("{more} more"),
+    };
+    Some(match named.is_empty() {
+        true => last,
+        false => format!("{} and {last}", named.join(", ")),
+    })
+}
 
 /// Between two Hosts on a way.
 pub(crate) const ARROW: &str = " → ";

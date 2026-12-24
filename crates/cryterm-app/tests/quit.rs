@@ -118,7 +118,7 @@ async fn asks_about_sessions_and_a_form_at_once(cx: &mut TestAppContext) {
     assert_eq!(window.dialogs(), ["Close 1 session?"]);
     assert!(window.accessibility_tree().contains(UNSAVED_HOST));
     // The form is left to ask about when the session has ended.
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
     window.click("close-sessions");
@@ -213,7 +213,7 @@ async fn says_goodbye_in_every_session_after_the_confirmation(cx: &mut TestAppCo
     window.wait_for_state(SessionState::Connected);
     window.press_close_button();
     assert_eq!(window.dialogs(), ["Close 2 sessions?"]);
-    window.tab = None;
+    window.session = None;
     window.click("close-sessions");
     assert!(!window.is_open());
     host.wait_for_log(before, "Received disconnect from", 2);
@@ -342,7 +342,7 @@ async fn counts_the_sessions_that_are_connected_now(cx: &mut TestAppContext) {
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
     assert_eq!(window.dialogs(), ["Close 2 sessions?"]);
-    window.sessions(|sessions, _, cx| sessions.tabs()[1].read(cx).disconnect());
+    window.disconnect(2);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Close 1 session?"]);
 }
@@ -354,7 +354,7 @@ async fn takes_the_question_back_when_no_session_is_left(cx: &mut TestAppContext
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     window.press_quit();
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert!(window.dialogs().is_empty());
     assert!(window.is_open());
@@ -379,9 +379,9 @@ async fn trusts_no_host_when_the_last_session_ends(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
 
     window.look_at(1);
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
-    window.tab = None;
+    window.session = None;
     window.press("tab");
     window.press("enter");
     assert!(!window.is_open());
@@ -400,7 +400,7 @@ async fn asks_about_quitting_before_the_host_key(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.press_quit();
     window.look_at(1);
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Trust this host?", "Quit CryTerm?"]);
 
@@ -503,12 +503,23 @@ async fn shows_the_commands_in_the_menu_of_macos(cx: &mut TestAppContext) {
     let commands = [
         "Open command palette cmd-k",
         "New session",
+        "New local shell cmd-t",
         "Open another session",
         "New host",
         "Import hosts",
         "New port forward",
         "Answer key request",
-        "Close tab cmd-w",
+        "Split right cmd-d",
+        "Split below cmd-shift-d",
+        "Go to terminal left alt-cmd-left",
+        "Go to terminal right alt-cmd-right",
+        "Go to terminal above alt-cmd-up",
+        "Go to terminal below alt-cmd-down",
+        "Toggle focus mode cmd-shift-m",
+        "Toggle broadcast cmd-shift-i",
+        "Save workspace cmd-s",
+        "Close terminal cmd-w",
+        "Close tab",
         "Toggle side panel cmd-b",
         "Lock vault cmd-l",
     ];
@@ -562,9 +573,19 @@ async fn asks_before_it_stops_port_forwards(cx: &mut TestAppContext) {
     assert_eq!(window.dialogs(), [title]);
     assert_eq!(window.label("close-sessions").unwrap(), "Close all");
 
+    window.press("escape");
+
+    window.sessions(|sessions, window, cx| sessions.open_shell(window, cx));
+    window.wait_until("the shell runs", |window| {
+        window.label("terminal-state").as_deref() == Some("Running")
+    });
+    window.press_quit();
+    let title = "Close 1 session and 1 local shell and stop 2 port forwards?";
+    assert_eq!(window.dialogs(), [title]);
+
     host.set_online(false);
     window.wait_until("the session is over", |window| {
-        window.dialogs() == ["Stop 2 port forwards?"]
+        window.dialogs() == ["Close 1 local shell and stop 2 port forwards?"]
     });
     window.click("close-sessions");
     assert!(!window.is_open());

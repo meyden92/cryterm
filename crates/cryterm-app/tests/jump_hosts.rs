@@ -451,9 +451,7 @@ async fn tells_hosts_at_the_same_address_apart(cx: &mut TestAppContext) {
     });
     inners[1].hang_up();
     window.click_tab(4);
-    window.wait_until("the session is over", |window| {
-        matches!(window.state(), SessionState::Ended(_))
-    });
+    window.wait_for_state(SessionState::WaitingToReconnect);
     window.click("reconnect");
     let logins = inners[0].received().len();
     trust(&mut window);

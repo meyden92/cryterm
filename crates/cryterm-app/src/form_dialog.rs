@@ -1,7 +1,7 @@
 //! Dialogs in which the user fills in something.
 
 use gpui_kit::{
-    App, DismissEvent, Entity, EventEmitter, Render, SharedString, Window,
+    App, DismissEvent, Entity, EventEmitter, Pixels, Render, SharedString, Window,
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
@@ -16,6 +16,9 @@ use crate::Sessions;
 /// [`DismissEvent`], and is gone together with it: that is how what has been
 /// typed disappears when the Vault locks.
 pub(crate) trait DialogForm: Render + EventEmitter<DismissEvent> {
+    /// Where the usual one is too narrow. A small window makes it narrower.
+    const WIDTH: Option<Pixels> = None;
+
     /// Runs for Enter and for the main button.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
@@ -47,7 +50,7 @@ pub(crate) fn open_form<F: DialogForm>(
     window
         .subscribe(&form, cx, move |_, _: &DismissEvent, window, cx| {
             window.close_dialog_by_id(dialog, cx);
-            sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+            sessions.update(cx, |sessions, cx| sessions.review_questions(window, cx));
         })
         .detach();
 }
@@ -77,6 +80,7 @@ pub(crate) fn open_form_dialog<F: DialogForm>(
         let (escape, other_click) = (cancel(), cancel());
         dialog
             .title(title.clone())
+            .when_some(F::WIDTH, |dialog, width| dialog.w(width))
             // An animated exit would go on above the lock screen.
             .entrance(DialogEntrance::None)
             .close_button(false)

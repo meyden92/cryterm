@@ -15,6 +15,7 @@ use crate::{
     first_click::first_click,
     forward_activity::activity_details,
     forwarding_area::ForwardingArea,
+    hosts_area::production_mark,
     port_forwards::{destination, kind, listens_on},
     side_panel::sections,
 };
@@ -138,10 +139,17 @@ pub(crate) fn port_forward_details(
                 .flex()
                 .flex_col()
                 .gap(tokens::SPACE_XS)
-                .child(SectionHeading::new(
-                    "side-panel-port-forward",
-                    forward.name.clone(),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(tokens::SPACE_S)
+                        .child(div().flex_1().min_w_0().child(SectionHeading::new(
+                            "side-panel-port-forward",
+                            forward.name.clone(),
+                        )))
+                        .children(production_mark(forward.host, context.hosts.read(cx), cx)),
+                )
                 .child(state_section(forward.id, forwards, cx)),
         )
         .child(run_buttons(forward.id, context, cx))

@@ -6,6 +6,8 @@ use cryterm_vault::{
 };
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Subscription, Task, WeakEntity};
 
+use cryterm_terminal::TerminalSettings;
+
 use crate::{
     KnownHosts, QuickTarget, VaultState,
     disputed_way::{DisputedWay, Goal, disputed_way},
@@ -14,7 +16,8 @@ use crate::{
     login_dialog::SavePlace,
     login_form::LoginChange,
     login_owner::LoginOwner,
-    route::{self, Obstacle, RouteError, Waypoint},
+    route::{self, Leg, Obstacle, RouteError, Waypoint},
+    terminal_settings::for_terminal,
 };
 
 pub(crate) const DEFAULT_PORT: u16 = 22;
@@ -41,6 +44,9 @@ pub(crate) fn contains_words<'a>(text: &str, details: impl Iterator<Item = &'a s
 const TAG_MAX_LENGTH: usize = 50;
 /// What stands between two Tags.
 pub(crate) const TAG_SEPARATORS: [char; 3] = [',', '\n', '\r'];
+
+/// What the search finds a production Host by, as its mark says it.
+pub(crate) const PRODUCTION: &str = "Production";
 
 /// All Hosts in the open Vault that the user can choose from, which leaves out
 /// those in the Trash. The window tells if a change cannot be written.
@@ -86,6 +92,12 @@ impl Hosts {
         self.list(cx).find(|host| host.id == id)
     }
 
+    /// The Host, and be it in the Trash.
+    pub(crate) fn find<'a>(&self, id: HostId, cx: &'a App) -> Option<&'a Host> {
+        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
+        hosts.find(|host| host.id == id)
+    }
+
     /// The only Host with this name, if the target may be one, or else the only one that
     /// is reached there by this user.
     pub(crate) fn for_target<'a>(&self, target: &QuickTarget, cx: &'a App) -> Option<&'a Host> {
@@ -115,15 +127,77 @@ impl Hosts {
 
     /// Whether the Host is in the Vault, and be it in the Trash.
     pub(crate) fn is_known(&self, id: HostId, cx: &App) -> bool {
-        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
-        hosts.any(|host| host.id == id)
+        self.find(id, cx).is_some()
+    }
+
+    /// The Host in the Vault that is meant by this one: itself, or else one that is
+    /// reached in the same way by the same user.
+    pub(crate) fn saved_as(&self, host: &Host, cx: &App) -> Option<HostId> {
+        if self.is_known(host.id, cx) {
+            return Some(host.id);
+        }
+        let same = self
+            .list(cx)
+            .find(|other| self.is_same_way(other, host, cx));
+        same.map(|host| host.id)
+    }
+
+    /// The Hosts that lead there, for one that has got another ID.
+    pub(crate) fn at_the_end_of<'a>(
+        &self,
+        way: &[Leg],
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a Host> {
+        self.contents(cx).into_iter().flat_map(move |contents| {
+            let hosts = self.list(cx);
+            hosts.filter(move |host| route::way(contents, host).is_some_and(|it| it == way))
+        })
+    }
+
+    /// See [`route::way`]. `None` also for a Host that is not in the Vault.
+    pub(crate) fn way_to(&self, id: HostId, cx: &App) -> Option<Vec<Leg>> {
+        let contents = self.contents(cx)?;
+        self.find(id, cx)
+            .and_then(|host| route::way(contents, host))
+    }
+
+    /// Whether both lead to the same address for the same user.
+    pub(crate) fn is_same_way(&self, host: &Host, other: &Host, cx: &App) -> bool {
+        let user = self.user(other, cx);
+        self.contents(cx).is_some_and(|contents| {
+            host.jump_host == other.jump_host
+                && is_reached_at(contents, host, &other.address, other.port, &user)
+        })
     }
 
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
     /// for a while. One that is gone stays as it was.
     pub(crate) fn current<'a>(&self, host: &'a Host, cx: &'a App) -> &'a Host {
-        let mut hosts = self.contents(cx).into_iter().flat_map(|c| &c.hosts);
-        hosts.find(|known| known.id == host.id).unwrap_or(host)
+        self.find(host.id, cx).unwrap_or(host)
+    }
+
+    /// Whether the user has marked the Host. One that is not saved never is.
+    pub fn is_production(&self, id: HostId, cx: &App) -> bool {
+        self.find(id, cx).is_some_and(|host| host.is_production)
+    }
+
+    /// What the user wants to be asked about on production Hosts, besides what CryTerm
+    /// always asks about.
+    pub(crate) fn risky_patterns<'a>(&self, cx: &'a App) -> &'a [String] {
+        let contents = self.contents(cx);
+        contents.map_or(&[], |contents| &contents.risky_patterns)
+    }
+
+    /// How the terminal of this Host looks and behaves now, or that of anything else. A
+    /// Host that is not in the Vault still has its own values. `None` while the Vault is
+    /// locked.
+    pub fn terminal_settings(&self, host: Option<&Host>, cx: &App) -> Option<TerminalSettings> {
+        let contents = self.contents(cx)?;
+        let settings = match host {
+            Some(host) => contents.terminal_settings(self.current(host, cx)),
+            None => contents.terminal.clone(),
+        };
+        Some(for_terminal(&settings, cx))
     }
 
     /// The Hosts that contain every word of the text, each in any of their details,
@@ -146,7 +220,8 @@ impl Hosts {
             let details = [&host.name, &host.address, &host.notes].into_iter();
             let details = details.chain(login.map(|login| &login.user));
             let details = details.chain(&host.group).chain(&host.tags);
-            contains_words(&text, details.map(String::as_str))
+            let mark = host.is_production.then_some(PRODUCTION);
+            contains_words(&text, details.map(String::as_str).chain(mark))
         })
     }
 
@@ -343,7 +418,7 @@ impl Hosts {
         let add = |vault: &mut Vault| {
             own_login.seal(vault).apply_to_own(&mut host);
             vault.change(|contents| {
-                leave_out_missing_keys(&mut host, contents);
+                leave_out_what_is_missing(&mut host, contents);
                 let id = host.id;
                 contents.hosts.push(host);
                 spell_tags_like_others(contents, id);
@@ -353,18 +428,8 @@ impl Hosts {
     }
 
     /// Adds a Host with which a Session goes on already, unless it is there.
-    pub(crate) fn save(
-        &self,
-        mut host: Host,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<(), VaultError>> {
-        let save = move |contents: &mut Contents| {
-            if !contents.hosts.iter().any(|other| other.id == host.id) {
-                leave_out_missing_keys(&mut host, contents);
-                contents.hosts.push(host);
-            }
-        };
-        self.change(save, cx)
+    pub(crate) fn save(&self, host: Host, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        self.change(|contents| add_missing_host(host, contents), cx)
     }
 
     /// Saves what the user has made of the Host that they were `shown`. `update`
@@ -427,7 +492,7 @@ impl Hosts {
             update(&mut host);
             own_login.apply_to_own(&mut host);
             vault.change(|contents| {
-                leave_out_missing_keys(&mut host, contents);
+                leave_out_what_is_missing(&mut host, contents);
                 contents.hosts.push(host);
                 spell_tags_like_others(contents, id);
             })
@@ -497,7 +562,7 @@ impl Hosts {
         to: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change_group(from, Some(to), cx)
+        self.change_group(from, move |host| host.group = Some(to.clone()), cx)
     }
 
     /// Leaves the Hosts of the Group without one.
@@ -506,7 +571,18 @@ impl Hosts {
         name: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
-        self.change_group(name, None, cx)
+        self.change_group(name, |host| host.group = None, cx)
+    }
+
+    /// Marks all Hosts of the Group as production or none of them.
+    pub fn mark_group(
+        &self,
+        name: String,
+        is_production: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        let mark = move |host: &mut Host| host.is_production = is_production;
+        self.change_group(name, mark, cx)
     }
 
     /// Joins the Tag with the one that has the new name already, if there is one.
@@ -562,15 +638,14 @@ impl Hosts {
     /// with them.
     fn change_group(
         &self,
-        from: String,
-        to: Option<String>,
+        name: String,
+        change: impl Fn(&mut Host) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
         let change = move |contents: &mut Contents| {
             let hosts = contents.hosts.iter_mut();
-            for host in hosts.filter(|host| host.group.as_ref() == Some(&from)) {
-                host.group.clone_from(&to);
-            }
+            let hosts = hosts.filter(|host| host.group.as_ref() == Some(&name));
+            hosts.for_each(change);
         };
         self.change(change, cx)
     }
@@ -646,7 +721,7 @@ fn update_host(id: HostId, update: impl FnOnce(&mut Host)) -> impl FnOnce(&mut C
         if let Some(position) = contents.hosts.iter().position(|host| host.id == id) {
             let mut host = contents.hosts[position].clone();
             update(&mut host);
-            leave_out_missing_keys(&mut host, contents);
+            leave_out_what_is_missing(&mut host, contents);
             contents.hosts[position] = host;
         }
     }
@@ -703,12 +778,27 @@ fn spell_tags_like_others(contents: &mut Contents, id: HostId) {
     }
 }
 
-fn leave_out_missing_keys(host: &mut Host, contents: &Contents) {
-    if let HostLogin::Own(login) = &mut host.login {
-        leave_out_missing_key(login, contents);
+fn leave_out_what_is_missing(host: &mut Host, contents: &Contents) {
+    match &mut host.login {
+        HostLogin::Own(login) => leave_out_missing_key(login, contents),
+        HostLogin::Identity(id) => {
+            if !contents.identities.iter().any(|other| other.id == *id) {
+                host.login = blank_host().login;
+            }
+        }
     }
     let is_there = |id: &KeyId| contents.keys.iter().any(|key| key.id == *id);
     host.forwarded_keys.retain(is_there);
+}
+
+/// See [`Hosts::save`].
+pub(crate) fn add_missing_host(mut host: Host, contents: &mut Contents) {
+    if !contents.hosts.iter().any(|other| other.id == host.id) {
+        leave_out_what_is_missing(&mut host, contents);
+        // It may have been in the Trash before it was gone for good.
+        host.deleted_at = None;
+        contents.hosts.push(host);
+    }
 }
 
 /// The user may have deleted the key for good after choosing it.

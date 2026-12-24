@@ -37,8 +37,9 @@ async fn take_all_places(window: &mut Window<'_>) -> Vec<Place> {
 
 fn states(window: &mut Window) -> Vec<SessionState> {
     window.sessions(|sessions, _, cx| {
-        let tabs = sessions.tabs().iter();
-        tabs.map(|tab| tab.read(cx).state()).collect()
+        let panes = sessions.terminals(cx);
+        let sessions = panes.filter_map(|pane| pane.session());
+        sessions.map(|session| session.read(cx).state()).collect()
     })
 }
 
@@ -160,7 +161,10 @@ async fn connects_to_the_host_as_it_is_after_the_queue(cx: &mut TestAppContext) 
     });
     drop(places);
     window.wait_for_state(SessionState::AwaitingHostKey);
-    let shown = window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).host().port);
+    let shown = window.sessions(|sessions, _, cx| {
+        let pane = sessions.terminals(cx).next().unwrap();
+        pane.session().unwrap().read(cx).host().port
+    });
     assert_eq!(shown, port);
 }
 

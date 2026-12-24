@@ -64,6 +64,7 @@ pub fn options(port: u16, key: &Path) -> SessionOptions {
             pixel_width: 0,
             pixel_height: 0,
         },
+        erase: 0x08,
         timings: SessionTimings::default(),
     }
 }

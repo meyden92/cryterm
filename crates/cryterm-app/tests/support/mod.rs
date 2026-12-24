@@ -8,6 +8,7 @@ pub mod login_host;
 pub mod network;
 pub mod quick_unlock;
 pub mod session;
+pub mod splits;
 pub mod sync;
 pub mod test_host;
 pub mod vault_host;

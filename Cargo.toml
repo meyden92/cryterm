@@ -26,6 +26,7 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "chach
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 keyring = "4.2"
 keyring-core = "1.1"
+portable-pty = "0.9"
 reqwest = { version = "0.13", default-features = false }
 ring = "0.17"
 russh = { version = "=0.66.2", default-features = false, features = ["cipher-aes-gcm", "kex-mlkem", "key-ecdsa", "key-rsa", "ring"] }

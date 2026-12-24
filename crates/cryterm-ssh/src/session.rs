@@ -49,6 +49,9 @@ pub struct SessionOptions {
     /// without any.
     pub forwarded_keys: Vec<PublicKey>,
     pub size: WindowSize,
+    /// The character that the terminal sends for Backspace. Without it, the Host
+    /// takes what it is used to, and the other one appears instead of deleting.
+    pub erase: u8,
     pub timings: SessionTimings,
 }
 
@@ -362,7 +365,7 @@ async fn connect(
     let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());
     let forwards_agent = agent.is_some();
     let shell = async |target: &Handle<Client>| {
-        let shell = start_shell(target, forwards_agent, wishes).await;
+        let shell = start_shell(target, forwards_agent, options.erase, wishes).await;
         shell.map_err(|error| match error {
             russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied => {
                 tracing::warn!(%error, "the host refuses the shell");
@@ -391,6 +394,7 @@ fn lost(error: russh::Error) -> EndReason {
 async fn start_shell(
     connection: &Handle<Client>,
     forwards_agent: bool,
+    erase: u8,
     wishes: &watch::Receiver<Wishes>,
 ) -> Result<Shell, russh::Error> {
     let mut channel = connection.channel_open_session().await?;
@@ -406,7 +410,7 @@ async fn start_shell(
             size.rows.into(),
             size.pixel_width.into(),
             size.pixel_height.into(),
-            &[(Pty::IUTF8, 1)],
+            &[(Pty::IUTF8, 1), (Pty::VERASE, erase.into())],
         )
         .await?;
     channel.request_shell(true).await?;

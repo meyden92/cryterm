@@ -1,8 +1,8 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
 use cryterm_terminal::MonitorElement;
-use cryterm_ui::{TruncatedText, tokens};
-use cryterm_vault::SshKey;
+use cryterm_ui::{ProductionMark, TruncatedText, tokens};
+use cryterm_vault::{Host, Side, SshKey};
 use gpui_kit::{
     AnyElement, App, AppContext, Entity, Focusable, FontWeight, IntoElement, Keystroke, Pixels,
     Role, SharedString, TestSupportExt, WeakEntity, Window,
@@ -20,8 +20,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    AREAS, AppWindow, COMMANDS, Command, Hosts, PortForwards, QuickTarget, Run, SessionTab,
-    Sessions, history_section::rule_text, parse_quick_target, quick_target::user_at_address,
+    AREAS, AppWindow, COMMANDS, Command, Hosts, PaneTarget, PortForwards, QuickTarget, Run,
+    SessionPane, Sessions, TerminalPane, Workspaces, history_section::rule_text, hosts::PRODUCTION,
+    parse_quick_target, quick_target::user_at_address,
 };
 
 const WIDTH: Pixels = px(600.);
@@ -38,7 +39,7 @@ pub(crate) const PLACEHOLDER: &str = "Find a host or run a command";
 enum Mark {
     Icon(IconName),
     /// The monitor of the Session, or an icon while it is not connected.
-    Session(WeakEntity<SessionTab>),
+    Session(WeakEntity<SessionPane>),
 }
 
 /// What the end of a row shows.
@@ -54,7 +55,14 @@ pub(crate) struct Offer {
     pub placeholder: &'static str,
     pub nothing_found: SharedString,
     /// Set if the search field also takes a target of Quick Connect.
-    pub quick_connect: Option<Entity<Hosts>>,
+    pub quick_connect: Option<QuickConnect>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QuickConnect {
+    pub hosts: Entity<Hosts>,
+    /// Where the terminal comes beside the active one, instead of into a new tab.
+    pub side: Option<Side>,
 }
 
 /// The entry of Quick Connect, or an empty group.
@@ -117,10 +125,10 @@ pub(crate) fn open(
                 }
             });
         let list = match offer.quick_connect.clone() {
-            Some(hosts) => {
+            Some(QuickConnect { hosts, side }) => {
                 let (quick_entry, state) = (quick_entry.clone(), state.downgrade());
                 list.on_query(move |text, window, cx| {
-                    let entry = quick_connect(text, hosts.read(cx), cx);
+                    let entry = quick_connect(text, side, hosts.read(cx), cx);
                     if entry.is_new {
                         // Until it is selected, Enter must not run what the search has
                         // found, such as another Host. Fails when the palette is gone.
@@ -175,7 +183,7 @@ pub(crate) fn open(
     })
 }
 
-fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
+fn quick_connect(text: &str, side: Option<Side>, hosts: &Hosts, cx: &App) -> QuickEntry {
     // The search has to find the entry by whatever the user has typed.
     let found_by = [SharedString::from(text.trim().to_owned())];
     match parse_quick_target(text) {
@@ -189,9 +197,10 @@ fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
             let entry = Entry {
                 title: format!("Connect to {place}").into(),
                 keywords: found_by.into(),
+                is_production: host.is_some_and(|host| host.is_production),
                 mark: Mark::Icon(IconName::SquareTerminal),
                 hint: host.map(|host| Hint::Text(SharedString::from(&host.name))),
-                command: Command::QuickConnect(target),
+                command: Command::QuickConnect(target, side),
             };
             QuickEntry {
                 group: CommandGroup::new().item(entry.into_item()),
@@ -223,14 +232,15 @@ fn quick_connect(text: &str, hosts: &Hosts, cx: &App) -> QuickEntry {
 }
 
 /// The ways to log in to the target.
-pub(crate) fn keys(target: &QuickTarget, keys: &[&SshKey]) -> CommandGroup {
+pub(crate) fn keys(target: &QuickTarget, side: Option<Side>, keys: &[&SshKey]) -> CommandGroup {
     let entry = |key: Option<&SshKey>| Entry {
-        command: Command::ConnectWith(target.clone(), key.map(|key| key.id)),
+        command: Command::ConnectWith(target.clone(), key.map(|key| key.id), side),
         title: match key {
             Some(key) => SharedString::from(&key.name),
             None => "No key, ask for a password".into(),
         },
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(match key {
             Some(_) => IconName::KeyRound,
             None => IconName::SquareTerminal,
@@ -242,26 +252,68 @@ pub(crate) fn keys(target: &QuickTarget, keys: &[&SshKey]) -> CommandGroup {
 }
 
 pub(crate) fn sessions(sessions: &Sessions, cx: &App) -> CommandGroup {
-    let entries = sessions.tabs().iter().map(|tab| Entry {
-        command: Command::ShowSession(tab.entity_id()),
-        title: tab.read(cx).title(),
+    let entries = sessions.terminals(cx).map(|terminal| Entry {
+        command: Command::ShowTerminal(terminal.id()),
+        title: terminal.title(cx),
         keywords: Vec::new(),
-        mark: Mark::Session(tab.downgrade()),
+        is_production: terminal.is_production(cx),
+        mark: match terminal {
+            TerminalPane::Session(pane) => Mark::Session(pane.downgrade()),
+            TerminalPane::LocalShell(_) => Mark::Icon(IconName::SquareTerminal),
+        },
         hint: Some(Hint::Text("Go to tab".into())),
     });
     group("Sessions", entries)
 }
 
-pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
+pub(crate) fn workspaces(workspaces: &Workspaces, cx: &App) -> CommandGroup {
+    let entries = workspaces.matching("", cx).into_iter().map(|workspace| {
+        let terminals = workspaces.terminals(workspace, cx);
+        let hint = SharedString::from(terminals.join(", "));
+        Entry {
+            command: Command::OpenWorkspace(workspace.id),
+            title: SharedString::from(&workspace.name),
+            keywords: terminals.into_iter().map(SharedString::from).collect(),
+            is_production: false,
+            mark: Mark::Icon(IconName::LayoutDashboard),
+            hint: Some(Hint::Text(hint)),
+        }
+    });
+    group("Workspaces", entries)
+}
+
+/// What a new terminal can be for. `then` tells what choosing it does.
+pub(crate) fn targets(
+    app_window: &AppWindow,
+    then: impl Fn(PaneTarget) -> Command,
+    cx: &App,
+) -> Vec<CommandGroup> {
+    let to_host = |host: &Host| then(PaneTarget::Host(Box::new(host.clone())));
+    let local_shell = Entry {
+        command: then(PaneTarget::LocalShell),
+        title: "Local shell".into(),
+        keywords: Vec::new(),
+        is_production: false,
+        mark: Mark::Icon(IconName::SquareTerminal),
+        hint: None,
+    };
+    vec![
+        hosts(app_window.hosts().read(cx), to_host, cx),
+        group("This computer", [local_shell].into_iter()),
+    ]
+}
+
+pub(crate) fn hosts(hosts: &Hosts, then: impl Fn(&Host) -> Command, cx: &App) -> CommandGroup {
     let entries = hosts.list(cx).map(|host| {
         let address = SharedString::from(hosts.user_at_host(host, cx));
         let mut keywords = vec![address.clone()];
         let details = host.group.iter().chain(&host.tags).chain([&host.notes]);
         keywords.extend(details.map(SharedString::from));
         Entry {
-            command: Command::Connect(host.id),
+            command: then(host),
             title: SharedString::from(&host.name),
             keywords,
+            is_production: host.is_production,
             mark: Mark::Icon(IconName::Server),
             hint: Some(Hint::Text(address)),
         }
@@ -269,7 +321,7 @@ pub(crate) fn hosts(hosts: &Hosts, cx: &App) -> CommandGroup {
     group("Hosts", entries)
 }
 
-pub(crate) fn port_forwards(forwards: &PortForwards, cx: &App) -> CommandGroup {
+pub(crate) fn port_forwards(forwards: &PortForwards, hosts: &Hosts, cx: &App) -> CommandGroup {
     let entries = forwards.list(cx).map(|forward| Entry {
         command: Command::TogglePortForward(forward.id),
         title: SharedString::from(&forward.name),
@@ -277,6 +329,7 @@ pub(crate) fn port_forwards(forwards: &PortForwards, cx: &App) -> CommandGroup {
             rule_text(&forward.rule).into(),
             forwards.host_name(forward, cx).into(),
         ],
+        is_production: hosts.is_production(forward.host, cx),
         mark: Mark::Icon(IconName::ArrowLeftRight),
         hint: Some(Hint::Text(match forwards.state(forward.id).goes_on() {
             true => "Stop".into(),
@@ -291,6 +344,7 @@ pub(crate) fn areas() -> CommandGroup {
         command: Command::ShowArea(index),
         title: area.name.into(),
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(area.icon),
         hint: None,
     });
@@ -305,6 +359,7 @@ pub(crate) fn commands(app_window: &AppWindow, cx: &App) -> CommandGroup {
         command: entry.command.clone(),
         title: entry.title.into(),
         keywords: Vec::new(),
+        is_production: false,
         mark: Mark::Icon(entry.icon),
         hint: entry.command.keys(cx).map(Hint::Shortcut),
     });
@@ -316,6 +371,7 @@ struct Entry {
     title: SharedString,
     /// What the search finds it by, besides its title.
     keywords: Vec<SharedString>,
+    is_production: bool,
     mark: Mark,
     hint: Option<Hint>,
 }
@@ -329,7 +385,8 @@ fn group(title: &'static str, entries: impl Iterator<Item = Entry>) -> CommandGr
     }
     let found_by = entries.iter().flat_map(|entry| {
         let keywords = entry.keywords.iter().cloned();
-        keywords.chain([entry.title.clone()])
+        let production = entry.is_production.then(|| PRODUCTION.into());
+        keywords.chain([entry.title.clone()]).chain(production)
     });
     let heading = CommandItem::new()
         .keywords(found_by)
@@ -354,10 +411,14 @@ impl Entry {
         let Self {
             command,
             title,
-            keywords,
+            mut keywords,
+            is_production,
             mark,
             hint,
         } = self;
+        if is_production {
+            keywords.push(PRODUCTION.into());
+        }
         CommandItem::new()
             .label(title.clone())
             .keywords(keywords)
@@ -376,7 +437,13 @@ impl Entry {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(TruncatedText::new("title", title.clone())),
+                            .flex()
+                            .items_center()
+                            .gap(tokens::SPACE_S)
+                            .child(TruncatedText::new("title", title.clone()))
+                            .when(is_production, |title| {
+                                title.child(ProductionMark::new("production"))
+                            }),
                     )
                     .children(hint.clone().map(Hint::render))
             })
@@ -387,9 +454,9 @@ impl Mark {
     fn render(self, cx: &App) -> AnyElement {
         let icon = match self {
             Self::Icon(icon) => icon,
-            Self::Session(tab) => {
-                let tab = tab.upgrade();
-                if let Some(monitor) = tab.as_ref().and_then(|tab| tab.read(cx).monitor()) {
+            Self::Session(pane) => {
+                let pane = pane.upgrade();
+                if let Some(monitor) = pane.as_ref().and_then(|pane| pane.read(cx).monitor()) {
                     return div()
                         .w(MONITOR_WIDTH)
                         .h_full()

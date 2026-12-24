@@ -290,6 +290,13 @@ impl LoginWay {
         self.review(window, cx);
     }
 
+    /// A Host asks something, but nobody is there to answer. Whoever owns the connection
+    /// ends it. The Hosts before this one have accepted their passwords.
+    pub fn leave_unanswered(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(stop, cx);
+        self.refuse(window, cx);
+    }
+
     /// Whether the connection goes on only after an answer of the user.
     pub fn is_waiting(&self) -> bool {
         let question = self.question.as_ref();

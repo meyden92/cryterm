@@ -112,8 +112,8 @@ async fn offers_only_the_commands_that_are_possible(cx: &mut TestAppContext) {
     assert!(!window.offers("Close tab") && !window.offers("Open another session"));
     assert!(!window.offers("Open command palette"));
     window.choose("new session");
-    // Only the Hosts are left.
-    assert_eq!(window.palette(), Some(vec!["possible".to_owned()]));
+    // Only what a terminal can be for is left.
+    assert_eq!(window.palette().unwrap(), ["possible", "Local shell"]);
     window.press("enter");
     assert_eq!(window.shown_tab(), "possible");
 
@@ -193,14 +193,15 @@ async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
     let mut window = Window::open_with(hosts, cx).await;
     window.resize(880., 540.);
     window.click("new-session");
-    let names = ["plus-atlas", "plus-harbor"].map(str::to_owned);
+    let names = ["plus-atlas", "plus-harbor", "Local shell"].map(str::to_owned);
     assert_eq!(window.palette(), Some(names.to_vec()));
     window.choose("harbor");
     assert_eq!(window.shown_tab(), "plus-harbor");
 
     for _ in 0..30 {
         window.sessions(|sessions, window, cx| {
-            let host = sessions.active().unwrap().read(cx).host().clone();
+            let session = sessions.active_terminal(cx).unwrap().session().unwrap();
+            let host = session.read(cx).host().clone();
             sessions.open_another(&host, window, cx);
         });
     }
@@ -216,6 +217,7 @@ async fn offers_the_hosts_behind_the_tabs(cx: &mut TestAppContext) {
 async fn tells_why_there_is_nothing_to_connect_to(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     window.click("new-session");
+    window.input("atlas");
     assert_eq!(window.palette(), Some(Vec::new()));
     let hint = "No hosts yet. Add the first one to connect to it.".to_owned();
     assert_eq!(window.label("nothing-found"), Some(hint));

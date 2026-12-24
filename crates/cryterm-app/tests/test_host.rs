@@ -12,7 +12,9 @@ use std::{
 
 use cryterm_app::{SessionState, host_element_id, logging};
 use cryterm_ssh::EndReason;
-use cryterm_vault::{AutoLock, Contents, HostLogin, Identity, IdentityId, KeyId, Login};
+use cryterm_vault::{
+    AutoLock, Backspace, Contents, FontSize, HostLogin, Identity, IdentityId, KeyId, Login,
+};
 use gpui_kit::{
     Bounds, Hsla, MouseButton, OperatingSystem, Pixels, Role, TestAppContext, px, rgb,
     test::{ClickOptions, TestWindowExt},
@@ -383,10 +385,10 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
 async fn shows_much_output_in_few_steps(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    let tab = window.tab.clone().expect("a session tab");
+    let session = window.session.clone().expect("a session");
     let steps = Rc::new(Cell::new(0));
     let _subscription = window.update(|_, cx| {
-        let terminal = tab.read(cx).terminal().clone();
+        let terminal = session.read(cx).terminal().clone();
         let steps = steps.clone();
         cx.observe(&terminal, move |_, _| steps.set(steps.get() + 1))
     });
@@ -491,8 +493,8 @@ async fn notices_that_the_host_is_gone(cx: &mut TestAppContext) {
     assert_eq!(window.state(), SessionState::Connected);
 
     let _paused = host.pause();
-    window.wait_for_end(EndReason::ConnectionLost);
-    let notice = "The connection to the host was lost.".to_owned();
+    window.wait_for_state(SessionState::WaitingToReconnect);
+    let notice = "The connection to the host was lost. CryTerm tries again by itself.".to_owned();
     assert_eq!(window.label("session-notice"), Some(notice));
 }
 
@@ -510,7 +512,7 @@ async fn notices_that_the_network_is_gone_in_the_middle_of_a_paste(cx: &mut Test
 
     network.cut();
     window.paste("x".repeat(2_000_000));
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::WaitingToReconnect);
 }
 
 #[gpui_kit::test]
@@ -609,11 +611,11 @@ async fn leaves_the_keyboard_alone_while_its_tab_is_not_shown(cx: &mut TestAppCo
     let mut window = Window::connected(&host, cx).await;
     // It has the same address, so nobody asks for its key again.
     let second = window.add(host.target()).await;
-    window.tab = window.sessions(|sessions, window, cx| {
+    window.session = window.sessions(|sessions, window, cx| {
         sessions.connect(&second, window, cx);
-        let tab = sessions.active().cloned();
+        let session = sessions.active_terminal(cx)?.session().cloned();
         sessions.show(None, window, cx);
-        tab
+        session
     });
     // Nothing arrives from the network before the click.
     window.click_area("Keys");
@@ -1054,9 +1056,9 @@ async fn tells_for_how_long_a_session_has_been_running(cx: &mut TestAppContext) 
     // Nothing else redraws the window while the Session is idle.
     let changes = Rc::new(Cell::new(0));
     let counter = Rc::clone(&changes);
-    let tab = window.tab.clone().unwrap();
+    let session = window.session.clone().unwrap();
     let _changes =
-        window.update(|_, cx| cx.observe(&tab, move |_, _| counter.set(counter.get() + 1)));
+        window.update(|_, cx| cx.observe(&session, move |_, _| counter.set(counter.get() + 1)));
     window.advance_clock(MINUTE);
     assert_eq!(changes.get(), 1);
 }
@@ -1385,8 +1387,8 @@ async fn shows_the_other_live_sessions_beside_a_terminal(cx: &mut TestAppContext
     let mut window = open_sessions(1, &host, cx).await;
     assert_eq!(window.label("also-live-heading"), None);
     let atlas = window.sessions(|sessions, _, cx| {
-        let tab = sessions.active().unwrap();
-        tab.read(cx).host().clone()
+        let session = sessions.active_terminal(cx).unwrap().session().unwrap();
+        session.read(cx).host().clone()
     });
     for position in [2, 3] {
         window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
@@ -1639,7 +1641,7 @@ async fn shows_the_monitors_of_live_sessions_in_the_palette(cx: &mut TestAppCont
     }
 
     // The content goes with the Session, although the entry stays.
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(filled(&mut window, 0x010203), []);
     assert_eq!(window.palette().map(|entries| entries.len()), Some(3));
@@ -1835,4 +1837,99 @@ async fn keeps_the_keyboard_in_the_side_panel_when_the_session_ends_by_itself(
     });
     let focused = window.update(|window, _| window.find("connect").focused());
     assert_eq!(focused, Some(true));
+}
+
+/// Nobody else tells the shell, which then erases with that character.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn tells_the_host_at_every_connection_what_backspace_sends(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let erases_with = |window: &mut Window, character: &str| {
+        window.run_command("stty -a | grep -o 'erase = [^;]*'");
+        let expected = format!("\nerase = {character}\n");
+        window.wait_until("the shell answers", |window| {
+            window.screen().contains(&expected)
+        });
+        window.wait_for_prompt();
+    };
+    let reconnect = |window: &mut Window| {
+        window.run_command("exit");
+        window.wait_for_end(EndReason::ClosedByHost {
+            exit_status: Some(0),
+        });
+        window.click("reconnect");
+        window.wait_for_state(SessionState::Connected);
+        window.wait_for_prompt();
+    };
+    erases_with(&mut window, "^?");
+
+    window.change_elsewhere(|contents| contents.terminal.backspace = Backspace::ControlH);
+    reconnect(&mut window);
+    erases_with(&mut window, "^H");
+    // `cat` leaves erasing to the terminal line of the Host.
+    window.run_command("cat");
+    window.input("wrong");
+    for _ in 0..5 {
+        window.press("backspace");
+    }
+    window.input("right");
+    window.press("enter");
+    window.wait_until("the line comes back", |window| {
+        window.screen().contains("\nright\nright\n")
+    });
+    window.press("ctrl-d");
+    window.wait_for_prompt();
+
+    window.change_elsewhere(|contents| {
+        contents.hosts[0].terminal.backspace = Some(Backspace::Delete);
+    });
+    reconnect(&mut window);
+    erases_with(&mut window, "^?");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn resizes_a_full_screen_program_for_a_new_font_size(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.wait_for_size_on_host();
+    window.run_command("vim -u NONE");
+    window.wait_until("vim is there", |window| {
+        window.screen().contains("VIM - Vi IMproved")
+    });
+    let before = window.size();
+    window.change_elsewhere(|contents| contents.terminal.font_size = FontSize::new(28).unwrap());
+    window.draw();
+    let after = window.size();
+    assert!(after.columns < before.columns && after.rows < before.rows);
+    window.watch(Duration::from_millis(500));
+    window.run_command(":echo &lines 'x' &columns");
+    let size = format!("{} x {}", after.rows, after.columns);
+    window.wait_until("vim knows the size", |window| {
+        window.screen().ends_with(&size)
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn uses_the_shortcuts_of_the_user_in_the_terminal(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    run_on(OperatingSystem::Linux, cx);
+    let mut window = Window::connected(&host, cx).await;
+    window.change_elsewhere(|contents| {
+        let own = &mut contents.shortcuts.other;
+        own.insert("open-command-palette".to_owned(), None);
+        own.insert("terminal-paste".to_owned(), Some("f7".to_owned()));
+    });
+    window.run_command("stty raw -echo; head -c 5 | od -An -c | tr -d ' '; stty sane");
+    window.watch(Duration::from_millis(500));
+    window.press("ctrl-shift-k");
+    assert_eq!(window.palette(), None);
+    // No longer pastes.
+    window.paste("not pasted".to_owned());
+    window.press("f7");
+    window.wait_until("the program has them all", |window| {
+        window.screen().contains("\\v026not")
+    });
 }

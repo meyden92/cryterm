@@ -26,6 +26,7 @@ mod first_click;
 mod form_dialog;
 mod forward_activity;
 mod forwarding_area;
+mod global_terminal_settings;
 mod groups;
 mod history_section;
 mod host_choice;
@@ -51,6 +52,7 @@ mod keys_area;
 mod known_hosts;
 mod last_used;
 mod leave_sync;
+mod local_shell;
 mod lock_screen;
 mod lock_settings;
 pub mod logging;
@@ -64,11 +66,14 @@ mod name_form;
 mod new_password_form;
 mod open_backup_form;
 mod open_connections;
+mod open_tabs_keeper;
+mod output;
 mod panel_form;
 mod passphrase_form;
 mod port_forward_details;
 mod port_forward_form;
 mod port_forwards;
+mod production_settings;
 mod programs;
 mod question;
 mod quick_target;
@@ -79,16 +84,22 @@ mod recovery_code_settings;
 mod recovery_code_view;
 mod renaming;
 mod restore_form;
+mod risk_bar;
+mod risky_input;
 mod route;
 mod row_selection;
 mod running_time;
 mod runtime;
 mod save_key_form;
+mod save_workspace;
 mod secret_clipboard;
-mod session_tab;
+mod session_pane;
 mod sessions;
 mod settings_area;
 mod setup;
+mod shell_pane;
+mod shortcut_settings;
+mod shortcuts;
 mod side_panel;
 mod sign_in_view;
 mod snippets;
@@ -99,13 +110,22 @@ mod sync_indicator;
 mod sync_settings;
 mod sync_state;
 mod sync_texts;
+mod tab_drag;
 mod tag_chip;
 mod tags_field;
+mod terminal_dialog;
+mod terminal_pane;
+mod terminal_settings;
+mod terminal_settings_form;
+mod tiling;
 mod trash_area;
 mod turn_on_sync;
 mod upload_view;
 mod vault_form;
 mod vault_state;
+mod workspace_details;
+mod workspace_tab;
+mod workspaces;
 
 pub use app_window::AppWindow;
 pub use auto_locker::AutoLocker;
@@ -124,12 +144,16 @@ pub use quick_unlock::{
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
-pub use session_tab::{SessionState, SessionTab};
+pub use session_pane::{Need, SessionPane, SessionState};
 pub use sessions::Sessions;
+pub use shell_pane::ShellPane;
 pub use snippets::Snippets;
 pub use started_forward::ForwardState;
 pub use sync_state::{SyncEvent, SyncState};
+pub use terminal_pane::{PaneTarget, TerminalPane};
 pub use vault_state::{VaultEvent, VaultPhase, VaultState};
+pub use workspace_tab::WorkspaceTab;
+pub use workspaces::{Workspaces, workspace_element_id};
 
 use std::path::PathBuf;
 
@@ -144,8 +168,8 @@ use crate::{
     secret_clipboard::RealClipboard,
 };
 
-/// Prepares the user interface and the commands. When the app quits, all connections
-/// end, and what is still being written is finished. Call it once, before opening
+/// Prepares the user interface and the commands. When the app quits, all connections and
+/// local shells end, and what is still being written is finished. Call it once, before opening
 /// a window.
 pub fn init(cx: &mut App) {
     cryterm_ui::init(cx);
@@ -153,6 +177,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(SecretClipboard::new(Box::<RealClipboard>::default(), cx));
     cx.on_app_quit(|cx| {
         // GPUI waits for this only for a fraction of a second.
+        open_tabs_keeper::save_before_quitting(cx);
+        shell_pane::end_all(cx);
         let ended = open_connections::end_all(cx);
         cx.update_global::<SecretClipboard, _>(|clipboard, cx| clipboard.clear(cx));
         background::finish_before_quitting(cx);

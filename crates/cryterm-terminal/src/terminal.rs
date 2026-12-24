@@ -11,15 +11,19 @@ use alacritty_terminal::{
         cell::{Cell, Flags},
         viewport_to_point,
     },
-    vte::ansi::{Color, CursorShape, Handler, NamedColor, Processor, Rgb, Timeout},
+    vte::ansi::{self, Color, CursorShape, Handler, NamedColor, Processor, Rgb, Timeout},
 };
 
 use crate::{
-    colors,
+    TerminalSettings, colors, history,
     limits::{LimitedTerm, OscLimit, disable_alternate_scroll},
 };
 
 const SCROLLBACK_LINES: usize = 10_000;
+
+/// Enclose the selected part of a sample. A terminal ignores both characters.
+const SELECTION_START: char = '\x02';
+const SELECTION_END: char = '\x03';
 
 /// How many cells the terminal has and how many pixels they cover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +76,7 @@ pub struct Terminal {
     parser: Processor<NoSynchronizedUpdates>,
     events: EventQueue,
     size: TerminalSize,
+    settings: TerminalSettings,
 }
 
 impl Terminal {
@@ -79,13 +84,28 @@ impl Terminal {
     pub fn new(size: TerminalSize) -> Self {
         let size = size.at_least_minimum();
         let events = EventQueue::default();
+        let settings = TerminalSettings::default();
         Self {
-            term: new_term(size, events.clone()),
+            term: new_term(size, &settings, events.clone()),
             osc_limit: OscLimit::default(),
             parser: Processor::new(),
             events,
             size,
+            settings,
         }
+    }
+
+    /// Changes how everything looks, also the lines in the history. What a
+    /// program has set itself stays.
+    pub fn set_settings(&mut self, settings: TerminalSettings) {
+        self.term.set_options(config(&settings));
+        self.settings = settings;
+        // `Term` has reported its title again.
+        self.events.0.take();
+    }
+
+    pub(crate) fn settings(&self) -> &TerminalSettings {
+        &self.settings
     }
 
     /// Processes output of the program. A character or control sequence may be
@@ -109,9 +129,7 @@ impl Terminal {
         let reply = |text: String| Some(TerminalEvent::Reply(text.into_bytes()));
         match event {
             Event::PtyWrite(text) => reply(text),
-            Event::ColorRequest(index, format) => {
-                reply(format(colors::resolve_index(index, self.term.colors())))
-            }
+            Event::ColorRequest(index, format) => reply(format(self.color(index))),
             Event::TextAreaSizeRequest(format) => reply(format(WindowSize {
                 num_lines: self.size.rows,
                 num_cols: self.size.columns,
@@ -148,7 +166,7 @@ impl Terminal {
             self.term.swap_alt();
         }
         // Only the lines move on, so that no state can be forgotten here.
-        let mut term = new_term(self.size, self.events.clone());
+        let mut term = new_term(self.size, &self.settings, self.events.clone());
         mem::swap(term.grid_mut(), self.term.grid_mut());
         self.term = term;
         self.osc_limit = OscLimit::default();
@@ -191,6 +209,40 @@ impl Terminal {
     /// The selected text. A line that wraps stays one line.
     pub fn selected_text(&self) -> Option<String> {
         let SelectionRange { start, end, .. } = self.selection_range()?;
+        let text = self.text_between(start, end);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The line with the cursor from its start to its last character, also if it
+    /// wraps. Full screen programs have no such line, so there is none on the
+    /// alternate screen.
+    pub fn command_line(&self) -> Option<String> {
+        if self.on_alternate_screen() {
+            return None;
+        }
+        let cursor = self.term.grid().cursor.point.line;
+        let first = (self.term.topmost_line().0..cursor.0)
+            .rev()
+            .map(Line)
+            .take_while(|&line| self.wraps(line))
+            .last()
+            .unwrap_or(cursor);
+        let last = (cursor.0..self.term.bottommost_line().0)
+            .map(Line)
+            .find(|&line| !self.wraps(line))
+            .unwrap_or(self.term.bottommost_line());
+        let start = Point::new(first, Column(0));
+        Some(self.text_between(start, Point::new(last, self.term.last_column())))
+    }
+
+    /// Whether the text of a line goes on in the next one.
+    fn wraps(&self, line: Line) -> bool {
+        self.term.grid()[line][self.term.last_column()]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    fn text_between(&self, start: Point, end: Point) -> String {
         let last_column = self.term.last_column();
         let mut text = String::new();
         for line in (start.line.0..=end.line.0).map(Line) {
@@ -205,14 +257,39 @@ impl Terminal {
                 last_column
             };
             text += &self.line_text(line, first, last);
-            let wraps = self.term.grid()[line][last_column]
-                .flags
-                .contains(Flags::WRAPLINE);
-            if line != end.line && !wraps {
+            if line != end.line && !self.wraps(line) {
                 text.push('\n');
             }
         }
-        (!text.is_empty()).then_some(text)
+        text
+    }
+
+    /// The lines on the main screen and above it, for [`Terminal::show_history`].
+    /// It is UTF-8 with sequences for colors and text attributes, at most 4 MiB.
+    ///
+    /// The terminal is the same afterwards. It only has to be mutable because
+    /// `Term` cannot read the main screen while the alternate one is shown.
+    pub fn history(&mut self) -> Vec<u8> {
+        if !self.on_alternate_screen() {
+            return history::history(self.term.grid());
+        }
+        // `swap_alt` empties the alternate screen on the way back.
+        let mut alternate_grid = self.term.grid().clone();
+        let selection = self.term.selection.take();
+        self.term.swap_alt();
+        let history = history::history(self.term.grid());
+        self.term.swap_alt();
+        mem::swap(self.term.grid_mut(), &mut alternate_grid);
+        self.term.selection = selection;
+        history
+    }
+
+    /// Shows what [`Terminal::history`] returned, however many columns the
+    /// terminal had then. The output of a program goes on below it.
+    pub fn show_history(&mut self, history: &[u8]) {
+        // Nobody waits for the replies any more, and the title was another one.
+        self.feed(history);
+        self.restart();
     }
 
     /// The text between two columns, without the empty cells at the end.
@@ -255,6 +332,30 @@ impl Terminal {
     fn grid_point(&self, position: ScreenPosition) -> Point {
         let point = Point::new(position.line, Column(position.column));
         viewport_to_point(self.term.grid().display_offset(), point)
+    }
+
+    /// Replaces everything by `text`, of which the part between
+    /// [`SELECTION_START`] and [`SELECTION_END`] is selected.
+    pub(crate) fn show_sample(&mut self, text: &str) {
+        let settings = self.settings.clone();
+        *self = Self::new(self.size);
+        self.set_settings(settings);
+        let (before, rest) = text.split_once(SELECTION_START).unwrap_or((text, ""));
+        let (selected, after) = rest.split_once(SELECTION_END).unwrap_or((rest, ""));
+        self.feed(before.as_bytes());
+        self.start_selection(SelectionType::Simple, self.cursor_cell());
+        self.feed(selected.as_bytes());
+        self.extend_selection(self.cursor_cell());
+        self.feed(after.as_bytes());
+    }
+
+    fn cursor_cell(&self) -> ScreenPosition {
+        let point = self.term.grid().cursor.point;
+        ScreenPosition {
+            line: point.line.0 as usize,
+            column: point.column.0,
+            side: Side::Left,
+        }
     }
 
     /// The bytes to send for pasted text: without control characters other than
@@ -308,15 +409,15 @@ impl Terminal {
     }
 
     pub(crate) fn background(&self) -> Rgb {
-        self.color(NamedColor::Background)
+        self.color(NamedColor::Background as usize)
     }
 
     pub(crate) fn foreground(&self) -> Rgb {
-        self.color(NamedColor::Foreground)
+        self.color(NamedColor::Foreground as usize)
     }
 
-    fn color(&self, name: NamedColor) -> Rgb {
-        colors::resolve_index(name as usize, self.term.colors())
+    fn color(&self, index: usize) -> Rgb {
+        colors::resolve_index(index, self.settings.colors, self.term.colors())
     }
 
     /// Where the next character goes, unless that is scrolled out of view.
@@ -340,10 +441,12 @@ impl Terminal {
         if !self.term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
+        let style = self.term.cursor_style();
         Some(Cursor {
             position: self.cursor_position()?,
-            shape: self.term.cursor_style().shape,
-            color: self.color(NamedColor::Cursor),
+            shape: style.shape,
+            blinks: style.blinking,
+            color: self.color(NamedColor::Cursor as usize),
         })
     }
 
@@ -383,16 +486,16 @@ impl Terminal {
         if style.background.is_some() {
             style.foreground = self.foreground();
         }
-        style.background = Some(colors::SELECTION);
+        style.background = Some(colors::rgb(self.settings.colors.selection));
     }
 
     fn screen_cell(&self, line: usize, column: usize, cell: &Cell) -> ScreenCell {
-        let changed = self.term.colors();
-        let mut foreground = colors::resolve(cell.fg, changed);
+        let resolve = |color| colors::resolve(color, self.settings.colors, self.term.colors());
+        let mut foreground = resolve(cell.fg);
         if cell.flags.contains(Flags::DIM) {
             foreground = colors::dim(foreground);
         }
-        let mut background = colors::resolve(cell.bg, changed);
+        let mut background = resolve(cell.bg);
         let inverse = cell.flags.contains(Flags::INVERSE);
         if inverse {
             mem::swap(&mut foreground, &mut background);
@@ -410,10 +513,10 @@ impl Terminal {
                 background: (!default_background).then_some(background),
                 bold: cell.flags.contains(Flags::BOLD),
                 italic: cell.flags.contains(Flags::ITALIC),
-                underline: cell.flags.intersects(Flags::ALL_UNDERLINES).then(|| {
-                    cell.underline_color()
-                        .map_or(foreground, |color| colors::resolve(color, changed))
-                }),
+                underline: cell
+                    .flags
+                    .intersects(Flags::ALL_UNDERLINES)
+                    .then(|| cell.underline_color().map_or(foreground, resolve)),
                 wavy_underline: cell.flags.contains(Flags::UNDERCURL),
                 strikethrough: cell.flags.contains(Flags::STRIKEOUT),
                 hidden: cell.flags.contains(Flags::HIDDEN),
@@ -422,15 +525,30 @@ impl Terminal {
     }
 }
 
-fn new_term(size: TerminalSize, events: EventQueue) -> Term<EventQueue> {
-    let config = Config {
-        scrolling_history: SCROLLBACK_LINES,
-        osc52: Osc52::Disabled,
-        ..Config::default()
-    };
-    let mut term = Term::new(config, &size, events);
+fn new_term(
+    size: TerminalSize,
+    settings: &TerminalSettings,
+    events: EventQueue,
+) -> Term<EventQueue> {
+    let mut term = Term::new(config(settings), &size, events);
     disable_alternate_scroll(&mut term);
     term
+}
+
+fn config(settings: &TerminalSettings) -> Config {
+    Config {
+        scrolling_history: SCROLLBACK_LINES,
+        osc52: Osc52::Disabled,
+        default_cursor_style: ansi::CursorStyle {
+            shape: match settings.cursor.shape {
+                crate::CursorShape::Block => CursorShape::Block,
+                crate::CursorShape::Bar => CursorShape::Beam,
+                crate::CursorShape::Underline => CursorShape::Underline,
+            },
+            blinking: settings.cursor.blinks,
+        },
+        ..Config::default()
+    }
 }
 
 fn columns_of(cell: &Cell) -> usize {
@@ -461,6 +579,7 @@ pub(crate) struct CursorPosition {
 pub(crate) struct Cursor {
     pub(crate) position: CursorPosition,
     pub(crate) shape: CursorShape,
+    pub(crate) blinks: bool,
     pub(crate) color: Rgb,
 }
 
@@ -584,6 +703,32 @@ mod tests {
         assert_eq!(struck, expected(|style| style.strikethrough = true));
         assert_eq!(hidden, expected(|style| style.hidden = true));
         assert_eq!(plain.underline, None);
+    }
+
+    /// The palette may be another one by then, so its colors must stay numbers.
+    #[test]
+    fn an_earlier_history_keeps_its_colors_and_attributes() {
+        let output = "a\x1b[1;31mb\x1b[0;2;3;94mc\x1b[0;4;38;5;208md\x1b[0;4:3;58;2;1;2;3me\
+                      \x1b[0;7;9;48;2;4;5;6mf\x1b[0;8;42mg\x1b[0;4:2;58;5;3mh\x1b[0;4:4mi\
+                      \x1b[0;4:5mj\x1b[0;103m  \x1b[mk\x1b[31;1mlonger than the line";
+        let size = TerminalSize {
+            columns: 20,
+            rows: 4,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let mut old = Terminal::new(size);
+        old.feed(output.as_bytes());
+        let mut new = Terminal::new(size);
+        new.show_history(&old.history());
+        let look = |terminal: &Terminal| -> Vec<_> {
+            let row = |line| &terminal.term.grid()[Line(line)];
+            (0..4)
+                .flat_map(|line| (0..20).map(move |column| &row(line)[Column(column)]))
+                .map(|cell| (cell.c, cell.fg, cell.bg, cell.flags, cell.underline_color()))
+                .collect()
+        };
+        assert_eq!(look(&new), look(&old));
     }
 
     #[test]

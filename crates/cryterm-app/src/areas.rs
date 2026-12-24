@@ -1,12 +1,12 @@
 use gpui_kit::{AnyView, App, AppContext, Entity, Window, assets::IconName};
 
 use crate::{
-    Hosts, Identities, PortForwards, Sessions, Snippets, SyncState, VaultState,
+    Hosts, Identities, PortForwards, Sessions, Snippets, SyncState, VaultState, Workspaces,
     forwarding_area::ForwardingArea, hosts_area::HostsArea, keys_area::KeysArea,
     settings_area::SettingsArea, trash_area::TrashArea,
 };
 
-/// The Hosts, the Identities, the Port Forwards, the Snippets, the Sessions, the Vault and
+/// The Hosts, the Identities, the Port Forwards, the Snippets, the Workspaces, the Sessions, the Vault and
 /// its sync, for the views of the Areas of the window and for the side panel.
 #[derive(Clone)]
 pub struct AreaContext {
@@ -15,6 +15,7 @@ pub struct AreaContext {
     pub port_forwards: Entity<PortForwards>,
     #[expect(dead_code, reason = "the Area for them is still to come")]
     pub snippets: Entity<Snippets>,
+    pub workspaces: Entity<Workspaces>,
     pub sessions: Entity<Sessions>,
     pub vault: Entity<VaultState>,
     pub sync: Entity<SyncState>,

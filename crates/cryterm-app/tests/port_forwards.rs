@@ -117,6 +117,23 @@ fn choose_host(window: &mut Window, text: &str) {
     window.press("enter");
 }
 
+/// The entries and panels that show the mark of a production Host, sorted.
+fn marked(window: &mut Window) -> Vec<String> {
+    window.draw();
+    let mut around = window.elements(Role::ListBoxOption);
+    around.extend(window.elements(Role::Complementary));
+    let mut marks = window.elements(Role::Label);
+    marks.retain(|mark| mark.label() == Some("Production"));
+    let marks = marks.iter().filter_map(|mark| {
+        let mut around = around.iter();
+        let around = around.find(|element| mark.path().starts_with(element.path()))?;
+        Some(around.label()?.to_owned())
+    });
+    let mut marks: Vec<_> = marks.collect();
+    marks.sort();
+    marks
+}
+
 fn has_focus(window: &mut Window, field: &'static str) -> bool {
     window.draw();
     window.update(|window, _| window.find(field).focused() == Some(true))
@@ -648,4 +665,24 @@ async fn offers_to_restore_the_host_as_well(cx: &mut TestAppContext) {
         window.close();
         cx.update(|cx| cx.clear_key_bindings());
     }
+}
+
+/// The Vault decides, not what it was when the window opened.
+#[gpui_kit::test]
+async fn marks_those_of_production_hosts(cx: &mut TestAppContext) {
+    let hosts = ["atlas", "cellar"].map(|name| host("production", name));
+    let forwards = [("postgres", hosts[0].id), ("preview", hosts[1].id)];
+    let forwards = forwards.map(|(name, host)| local(name, host)).into();
+    let mut window = open(hosts.into(), forwards, cx).await;
+    select(&mut window, "postgres");
+    assert!(marked(&mut window).is_empty());
+
+    window.change_elsewhere(|contents| contents.hosts[0].is_production = true);
+    let in_window = ["Side panel", "postgres, production"];
+    assert_eq!(marked(&mut window), in_window);
+    window.toggle_palette();
+    window.input("production");
+    let mut everywhere = marked(&mut window);
+    everywhere.retain(|place| !in_window.contains(&place.as_str()));
+    assert_eq!(everywhere, ["atlas", "postgres"]);
 }

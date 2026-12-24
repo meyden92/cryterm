@@ -4,8 +4,8 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, ShapedLine, Size, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window,
-    component::ActiveTheme, fill, font, outline, point, px, relative, rgb, size,
+    Point, ShapedLine, SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, font, outline, point, px, relative, rgb, size,
 };
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     terminal::{CellStyle, Cursor, ScreenCell, Terminal, TerminalSize},
 };
 
-/// The font size of the terminal itself.
+/// The font size at which strokes have their full thickness.
 const FONT_SIZE: Pixels = tokens::FONT_SIZE_TERMINAL;
 
 /// How thick cursors that do not fill their cell are.
@@ -48,20 +48,20 @@ impl TerminalElement {
     }
 }
 
-fn terminal_font(cx: &App) -> Font {
+fn terminal_font(family: &SharedString) -> Font {
     Font {
         features: FontFeatures::disable_ligatures(),
-        ..font(cx.theme().mono_font_family.clone())
+        ..font(family.clone())
     }
 }
 
 /// The size of a cell, in whole pixels of the screen so that neighbors touch.
-fn cell_size(font: &Font, window: &Window) -> Size<Pixels> {
+pub(crate) fn cell_size(family: &SharedString, font_size: Pixels, window: &Window) -> Size<Pixels> {
     let text_system = window.text_system();
-    let font_id = text_system.resolve_font(font);
-    let width = text_system.em_layout_width(font_id, FONT_SIZE);
+    let font_id = text_system.resolve_font(&terminal_font(family));
+    let width = text_system.em_layout_width(font_id, font_size);
     let height =
-        text_system.ascent(font_id, FONT_SIZE) + text_system.descent(font_id, FONT_SIZE).abs();
+        text_system.ascent(font_id, font_size) + text_system.descent(font_id, font_size).abs();
     let scale = window.scale_factor();
     let pixels = |length: f32| px(length.max(1.) / scale);
     size(
@@ -163,8 +163,13 @@ struct Painter {
 impl Painter {
     /// Scales a terminal of `size` so that it just fits into `area`. Its cells
     /// need not be whole pixels then.
-    fn fitting(size: TerminalSize, area: Bounds<Pixels>, font: Font, window: &Window) -> Self {
-        let cell = cell_size(&font, window);
+    fn fitting(
+        size: TerminalSize,
+        area: Bounds<Pixels>,
+        family: &SharedString,
+        window: &Window,
+    ) -> Self {
+        let cell = cell_size(family, FONT_SIZE, window);
         let width = area.size.width / (cell.width * f32::from(size.columns));
         let height = area.size.height / (cell.height * f32::from(size.rows));
         let scale = width.min(height);
@@ -174,13 +179,13 @@ impl Painter {
         Self {
             origin: area.origin,
             cell: cell.map(|length| length * scale),
-            font,
+            font: terminal_font(family),
             font_size: px(half_pixels / 2.),
         }
     }
 
-    /// The thickness of a stroke that is `thickness` at the full font size, but
-    /// at least one pixel of the screen.
+    /// The thickness of a stroke that is `thickness` at [`FONT_SIZE`], but at
+    /// least one pixel of the screen.
     fn stroke(&self, thickness: Pixels, window: &Window) -> Pixels {
         (thickness * (self.font_size / FONT_SIZE)).max(px(1. / window.scale_factor()))
     }
@@ -463,8 +468,8 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let cell = cell_size(&terminal_font(cx), window);
-        self.view.update(cx, |view, cx| view.fit(bounds, cell, cx));
+        self.view
+            .update(cx, |view, cx| view.fit(bounds, window, cx));
     }
 
     fn paint(
@@ -477,25 +482,39 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let is_preview = self.view.read(cx).is_preview();
         let focus_handle = self.view.focus_handle(cx);
-        let input_handler = ElementInputHandler::new(bounds, self.view.clone());
-        window.handle_input(&focus_handle, input_handler, cx);
-        self.follow_pointer(window);
+        if !is_preview {
+            let input_handler = ElementInputHandler::new(bounds, self.view.clone());
+            window.handle_input(&focus_handle, input_handler, cx);
+            self.follow_pointer(window);
+        }
 
-        let focused = focus_handle.is_focused(window) && window.is_window_active();
+        let focused = is_preview || focus_handle.is_focused(window) && window.is_window_active();
         let scale = window.scale_factor();
         let snap = |position: Pixels| px((f32::from(position) * scale).round() / scale);
-        let font = terminal_font(cx);
-        let painter = Painter {
-            origin: bounds.origin.map(snap),
-            cell: cell_size(&font, window),
-            font,
-            font_size: FONT_SIZE,
-        };
         self.view.clone().update(cx, |view, cx| {
             let terminal = view.terminal();
+            let settings = terminal.settings();
+            let painter = Painter {
+                origin: bounds.origin.map(snap),
+                cell: cell_size(&settings.font, settings.font_size, window),
+                font: terminal_font(&settings.font),
+                font_size: settings.font_size,
+            };
             let marked_text = view.marked_text();
             let cursor = terminal.cursor();
+            let blinks = focused
+                && window.is_window_active()
+                && view.is_input_enabled()
+                && cursor.is_some_and(|cursor| cursor.blinks);
+            let is_shown = view.blink().update(cx, |blink, cx| {
+                if !blinks {
+                    blink.restart();
+                }
+                !blinks || blink.draw(cx)
+            });
+            let cursor = cursor.filter(|_| is_shown);
             let background = terminal.background();
             let filled_cursor = cursor.filter(|cursor| {
                 focused && marked_text.is_none() && cursor.shape == CursorShape::Block
@@ -569,10 +588,9 @@ impl Element for MonitorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let font = terminal_font(cx);
         self.monitor.clone().update(cx, |monitor, cx| {
             let picture = monitor.picture();
-            let painter = Painter::fitting(picture.size, bounds, font, window);
+            let painter = Painter::fitting(picture.size, bounds, &picture.font, window);
             let filled_cursor = picture
                 .cursor
                 .filter(|cursor| cursor.shape == CursorShape::Block);

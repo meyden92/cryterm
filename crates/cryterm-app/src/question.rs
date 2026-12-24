@@ -24,8 +24,62 @@ pub(crate) struct Question<Yes = fn() -> Button> {
 }
 
 /// The usual main button.
-pub(crate) fn answer(label: &'static str) -> Button {
+pub(crate) fn answer(label: impl Into<SharedString>) -> Button {
     Button::new("answer-yes").primary().label(label)
+}
+
+/// What goes on until the user closes it.
+pub(crate) struct Ending {
+    pub verb: &'static str,
+    pub count: usize,
+    /// One of them.
+    pub what: &'static str,
+    /// The button if nothing else ends.
+    pub answer: &'static str,
+}
+
+impl Ending {
+    pub fn sessions(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "session",
+            answer: "Close sessions",
+        }
+    }
+
+    pub fn local_shells(count: usize) -> Self {
+        Self {
+            verb: "close",
+            count,
+            what: "local shell",
+            answer: "Close local shells",
+        }
+    }
+}
+
+/// The title and the main button of the question before all of this ends. `None` if
+/// nothing does.
+pub(crate) fn to_end(endings: &[Ending]) -> Option<(String, &'static str)> {
+    let endings: Vec<_> = endings.iter().filter(|ending| ending.count > 0).collect();
+    let answer = match endings.as_slice() {
+        [] => return None,
+        [ending] => ending.answer,
+        _ => "Close all",
+    };
+    // What ends in the same way follows the same verb.
+    let same_way = endings.chunk_by(|one, next| one.verb == next.verb);
+    let parts = same_way.map(|endings| {
+        let named = endings.iter().map(|Ending { count, what, .. }| {
+            let plural = if *count == 1 { "" } else { "s" };
+            format!("{count} {what}{plural}")
+        });
+        let named: Vec<_> = named.collect();
+        format!("{} {}", endings[0].verb, named.join(" and "))
+    });
+    let title = parts.collect::<Vec<_>>().join(" and ");
+    let (first, rest) = title.split_at(1);
+    Some((format!("{}{rest}?", first.to_uppercase()), answer))
 }
 
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -60,7 +114,7 @@ pub(crate) fn ask_with_alternative(
     // Whatever closes it lies in this dialog, so it is the topmost one.
     let close = move |window: &mut Window, cx: &mut App| {
         window.close_dialog(cx);
-        sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+        sessions.update(cx, |sessions, cx| sessions.review_questions(window, cx));
     };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (enter, escape, cancel) = (close.clone(), close.clone(), close.clone());

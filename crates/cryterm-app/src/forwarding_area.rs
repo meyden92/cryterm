@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use cryterm_ui::{
-    EmptyState, ListColumn, ListHeader, ListRow, SectionHeading, TruncatedText, tokens,
+    EmptyState, ListColumn, ListHeader, ListRow, ProductionMark, SectionHeading, TruncatedText,
+    tokens,
 };
 use cryterm_vault::{Contents, EntryId, PortForward, PortForwardId};
 use gpui_kit::{
@@ -19,7 +20,7 @@ use crate::{
     deleted_notice::DeletedNotice,
     first_click::first_click,
     forward_activity::failure_text,
-    hosts_area::{label_with_marks, name_with_marks},
+    hosts_area::{Marks, production_mark},
     port_forward_details::toggle_text,
     port_forward_form::{PortForwardForm, PortForwardFormEvent, Template},
     port_forwards::{destination, kind, listens_on},
@@ -331,11 +332,10 @@ impl ForwardingArea {
     fn row(&mut self, forward: PortForward, is_tab_stop: bool, cx: &mut Context<Self>) -> ListRow {
         let id = forward.id;
         let focus = self.rows.focus_handle(id, is_tab_stop, cx);
-        let has_conflict = self
-            .context
-            .vault
-            .read(cx)
-            .has_conflict(EntryId::PortForward(id));
+        let vault = self.context.vault.read(cx);
+        let has_conflict = vault.has_conflict(EntryId::PortForward(id));
+        // It is about the Host, so it stands beside that one.
+        let production = production_mark(forward.host, self.context.hosts.read(cx), cx);
         let forwards = self.context.port_forwards.read(cx);
         let host = forwards.host_name(&forward, cx);
         let state = forwards.state(id);
@@ -364,10 +364,21 @@ impl ForwardingArea {
                 window.dispatch_action(Box::new(Run(Command::TogglePortForward(id))), cx);
             }));
         let element_id = SharedString::from(format!("{id:?}"));
-        let label = label_with_marks(&forward.name, has_conflict);
+        let mut marks = Marks {
+            is_live: is_running,
+            production,
+            has_conflict,
+        };
+        let label = marks.label(&forward.name);
+        let host_cell = div()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_S)
+            .child(TruncatedText::new("host", host.clone()))
+            .children(marks.production.take().map(ProductionMark::short));
         ListRow::new(element_id, label, &focus, &COLUMNS)
             .selected(self.rows.selected == Some(id))
-            .child(name_with_marks(forward.name, is_running, has_conflict))
+            .child(marks.beside(forward.name))
             .child(state_cell)
             .child(TruncatedText::new("kind", kind(&forward.rule)))
             .child(TruncatedText::new(
@@ -378,7 +389,7 @@ impl ForwardingArea {
                 "destination",
                 destination(&forward.rule),
             ))
-            .child(TruncatedText::new("host", host))
+            .child(host_cell)
             .on_click(cx.listener(move |area, click, window, cx| {
                 area.choose(id, click, window, cx);
             }))

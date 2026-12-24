@@ -26,7 +26,7 @@ fn config() -> ThemeConfig {
     config.mode = ThemeMode::Dark;
     config.font_family = Some(fonts::INTERFACE.into());
     config.font_size = Some(tokens::FONT_SIZE_L.into());
-    config.mono_font_family = Some(fonts::TERMINAL.into());
+    config.mono_font_family = Some(fonts::TERMINAL_FONT.into());
     config.mono_font_size = Some(tokens::FONT_SIZE_M.into());
     config.radius = Some(f32::from(tokens::RADIUS_S) as usize);
     config.radius_lg = Some(f32::from(tokens::RADIUS_L) as usize);

@@ -623,7 +623,7 @@ async fn renames_merges_and_dissolves_groups(cx: &mut TestAppContext) {
     }
     assert_eq!(names(&mut window), ["atlas", "birch", "mosel"]);
 
-    choose_for_group(&mut window, "Studio", 1);
+    choose_for_group(&mut window, "Studio", 2);
     assert_eq!(headings(&mut window), ["No group"]);
     assert_eq!(names(&mut window), ["atlas", "birch", "mosel"]);
 
@@ -649,7 +649,10 @@ async fn finds_new_hosts_in_the_palette_but_no_deleted_ones(cx: &mut TestAppCont
     fill(&mut window, "host-user", "alice");
     window.press("enter");
     window.click("new-session");
-    assert_eq!(window.palette().unwrap(), ["atlas", "harbor.example.com"]);
+    assert_eq!(
+        window.palette().unwrap(),
+        ["atlas", "harbor.example.com", "Local shell"]
+    );
     window.press("escape");
     select(&mut window, "atlas");
     window.click("delete-host");
@@ -658,7 +661,10 @@ async fn finds_new_hosts_in_the_palette_but_no_deleted_ones(cx: &mut TestAppCont
     assert!(window.is_there("no-host-selected"));
     assert!(stored(&mut window, "atlas").deleted_at.is_some());
     window.click("new-session");
-    assert_eq!(window.palette().unwrap(), ["harbor.example.com"]);
+    assert_eq!(
+        window.palette().unwrap(),
+        ["harbor.example.com", "Local shell"]
+    );
     window.press("escape");
     window.click("dismiss-deleted-notice");
     assert!(!window.is_there("deleted-notice"));

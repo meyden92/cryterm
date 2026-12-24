@@ -486,7 +486,7 @@ async fn ends_connected_sessions_when_it_starts_over(cx: &mut TestAppContext) {
     let host = TestHost::exclusive();
     let before = host.log().len();
     let mut window = Window::connected(&host, cx).await;
-    window.tab = None;
+    window.session = None;
     window.press_lock();
     window.click("start-over");
     fill_in(&mut window, &["delete"]);

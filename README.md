@@ -48,7 +48,7 @@ The area "Hosts" holds the hosts in the vault:
 - **Groups** come from the hosts: type a new group into the form of a host, or choose one there. The menu beside the heading of a group renames or dissolves it. Two groups become one when one gets the name of the other.
 - **Tags** belong to the hosts as well: Enter or a comma ends one in the form. A click on a tag shows only the hosts that have it, a second tag narrows that down. Its menu renames the tag or removes it from all hosts, also from those in the trash. Two tags become one when one gets the name of the other, and the case of letters makes no difference.
 - **Note** is free text about a host. The side panel shows it, also beside a session.
-- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. Enter connects to the first match, Escape clears the filter.
+- **Filter** by typing above the hosts. Every word has to be in the name, address, user, group, tags or notes. "production" finds the [production hosts](#production-hosts). Enter connects to the first match, Escape clears the filter.
 - **Delete** moves a host to the [trash](#trash). Its open sessions go on.
 
 Connect with "Connect" in the side panel, a double click, Enter or the command palette. A session that is open already keeps its address, a changed one counts from the next connection on.
@@ -66,6 +66,25 @@ If a host shows another key, the app does not log in and offers no way around it
 The app reads a private key from the vault each time it connects and lets go of it as soon as the login is over.
 
 At most four connections are set up at the same time, because servers turn some away if too many come at once. The others wait for their turn, and those that you start yourself come before automatic ones. A connection that waits for your answer holds nobody up.
+
+### Production hosts
+
+Mark a host on which a mistake is expensive with "Production host" in its form, or all hosts of a group in the menu of the group. "Production" then stands beside its name in the list, in the side panel, on tabs and terminals, on the pictures of live sessions, beside its [port forwards](#port-forwarding) and in the command palette. A host that is not saved cannot be marked.
+
+On such a host, the app holds back what is easily sent by mistake, and a bar above the terminal asks for it. `⌘Enter` on macOS and `Ctrl+Enter` elsewhere send it, Escape discards it, and Enter alone does nothing. A typed command then still stands in its line, so you can change it. The app asks about:
+
+- pasted text with a line break, even if that is the last character
+- a command that matches a pattern, such as `rm -rf`, `reboot`, `docker compose down` or `drop`, also if it comes from the history of the shell or was completed with Tab
+
+Settings > Production hosts lists all patterns that come with the app, and there you add your own. The words of a pattern have to be in the command in this order, in upper or lower case. `*` stands for any characters within a word, and alone for any number of words: `git push * --force` matches `git push origin main --force`.
+
+This catches mistakes and is no security boundary. The app only sees what stands in the terminal, so it does not notice:
+
+- what an alias, a script or a shortcut of the shell such as `!!` does
+- a command over several lines, of which it only checks the one with the cursor
+- a command from the history of the shell or completed with Tab, if you press Enter before the host has shown it
+- what you type or paste into a full screen program such as `vim`, which includes everything inside `tmux` and `screen`
+- an `ssh` to a production host from a [local shell](#local-shells) or from another host
 
 ### Quick connect
 
@@ -91,6 +110,14 @@ A host that this computer cannot reach itself, for example in a private network,
 - Before you delete a jump host, the app names the hosts behind it and the [port forwards](#port-forwarding) that need it. Restoring it brings their way back.
 - If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
 - A changed way counts from the next connection on.
+
+### Lost connections
+
+When a connected session loses its connection, such as after another network or the sleep of the computer, it connects again by itself, below what was in the terminal. It waits about a second before the first attempt and longer before each further one, up to a minute. The terminal shows when the next one comes, with "Connect now" and "Stop". After `exit`, "Disconnect" or an answer that no further attempt can change, such as a wrong password or another host key, the session stays ended.
+
+- **Nothing is asked by itself.** If the host wants a password that is not saved or a one-time code, the attempts end, and the terminal and its tab show that it waits for you. "Connect" brings the dialog.
+- **While the vault is locked,** there are no attempts. The next one comes right after unlocking.
+- **It is a new session** for the host: programs that ran there have ended, unless something like `tmux` keeps them. [Approvals for forwarded keys](#agent-forwarding) begin anew.
 
 ### Import from an SSH config
 
@@ -177,8 +204,8 @@ If more than 4 MB wait for a program that reads nothing for 10 seconds, it loses
 
 "Undo" right after deleting takes the deletion back. Later, the area "Trash" does, which holds deleted hosts, identities, keys, workspaces, port forwards and snippets for 30 days:
 
-- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, or the host of a port forward, the app asks whether that comes back too. The app does not connect to a host whose key or identity is in the trash.
-- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and [port forwards](#port-forwarding) cannot start without theirs. The question names both. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. A port forward stays, but needs another host.
+- **Restore** brings an entry back as it was, a host also into its group. If the key or the identity it uses is in the trash as well, or the host of a port forward, the app asks whether that comes back too. With a workspace, it asks the same about its hosts. The app does not connect to a host whose key or identity is in the trash.
+- **Delete for good** and **Empty trash** ask first. After that, only a backup can bring it back. Hosts that used a deleted key are left without one, and those that used a deleted identity keep only its user. Hosts behind a deleted [jump host](#jump-hosts) cannot connect until you choose another way for them, and [port forwards](#port-forwarding) cannot start without theirs. The host keys you trusted stay, because they belong to an address and not to a host: use "Forget host key" before you delete the last host with that address. Only those that counted behind a deleted jump host go with it. A host deleted for good disappears from the workspaces, and a workspace without any terminal left goes with it. A port forward stays, but needs another host. The question names all of these hosts, workspaces and port forwards.
 
 What has been in the trash for more than 30 days is deleted for good when the vault is unlocked, and once a day while it stays open. If the clock of the computer was set back after deleting, the app waits until the 30 days are really over.
 
@@ -192,7 +219,7 @@ The vault is a single encrypted file, `vault.cryterm`, in the data folder of the
 | Windows | `%APPDATA%\CryTerm` |
 | Linux | `$XDG_DATA_HOME/CryTerm`, by default `~/.local/share/CryTerm` |
 
-On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault.
+On macOS and Linux only the user can read the file. `vault.cryterm.lock` beside it is empty and keeps a second CryTerm from opening the same vault. `vault.cryterm.tabs` and the files `vault.cryterm.terminal-…` hold what comes back [after a restart](#after-a-restart), encrypted like the vault. If one of them is damaged, only what it holds is missing.
 
 Development builds use the folder in the environment variable `CRYTERM_DATA_DIR` instead, if it is set. `just dev` sets it to `.dev/data`, which Git ignores, so that your own vault stays untouched. `just run` does not. Release builds ignore the variable.
 
@@ -211,7 +238,7 @@ The [threat model](docs/threat-model.md) says what this protects against and whe
 
 ## Backup
 
-A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, workspaces, port forwards, snippets, trusted host keys, terminal settings, keyboard shortcuts and the trash. What applies to one device alone is not in it: when the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
+A backup is one encrypted file with everything in the vault: hosts, groups, identities, keys, workspaces, port forwards, snippets, trusted host keys, the [terminal settings](#terminal-settings), your [keyboard shortcuts](#keyboard-shortcuts) and the trash. What applies to one device alone is not in it: when the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files. Only the password you choose for it opens it, neither the master password nor the recovery code does. If you forget that password, nobody can read the backup any more.
 
 - **Create backup…** under Settings > Backup asks for this password and for the place, and suggests a name with the date of today, such as `cryterm-2026-12-23.cryterm-backup`. The app opens the finished backup again and compares it with the vault, writes it, and reads the file back before it says that the backup is saved. There is one backup at a time, and you can go on working meanwhile. If anything goes wrong, a bar at the top of the window says so; make the backup again then.
 - **Restore backup…** under Settings > Backup replaces everything in the open vault. Before that it shows when the backup was made and how many hosts and keys it has, and asks. Nothing is merged. A form for a host, an identity or a port forward that is still open closes, and the question says if something in it is not saved. The master password, the recovery code and the settings of this device stay, and sessions go on. So do port forwards that are the same in the backup; all others stop. The terminal settings and the keyboard shortcuts stay as well if the backup comes from a version of the app that did not back them up yet.
@@ -268,21 +295,91 @@ A change is sent half a second after the last one and appears on the other devic
 
 Terminal settings and keyboard shortcuts are synced as well, and if two devices change the same one, the one that reaches the server first applies. When the vault locks, [Quick Unlock](#quick-unlock) and the programs that open files stay on each device. Restoring a backup into a synced vault replaces it on all devices.
 
+## Terminal settings
+
+Settings > Terminal chooses how terminals look: the theme, the font, its size and the cursor, and what Backspace sends. A preview shows it, and all open terminals change at once, without a new connection. The settings are in the vault, so they apply on all your devices.
+
+- **Theme** is one of eleven, dark and light ones. It only colors terminals, not the rest of the app.
+- **Font** offers those with a fixed width that are installed on this device, and JetBrains Mono, which is part of the app. On a device without the chosen font, JetBrains Mono takes its place there, and the choice stays.
+- **Backspace** sends `^?` by default. Choose `^H` for hosts that expect it. The host gets to know the character when the shell starts, so its line editing follows only with the next connection.
+- **A host can differ** in each of these values: "Change…" beside "Terminal" in its form. What it does not set itself follows the settings. A program in the terminal can still change the cursor and the colors itself.
+
+## Workspaces
+
+A tab can hold several terminals side by side. "Split right" and "Split below" ask what comes into the new half: a host, a [local shell](#local-shells), or a target like in [Quick connect](#quick-connect). You can also drag a tab onto a terminal of the shown tab: a mark shows the half it will take. Up to 32 terminals fit into a tab, as long as each has some room.
+
+- Drag the line between two terminals to change their sizes.
+- A click or a shortcut goes to another terminal. What you type goes into that one only, and the side panel is about it.
+- The menu "…" in the head of a terminal splits it, moves it to a new tab or closes it. With its last terminal, the tab closes.
+- Closing a tab with several running terminals asks first.
+- "Toggle focus mode" shows the active terminal large and the others as a list beside it, with their states. Click one, use the arrow keys in the list, or go up and down with the shortcuts. All terminals already have the size of the large one, so no text breaks anew when you change. The same command brings the splits back as they were.
+
+### Saving a workspace
+
+"Save workspace" keeps the terminals of the shown tab under a name: which hosts and local shells they are, how the tab is divided, and whether it is in focus mode. From then on, the tab has that name.
+
+- Open a workspace in the area "Hosts" or with the command palette. All its terminals connect at once. If it is open already, the app goes to its tab.
+- A workspace is in the vault and so on all your devices. In a smaller window, the terminals share the space in the same proportions.
+- A dot in the tab says that it is no longer as it was saved. Nothing is saved by itself: "Save workspace" does it, and nobody else sees what you only try out. If another device changes the workspace, your open tab stays as it is and gets the dot.
+- Targets of [Quick connect](#quick-connect) can only be part of it as hosts of the vault. The app names them and saves them along with the workspace, or neither.
+- If a host is in the trash or misses something, the other terminals connect all the same, and its own says why. "Reconnect" connects it once that is settled. If your devices [disagree](#sync) on the way to a host, the app asks first, for that host only.
+- To rename or delete it, use its menu "…" in the area "Hosts". A deleted one goes to the [trash](#trash).
+
+### Broadcast
+
+"Toggle broadcast" sends what you type and paste to all connected terminals of the tab at once, also to local shells. Each gets it the way its program wants it. A line above the terminals tells how many take part, with "Stop". Those have a frame, and the sign in their head, or in the list of the focus mode, takes one out or back in.
+
+- What you type in a terminal that does not take part goes only there.
+- New terminals, those you drag into the tab, and those that lose their connection are out until you take them in. After connecting again, the shell is in another folder.
+- With [production hosts](#production-hosts) among them, it asks before it begins. A risky command asks once and names all production hosts it would reach. Until you answer, none of the terminals gets it.
+- The mouse wheel stays with its terminal.
+- It ends when fewer than two terminals take part, and when the vault locks.
+
+### After a restart
+
+When you have unlocked the vault after a start of the app, all tabs are back as they were, with what was written in their terminals. This also works after an update or a crash.
+
+- Whatever was connected connects again, at most four at once. Nothing asks you by itself: if a host wants a password or a code, its terminal says so, with "Connect".
+- What had ended stays so until you choose "Reconnect". Local shells start anew in your home folder.
+- A host in the [trash](#trash) shows what was written, but connects only once it is restored. A terminal whose host was deleted for good is gone. Targets of Quick connect come back.
+- Programs do not come back, unless they run on the host in something like `tmux`. A broadcast ends as well.
+- After a crash, the last 30 seconds of what was written may be missing, and all that has come while the vault was locked. When you quit the app, only the latter is.
+
+This is kept only on this device, in encrypted files [beside the vault](#where-the-vault-is-stored), up to 4 MiB for each terminal. Closing a terminal deletes what was written in it.
+
+## Local shells
+
+"New local shell", or "Local shell" behind "+", opens a shell on this computer in a tab. It starts in your home folder with the shell that you have chosen in the system, on Windows with PowerShell.
+
+When the shell ends, the terminal stays with the reason and "Start again". Closing the terminal ends the shell and the program in it, after a second by force. While the vault is locked, the shell goes on unseen and takes no input.
+
 ## Keyboard shortcuts
 
 They work everywhere in the app, also in the terminal. While the vault is locked, only quitting does, and locking ends the restoring of a backup and deletes a key that [keeps the vault open](#locking).
 
+Settings > Keyboard shortcuts changes or removes every one, also for the commands that have none by default:
+
 | Command | macOS | Windows, Linux |
 | :-- | :-- | :-- |
 | Open or close the command palette | `⌘K` | `Ctrl+Shift+K` |
-| Close the shown tab | `⌘W` | `Ctrl+Shift+W` |
+| Open a local shell | `⌘T` | `Ctrl+Shift+T` |
+| Split right, split below | `⌘D`, `⇧⌘D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
+| Go to the terminal on that side | `⌥⌘` with an arrow key | `Ctrl+Shift` with an arrow key |
+| Show one terminal large, or all of them again | `⇧⌘M` | `Ctrl+Shift+M` |
+| Type into all terminals of the tab, or only into one again | `⇧⌘I` | `Ctrl+Shift+I` |
+| Save the tab as a workspace | `⌘S` | `Ctrl+Shift+S` |
+| Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |
 | Quit | `⌘Q` | `Ctrl+Shift+Q` |
+| Copy in the terminal | `⌘C` | `Ctrl+Shift+C` |
+| Paste in the terminal | `⌘V` | `Ctrl+Shift+V` |
 
-The command palette finds hosts, open sessions, port forwards, areas and commands. It starts or stops a port forward, and [connects](#quick-connect) to a host that is not saved. `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+A shortcut is a function key or a key together with `Cmd` or `Ctrl`, on Windows and Linux also with `Alt`. If the keys belong to another command, the app asks before it takes them away from there. Your shortcuts are in the vault and apply on all your devices, but those for macOS are separate from those for Windows and Linux. While the vault is locked, the default ones apply.
 
-Quitting and closing the window ask first if sessions are connected, port forwards are running or connecting again, a recovery code is not confirmed yet, the form of a host, an identity or a port forward has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written.
+The command palette finds hosts, workspaces, open sessions, port forwards, areas and commands. It starts or stops a port forward, and [connects](#quick-connect) to a host that is not saved. By default, `Ctrl` without `Shift` belongs to the program in the terminal. On macOS the menu bar shows the commands as well.
+
+Quitting and closing the window ask first if sessions are connected, local shells run, port forwards are running or connecting again, a recovery code is not confirmed yet, the form of a host, an identity or a port forward has unsaved changes, or an import is not finished. If a backup is being saved, they wait up to 5 seconds for it and then ask. If it fails meanwhile, the window stays open and says why. "Quit" in the Dock and logging out of the system do not ask. On macOS and Windows they still close the sessions properly. Before the app ends, it waits up to 5 seconds until all changes of the vault are written and the local shells have ended.
 
 ## Locking
 
@@ -337,7 +434,7 @@ In addition:
 | Command | Effect |
 | :-- | :-- |
 | `just run` | Starts the app with your own vault |
-| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends |
+| `just echo` | Opens the terminal view beside its monitor, without a connection, and shows the bytes each key sends. F12 switches to the next theme |
 | `just gallery` | Shows the colors, sizes, icons and components of the user interface |
 | `just services` | Starts Postgres on `127.0.0.1:55432`, an SSH server to test with on `127.0.0.1:52222` and a second one that only the first can reach, as `hidden-host`, in Docker, and waits until they are ready |
 | `just dev` | Starts the services, the sync server on `127.0.0.1:58080`, a sign-in service on `127.0.0.1:58081` that lets you choose one of two users, and the app with [example hosts](#example-hosts). Closing the app stops both servers. |
@@ -353,7 +450,7 @@ The app and the sync server log to stderr. `RUST_LOG` sets the level, `info` by 
 
 ### Example hosts
 
-Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect. So do `cellar` and `attic`, which are `hidden-host`: `cellar` leads through `atlas`, and `attic` through both. The others do not exist. If the key cannot be used, the app prints the reason and ends with exit code 2.
+Development builds can fill a new vault with invented hosts. The environment variable `CRYTERM_EXAMPLE_HOSTS` turns this on and names the key file they log in with, which goes into the vault as well; `just dev` sets it to the key of the test host. `atlas`, `harbor` and `quarry` are the test host and really connect. So do `cellar` and `attic`, which are `hidden-host`: `cellar` leads through `atlas`, and `attic` through both. The others do not exist. `harbor` has a theme and a font size of its own. If the key cannot be used, the app prints the reason and ends with exit code 2.
 
 A vault that exists already stays as it is, and in a new one the examples are hosts like all others. To get them back, delete `.dev/data` and set up the vault again.
 
@@ -373,4 +470,14 @@ The sync server runs in Docker, with Postgres and a sign-in service such as Pock
 
 [GPL-3.0-only](LICENSE)
 
-The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Every package contains both license texts.
+The app embeds two fonts under the SIL Open Font License 1.1: [Hanken Grotesk](crates/cryterm-ui/fonts/hanken-grotesk/OFL.txt) and [JetBrains Mono](crates/cryterm-ui/fonts/jetbrains-mono/OFL.txt). Its terminal themes take their colors from these projects, all under the MIT License:
+
+- [Dracula for Alacritty](https://github.com/dracula/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Dracula))
+- [Nord for Alacritty](https://github.com/nordtheme/alacritty) ([license](crates/cryterm-ui/themes/LICENSE-Nord))
+- [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) ([license](crates/cryterm-ui/themes/LICENSE-Tokyo-Night))
+- [One Dark](https://github.com/atom/one-dark-syntax) ([license](crates/cryterm-ui/themes/LICENSE-One-Dark))
+- [Gruvbox](https://github.com/morhetz/gruvbox) ([license](crates/cryterm-ui/themes/LICENSE-Gruvbox))
+- [Solarized](https://github.com/altercation/solarized) ([license](crates/cryterm-ui/themes/LICENSE-Solarized))
+- [Catppuccin](https://github.com/catppuccin/palette) ([license](crates/cryterm-ui/themes/LICENSE-Catppuccin))
+
+Every package contains all of these license texts.
