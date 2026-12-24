@@ -9,7 +9,7 @@ use crate::{
     deletion_form::{DeletionConfirmed, DeletionForm},
     new_password_form::NewPasswordForm,
     sync_texts::why_not_signed_in,
-    vault_form::{problem, progress},
+    vault_form::{named_problem, progress},
 };
 
 /// Turns the sync off on this device, or deletes the Vault from the Sync Server.
@@ -142,6 +142,7 @@ impl Render for LeaveSync {
                 .on_click(cx.listener(|view, _, _, cx| view.show(Step::Choosing, cx)));
             div().flex().child(cancel)
         });
-        view.children(cancel).children(self.problem.map(problem))
+        let problem = self.problem.map(|text| named_problem("leaving-problem", text));
+        view.children(cancel).children(problem)
     }
 }

@@ -116,7 +116,7 @@ async fn a_device_can_leave_without_the_server(cx: &mut TestAppContext) {
     window.wait_until("it is offline", |window| window.problem().is_some());
     delete_from_server(&mut window);
     window.wait_until("it tells why not", |window| {
-        window.is_there("delete-from-server") && window.problem().is_some()
+        window.is_there("leaving-problem")
     });
 
     turn_off(&mut window);
