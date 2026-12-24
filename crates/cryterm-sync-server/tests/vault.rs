@@ -376,7 +376,7 @@ async fn wraps_of_the_key_before_count_no_more() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn a_change_of_the_key_happens_as_a_whole_or_not_at_all() {
-    let mut server = TestServer::start().await;
+    let server = TestServer::start().await;
     let (user, laptop, first) = with_vault(&server).await;
     let desktop = user.device(DeviceState::Approved).await;
     let mut database = database(&server).await;
@@ -402,13 +402,13 @@ async fn a_change_of_the_key_happens_as_a_whole_or_not_at_all() {
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    server.set_reachable(false).await;
+    server.set_reachable(false);
     assert_eq!(
         request.await.unwrap().unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
     lock.rollback().await.unwrap();
-    server.set_reachable(true).await;
+    server.set_reachable(true);
 
     for device in [&laptop, &desktop] {
         let stored = as_device(&server, device).fetch().await.unwrap();

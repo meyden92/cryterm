@@ -110,7 +110,7 @@ async fn a_device_can_leave_without_the_server(cx: &mut TestAppContext) {
     let code = RecoveryCode::random();
     let mut first = sync.first_device_with(&code);
     add_host(&first, "atlas");
-    let (mut device, store) = sync.another_device(&first);
+    let (device, store) = sync.another_device(&first);
     let quick_unlock = TestQuickUnlock::default();
     let vault = Vault::unlock_with_recovery_code(device.dir(), &code).unwrap();
     quick_unlock.switch_on(&vault);
@@ -120,7 +120,7 @@ async fn a_device_can_leave_without_the_server(cx: &mut TestAppContext) {
     window.wait_until("the vault is open", |window| !window.is_locked());
     open_settings(&mut window);
     wait_until_up_to_date(&mut window);
-    sync.go_offline(&mut device);
+    device.go_offline();
     window.wait_until("it is offline", |window| window.problem().is_some());
     delete_from_server(&mut window);
     window.wait_until("it tells why not", |window| {
@@ -135,7 +135,7 @@ async fn a_device_can_leave_without_the_server(cx: &mut TestAppContext) {
         window.is_there("still-known")
     });
     assert!(window.is_there("quick-unlock-notice"));
-    sync.go_online(&mut device);
+    device.go_online();
     let id = device.id();
     first.change(|contents| contents.mark_removed(id, RemovalKind::Removed));
     let is_removed = |devices: &Vec<DeviceInfo>| {

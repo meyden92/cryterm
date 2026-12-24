@@ -68,22 +68,21 @@ async fn reports_an_unreachable_postgres() {
 #[ignore = "needs Docker"]
 async fn recovers_when_postgres_returns() {
     let (database, upstream, relay) = postgres_behind_relay().await;
-    let address = relay.address;
     let server = serve(database).await;
     assert_eq!(get_health(server).await, ok());
 
-    relay.stop().await;
+    relay.set_upstream(None);
+    relay.cut_connections();
     assert_eq!(get_health_in_time(server).await, database_unavailable());
 
-    let _relay = Relay::start(address, upstream).await;
+    relay.set_upstream(Some(upstream));
     assert_eq!(get_health(server).await, ok());
 }
 
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn recovers_from_a_postgres_that_stops_answering() {
-    let (database, upstream, relay) = postgres_behind_relay().await;
-    let address = relay.address;
+    let (database, _, relay) = postgres_behind_relay().await;
     let server = serve(database).await;
     assert_eq!(get_health(server).await, ok());
 
@@ -98,7 +97,7 @@ async fn recovers_from_a_postgres_that_stops_answering() {
         }
     }
 
-    relay.stop().await;
-    let _relay = Relay::start(address, upstream).await;
+    relay.cut_connections();
+    relay.thaw();
     assert_eq!(get_health(server).await, ok());
 }

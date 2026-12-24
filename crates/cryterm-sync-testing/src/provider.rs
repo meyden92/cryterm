@@ -31,12 +31,11 @@ use crate::{CLIENT_ID, CLIENT_SECRET, Relay, random};
 /// A Sign-in Service that asks for no password. It speaks as much OpenID
 /// Connect as the Sync Server needs, and is strict about that.
 pub struct TestProvider {
-    address: SocketAddr,
     service: Arc<Service>,
     task: JoinHandle<()>,
     task_address: SocketAddr,
-    /// In front of the task, unless the provider is unreachable.
-    relay: Option<Relay>,
+    /// In front of the task.
+    relay: Relay,
 }
 
 /// What a provider can do wrong when somebody signs in.
@@ -106,9 +105,8 @@ impl TestProvider {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let task_address = listener.local_addr().unwrap();
         let relay = Relay::start(address, task_address).await;
-        let address = relay.address;
         let service = Arc::new(Service {
-            url: format!("http://{address}"),
+            url: format!("http://{}", relay.address),
             state: Mutex::new(ProviderState {
                 subject: None,
                 blocked: HashSet::new(),
@@ -131,11 +129,10 @@ impl TestProvider {
                 .expect("the provider runs");
         });
         Self {
-            address,
             service,
             task,
             task_address,
-            relay: Some(relay),
+            relay,
         }
     }
 
@@ -173,16 +170,12 @@ impl TestProvider {
         self.service.state().key = Key::generate();
     }
 
-    /// Whether anything answers. Otherwise open connections are closed and new
-    /// ones refused.
-    pub async fn set_reachable(&mut self, reachable: bool) {
-        match self.relay.take() {
-            None if reachable => {
-                self.relay = Some(Relay::start(self.address, self.task_address).await);
-            }
-            Some(relay) if !reachable => relay.stop().await,
-            unchanged => self.relay = unchanged,
-        }
+    /// Whether anything answers. Otherwise open connections are closed, and new
+    /// ones at once.
+    pub fn set_reachable(&self, reachable: bool) {
+        self.relay
+            .set_upstream(reachable.then_some(self.task_address));
+        self.relay.cut_connections();
     }
 }
 

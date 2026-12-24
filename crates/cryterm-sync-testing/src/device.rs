@@ -78,9 +78,8 @@ pub struct NewTestDevice {
 struct Network {
     server: SocketAddr,
     database: PgPool,
-    /// In front of the server, unless the device is offline.
-    relay: Option<Relay>,
-    relay_address: SocketAddr,
+    /// In front of the server.
+    relay: Relay,
 }
 
 /// `None` while the Vault is locked.
@@ -341,26 +340,24 @@ impl TestDevice {
         waiting.expect("both devices get the same");
     }
 
-    pub async fn go_offline(&mut self) {
-        let relay = self.network.relay.take().expect("the device is online");
-        relay.stop().await;
+    /// Also cuts off an app that has the folder of this device.
+    pub fn go_offline(&self) {
+        self.network.relay.set_upstream(None);
+        self.network.relay.cut_connections();
     }
 
     /// Reaches the server, but gets no answers any more.
     pub fn stop_answers(&self) {
-        let relay = self.network.relay.as_ref();
-        relay.expect("the device is online").freeze();
+        self.network.relay.freeze();
     }
 
     /// Only over new connections. Those from before stay dead.
     pub fn answer_again(&self) {
-        let relay = self.network.relay.as_ref();
-        relay.expect("the device is online").thaw();
+        self.network.relay.thaw();
     }
 
-    pub async fn go_online(&mut self) {
-        let relay = Relay::start(self.network.relay_address, self.network.server).await;
-        self.network.relay = Some(relay);
+    pub fn go_online(&self) {
+        self.network.relay.set_upstream(Some(self.network.server));
     }
 }
 
@@ -408,14 +405,12 @@ impl NewTestDevice {
 
     /// Closes all connections to the server. It can connect again.
     pub fn cut_connections(&self) {
-        let relay = self.network.relay.as_ref();
-        relay.expect("the device is online").cut_connections();
+        self.network.relay.cut_connections();
     }
 
     /// See [`TestServer::swallow_next_answer`].
     pub fn swallow_next_answer(&self) {
-        let relay = self.network.relay.as_ref();
-        relay.expect("the device is online").swallow_next_answer();
+        self.network.relay.swallow_next_answer();
     }
 
     /// Has got the key of the Vault, and synchronizes.
@@ -435,8 +430,7 @@ impl Network {
         Self {
             server,
             database,
-            relay_address: relay.address,
-            relay: Some(relay),
+            relay,
         }
     }
 
@@ -444,7 +438,7 @@ impl Network {
     async fn sign_in(&self) -> JoinSync {
         let keys = DeviceKeys::random();
         let new_device = SignInFor::new_device(&keys);
-        let server = ServerAddress::parse(&format!("http://{}", self.relay_address)).unwrap();
+        let server = ServerAddress::parse(&format!("http://{}", self.relay.address)).unwrap();
         let sign_in = SignIn::start(server.clone(), new_device).await.unwrap();
         let browser_url = sign_in.browser_url().to_owned();
         let (signed_in, _) = tokio::join!(sign_in.finish(), browse(&browser_url));

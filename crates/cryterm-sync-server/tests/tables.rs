@@ -30,7 +30,7 @@ async fn creates_the_tables_once_postgres_answers_and_keeps_them() {
     assert_eq!(get(&server, "/events").await, unavailable);
     assert_eq!(get(&server, "/info").await.0, StatusCode::OK);
 
-    server.set_reachable(true).await;
+    server.set_reachable(true);
     server.sync_server().ready().await;
     let device = server.user().await.device(DeviceState::Approved).await;
     let connect = async |server: &TestServer| {
@@ -46,7 +46,7 @@ async fn creates_the_tables_once_postgres_answers_and_keeps_them() {
 #[tokio::test]
 #[ignore = "needs Docker"]
 async fn creates_the_tables_after_an_attempt_that_failed() {
-    let mut server = TestServer::start_without_postgres().await;
+    let server = TestServer::start_without_postgres().await;
     let mut database = PgConnection::connect(&server.database_url()).await.unwrap();
     let in_the_way = "CREATE TABLE sign_ins ()";
     sqlx::query(in_the_way)
@@ -54,7 +54,7 @@ async fn creates_the_tables_after_an_attempt_that_failed() {
         .await
         .unwrap();
 
-    server.set_reachable(true).await;
+    server.set_reachable(true);
     // Many at once, so that the server has several connections to Postgres.
     for _ in 0..3 {
         let checks = (0..20).map(|_| get(&server, "/health"));
