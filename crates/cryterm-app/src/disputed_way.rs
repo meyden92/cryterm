@@ -127,6 +127,8 @@ fn owner(value: &EntryValue, host: HostId, contents: &Contents) -> String {
             let identity = contents.identities.iter().find(|known| known.id == id);
             identity.map(|identity| format!("identity {}", identity.name))
         }
+        // Nothing on the way to a Host.
+        EntryId::Workspace(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => None,
         EntryId::Host(_) | EntryId::Key(_) => None,
     };
     name.map(|name| format!("{name}: ")).unwrap_or_default()

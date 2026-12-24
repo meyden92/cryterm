@@ -348,7 +348,7 @@ async fn starts_over_only_after_it_was_confirmed(cx: &mut TestAppContext) {
         |_| {},
         |damaged| damaged.truncate(100),
         // The version of the format.
-        |newer| newer[7] = 3,
+        |newer| newer[7] = 4,
     ];
     for change in changes {
         let dir = data_dir_with_hosts(vec![host.clone()]);

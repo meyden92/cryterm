@@ -5,20 +5,25 @@ mod support;
 use std::time::{Duration, SystemTime};
 
 use cryterm_vault::{
-    Contents, HostId, HostLogin, IdentityId, KeyId, KnownHost, Login, Vault, days_left_in_trash,
+    Contents, HostId, HostLogin, IdentityId, KeyId, KnownHost, Layout, Login, SavedTerminal,
+    SplitAxis, Vault, days_left_in_trash,
 };
-use support::{PASSWORD, create, password};
+use support::{PASSWORD, create, password, split};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Two Hosts, an Identity and a key that refer to each other. Every one of
-/// them is in the Trash since `deleted_at`.
+/// Two Hosts, an Identity and a key that refer to each other, and one entry of every other
+/// kind. Every one of them is in the Trash since `deleted_at`, and what comes after them
+/// since later.
 fn all_deleted(vault: &Vault, deleted_at: SystemTime) -> Contents {
     let mut contents = support::contents(vault);
     contents.hosts[0].deleted_at = Some(deleted_at);
     contents.hosts[1].deleted_at = Some(deleted_at);
     contents.identities[0].deleted_at = Some(deleted_at);
     contents.keys[0].deleted_at = Some(deleted_at);
+    contents.workspaces[0].deleted_at = Some(deleted_at);
+    contents.port_forwards[0].deleted_at = Some(deleted_at);
+    contents.snippets[0].deleted_at = Some(deleted_at);
     contents
 }
 
@@ -40,6 +45,18 @@ fn restoring_changes_nothing_but_the_time() {
     contents.restore_key(contents.keys[0].id);
     expected.keys[0].deleted_at = None;
     assert!(contents == expected, "only this key is restored");
+
+    contents.restore_workspace(contents.workspaces[0].id);
+    expected.workspaces[0].deleted_at = None;
+    assert!(contents == expected, "only this workspace is restored");
+
+    contents.restore_port_forward(contents.port_forwards[0].id);
+    expected.port_forwards[0].deleted_at = None;
+    assert!(contents == expected, "only this port forward is restored");
+
+    contents.restore_snippet(contents.snippets[0].id);
+    expected.snippets[0].deleted_at = None;
+    assert!(contents == expected, "only this snippet is restored");
 }
 
 #[test]
@@ -104,6 +121,9 @@ fn purging_a_host_removes_only_this_host() {
     expected.hosts.remove(0);
     // The only host key belongs to a Host behind this one.
     expected.known_hosts.clear();
+    let second = Layout::Terminal(SavedTerminal::Host(contents.hosts[1].id));
+    let shell = Layout::Terminal(SavedTerminal::LocalShell);
+    expected.workspaces[0].layout = split(SplitAxis::Vertical, [(700, second), (300, shell)]);
     contents.purge_host(contents.hosts[0].id);
     assert!(contents == expected);
 }
@@ -171,6 +191,9 @@ fn the_trash_keeps_everything_for_30_days() {
     let vault = Vault::unlock(dir.path(), &password(PASSWORD)).unwrap();
     let contents = vault.contents();
     assert!(contents.identities.is_empty() && contents.keys.is_empty());
+    assert!(contents.workspaces == deleted.workspaces[1..]);
+    assert!(contents.port_forwards == deleted.port_forwards[1..]);
+    assert!(contents.snippets == deleted.snippets[1..]);
     let [host] = contents.hosts.as_slice() else {
         panic!("{} hosts", contents.hosts.len());
     };
@@ -196,6 +219,19 @@ fn a_clock_that_is_wrong_for_a_while_purges_nothing_too_early() {
     assert!(contents.hosts.is_empty());
     assert!(contents.identities.is_empty());
     assert!(contents.keys.is_empty());
+}
+
+#[test]
+fn a_workspace_goes_with_its_last_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = create(dir.path());
+    let mut contents = support::contents(&vault);
+    let host = contents.hosts[0].id;
+    contents.workspaces[0].layout = Layout::Terminal(SavedTerminal::Host(host));
+    let mut expected = contents.clone();
+    contents.purge_host(host);
+    expected.workspaces.remove(0);
+    assert!(contents.workspaces == expected.workspaces);
 }
 
 #[test]

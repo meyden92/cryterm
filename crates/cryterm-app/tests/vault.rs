@@ -168,7 +168,7 @@ async fn tells_why_the_vault_cannot_be_opened(cx: &mut TestAppContext) {
     let mut damaged_content = intact.clone();
     *damaged_content.last_mut().unwrap() ^= 1;
     let mut newer = intact.clone();
-    newer[7] = 3;
+    newer[7] = 4;
     let damaged = "The vault file is damaged and cannot be opened. CryTerm leaves it as it is. \
                    Restore a backup to get your hosts and keys back.";
     let update = "A newer version of CryTerm has written this vault. Update CryTerm to open it.";
