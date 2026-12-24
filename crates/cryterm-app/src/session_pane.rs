@@ -149,12 +149,14 @@ pub struct SessionPane {
 }
 
 impl SessionPane {
-    /// Connects to the Host at once.
+    /// Connects to the Host at once. The command runs once if this first attempt
+    /// succeeds.
     pub fn new(
         host: Host,
         title: SharedString,
         hosts: Entity<Hosts>,
         timings: SessionTimings,
+        command: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -203,7 +205,7 @@ impl SessionPane {
             key_requests,
             forwarding_refused: false,
             running: None,
-            snippet: SnippetToRun::None,
+            snippet: command.map_or(SnippetToRun::None, SnippetToRun::Waits),
             session_events: Task::ready(()),
             _subscriptions: [
                 terminal_events,
@@ -216,14 +218,6 @@ impl SessionPane {
         pane.follow_terminal_settings(cx);
         pane.connect(window, cx);
         pane
-    }
-
-    /// Runs this command once if the first attempt to connect succeeds.
-    pub(crate) fn running_first(mut self, command: Option<String>) -> Self {
-        if let Some(command) = command {
-            self.snippet = SnippetToRun::Waits(command);
-        }
-        self
     }
 
     /// While the Vault is locked, the terminal stays as it is.

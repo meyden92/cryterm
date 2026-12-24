@@ -161,7 +161,10 @@ async fn connects_to_the_host_as_it_is_after_the_queue(cx: &mut TestAppContext) 
     });
     drop(places);
     window.wait_for_state(SessionState::AwaitingHostKey);
-    let shown = window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).host().port);
+    let shown = window.sessions(|sessions, _, cx| {
+        let tab = sessions.tabs()[0].read(cx);
+        tab.active().session().unwrap().read(cx).host().port
+    });
     assert_eq!(shown, port);
 }
 

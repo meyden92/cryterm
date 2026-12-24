@@ -223,10 +223,7 @@ impl Sessions {
         let taken = panes.filter(|pane| pane.host().id == host.id);
         let title = free_title(&host.name, taken.map(SessionPane::title).collect());
         let timings = self.timings;
-        let pane = cx.new(|cx| {
-            let pane = SessionPane::new(host, title, hosts, timings, window, cx);
-            pane.running_first(command)
-        });
+        let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, command, window, cx));
         let pane_id = pane.entity_id();
         cx.subscribe_in(
             &pane,

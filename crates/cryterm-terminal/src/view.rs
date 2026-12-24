@@ -78,6 +78,9 @@ pub struct TerminalView {
     terminal: Terminal,
     focus_handle: FocusHandle,
     input_enabled: bool,
+    /// The key that has chosen a Snippet may still be down. Repeated, Enter would run
+    /// what was only inserted.
+    ignores_held_key: bool,
     /// Text of a dead key or input method that is not finished yet.
     marked_text: Option<String>,
     /// The top left corner of the first cell in the window.
@@ -127,6 +130,7 @@ impl TerminalView {
             terminal: Terminal::new(size),
             focus_handle,
             input_enabled: true,
+            ignores_held_key: false,
             marked_text: None,
             origin: Point::default(),
             cell_size: Size::default(),
@@ -228,6 +232,7 @@ impl TerminalView {
     /// disabled.
     pub fn enter(&mut self, input: UserInput, cx: &mut Context<Self>) {
         if self.input_enabled && self.bytes_for(&input, cx).is_some() {
+            self.ignores_held_key = matches!(input, UserInput::Insert(_) | UserInput::Run(_));
             self.prepare_for_input(cx);
             cx.emit(TerminalViewEvent::Input(input));
         }
@@ -348,6 +353,10 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.is_held && self.ignores_held_key {
+            cx.stop_propagation();
+            return;
+        }
         if let Some(pages) = pages_to_scroll(&event.keystroke)
             && !self.terminal.on_alternate_screen()
         {

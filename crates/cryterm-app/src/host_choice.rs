@@ -5,7 +5,7 @@ use cryterm_vault::{Host, HostId};
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, Role, SharedString,
     Subscription, TestSupportExt, Window,
-    component::{Disableable, checkbox::Checkbox, scroll::ScrollableElement},
+    component::{Disableable, checkbox::Checkbox, input::Enter, scroll::ScrollableElement},
     div,
     prelude::*,
     px,
@@ -285,7 +285,17 @@ impl Render for HostChoice {
             .flex()
             .flex_col()
             .gap(tokens::SPACE_S)
-            .child(self.filter.clone())
+            // Whoever has typed a Host does not mean those chosen so far, on which the
+            // dialog would run the command.
+            .child(
+                div()
+                    .on_action(cx.listener(|choice, _: &Enter, _, cx| {
+                        if choice.filter.read(cx).text(cx).is_empty() {
+                            cx.propagate();
+                        }
+                    }))
+                    .child(self.filter.clone()),
+            )
             .child(self.list(cx))
             .children(self.notices(cx))
     }

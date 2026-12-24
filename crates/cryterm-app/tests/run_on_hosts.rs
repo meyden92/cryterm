@@ -204,6 +204,9 @@ async fn chooses_hosts_with_the_filter_and_by_group(cx: &mut TestAppContext) {
         window.label("hidden-hosts").unwrap(),
         "1 chosen host is hidden by the filter."
     );
+    // Runs nothing on the one that is hidden.
+    window.press("enter");
+    assert_eq!(main_button(&mut window), "Run on 1 host");
     filter_by(&mut window, "");
     assert!(!window.is_there("hidden-hosts"));
     let ticked = boxes(&mut window).into_iter().filter(|(_, ticked)| *ticked);
@@ -235,22 +238,26 @@ async fn chooses_hosts_with_the_filter_and_by_group(cx: &mut TestAppContext) {
 async fn runs_nothing_after_an_attempt_that_has_failed(cx: &mut TestAppContext) {
     let host = LoginHost::new("run-on-hosts-failed", PASSWORD);
     let atlas = host.target("atlas");
-    let birch = host.target("birch");
-    let mut window = open(vec![atlas.clone(), birch], "uptime", cx).await;
+    let mut hosts = vec![atlas.clone()];
+    hosts.extend(["birch", "cedar", "delta", "elm", "fir"].map(|name| host.target(name)));
+    let mut window = open(hosts, "uptime", cx).await;
     save_logins(&mut window, &atlas);
     window.click_tab(0);
     host.set_answers(false);
     open_dialog(&mut window);
     tick(&mut window, "All shown in All hosts");
     window.click("submit-form");
-    window.wait_until("both reach the host", |_| host.unfinished_logins() == 2);
-    // One ends by itself and the other one with the Vault.
+    window.wait_until("four reach the host", |_| host.unfinished_logins() == 4);
+    // The user gives up one, for which another one begins. The Vault ends those and the
+    // one that still waits for its turn.
     window.click_tab(2);
     window.click("cancel-connecting");
+    // The first one was for the login that is saved.
+    window.wait_until("the next one begins", |_| host.connections() == 6);
     window.press_lock();
     host.set_answers(true);
     window.unlock();
-    for tab in [2, 3] {
+    for tab in 2..=7 {
         window.click_tab(tab);
         assert_eq!(
             window.label("snippet-not-run").unwrap(),
@@ -263,6 +270,58 @@ async fn runs_nothing_after_an_attempt_that_has_failed(cx: &mut TestAppContext) 
     }
     window.watch(WHILE);
     assert_eq!(host.typed(), "");
+}
+
+#[gpui_kit::test]
+async fn runs_on_the_others_if_a_host_cannot_be_reached(cx: &mut TestAppContext) {
+    let host = LoginHost::new("run-on-hosts-unreachable", PASSWORD);
+    let atlas = host.target("atlas");
+    let mut nowhere = host.target("nowhere");
+    // Nothing listens there.
+    nowhere.port = 1;
+    let mut window = open(vec![atlas.clone(), nowhere], "uptime", cx).await;
+    save_logins(&mut window, &atlas);
+    window.click_tab(0);
+    open_dialog(&mut window);
+    tick(&mut window, "All shown in All hosts");
+    window.click("submit-form");
+    window.wait_until("atlas has run it", |_| host.typed() == "uptime\r");
+    window.click_tab(3);
+    window.wait_until("the other one fails", |window| {
+        window.is_there("snippet-not-run")
+    });
+}
+
+#[gpui_kit::test]
+async fn tells_that_it_has_not_run_if_there_is_no_way_any_more(cx: &mut TestAppContext) {
+    let host = LoginHost::new("run-on-hosts-no-way", PASSWORD);
+    let jump_host = host.target("gateway");
+    let mut atlas = host.target("atlas");
+    atlas.jump_host = Some(jump_host.id);
+    let (atlas_id, gateway_id) = (atlas.id, jump_host.id);
+    let mut window = open(vec![atlas, jump_host], "uptime", cx).await;
+    window.change_elsewhere(move |contents| {
+        contents.conflicts.push(Conflict {
+            id: ConflictId::random(),
+            at: SystemTime::now(),
+            device: None,
+            other: EntryValue::Host(atlas_id, HostValue::Address("192.0.2.1".to_owned())),
+        });
+    });
+    open_dialog(&mut window);
+    tick(&mut window, "atlas");
+    window.click("submit-form");
+    window.change_elsewhere(move |contents| {
+        let mut hosts = contents.hosts.iter_mut();
+        let gateway = hosts.find(|host| host.id == gateway_id).unwrap();
+        gateway.deleted_at = Some(SystemTime::now());
+    });
+    window.click("answer-yes");
+    window.click_tab(1);
+    assert_eq!(
+        window.label("snippet-not-run").unwrap(),
+        "The snippet has not run."
+    );
 }
 
 #[gpui_kit::test]

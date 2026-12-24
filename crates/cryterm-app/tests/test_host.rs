@@ -141,6 +141,35 @@ async fn runs_the_lines_of_a_snippet_after_the_answer_to_the_first(cx: &mut Test
     }
 }
 
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn inserts_a_snippet_into_the_line_of_the_shell(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.change_elsewhere(|contents| {
+        contents.snippets.push(Snippet {
+            id: SnippetId::random(),
+            name: "greet".to_owned(),
+            command: "echo first-$((1 + 1))\necho second-$((1 + 1))\n".to_owned(),
+            group: None,
+            defaults: BTreeMap::new(),
+            deleted_at: None,
+        });
+    });
+    window.wait_for_prompt();
+    window.toggle_palette();
+    window.choose("greet");
+    window.wait_until("bash shows both lines", |window| {
+        window.screen().contains("echo second-$((1 + 1))")
+    });
+    window.watch(Duration::from_millis(300));
+    assert!(!window.screen().contains("first-2"));
+    window.press("enter");
+    window.wait_until("both have run", |window| {
+        window.screen().contains("\nfirst-2\nsecond-2\n")
+    });
+}
+
 /// Its lines arrive before the shell has shown its first prompt.
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
@@ -184,8 +213,8 @@ async fn runs_a_snippet_on_new_sessions_also_behind_a_jump_host(cx: &mut TestApp
                 window.click("accept-host-key");
             }
         }
-        window.wait_for_prompt();
-        window.run_command("blue");
+        window.input("blue");
+        window.press("enter");
         window.wait_until("the other lines have run", |window| {
             window.screen().contains(&format!("\ngot blue\n{name}\n"))
         });

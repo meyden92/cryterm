@@ -7,7 +7,10 @@ use std::{collections::BTreeMap, time::Duration};
 use cryterm_app::SessionState;
 use cryterm_ssh::EndReason;
 use cryterm_vault::{Snippet, SnippetId};
-use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
+use gpui_kit::{
+    InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, Role, TestAppContext, px,
+    test::TestWindowExt,
+};
 use support::{login_host::LoginHost, session::Window, vault_host::VaultHost};
 
 const PASSWORD: &str = "invented password of the host";
@@ -253,7 +256,24 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
 
     // The shell would run the first line at once, so the user has to say so.
     window.toggle_palette();
-    window.choose("both");
+    window.input("both");
+    let enter = |is_held: bool| KeyDownEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+        is_held,
+        prefer_character_input: false,
+    };
+    let dispatch = |window: &mut Window, event: PlatformInput| {
+        window.update(|window, cx| window.dispatch_event(event, cx));
+        window.settle();
+    };
+    dispatch(&mut window, enter(false).to_platform_input());
+    assert_eq!(window.form_dialog().unwrap(), "Run “both”");
+    // Whoever holds the key for long has not read it yet.
+    dispatch(&mut window, enter(true).to_platform_input());
+    let released = KeyUpEvent {
+        keystroke: enter(false).keystroke,
+    };
+    dispatch(&mut window, released.to_platform_input());
     assert_eq!(window.form_dialog().unwrap(), "Run “both”");
     let reason = "The shell would run these lines right away.";
     assert_eq!(window.label("snippet-reason").unwrap(), reason);

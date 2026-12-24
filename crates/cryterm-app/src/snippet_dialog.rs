@@ -6,8 +6,8 @@ use cryterm_terminal::UserInput;
 use cryterm_ui::tokens;
 use cryterm_vault::Snippet;
 use gpui_kit::{
-    App, Context, DismissEvent, Entity, EventEmitter, Focusable, IntoElement, Pixels, Render,
-    SharedString, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels,
+    Render, SharedString, Window,
     component::{
         input::{Input, InputState},
         scroll::ScrollableElement,
@@ -153,6 +153,11 @@ pub(crate) struct SnippetDialog {
     how: SnippetUse,
     /// Why there is a dialog, unless the user has asked for just this.
     reason: Option<&'static str>,
+    /// The Enter that has opened the dialog by itself is still down. Its repetition
+    /// agrees to nothing.
+    enter_is_held: bool,
+    /// Has the keyboard if there is no field.
+    focus_handle: FocusHandle,
     /// One for each Variable, in the order in which they appear.
     values: Vec<(SharedString, Entity<InputState>)>,
     /// Only to run it on Hosts.
@@ -189,6 +194,8 @@ impl SnippetDialog {
             command: snippet.command.clone(),
             how,
             reason,
+            enter_is_held: reason.is_some() && window.last_input_was_keyboard(),
+            focus_handle: cx.focus_handle(),
             values,
             hosts,
             missing: None,
@@ -202,9 +209,9 @@ impl SnippetDialog {
             .or(self.values.first())
             .map(|(_, field)| field.focus_handle(cx));
         let hosts = || self.hosts.as_ref().map(|hosts| hosts.focus_handle(cx));
-        if let Some(focus) = field.or_else(hosts) {
-            focus.focus(window, cx);
-        }
+        let focus = field.or_else(hosts);
+        let focus = focus.unwrap_or_else(|| self.focus_handle.clone());
+        focus.focus(window, cx);
     }
 
     /// The command with all values that there are.
@@ -224,6 +231,10 @@ impl DialogForm for SnippetDialog {
     const WIDTH: Option<Pixels> = Some(px(560.));
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A click counts anyway.
+        if self.enter_is_held && window.last_input_was_keyboard() {
+            return;
+        }
         let blank = self.values.iter().find(|(_, field)| is_blank(field, cx));
         self.missing = blank.map(|(name, _)| name.clone());
         cx.notify();
@@ -306,6 +317,8 @@ impl Render for SnippetDialog {
             .children(obstacle.map(|text| named_problem("snippet-obstacle", text)))
             .children(self.hosts.clone());
         div()
+            .track_focus(&self.focus_handle)
+            .capture_key_up(cx.listener(|dialog, _, _, _| dialog.enter_is_held = false))
             .max_h(window.viewport_size().height - AROUND_FORM)
             // The scrollbar covers nothing, and no focus ring is cut off.
             .mx(-tokens::SPACE_S)

@@ -661,6 +661,27 @@ async fn inserts_a_snippet_without_running_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_key_held_since_before_a_snippet_does_not_run_it(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let enter = |is_held: bool, cx: &mut TestAppContext| {
+        terminal.update(cx, |_, window, cx| {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+        terminal.sent()
+    };
+    let snippet = UserInput::Insert("reboot".to_owned());
+    assert_entered(&terminal, &[(snippet, "reboot")], cx);
+    assert_eq!(enter(true, cx), "");
+    assert_eq!(enter(false, cx), "\r");
+    assert_eq!(enter(true, cx), "\r");
+}
+
+#[gpui_kit::test]
 async fn runs_a_snippet_as_one_block(cx: &mut TestAppContext) {
     let terminal = Fixture::open(cx).await;
     let run = |text: &str| UserInput::Run(text.to_owned());
