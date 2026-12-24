@@ -401,6 +401,35 @@ async fn saves_a_host_without_its_identity_that_is_gone(cx: &mut TestAppContext)
     assert_eq!(stored(&mut window).len(), 1);
 }
 
+/// The same address behind a Jump Host is another machine.
+#[gpui_kit::test]
+async fn never_takes_a_host_for_one_behind_a_jump_host_that_is_gone(cx: &mut TestAppContext) {
+    let hosts = start("workspaces-behind", ["atlas"]);
+    let mut window = known(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    let (atlas, gate) = (hosts[0].1.id, HostId::random());
+    window.change_elsewhere(move |contents| {
+        let direct = Host {
+            id: HostId::random(),
+            ..contents.hosts[0].clone()
+        };
+        let jump_host = Host {
+            id: gate,
+            address: "192.0.2.1".to_owned(),
+            ..direct.clone()
+        };
+        contents.hosts[0].jump_host = Some(gate);
+        contents.hosts.extend([direct, jump_host]);
+    });
+    window.change_elsewhere(move |contents| contents.purge_host(gate));
+    window.change_elsewhere(move |contents| contents.purge_host(atlas));
+    let host = window.sessions(|sessions, _, cx| {
+        let session = sessions.active_terminal(cx).unwrap().session().cloned();
+        session.unwrap().read(cx).host().id
+    });
+    assert!(host == atlas);
+}
+
 #[gpui_kit::test]
 async fn takes_the_new_id_of_its_host(cx: &mut TestAppContext) {
     let hosts = start("workspaces-new-id", ["atlas"]);

@@ -310,7 +310,7 @@ impl<'a> Window<'a> {
         });
     }
 
-    fn dispatch(&mut self, event: impl InputEvent) {
+    pub fn dispatch(&mut self, event: impl InputEvent) {
         self.draw();
         self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));
         self.cx.run_until_parked();

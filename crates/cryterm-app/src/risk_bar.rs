@@ -6,7 +6,8 @@ use std::{rc::Rc, time::Instant};
 use cryterm_ui::{ProductionMark, tokens};
 use gpui_kit::{
     App, Context, FocusHandle, Hsla, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
-    OperatingSystem, Render, Role, SharedString, TestSupportExt, Window, actions,
+    ModifiersChangedEvent, OperatingSystem, Render, Role, SharedString, TestSupportExt, Window,
+    actions,
     component::{ActiveTheme, Sizable, button::Button, kbd::Kbd},
     div,
     prelude::*,
@@ -149,6 +150,13 @@ impl Render for RiskBar {
             .aria_label(label.join("\n"))
             .capture_key_up(cx.listener(|bar, event: &KeyUpEvent, _, cx| {
                 if event.keystroke.key == "enter" {
+                    bar.enter_is_down = false;
+                    cx.notify();
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|bar, event: &ModifiersChangedEvent, _, cx| {
+                // macOS does not tell that Enter is let go while Cmd is down.
+                if cx.platform_info().os == OperatingSystem::Mac && !event.modifiers.platform {
                     bar.enter_is_down = false;
                     cx.notify();
                 }

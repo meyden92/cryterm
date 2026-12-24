@@ -3,11 +3,15 @@
 mod support;
 
 use cryterm_app::{SessionState, logging};
-use gpui_kit::{KeyDownEvent, Keystroke, OperatingSystem, PlatformInput, TestAppContext};
+use cryterm_vault::HostId;
+use gpui_kit::{
+    KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, OperatingSystem, PlatformInput,
+    TestAppContext,
+};
 use support::{
     log::Log,
     login_host::LoginHost,
-    session::{PASSWORD as VAULT_PASSWORD, Window},
+    session::{PASSWORD as VAULT_PASSWORD, Window, run_on},
     splits::SPLIT_RIGHT,
     test_host::TestHost,
     vault_host::VaultHost,
@@ -217,6 +221,7 @@ async fn sends_a_command_once_and_only_when_confirmed(cx: &mut TestAppContext) {
 /// Not every system tells which keys are repeated.
 #[gpui_kit::test]
 async fn takes_keys_that_stay_down_for_no_answer(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
     let host = LoginHost::new("risky-held", PASSWORD);
     let mut window = connected(production(host.target("atlas")), cx).await;
     show_line(&mut window, &host, "$ reboot");
@@ -248,6 +253,7 @@ async fn takes_keys_that_stay_down_for_no_answer(cx: &mut TestAppContext) {
 /// X11 can lose that Enter is let go when Ctrl goes at the same moment.
 #[gpui_kit::test]
 async fn takes_enter_after_other_keys_when_its_release_got_lost(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Linux, cx);
     let host = LoginHost::new("risky-lost-release", PASSWORD);
     let mut window = connected(production(host.target("atlas")), cx).await;
     show_line(&mut window, &host, "$ reboot");
@@ -264,18 +270,36 @@ async fn takes_enter_after_other_keys_when_its_release_got_lost(cx: &mut TestApp
 /// macOS does not tell that Enter is let go while Cmd is down.
 #[gpui_kit::test]
 async fn takes_the_next_enter_after_an_answer_on_macos(cx: &mut TestAppContext) {
+    run_on(OperatingSystem::Mac, cx);
     let host = LoginHost::new("risky-macos", PASSWORD);
     let mut window = connected(production(host.target("atlas")), cx).await;
-    window.run_on(OperatingSystem::Mac);
     show_line(&mut window, &host, "$ reboot");
     window.press("enter");
-    window.key_down("ctrl-enter");
+    window.key_down(CONFIRM);
     assert_eq!(question(&mut window), None);
     hold(&mut window, "enter");
     assert_typed(&mut window, &host, "\r");
     show_line(&mut window, &host, "$ ");
     window.key_down("enter");
     assert_typed(&mut window, &host, "\r\r");
+    window.key_up("enter");
+
+    show_line(&mut window, &host, "$ reboot");
+    window.key_down("enter");
+    let mut hold_cmd = |is_down: bool| {
+        window.dispatch(ModifiersChangedEvent {
+            modifiers: Modifiers {
+                platform: is_down,
+                ..Modifiers::default()
+            },
+            ..ModifiersChangedEvent::default()
+        });
+        window.key_down(CONFIRM);
+        question(&mut window)
+    };
+    assert!(hold_cmd(true).is_some());
+    assert_eq!(hold_cmd(false), None);
+    assert_typed(&mut window, &host, "\r\r\r");
 }
 
 #[gpui_kit::test]
@@ -370,7 +394,7 @@ async fn forgets_the_question_when_something_else_comes(cx: &mut TestAppContext)
     window.press("enter");
     window.wait_until("the vault is open", |window| !window.is_locked());
     assert_eq!(question(&mut window), None);
-    window.press(CONFIRM);
+    window.press("enter");
     // That one asks again.
     assert_asks(&mut window);
 
@@ -423,8 +447,15 @@ async fn follows_the_mark_and_the_own_patterns(cx: &mut TestAppContext) {
     );
     window.press("escape");
 
-    // The session of a Host that is gone keeps its protection.
-    window.change_elsewhere(|contents| contents.purge_host(contents.hosts[0].id));
+    // The session of a Host that is gone keeps its protection, also if there is another
+    // one for the same machine.
+    window.change_elsewhere(|contents| {
+        let mut twin = contents.hosts[0].clone();
+        twin.id = HostId::random();
+        twin.is_production = false;
+        contents.hosts.push(twin);
+        contents.purge_host(contents.hosts[0].id);
+    });
     show_line(&mut window, &host, "$ reboot");
     window.press("enter");
     assert_asks(&mut window);

@@ -252,17 +252,19 @@ impl SessionPane {
         pane
     }
 
-    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID.
+    /// Keeps to the Host in the Vault, also if joining a sync gives it another ID. The
+    /// Session of a production Host never becomes that of another one.
     fn follow_host(&mut self, cx: &App) {
         let hosts = self.hosts.read(cx);
         if let Some(host) = hosts.find(self.host.id, cx) {
             self.is_unsaved = false;
             self.host.is_production = host.is_production;
             self.way = hosts.way_to(host.id, cx);
-        } else if let Some(way) = &self.way
-            && let Some(host) = hosts.at_the_end_of(way, cx)
-        {
-            self.host = host.clone();
+        } else if let Some(way) = &self.way {
+            let mut others = hosts.at_the_end_of(way, cx);
+            if let Some(host) = others.find(|it| it.is_production || !self.host.is_production) {
+                self.host = host.clone();
+            }
         }
     }
 
