@@ -572,6 +572,31 @@ fn an_entry_that_stays_keeps_its_past() {
 }
 
 #[test]
+fn a_removed_device_can_turn_out_to_be_lost_but_not_the_other_way_round() {
+    use RemovalKind::{Lost, Removed};
+    let (_dir, _vault, mut contents) = setup();
+    let id = DeviceId([1; 16]);
+    contents.devices = vec![Device {
+        id,
+        name: "device".to_owned(),
+        public_key: DevicePrivateKey::random().public_key(),
+        added_at: time(0),
+        pushes: 0,
+        removed: None,
+    }];
+    contents.mark_removed(id, Removed);
+    let removed = contents.devices[0].removed;
+    assert_eq!(removed.map(|it| it.kind), Some(Removed));
+    contents.mark_removed(id, Removed);
+    assert_eq!(contents.devices[0].removed, removed);
+    contents.mark_removed(id, Lost);
+    let lost = contents.devices[0].removed;
+    assert_eq!(lost.map(|it| it.kind), Some(Lost));
+    contents.mark_removed(id, Removed);
+    assert_eq!(contents.devices[0].removed, lost);
+}
+
+#[test]
 fn devices_only_ever_become_more_and_stay_removed() {
     let (_dir, vault, mut base) = setup();
     let device = |number: u8| Device {

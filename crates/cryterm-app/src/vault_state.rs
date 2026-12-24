@@ -24,6 +24,7 @@ pub(crate) use quick_unlock::Proof;
 use quick_unlock::QuickUnlockState;
 use stored_key::StoredKey;
 pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
+pub(crate) use sync_access::VaultAccess;
 
 /// How often the Trash is looked through while the Vault stays open.
 const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -166,7 +167,21 @@ impl VaultState {
     /// Whether the user can work with the contents. After unlocking, a Recovery
     /// Code that is not confirmed yet comes first.
     pub(crate) fn is_usable(&self) -> bool {
-        self.contents().is_some() && !self.has_unconfirmed_code()
+        let contents = self.contents();
+        contents.is_some_and(|it| it.unconfirmed_recovery_code.is_none())
+            && !self.has_unconfirmed_code()
+    }
+
+    /// Whether the synced Vault gets a new key, and with it a Recovery Code, as soon as the
+    /// Sync Server has accepted that.
+    pub(crate) fn is_getting_new_key(&self) -> bool {
+        let sync = self.contents().and_then(|contents| contents.sync.as_ref());
+        sync.is_some_and(|sync| sync.pending_key.is_some())
+    }
+
+    /// Which Vault is open, or was last.
+    pub(crate) fn last_open(&self) -> Option<VaultId> {
+        self.last_open
     }
 
     /// What the file contains, while the Vault is open.
@@ -184,11 +199,22 @@ impl VaultState {
     }
 
     /// The user has written the Recovery Code down.
-    pub(crate) fn confirm_recovery_code(&mut self) {
+    pub(crate) fn confirm_recovery_code(&mut self, cx: &mut Context<Self>) {
         *self.unconfirmed_code.lock().unwrap() = None;
+        let contents = self.contents();
+        let confirmed = contents.and_then(|it| it.unconfirmed_recovery_code.clone());
+        if let Some(confirmed) = confirmed {
+            // There may be a new one by now.
+            let forget = move |contents: &mut Contents| {
+                let code = &mut contents.unconfirmed_recovery_code;
+                code.take_if(|code| *code == confirmed);
+            };
+            self.change_silently(forget, cx).detach();
+        }
     }
 
-    /// Whether a Recovery Code would be lost if the app quit now.
+    /// Whether a Recovery Code would be lost if the app quit now. That of a synced Vault
+    /// is in the file.
     pub(crate) fn has_unconfirmed_code(&self) -> bool {
         self.unconfirmed_code.lock().unwrap().is_some()
     }
@@ -423,6 +449,21 @@ impl VaultState {
         new_password: Password,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), VaultError>> {
+        let change = move |vault: &mut Vault| {
+            if !vault.verify_password(&current)? {
+                return Err(VaultError::WrongSecret);
+            }
+            vault.change_password(&new_password)
+        };
+        self.set_password(change, cx)
+    }
+
+    /// Runs `change`, after which the open Vault has a new Master Password.
+    fn set_password(
+        &mut self,
+        change: impl FnOnce(&mut Vault) -> Result<RecoveryCode, VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
         if self.contents().is_none() {
             return Task::ready(Err(VaultError::Missing));
         }
@@ -431,24 +472,22 @@ impl VaultState {
         self.enqueue(
             move |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
-                if !vault.verify_password(&current)? {
-                    return Err(VaultError::WrongSecret);
-                }
-                let new_code = vault.change_password(&new_password)?;
+                let new_code = change(vault)?;
                 keep(&unconfirmed_code, &new_code, vault);
                 note_entered_password(vault);
-                Ok((vault.contents().clone(), new_code))
+                Ok((vault.protection(), vault.contents().clone(), new_code))
             },
             |state, result, cx| {
                 state.is_setting_password = false;
                 cx.notify();
                 // It may have been locked since the call.
                 let is_open = state.contents().is_some();
-                if result.is_ok() {
+                if let Ok((protection, ..)) = &result {
+                    state.protection = Some(protection.clone());
                     state.discard_former_key(cx);
                 }
                 match result {
-                    Ok((contents, new_code)) if is_open => {
+                    Ok((_, contents, new_code)) if is_open => {
                         state.code_to_show = Some(new_code);
                         state.set_phase(VaultPhase::Open(Box::new(contents)), cx);
                         cx.emit(VaultEvent::Changed);
@@ -467,8 +506,11 @@ impl VaultState {
         )
     }
 
-    /// Deletes the locked Vault, also one that cannot be opened.
+    /// Deletes the Vault, also one that cannot be opened. An open one locks before.
     pub fn start_over(&mut self, cx: &mut Context<Self>) -> Task<Result<(), VaultError>> {
+        if self.contents().is_some() {
+            self.lock(cx);
+        }
         self.set_busy(cx);
         // Before the Vault goes, because later nobody would know its ID.
         self.discard_former_key(cx);
@@ -482,7 +524,7 @@ impl VaultState {
             |state, result, cx| {
                 let phase = match result {
                     Ok(()) => {
-                        state.confirm_recovery_code();
+                        state.confirm_recovery_code(cx);
                         state.protection = None;
                         cx.emit(VaultEvent::Replaced);
                         VaultPhase::Missing
@@ -848,6 +890,9 @@ fn keep(unconfirmed_code: &UnconfirmedCode, code: &RecoveryCode, vault: &Vault) 
 /// The code to show again. Forgets one that is out of date, because another
 /// CryTerm has set a new Master Password.
 fn reveal(unconfirmed_code: &UnconfirmedCode, vault: &Vault) -> Option<RecoveryCode> {
+    if let Some(code) = &vault.contents().unconfirmed_recovery_code {
+        return Some(code.clone());
+    }
     let mut unconfirmed_code = unconfirmed_code.lock().unwrap();
     let code = vault.unseal(unconfirmed_code.as_ref()?).ok();
     if code.is_none() {

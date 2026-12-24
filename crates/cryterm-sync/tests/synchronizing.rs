@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use cryterm_sync::{Connection, Method, Stopped, SyncStatus, Unreachable};
 use cryterm_sync_protocol::{Pushed, ServerAddress};
-use cryterm_sync_testing::{TestDevice, TestProvider, TestServer};
-use cryterm_vault::{Contents, EntryValue, Host, HostId, HostLogin, HostValue, Login, Protection};
+use cryterm_sync_testing::{TestDevice, TestProvider, TestServer, host};
+use cryterm_vault::{Contents, EntryValue, HostValue, Protection};
 use tokio::time::{sleep, timeout};
 
 async fn server() -> (TestProvider, TestServer) {
@@ -14,27 +14,6 @@ async fn server() -> (TestProvider, TestServer) {
     provider.sign_in_as("alice");
     let server = TestServer::start_with(&provider).await;
     (provider, server)
-}
-
-fn host(name: &str) -> Host {
-    Host {
-        id: HostId::random(),
-        name: name.to_owned(),
-        address: format!("{name}.example"),
-        port: 22,
-        login: HostLogin::Own(Login {
-            user: "bosun".to_owned(),
-            key: None,
-            password: None,
-        }),
-        forwarded_keys: Vec::new(),
-        group: None,
-        tags: Vec::new(),
-        notes: String::new(),
-        jump_host: None,
-        last_used: None,
-        deleted_at: None,
-    }
 }
 
 fn names(contents: &Contents) -> Vec<&str> {
@@ -426,11 +405,11 @@ async fn only_one_of_two_first_devices_creates_the_vault() {
     let [one, other] = &mut devices;
     tokio::select! {
         reason = one.stopped() => {
-            assert_eq!(reason, Stopped::NeedsApproval);
+            assert_eq!(reason, Stopped::NeedsApproval { is_other: true });
             other.wait_until_up_to_date().await;
         }
         reason = other.stopped() => {
-            assert_eq!(reason, Stopped::NeedsApproval);
+            assert_eq!(reason, Stopped::NeedsApproval { is_other: true });
             one.wait_until_up_to_date().await;
         }
     }

@@ -11,14 +11,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    contents::{Contents, Host, Identity, KnownHost, SshKey, sealed_secrets_mut},
+    contents::{Contents, Host, Identity, KnownHost, SshKey, reseal, sealed_secrets_mut},
     crypto::SealedSecret,
     crypto::{random, recovery_proof},
     device_key::DevicePrivateKey,
     hex, hide_in_debug,
     history::{Change, Conflict},
     secret::{RecoveryCode, VaultKey},
+    vault::VaultError,
 };
+
+const DEVICE_ID: &[u8] = b"cryterm device id";
 
 /// A device that has the Vault, or had it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +35,21 @@ pub struct Device {
     /// on.
     pub pushes: u64,
     pub removed: Option<Removal>,
+}
+
+impl Device {
+    /// `None` if it is not the one that this device has chosen its ID with. Another device
+    /// may have put its own there, to get what is meant for this one, or to pass itself off
+    /// as this one.
+    pub(crate) fn genuine_key(&self) -> Option<&PublicKey> {
+        Some(&self.public_key).filter(|key| id_of(key) == self.id)
+    }
+}
+
+fn id_of(key: &PublicKey) -> DeviceId {
+    let hash: [u8; 32] = Sha256::digest([DEVICE_ID, &key.0].concat()).into();
+    let (id, _) = hash.split_first_chunk().expect("it is longer");
+    DeviceId(*id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +109,7 @@ pub struct PendingKey {
 }
 
 /// What a device chooses for itself before it signs in for the first time.
+#[derive(Clone)]
 pub struct DeviceKeys {
     pub id: DeviceId,
     pub private_key: DevicePrivateKey,
@@ -99,15 +118,17 @@ pub struct DeviceKeys {
 
 impl DeviceKeys {
     pub fn random() -> Self {
+        let private_key = DevicePrivateKey::random();
         Self {
-            id: DeviceId(*random()),
-            private_key: DevicePrivateKey::random(),
+            id: id_of(&private_key.public_key()),
+            private_key,
             unlock_secret: UnlockSecret::new(*random()),
         }
     }
 }
 
 /// What this device needs for its sync once it has signed in.
+#[derive(Clone)]
 pub struct JoinSync {
     pub server: ServerAddress,
     pub device_name: String,
@@ -143,16 +164,28 @@ impl RecoveryCode {
         recovery_proof(self, vault_id)
     }
 
+    pub(crate) fn proof_hash(&self, vault_id: VaultId) -> [u8; 32] {
+        Sha256::digest(self.proof(vault_id).expose()).into()
+    }
+
     pub(crate) fn record(&self, joined: &JoinedKey) -> RecoveryRecord {
-        let proof = self.proof(joined.vault_id);
         RecoveryRecord {
             envelope: self.seal(joined),
-            proof_hash: Sha256::digest(proof.expose()).into(),
+            proof_hash: self.proof_hash(joined.vault_id),
         }
     }
 }
 
 impl SyncRecord {
+    /// The last state that this device had in common with the Sync Server.
+    pub(crate) fn last_common(&self, device: DeviceId, server: &Shared) -> Option<&Shared> {
+        // What this device has sent last is that, once it is in what comes back.
+        // Otherwise the user would disagree with themselves.
+        let sent = self.sent.as_ref();
+        let arrived = sent.filter(|sent| server.pushes_of(device) >= sent.pushes_of(device));
+        arrived.or(self.base.as_ref().map(|base| &base.shared))
+    }
+
     pub(crate) fn shared_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
         let base = self.base.as_mut().map(|base| &mut base.shared);
         base.into_iter().chain(&mut self.sent)
@@ -167,6 +200,12 @@ impl Shared {
         device.map_or(0, |device| device.pushes)
     }
 
+    /// Seals everything with another key. `Damaged` if something was not sealed
+    /// with the old one.
+    pub(crate) fn reseal(&mut self, old: &VaultKey, new: &VaultKey) -> Result<(), VaultError> {
+        reseal(self.sealed_secrets_mut(), old, new)
+    }
+
     pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {
         sealed_secrets_mut(
             &mut self.hosts,
@@ -179,6 +218,27 @@ impl Shared {
 }
 
 impl Contents {
+    /// Nothing if there is no such device.
+    pub fn rename_device(&mut self, id: DeviceId, name: String) {
+        if let Some(device) = self.devices.iter_mut().find(|device| device.id == id) {
+            device.name = name;
+        }
+    }
+
+    /// The device keeps its place, so that the History still names it. Its access ends
+    /// only on the Sync Server.
+    pub fn mark_removed(&mut self, id: DeviceId, kind: RemovalKind) {
+        let at = SystemTime::now();
+        for device in self.devices.iter_mut().filter(|device| device.id == id) {
+            // A removed one can turn out to be lost, but it stays lost.
+            let is_news =
+                |known: Removal| (known.kind, kind) == (RemovalKind::Removed, RemovalKind::Lost);
+            if device.removed.is_none_or(is_news) {
+                device.removed = Some(Removal { at, kind });
+            }
+        }
+    }
+
     pub fn shared(&self) -> Shared {
         // Without `..`, so that no new field is forgotten here.
         let Self {

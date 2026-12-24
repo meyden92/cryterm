@@ -12,7 +12,7 @@ use cryterm_sync_protocol::{
     UnlockSecret, VaultId,
 };
 use cryterm_vault::{
-    AutoLock, Contents, EntryValue, Existing, HostLogin, HostValue, JoinSync, KdfCost, Protection,
+    AutoLock, Contents, EntryValue, HostLogin, HostValue, JoinSync, JoinedKey, KdfCost, Protection,
     RecoveryCode, Relation, SealedError, Shared, Vault, VaultError, VaultKey, VaultStatus, status,
 };
 use sha2::{Digest, Sha256};
@@ -150,6 +150,74 @@ fn only_signing_in_and_the_new_code_open_a_synced_vault() {
 }
 
 #[test]
+fn without_the_sync_only_the_password_and_the_new_code_open_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced {
+        mut vault,
+        code: old_code,
+        secret,
+    } = synced(dir.path());
+    vault.request_new_key().unwrap();
+    let unconfirmed = RecoveryCode::random();
+    vault
+        .change(|contents| contents.unconfirmed_recovery_code = Some(unconfirmed))
+        .unwrap();
+    let (id, before) = (vault.id(), vault.contents().clone());
+    let old_key = VaultKey::from_bytes(vault.key().as_bytes());
+    let code = vault
+        .disable_sync(&password(PASSWORD), KdfCost::MINIMUM)
+        .unwrap();
+    assert!(entries(vault.contents()) == entries(&before));
+    let after = vault.contents().clone();
+    assert!(after.sync.is_none() && after.recovery.is_none() && after.devices.is_empty());
+    assert!(after.unconfirmed_recovery_code.is_none());
+    let error = vault.disable_sync(&password(PASSWORD), KdfCost::MINIMUM);
+    assert_eq!(error.err(), Some(VaultError::WrongKind));
+    drop(vault);
+
+    let path = dir.path();
+    let protection = Protection::Password;
+    assert_eq!(status(path), Ok(VaultStatus::Present { id, protection }));
+    let error = |result: Result<Vault, _>| result.unwrap_err();
+    let kind = VaultError::WrongKind;
+    assert_eq!(error(Vault::unlock_with_secret(path, &secret)), kind);
+    let wrong = VaultError::WrongSecret;
+    assert_eq!(error(Vault::unlock_with_key(path, &old_key)), wrong);
+    let reset = |code| Vault::reset_password(path, code, &password(PASSWORD));
+    assert_eq!(reset(&old_code).err(), Some(wrong));
+
+    let vault = Vault::unlock(path, &password(PASSWORD)).unwrap();
+    assert_eq!(*vault.contents(), after);
+    assert_secrets_open(&vault);
+    drop(vault);
+    assert!(reset(&code).is_ok());
+}
+
+/// The others have gone on meanwhile.
+#[test]
+fn a_device_comes_back_after_turning_the_sync_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let (id, before) = (vault.id(), vault.contents().clone());
+    vault
+        .disable_sync(&password(PASSWORD), KdfCost::MINIMUM)
+        .unwrap();
+    let joined = JoinedKey {
+        vault_id: id,
+        generation: KeyGeneration {
+            number: 5,
+            id: [5; 16],
+        },
+        key: VaultKey::from_bytes(&[5; 32]),
+    };
+    vault.join_sync(join_sync("back again"), joined).unwrap();
+    assert_eq!(vault.id(), id);
+    assert_eq!(vault.generation().unwrap().number, 5);
+    assert!(entries(vault.contents()) == entries(&before));
+    assert_secrets_open(&vault);
+}
+
+#[test]
 fn a_vault_with_a_password_does_not_open_by_signing_in() {
     let dir = tempfile::tempdir().unwrap();
     let (vault, code) = create(dir.path());
@@ -229,14 +297,16 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
     let (mut own, _) = create(&dir.path().join("own"));
     fill_with_sync(&mut own);
     let before = own.contents().clone();
-    let empty = dir.path().join("empty");
-    for (existing, folder) in [
-        (Existing::Vault(Box::new(own)), "own"),
-        (Existing::Folder(empty), "empty"),
-    ] {
+    for (existing, folder) in [(Some(own), "own"), (None, "empty")] {
         let join = join_sync("second computer");
         let secret = join.keys.unlock_secret.clone();
-        let mut vault = Vault::join_sync(existing, join, joined()).unwrap();
+        let mut vault = match existing {
+            Some(mut own) => {
+                own.join_sync(join, joined()).unwrap();
+                own
+            }
+            None => Vault::create_joined(&dir.path().join(folder), join, joined()).unwrap(),
+        };
         assert_eq!(vault.id(), first.id());
         assert_eq!(vault.key().as_bytes(), first.key().as_bytes());
         let contents = vault.contents();
@@ -273,10 +343,60 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
         assert_eq!(error, VaultError::WrongSecret);
     }
 
-    let folder = Existing::Folder(dir.path().join("first"));
     drop(first);
-    let error = Vault::join_sync(folder, join_sync("third"), joined()).unwrap_err();
+    let folder = dir.path().join("first");
+    let error = Vault::create_joined(&folder, join_sync("third"), joined()).unwrap_err();
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
+}
+
+fn join_again(vault: &Vault) -> JoinSync {
+    vault.contents().join_again(&vault.protection()).unwrap()
+}
+
+/// The other devices have changed the key while this one was away.
+#[test]
+fn a_device_that_joins_again_goes_on_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(&dir.path().join("own"));
+    let upload = vault.prepare_upload().unwrap();
+    let server = vault.open_shared(&stored(&upload)).unwrap();
+    vault.accept(StateId([1; 16]), server.clone()).unwrap();
+    let joined = |number, key: [u8; 32]| JoinedKey {
+        vault_id: upload.vault_id,
+        generation: KeyGeneration {
+            number,
+            id: [9; 16],
+        },
+        key: VaultKey::from_bytes(&key),
+    };
+    let folder = dir.path().join("other");
+    let first_key = joined(1, *vault.key().as_bytes());
+    let mut other = Vault::create_joined(&folder, join_sync("other"), first_key).unwrap();
+    other.accept(StateId([1; 16]), server).unwrap();
+    let join = join_again(&other);
+    other.join_sync(join, joined(2, [8; 32])).unwrap();
+    let new_state = changed_elsewhere(&other.contents().shared(), |server| {
+        server.hosts[1].name = "ferry".to_owned();
+        server.recovery = vault.contents().recovery.clone();
+        server.recovery.as_mut().unwrap().proof_hash = [7; 32];
+    });
+
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    let (own, conflicts) = (pushes(&vault), vault.contents().conflicts.len());
+    let join = join_again(&vault);
+    vault.join_sync(join, joined(2, [8; 32])).unwrap();
+    assert!(vault.contents().recovery.is_none());
+    vault.accept(StateId([2; 16]), new_state).unwrap();
+    let contents = vault.contents();
+    assert_eq!(port(&vault), 2022);
+    assert_eq!(contents.hosts[1].name, "ferry");
+    assert_eq!(contents.conflicts.len(), conflicts);
+    assert_eq!(contents.recovery.as_ref().unwrap().proof_hash, [7; 32]);
+    vault.prepare_push(None).unwrap().unwrap();
+    let mut devices = vault.contents().devices.iter();
+    assert!(devices.any(|device| device.pushes == own + 1));
 }
 
 #[test]
@@ -558,8 +678,6 @@ fn debug_shows_nothing_of_what_joins() {
     let join: JoinSync = join_sync("harbor computer");
     assert_eq!(format!("{:?}", join.keys), "DeviceKeys");
     assert_eq!(format!("{join:?}"), "JoinSync");
-    let existing = Existing::Folder("harbor".into());
-    assert_eq!(format!("{existing:?}"), "Existing");
 }
 
 /// What another device would send for this change.
@@ -661,6 +779,30 @@ fn a_state_beside_the_own_one_undoes_nothing_silently() {
     let host = contents.hosts[0].id;
     let mut conflicts = contents.conflicts.iter();
     assert!(conflicts.any(|it| it.other == EntryValue::Host(host, HostValue::Port(2022))));
+}
+
+/// The Sync Server does not know the device any more, and cannot tell whether that has
+/// arrived.
+#[test]
+fn what_a_forgotten_device_has_sent_in_vain_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let Synced { mut vault, .. } = synced(dir.path());
+    let upload = vault.prepare_upload().unwrap();
+    let server = vault.open_shared(&stored(&upload)).unwrap();
+    vault.accept(StateId([1; 16]), server.clone()).unwrap();
+    vault
+        .change(|contents| contents.hosts[0].port = 2022)
+        .unwrap();
+    vault.prepare_push(None).unwrap().unwrap();
+    let new = join_sync("harbor computer");
+    vault.register_again(new.keys, new.token).unwrap();
+
+    let other = changed_elsewhere(&server, |server| {
+        server.hosts[1].name = "ferry".to_owned();
+    });
+    vault.accept(StateId([2; 16]), other).unwrap();
+    assert_eq!(port(&vault), 2022);
+    assert_eq!(vault.contents().hosts[1].name, "ferry");
 }
 
 #[cfg(unix)]
