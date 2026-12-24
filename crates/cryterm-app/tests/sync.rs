@@ -364,8 +364,13 @@ async fn waits_a_moment_for_the_sync_before_it_quits(cx: &mut TestAppContext) {
             window.advance_clock(Duration::from_secs(2));
             assert!(!window.is_open());
         }
-        let has_it = first.contents().hosts.iter().any(|host| host.name == name);
-        assert_eq!(has_it, answers);
+        let has_it = || first.contents().hosts.iter().any(|host| host.name == name);
+        if answers {
+            // The server has it, but the other device still has to get it from there.
+            window.wait_until("the other device has it", |_| has_it());
+        } else {
+            assert!(!has_it());
+        }
     }
 }
 
