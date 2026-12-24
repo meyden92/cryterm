@@ -159,6 +159,7 @@ async fn a_device_that_the_server_has_lost_comes_back(cx: &mut TestAppContext) {
         let add = |contents: &mut Contents| contents.hosts.push(host("borealis"));
         vault.change(add, cx).detach();
     });
+    let calls = store.calls();
     window.click("sign-in-again");
     sync.sign_in(&mut window);
     window.wait_until("it needs access", |window| window.is_there("join-sync"));
@@ -175,8 +176,9 @@ async fn a_device_that_the_server_has_lost_comes_back(cx: &mut TestAppContext) {
     let contents = window.vault(|vault, _| vault.contents().unwrap().clone());
     let removed = contents.devices.iter().filter(|it| it.removed.is_some());
     assert_eq!(removed.count(), 1);
-    // The key is the same, so the credential store still opens the Vault.
+    // The key is the same, so the credential store keeps what opens the Vault.
     assert!(store.key(first.with_vault(|vault| vault.id())).is_some());
+    assert_eq!(store.calls(), calls);
 }
 
 /// The server has lost everything, or somebody was interrupted while starting over.

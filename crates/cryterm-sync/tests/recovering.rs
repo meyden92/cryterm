@@ -1,10 +1,13 @@
 //! Getting at the Vault without another device, and beginning anew, over a real Sync
 //! Server. All tests need the Postgres from `compose.yaml`; `just test-e2e` runs them.
 
+use std::time::Duration;
+
 use cryterm_sync::{Stopped, SyncError, recover, start_over};
 use cryterm_sync_protocol::ErrorCode;
 use cryterm_sync_testing::{NewTestDevice, TestDevice, TestProvider, TestServer, host};
 use cryterm_vault::RecoveryCode;
+use tokio::time::sleep;
 
 const OTHER_VAULT: Stopped = Stopped::NeedsApproval { is_other: true };
 const SAME_VAULT: Stopped = Stopped::NeedsApproval { is_other: false };
@@ -81,10 +84,12 @@ async fn a_new_device_can_begin_anew() {
 
     let mut device = new.has_own_vault(&RecoveryCode::random());
     add_host(&device, "boathouse");
+    // It asks before the new Vault is there.
+    lost.start();
+    sleep(Duration::from_secs(1)).await;
     device.start();
     device.wait_until_up_to_date().await;
-    // The other one keeps what it has, and says what has happened.
-    lost.start();
+    // It keeps what it has, and says what has happened.
     assert_eq!(lost.stopped().await, OTHER_VAULT);
     assert_eq!(names(&lost), ["gatehouse"]);
 }
