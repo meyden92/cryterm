@@ -4,7 +4,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 
 ## Status
 
-Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: devices can join, but the app cannot remove one yet.
+Early development. At the first start the app creates an encrypted vault with a master password and a recovery code, and from then on it opens only with the password, unless you [keep it open](#locking) or use [Quick Unlock](#quick-unlock). It keeps hosts, identities, SSH keys and the host keys you trust, can import them from an SSH config, and a [backup](#backup) brings them back. The app connects to the hosts with these keys or a password and shows each shell in a tab. Deleted hosts, identities and keys move to a trash, from which they can be restored for 30 days. The other areas say what they will be for. The [sync](#sync) is not finished: the app cannot turn it off yet.
 
 ## Download a test build
 
@@ -181,6 +181,10 @@ If you have no other device any more, the new one offers two other ways:
 If the server does not know a device any more, such as after an old backup, **Sign in again** under Settings > Sync brings it back like a new one. It keeps its vault and what it has not sent yet. If there is no vault on the server any more either, **Upload this vault** puts it there again.
 
 Settings > Devices lists the devices that have the vault, with the time of their last contact, and renames them. The server does not get to know the names. **Remove…** takes the vault from a device, such as before you give it away: the server gives it nothing any more, and it deletes its vault as soon as it is unlocked and connected. What was changed on it since its last contact is lost. A device deletes its vault only if another device of yours proves the removal. If only the server says so, the sync stops there and you decide.
+
+**Report as lost…** is for a device that somebody else may have, also after it was removed. The vault gets a new key, which the other devices take over by themselves, and a new recovery code. Whoever has the lost device can read nothing that changes from then on. They may know what was in the vault before, so the app lists every SSH key and every saved password with the hosts that use them, for you to replace there. **What to replace** in the menu of the device shows the list again.
+
+**New recovery code…** under Settings > Recovery code changes the key as well, such as when somebody has seen the old code. It takes effect once the server has it, and until then the old code works. If the app ends before you have confirmed the new code, it comes back after the next unlocking. After every new key, [Quick Unlock](#quick-unlock) has to be switched on again on all devices.
 
 From then on, signing in takes the place of the master password, and the old recovery code stops working. A synced vault opens in three ways:
 

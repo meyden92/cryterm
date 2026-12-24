@@ -68,6 +68,10 @@ async fn lists_and_renames_the_devices(cx: &mut TestAppContext) {
     window.wait_until("the other device has the name", |_| {
         name(&first, device.id()) == "notebook"
     });
+    // This device cannot remove itself: the menu only renames it.
+    choose(&mut window, device.id(), 1);
+    assert!(window.dialogs().is_empty());
+    window.press("escape");
 
     // An unchanged name does not undo what another device makes of it.
     choose(&mut window, first.id(), 0);

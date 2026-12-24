@@ -42,6 +42,8 @@ fn fill(device: &TestDevice) {
         let (mut atlas, mut borealis) = (target("lost_atlas", 22), target("lost_borealis", 23));
         atlas.name = "atlas".to_owned();
         borealis.name = "borealis".to_owned();
+        atlas.key.name = "anchor".to_owned();
+        borealis.key.name = "buoy".to_owned();
         let login = |host: &vault_host::VaultHost, password| Login {
             user: "bosun".to_owned(),
             key: Some(host.key.id),
@@ -90,8 +92,8 @@ async fn a_lost_device_costs_a_new_key_and_shows_what_to_replace(cx: &mut TestAp
     let code = confirm_recovery_code(&mut window);
     wait_for_rows(&mut window, [own, "desk, Lost"]);
     let secrets = [
-        "SSH key: lost_atlas: atlas",
-        "SSH key: lost_borealis: borealis",
+        "SSH key: anchor: atlas",
+        "SSH key: buoy: borealis",
         "Password: Host atlas",
         "Password: Identity harbor: borealis",
     ];
