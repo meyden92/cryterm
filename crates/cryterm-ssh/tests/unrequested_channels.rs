@@ -108,7 +108,7 @@ async fn rejects_channels_that_the_host_opens() {
                 SessionEvent::HostKey(prompt) => prompt.accept(),
                 SessionEvent::Connected => {}
                 SessionEvent::Output(output) => break output,
-                SessionEvent::Ended(reason) => panic!("ended: {reason:?}"),
+                event => panic!("expected output, got {event:?}"),
             }
         }
     };

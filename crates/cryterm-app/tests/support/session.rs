@@ -290,6 +290,16 @@ impl<'a> Window<'a> {
         });
     }
 
+    pub fn release_mouse(&mut self) {
+        let position = self.update(|window, _| window.mouse_position());
+        self.dispatch(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+    }
+
     fn dispatch(&mut self, event: impl InputEvent) {
         self.draw();
         self.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx));
@@ -880,7 +890,7 @@ impl<'a> Window<'a> {
     #[track_caller]
     pub fn wait_for_prompt(&mut self) {
         self.wait_until("the shell shows its prompt", |window| {
-            window.screen().trim_end().ends_with("dev@test-host:~$")
+            window.screen().trim_end().ends_with("@test-host:~$")
         });
     }
 

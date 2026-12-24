@@ -9,8 +9,12 @@ use std::{
 };
 
 use cryterm_ssh::load_private_key;
+use cryterm_vault::{HostLogin, Login};
 
 use super::vault_host::{VaultHost, VaultKey};
+
+/// What the user `guest` logs in with.
+pub const GUEST_PASSWORD: &str = "development-only";
 
 const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
 
@@ -40,6 +44,17 @@ impl TestHost {
 
     pub fn named(&self, name: &str) -> VaultHost {
         self.target().named(name)
+    }
+
+    /// The user without a key, whose password is still missing.
+    pub fn guest(&self) -> VaultHost {
+        let mut host = self.target();
+        host.login = HostLogin::Own(Login {
+            user: "guest".to_owned(),
+            key: None,
+            password: None,
+        });
+        host
     }
 
     pub fn key_path(&self) -> PathBuf {

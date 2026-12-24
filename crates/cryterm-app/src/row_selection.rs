@@ -34,25 +34,31 @@ impl<Id: Clone + Eq + Hash> RowSelection<Id> {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if event.keystroke.modifiers.modified() {
+        let Some(row) = self.next_row(event, rows, window) else {
             return false;
+        };
+        self.selected = Some(row.clone());
+        self.focus_handle(row, true, cx).focus(window, cx);
+        true
+    }
+
+    /// The row to which the key moves the selection, for whoever may have to ask
+    /// before. `None` if it is not for the list.
+    pub fn next_row(&self, event: &KeyDownEvent, rows: &[Id], window: &Window) -> Option<Id> {
+        if event.keystroke.modifiers.modified() {
+            return None;
         }
         // A row that has just been added may not be drawn yet.
         let is_focused = |id| {
             let focus = self.focus.get(id);
             focus.is_some_and(|focus| focus.is_focused(window))
         };
-        let Some(row) = rows.iter().position(is_focused) else {
-            return false;
-        };
+        let row = rows.iter().position(is_focused)?;
         let row = match event.keystroke.key.as_str() {
             "up" => row.saturating_sub(1),
             "down" => (row + 1).min(rows.len() - 1),
-            _ => return false,
+            _ => return None,
         };
-        self.selected = Some(rows[row].clone());
-        self.focus_handle(rows[row].clone(), true, cx)
-            .focus(window, cx);
-        true
+        Some(rows[row].clone())
     }
 }
