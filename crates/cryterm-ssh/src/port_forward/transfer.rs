@@ -40,6 +40,7 @@ pub(super) async fn transfer(
     mut open: Open,
 ) {
     let monitor = open.monitor();
+    monitor.succeed();
     // What programs send is often small, and they wait for the answer.
     if let Err(error) = program.set_nodelay(true) {
         tracing::warn!(%error, "cannot turn off the delay of small packets");

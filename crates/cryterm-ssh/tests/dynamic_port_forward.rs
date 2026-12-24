@@ -102,6 +102,7 @@ async fn leads_to_addresses_and_names() {
 #[tokio::test]
 async fn tells_why_it_leads_nowhere() {
     let proxy = Proxy::start("dynamic-nowhere").await;
+    proxy.machine.knows("db.internal", echo().await);
     for (name, code, reason) in [
         (UNREACHABLE, 4, FailureReason::UnreachableFromHost),
         (FORBIDDEN, 2, FailureReason::ForbiddenByHost),
@@ -111,6 +112,13 @@ async fn tells_why_it_leads_nowhere() {
         let failure = proxy.forward.handle.activity().last_failure.unwrap();
         assert_eq!(failure.reason, reason);
         assert!(failure.destination == endpoint(name, 80));
+        assert!(!failure.is_over);
+
+        let mut program = ask(proxy.port, &to_name("db.internal", 80)).await;
+        hears(&mut program, CONNECTED).await;
+        echoes(&mut program, b"hello").await;
+        let failure = proxy.forward.handle.activity().last_failure.unwrap();
+        assert!(failure.is_over && failure.reason == reason);
     }
 }
 

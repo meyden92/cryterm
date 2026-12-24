@@ -35,6 +35,8 @@ pub struct Failure {
     pub at: SystemTime,
     pub destination: Endpoint,
     pub reason: FailureReason,
+    /// Whether another connection has come about since then.
+    pub is_over: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +82,14 @@ impl Monitor {
             at: SystemTime::now(),
             destination,
             reason,
+            is_over: false,
         });
+    }
+
+    pub(super) fn succeed(&self) {
+        if let Some(failure) = &mut *self.last_failure() {
+            failure.is_over = true;
+        }
     }
 
     fn last_failure(&self) -> MutexGuard<'_, Option<Failure>> {
