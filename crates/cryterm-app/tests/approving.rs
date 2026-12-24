@@ -7,7 +7,7 @@ use std::path::Path;
 
 use cryterm_app::SessionState;
 use cryterm_sync::EndOfApproval;
-use cryterm_sync_testing::{TestApproval, TestDevice};
+use cryterm_sync_testing::{TestApproval, TestDevice, host};
 use cryterm_vault::{AutoLock, Contents, Password, Vault, VaultError};
 use gpui_kit::TestAppContext;
 use support::{
@@ -22,8 +22,7 @@ const NOTICE: &str = "new-device-notice";
 const LOCKED: &str = "The approval has ended, because the vault was locked.";
 
 fn add_host(device: &TestDevice, name: &str) {
-    let host = target(name, 22).named(name).host;
-    device.change(|contents| contents.hosts.push(host));
+    device.change(|contents| contents.hosts.push(host(name)));
 }
 
 fn host_names(contents: &Contents) -> Vec<String> {
@@ -206,9 +205,8 @@ async fn a_device_without_access_gets_it_back(cx: &mut TestAppContext) {
     window.wait_until("it needs an approval", |window| {
         window.is_there("join-sync")
     });
-    let host = target("borealis", 2022).named("borealis").host;
     window.vault(|vault, cx| {
-        let add = |contents: &mut Contents| contents.hosts.push(host);
+        let add = |contents: &mut Contents| contents.hosts.push(host("borealis"));
         vault.change(add, cx).detach();
     });
 

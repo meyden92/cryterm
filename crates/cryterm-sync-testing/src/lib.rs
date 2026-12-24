@@ -14,7 +14,7 @@ mod users;
 pub use approval::TestApproval;
 pub use browser::browse;
 pub use database::wait_for_blocked_query;
-pub use device::{NewTestDevice, TestDevice};
+pub use device::{NewTestDevice, TestDevice, host};
 pub use provider::{Misbehavior, TestProvider};
 pub use relay::Relay;
 pub use server::{Snapshot, TestServer, config};

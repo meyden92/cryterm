@@ -13,7 +13,8 @@ use cryterm_sync_protocol::{
     DeviceId, ErrorCode, ServerAddress, SignedIn, StoredVault, UnlockSecret,
 };
 use cryterm_vault::{
-    Contents, DeviceKeys, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
+    Contents, DeviceKeys, Host, HostId, HostLogin, JoinSync, JoinedKey, Login, RecoveryCode, Vault,
+    VaultError, VaultKey,
 };
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -26,6 +27,27 @@ use tokio::{
 use crate::{Relay, TestServer, browse};
 
 const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn host(name: &str) -> Host {
+    Host {
+        id: HostId::random(),
+        name: name.to_owned(),
+        address: format!("{name}.example"),
+        port: 22,
+        login: HostLogin::Own(Login {
+            user: "bosun".to_owned(),
+            key: None,
+            password: None,
+        }),
+        forwarded_keys: Vec::new(),
+        group: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        jump_host: None,
+        last_used: None,
+        deleted_at: None,
+    }
+}
 
 /// A device of the user who signs in at the
 /// [`TestProvider`](crate::TestProvider) of the server, with an open Vault in
