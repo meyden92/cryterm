@@ -281,6 +281,10 @@ fn a_device_joins_with_the_key_and_keeps_what_it_has() {
     assert_eq!(error, VaultError::NotWritten(ErrorKind::AlreadyExists));
 }
 
+fn join_again(vault: &Vault) -> JoinSync {
+    vault.contents().join_again(&vault.protection()).unwrap()
+}
+
 /// The other devices have changed the key while this one was away.
 #[test]
 fn a_device_that_joins_again_goes_on_where_it_was() {
@@ -301,7 +305,7 @@ fn a_device_that_joins_again_goes_on_where_it_was() {
     let first_key = joined(1, *vault.key().as_bytes());
     let mut other = Vault::create_joined(&folder, join_sync("other"), first_key).unwrap();
     other.accept(StateId([1; 16]), server).unwrap();
-    let join = other.join_again().unwrap();
+    let join = join_again(&other);
     other.join_sync(join, joined(2, [8; 32])).unwrap();
     let new_state = changed_elsewhere(&other.contents().shared(), |server| {
         server.hosts[1].name = "ferry".to_owned();
@@ -313,7 +317,7 @@ fn a_device_that_joins_again_goes_on_where_it_was() {
         .change(|contents| contents.hosts[0].port = 2022)
         .unwrap();
     let (own, conflicts) = (pushes(&vault), vault.contents().conflicts.len());
-    let join = vault.join_again().unwrap();
+    let join = join_again(&vault);
     vault.join_sync(join, joined(2, [8; 32])).unwrap();
     assert!(vault.contents().recovery.is_none());
     vault.accept(StateId([2; 16]), new_state).unwrap();

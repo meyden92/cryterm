@@ -399,26 +399,6 @@ impl Vault {
         Self::write_synced(dir, join, joined, None)
     }
 
-    /// What this device needs to join once more, because it lacks the key that the
-    /// Vault on the Sync Server has now. `None` if the Vault is not synced.
-    pub fn join_again(&self) -> Option<JoinSync> {
-        let Protection::SignIn { server, device } = self.protection() else {
-            return None;
-        };
-        let sync = self.contents.sync.as_ref()?;
-        let mut devices = self.contents.devices.iter();
-        Some(JoinSync {
-            server,
-            device_name: devices.find(|known| known.id == device)?.name.clone(),
-            keys: DeviceKeys {
-                id: device,
-                private_key: sync.private_key.clone(),
-                unlock_secret: sync.unlock_secret.clone(),
-            },
-            token: sync.token.clone(),
-        })
-    }
-
     /// Creates an empty Vault that is synced from the beginning. Like
     /// [`Vault::create`], it never replaces a Vault.
     pub fn create_synced(
@@ -676,6 +656,27 @@ fn new_key(vault_id: VaultId, number: u32) -> JoinedKey {
 }
 
 impl Contents {
+    /// What this device needs to join once more, because it lacks the key that the
+    /// Vault on the Sync Server has now. `None` if `protection` is not that of a synced
+    /// Vault.
+    pub fn join_again(&self, protection: &Protection) -> Option<JoinSync> {
+        let Protection::SignIn { server, device } = protection else {
+            return None;
+        };
+        let sync = self.sync.as_ref()?;
+        let mut devices = self.devices.iter();
+        Some(JoinSync {
+            server: server.clone(),
+            device_name: devices.find(|known| known.id == *device)?.name.clone(),
+            keys: DeviceKeys {
+                id: *device,
+                private_key: sync.private_key.clone(),
+                unlock_secret: sync.unlock_secret.clone(),
+            },
+            token: sync.token.clone(),
+        })
+    }
+
     /// Makes this the contents of a synced Vault that has not been in touch with
     /// the Sync Server yet.
     fn join_sync(

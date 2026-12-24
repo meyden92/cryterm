@@ -91,6 +91,7 @@ pub struct PendingKey {
 }
 
 /// What a device chooses for itself before it signs in for the first time.
+#[derive(Clone)]
 pub struct DeviceKeys {
     pub id: DeviceId,
     pub private_key: DevicePrivateKey,
@@ -108,6 +109,7 @@ impl DeviceKeys {
 }
 
 /// What this device needs for its sync once it has signed in.
+#[derive(Clone)]
 pub struct JoinSync {
     pub server: ServerAddress,
     pub device_name: String,

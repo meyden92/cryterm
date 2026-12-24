@@ -1,4 +1,4 @@
-use cryterm_sync::{ApprovalRequest, Stopped, SyncStatus, synchronize};
+use cryterm_sync::{APPROVAL_LIFETIME, ApprovalRequest, Stopped, SyncStatus, is_open, synchronize};
 use gpui_kit::{Context, Entity, EventEmitter, Subscription, Task};
 use tokio::sync::{mpsc, watch};
 
@@ -9,7 +9,6 @@ pub enum SyncEvent {
     StatusChanged,
     /// The sync does not go on without the user.
     Stopped(Stopped),
-    ApprovalRequested(ApprovalRequest),
 }
 
 /// Keeps the Vault in sync while it is open, if the user has turned that on.
@@ -25,7 +24,16 @@ pub struct SyncState {
 struct Running {
     status: SyncStatus,
     stopped: Option<Stopped>,
+    /// Of new devices that wait, one after the other.
+    requests: Vec<Request>,
     _tasks: [Task<()>; 2],
+}
+
+struct Request {
+    request: ApprovalRequest,
+    /// Whether that nobody has answered it yet is certain.
+    is_open: bool,
+    _check: Task<()>,
 }
 
 impl SyncState {
@@ -58,6 +66,55 @@ impl SyncState {
     /// Whether it exchanges something with the Sync Server right now.
     pub(crate) fn is_syncing(&self) -> bool {
         self.stopped().is_none() && self.status() == Some(&SyncStatus::Syncing)
+    }
+
+    /// A new device that waits for its Device Approval, unless another one has answered.
+    pub(crate) fn request(&self) -> Option<ApprovalRequest> {
+        let mut requests = self.running.as_ref()?.requests.iter();
+        Some(requests.find(|request| request.is_open)?.request)
+    }
+
+    /// Does not ask the user about this new device any more, unless it begins anew.
+    pub(crate) fn forget_request(&mut self, request: ApprovalRequest, cx: &mut Context<Self>) {
+        if let Some(running) = &mut self.running {
+            running.requests.retain(|known| known.request != request);
+            cx.notify();
+        }
+    }
+
+    /// Something has happened to this Device Approval.
+    fn check_request(&mut self, request: ApprovalRequest, cx: &mut Context<Self>) {
+        let access = self.vault.update(cx, |vault, cx| vault.access(cx));
+        let is_open = runtime::spawn(is_open(access, request));
+        let check = cx.spawn(async move |sync, cx| {
+            if is_open.await {
+                let show = |sync: &mut Self, cx: &mut Context<Self>| {
+                    let mut requests = sync.running.iter_mut().flat_map(|it| &mut it.requests);
+                    if let Some(known) = requests.find(|known| known.request == request) {
+                        known.is_open = true;
+                        cx.notify();
+                    }
+                };
+                // Fails when the state is gone.
+                let _ = sync.update(cx, show);
+                cx.background_executor().timer(APPROVAL_LIFETIME).await;
+            }
+            // Drops the task that runs this.
+            let _ = sync.update(cx, |sync, cx| sync.forget_request(request, cx));
+        });
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let mut requests = running.requests.iter_mut();
+        match requests.find(|known| known.request == request) {
+            // It stays as it is until the answer is there.
+            Some(known) => known._check = check,
+            None => running.requests.push(Request {
+                request,
+                is_open: false,
+                _check: check,
+            }),
+        }
     }
 
     /// Goes on after the user has done something about the reason why it has stopped.
@@ -102,13 +159,13 @@ impl SyncState {
         });
         let follow_requests = cx.spawn(async move |sync, cx| {
             while let Some(request) = requests.recv().await {
-                let event = SyncEvent::ApprovalRequested(request);
-                let _ = sync.update(cx, |_, cx| cx.emit(event));
+                let _ = sync.update(cx, |sync, cx| sync.check_request(request, cx));
             }
         });
         Running {
             status,
             stopped: None,
+            requests: Vec::new(),
             _tasks: [follow_status, follow_requests],
         }
     }

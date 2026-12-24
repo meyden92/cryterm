@@ -1,6 +1,8 @@
 //! The CryTerm desktop app.
 
 mod app_window;
+mod approval_dialog;
+mod approval_texts;
 mod areas;
 mod auto_locker;
 mod background;

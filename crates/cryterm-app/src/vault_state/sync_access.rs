@@ -1,8 +1,10 @@
 //! What the sync needs of the Vault.
 
+use std::path::Path;
+
 use cryterm_sync::{SignInFor, SyncedVault};
 use cryterm_sync_protocol::ServerAddress;
-use cryterm_vault::{JoinSync, Protection, RecoveryCode, Vault, VaultError};
+use cryterm_vault::{JoinSync, JoinedKey, Protection, RecoveryCode, Vault, VaultError};
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 use tokio::sync::{mpsc, oneshot};
 
@@ -42,15 +44,27 @@ impl VaultState {
         if self.contents().is_none() {
             return Task::ready(Err(VaultError::Missing));
         }
+        self.sync_with(move |vault| vault.enable_sync(join, &recovery_code), cx)
+    }
+
+    /// Runs `change`, after which the open Vault is synced and has a new key.
+    fn sync_with(
+        &mut self,
+        change: impl FnOnce(&mut Vault) -> Result<(), VaultError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
         self.enqueue(
-            move |vault| {
+            |vault| {
                 let vault = vault.as_mut().ok_or(VaultError::Missing)?;
-                vault.enable_sync(join, &recovery_code)?;
-                Ok((vault.contents().clone(), vault.protection()))
+                change(vault)?;
+                Ok((vault.id(), vault.contents().clone(), vault.protection()))
             },
             |state, result: Result<_, VaultError>, cx| {
-                let (contents, protection) = result?;
+                let (id, contents, protection) = result?;
                 state.protection = Some(protection);
+                if state.last_open.replace(id) != Some(id) {
+                    state.delete_key_of_former_id(cx);
+                }
                 state.discard_former_key(cx);
                 // It may have been locked since the call.
                 if state.contents().is_some() {
@@ -61,6 +75,32 @@ impl VaultState {
             },
             cx,
         )
+    }
+
+    /// Puts this device into the sync of a Vault whose key it has got. If there is a
+    /// Vault here, it has to be open, and what is in it stays.
+    pub(crate) fn join_sync(
+        &mut self,
+        join: JoinSync,
+        joined: JoinedKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), VaultError>> {
+        match self.phase {
+            VaultPhase::Open(_) => {}
+            VaultPhase::Missing => {
+                let create = |dir: &Path| Ok((Vault::create_joined(dir, join, joined)?, None));
+                return self.open_new_vault(create, cx);
+            }
+            VaultPhase::Locked(_) | VaultPhase::Busy => {
+                return Task::ready(Err(VaultError::Missing));
+            }
+        }
+        self.sync_with(move |vault| vault.join_sync(join, joined), cx)
+    }
+
+    /// What this device needs to join the sync of the open Vault once more.
+    pub(crate) fn join_again(&self) -> Option<JoinSync> {
+        self.contents()?.join_again(self.protection.as_ref()?)
     }
 
     pub(crate) fn access(&self, cx: &mut Context<Self>) -> VaultAccess {

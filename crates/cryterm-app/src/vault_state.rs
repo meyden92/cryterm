@@ -24,6 +24,7 @@ pub(crate) use quick_unlock::Proof;
 use quick_unlock::QuickUnlockState;
 use stored_key::StoredKey;
 pub(crate) use stored_key::{KeyProblem, KeyStoreStatus};
+pub(crate) use sync_access::VaultAccess;
 
 /// How often the Trash is looked through while the Vault stays open.
 const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -167,6 +168,11 @@ impl VaultState {
     /// Code that is not confirmed yet comes first.
     pub(crate) fn is_usable(&self) -> bool {
         self.contents().is_some() && !self.has_unconfirmed_code()
+    }
+
+    /// Which Vault is open, or was last.
+    pub(crate) fn last_open(&self) -> Option<VaultId> {
+        self.last_open
     }
 
     /// What the file contains, while the Vault is open.
