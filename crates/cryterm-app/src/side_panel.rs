@@ -31,6 +31,8 @@ use crate::{
     monitor_tile::monitor_tile,
     question::ask,
     running_time::live_for,
+    snippet_details::snippet_details,
+    snippets_area::SnippetsArea,
     tag_chip::tag_chip,
 };
 
@@ -43,9 +45,11 @@ pub enum Subject {
     /// The Identity or the key that is selected there, if there is one, or the form
     /// for an Identity.
     Key(Entity<KeysArea>),
+    /// The Snippet that is selected there, if there is one, or the form for one.
+    Snippet(Entity<SnippetsArea>),
 }
 
-/// Shows the details of a Host, an Identity or a key beside the content of the window.
+/// Shows the details of a Host, an Identity, a key or a Snippet beside the content of the window.
 #[derive(IntoElement)]
 pub struct SidePanel {
     context: AreaContext,
@@ -61,7 +65,7 @@ impl SidePanel {
         match &self.subject {
             Subject::Host(area) => area.read(cx).selected_host(cx).cloned(),
             Subject::Session(pane) => Some(pane.read(cx).host().clone()),
-            Subject::Key(_) => None,
+            Subject::Key(_) | Subject::Snippet(_) => None,
         }
     }
 
@@ -72,7 +76,7 @@ impl SidePanel {
             Subject::Session(pane) => {
                 (pane.read(cx).state() == SessionState::Connected).then(|| pane.clone())
             }
-            Subject::Key(_) => None,
+            Subject::Key(_) | Subject::Snippet(_) => None,
         }
     }
 
@@ -129,7 +133,7 @@ impl SidePanel {
         let tags = host.tags.iter().enumerate();
         let chips = tags.map(|(index, tag)| match &self.subject {
             Subject::Host(area) => tag_chip(index, tag, true, area.downgrade()).into_any_element(),
-            Subject::Session(_) | Subject::Key(_) => {
+            Subject::Session(_) | Subject::Key(_) | Subject::Snippet(_) => {
                 TagChip::new(("tag", index), tag.clone()).into_any_element()
             }
         });
@@ -187,7 +191,7 @@ impl SidePanel {
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
                 Subject::Session(pane) => pane.read(cx).has_ended(),
-                Subject::Key(_) => false,
+                Subject::Key(_) | Subject::Snippet(_) => false,
             };
             if can_connect {
                 let connect = Button::new("connect")
@@ -277,6 +281,25 @@ impl RenderOnce for SidePanel {
             let content = div().child(conflicts).child(details.child(history));
             return panel.child(scrolling(scroll_id(entry), content));
         }
+        if let Subject::Snippet(area) = &self.subject {
+            let snippets = area.read(cx);
+            if let Some(form) = snippets.form() {
+                return panel.child(form.clone());
+            }
+            let Some(snippet) = snippets.selected_snippet(cx).cloned() else {
+                return panel.child(EmptyState::new(
+                    "no-snippet-selected",
+                    "Nothing selected",
+                    "Select a snippet to see its details.",
+                ));
+            };
+            let entry = EntryId::Snippet(snippet.id);
+            let conflicts = conflicts(entry, &self.context.vault, window, cx);
+            let history = history(entry, &self.context.vault, window, cx);
+            let details = snippet_details(&snippet, area, window, cx);
+            let content = div().child(conflicts).child(details.child(history));
+            return panel.child(scrolling(scroll_id(entry), content));
+        }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
         {
@@ -348,7 +371,7 @@ impl RenderOnce for SidePanel {
         };
         let edit = match &self.subject {
             Subject::Host(area) => Some(edit_buttons(area)),
-            Subject::Session(_) | Subject::Key(_) => None,
+            Subject::Session(_) | Subject::Key(_) | Subject::Snippet(_) => None,
         };
         // Beside a connected Session the other ones need the space, and there is
         // nothing to decide about its key.
@@ -369,12 +392,12 @@ impl RenderOnce for SidePanel {
         });
         let login = match &self.subject {
             Subject::Session(pane) => pane.read(cx).login(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.login(&host, cx),
+            Subject::Host(_) | Subject::Key(_) | Subject::Snippet(_) => hosts.login(&host, cx),
         };
         let user = login.map(|login| login.user.clone()).unwrap_or_default();
         let through = match &self.subject {
             Subject::Session(pane) => pane.read(cx).through(cx),
-            Subject::Host(_) | Subject::Key(_) => hosts.through(&host, cx),
+            Subject::Host(_) | Subject::Key(_) | Subject::Snippet(_) => hosts.through(&host, cx),
         };
         let contents = self.context.vault.read(cx).contents();
         let key = contents.map(|contents| key_name(contents, login.and_then(|login| login.key)));
@@ -595,7 +618,12 @@ fn note(
     Some(section("note-heading", "Note").child(note))
 }
 
-fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+pub(crate) fn scroll_by_key(
+    scroll: &ScrollHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let line = window.line_height();
     let page = scroll.bounds().size.height;
     let top = -scroll.offset().y;
@@ -614,8 +642,8 @@ fn scroll_by_key(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Windo
     cx.stop_propagation();
 }
 
-/// A part of what the panel tells about a Host.
-fn section(heading: &'static str, title: &'static str) -> Div {
+/// A part of what the panel tells.
+pub(crate) fn section(heading: &'static str, title: &'static str) -> Div {
     div()
         .flex()
         .flex_shrink_0()

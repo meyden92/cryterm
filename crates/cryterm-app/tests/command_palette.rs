@@ -281,7 +281,7 @@ async fn shows_the_side_panel_with_the_keys_of_the_system(cx: &mut TestAppContex
         assert!(window.label("side-panel").is_some(), "on {os:?}");
 
         // Without a panel there is nothing to hide.
-        window.click_area("Snippets");
+        window.click_area("Settings");
         window.toggle_palette();
         assert!(!window.offers("Toggle side panel"), "on {os:?}");
         window.press("escape");

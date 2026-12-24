@@ -40,6 +40,7 @@ use crate::{
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
+    snippets_area::SnippetsArea,
     sync_indicator::SyncIndicator,
     tab_drag::{TabDrag, TabDragPreview},
     vault_state::{KeyProblem, explain},
@@ -740,6 +741,11 @@ impl AppWindow {
         let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
+        let (_, snippets_area) = self.find_area::<SnippetsArea>();
+        let snippets_changes =
+            cx.observe_in(&snippets_area, window, |app_window, _, window, cx| {
+                app_window.review_close_question(window, cx);
+            });
         let sessions = self.sessions.read(cx);
         let sessions: Vec<_> = sessions.sessions(cx).cloned().collect();
         let changes = sessions.iter().map(|pane| {
@@ -748,7 +754,9 @@ impl AppWindow {
             })
         });
         self.close_question = Some(CloseQuestion {
-            _changes: changes.chain([hosts_changes, keys_changes]).collect(),
+            _changes: changes
+                .chain([hosts_changes, keys_changes, snippets_changes])
+                .collect(),
             dialog: ask_to_close(self, window, cx),
         });
         cx.notify();
@@ -825,6 +833,8 @@ impl AppWindow {
             hosts_area.update(cx, HostsArea::forget_deleted);
             let (_, keys_area) = self.find_area::<KeysArea>();
             keys_area.update(cx, KeysArea::forget_deleted);
+            let (_, snippets_area) = self.find_area::<SnippetsArea>();
+            snippets_area.update(cx, SnippetsArea::forget_deleted);
             // One of the areas shows them.
             self.sync.update(cx, SyncState::refresh_devices);
         }
@@ -1083,9 +1093,10 @@ impl AppWindow {
                     // The preview needs the room.
                     Ok(hosts) if hosts.read(cx).is_importing() => return None,
                     Ok(hosts) => Subject::Host(hosts),
-                    Err(area) => match area.downcast::<KeysArea>().ok()? {
-                        keys if keys.read(cx).is_importing_host_keys() => return None,
-                        keys => Subject::Key(keys),
+                    Err(area) => match area.downcast::<KeysArea>() {
+                        Ok(keys) if keys.read(cx).is_importing_host_keys() => return None,
+                        Ok(keys) => Subject::Key(keys),
+                        Err(area) => Subject::Snippet(area.downcast::<SnippetsArea>().ok()?),
                     },
                 }
             }
