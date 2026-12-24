@@ -1,0 +1,15 @@
+[package]
+name = "cryterm-files-testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cryterm-ssh = { path = "../cryterm-ssh" }
+russh.workspace = true
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

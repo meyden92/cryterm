@@ -53,6 +53,7 @@ where
         let question = Question {
             title: format!("Merge “{from}” into “{other}”?").into(),
             description: self.merge_hint.into(),
+            is_production: false,
             details: None,
             yes: || answer("Merge"),
         };

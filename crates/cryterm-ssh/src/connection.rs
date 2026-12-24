@@ -58,6 +58,22 @@ pub(crate) fn broken(path: &[Connection]) -> Option<Stop> {
     broken.map(|connection| connection.stop)
 }
 
+/// Leaves it to the Host to renew the keys, as several busy channels need it: russh hangs
+/// up when more than twice the receive window arrives after it has asked for new keys.
+/// OpenSSH renews them after 1 GiB or 64 GiB, depending on the cipher, and never because of
+/// the time.
+///
+/// Every packet needs a number that was not used with the same key, and there are 2^32. For
+/// those of the Host it takes care itself. For those of this side, `write_limit` tells how
+/// many bytes surely fit into fewer packets.
+pub(crate) const fn keys_from_host(write_limit: usize) -> russh::Limits {
+    russh::Limits {
+        rekey_write_limit: write_limit,
+        rekey_read_limit: usize::MAX,
+        rekey_time_limit: Duration::MAX,
+    }
+}
+
 /// Closes all connections, the last one first, because the others carry it. Nobody else
 /// may use them any more. Returns whether the last Host has said goodbye itself.
 pub(crate) async fn leave(mut path: Vec<Connection>) -> bool {

@@ -32,6 +32,7 @@ impl RecoveryCodeSettings {
             description: "The old one stops working. If you use Quick Unlock, switch it on again \
                           afterwards on every device, because the vault gets a new key."
                 .into(),
+            is_production: false,
             details: None,
             yes: || {
                 let button = Button::new("get-recovery-code");

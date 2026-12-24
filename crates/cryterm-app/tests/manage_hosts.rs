@@ -953,5 +953,6 @@ async fn stays_usable_with_a_hundred_hosts(cx: &mut TestAppContext) {
         assert!(elapsed < Duration::from_secs(5), "{what} takes {elapsed:?}");
     }
     window.input("amed");
-    assert_eq!(window.palette().unwrap(), ["renamed"]);
+    let expected = ["renamed", "Browse files on renamed"];
+    assert_eq!(window.palette().unwrap(), expected);
 }

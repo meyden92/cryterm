@@ -312,28 +312,25 @@ impl Sessions {
                 _ => return,
             },
         };
-        if let Some(way) = self
-            .hosts
-            .read(cx)
-            .disputed_way(Goal::Host(host), accepted, cx)
-        {
-            let words = WayWords {
-                title: "Connect with the current values?",
-                use_current: "Connect with current",
-                use_others: "Use this and connect",
-            };
+        let hosts = self.hosts.read(cx);
+        if let Some(way) = hosts.disputed_way(Goal::Host(host), accepted, cx) {
+            let words = WayWords::to_connect();
             let sessions = cx.entity();
             let on_decided = {
                 let sessions = sessions.clone();
-                move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+                move |accepted: Option<Rc<[_]>>, window: &mut Window, cx: &mut App| {
+                    let Some(accepted) = &accepted else {
+                        return;
+                    };
                     let beginning = beginning.clone();
                     sessions.update(cx, |sessions, cx| {
-                        sessions.begin(beginning, Some(&accepted), window, cx);
+                        sessions.begin(beginning, Some(accepted), window, cx);
                     });
                 }
             };
             let hosts = self.hosts.clone();
-            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
+            ask_about(way, words, hosts, on_decided, sessions, window, cx);
+            return;
         }
         match beginning {
             Beginning::New(host, place) => self.connect_new(&host, place, None, window, cx),
@@ -568,6 +565,7 @@ impl Sessions {
         let question = Question {
             title: title.into(),
             description: format!("This ends {}.", names.join(", ")).into(),
+            is_production: false,
             details: None,
             yes: move || question::answer(answer),
         };

@@ -31,6 +31,11 @@ pub(crate) fn describe(backup: &Backup) -> String {
 
 /// Such as "2026-12-23, 14:05 UTC".
 pub(crate) fn in_utc(time: SystemTime) -> String {
+    format!("{} UTC", date_and_time(time))
+}
+
+/// The same without saying that it is UTC.
+pub(crate) fn date_and_time(time: SystemTime) -> String {
     const DAY: u64 = 24 * 60 * 60;
     let since_1970 = time.duration_since(SystemTime::UNIX_EPOCH);
     let seconds = since_1970.unwrap_or(Duration::ZERO).as_secs();
@@ -50,7 +55,7 @@ pub(crate) fn in_utc(time: SystemTime) -> String {
         _ => (month_from_march - 9, 1),
     };
     let year = era * 400 + year_of_era + next_year;
-    format!("{year:04}-{month:02}-{day:02}, {hour:02}:{minute:02} UTC")
+    format!("{year:04}-{month:02}-{day:02}, {hour:02}:{minute:02}")
 }
 
 /// Why a Backup does not open or cannot be restored.

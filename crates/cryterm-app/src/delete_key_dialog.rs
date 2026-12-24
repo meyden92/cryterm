@@ -37,6 +37,7 @@ pub(crate) fn ask_to_delete(
     let question = Question {
         title: format!("Delete “{key_name}”?").into(),
         description: description.into(),
+        is_production: false,
         details: users,
         yes: || Button::new("confirm-delete-key").danger().label("Delete"),
     };

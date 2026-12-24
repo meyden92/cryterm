@@ -1,6 +1,6 @@
 use std::{mem, rc::Rc};
 
-use cryterm_ssh::{ForwardHandle, SessionHandle};
+use cryterm_ssh::{FilesHandle, ForwardHandle, SessionHandle};
 use gpui_kit::{App, Global};
 
 /// Every connection to a Host that is not over yet. The app quits after its window and
@@ -13,6 +13,7 @@ impl Global for OpenConnections {}
 pub(crate) enum OpenConnection {
     Session(Rc<SessionHandle>),
     PortForward(Rc<ForwardHandle>),
+    Files(FilesHandle),
 }
 
 impl OpenConnection {
@@ -20,6 +21,7 @@ impl OpenConnection {
         match self {
             Self::Session(session) => session.is_ended(),
             Self::PortForward(forward) => forward.is_ended(),
+            Self::Files(files) => files.is_ended(),
         }
     }
 
@@ -27,6 +29,7 @@ impl OpenConnection {
         match self {
             Self::Session(session) => session.close(),
             Self::PortForward(forward) => forward.stop(),
+            Self::Files(files) => files.close(),
         }
     }
 
@@ -34,6 +37,7 @@ impl OpenConnection {
         match self {
             Self::Session(session) => session.ended().await,
             Self::PortForward(forward) => forward.ended().await,
+            Self::Files(files) => files.ended().await,
         }
     }
 }

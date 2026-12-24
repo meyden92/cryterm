@@ -2,12 +2,16 @@
 
 mod support;
 
+use std::fs;
+
 use cryterm_app::{SessionState, host_element_id};
+use cryterm_files_testing::FileHost;
 use gpui_kit::{
     ElementId, Role, TestAppContext, px,
     test::{ElementSnapshot, TestWindowExt},
 };
 use support::{
+    files::{self, LEFT, RIGHT},
     login_host::LoginHost,
     session::{PASSWORD as VAULT_PASSWORD, Window},
     splits::SPLIT_RIGHT,
@@ -162,8 +166,11 @@ async fn finds_marked_hosts(cx: &mut TestAppContext) {
     window.press("escape");
     window.toggle_palette();
     window.input("production");
-    assert_eq!(window.palette().unwrap(), ["atlas"]);
-    assert_eq!(marks_in(&mut window, Role::ListBoxOption).len(), 2);
+    assert_eq!(
+        window.palette().unwrap(),
+        ["atlas", "Browse files on atlas"]
+    );
+    assert_eq!(marks_in(&mut window, Role::ListBoxOption).len(), 3);
 }
 
 /// Even with names of 100 characters in the smallest window.
@@ -206,8 +213,8 @@ async fn shows_the_mark_wherever_the_host_appears(cx: &mut TestAppContext) {
     // The panel, and the tile of the other one within it.
     assert_marks(&mut window, Role::ListBoxOption, 1);
     window.toggle_palette();
-    // Two Sessions and two Hosts, and the tile again.
-    assert_marks(&mut window, Role::ListBoxOption, 5);
+    // Two Sessions, two Hosts and their files, and the tile again.
+    assert_marks(&mut window, Role::ListBoxOption, 7);
     window.press("escape");
 
     window.click_tab(0);
@@ -236,4 +243,78 @@ async fn never_marks_a_host_that_is_not_saved(cx: &mut TestAppContext) {
     window.click("save-as-host");
     mark_elsewhere(&mut window, true);
     assert_eq!(marks_in(&mut window, Role::Tab).len(), 1);
+}
+
+/// Even with a name of 100 characters in the smallest window.
+#[gpui_kit::test]
+async fn shows_the_mark_wherever_files_of_the_host_change(cx: &mut TestAppContext) {
+    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let [there, other] = folders.each_ref().map(|folder| {
+        fs::write(folder.path().join("both"), "x").unwrap();
+        FileHost::start(folder.path(), PASSWORD)
+    });
+    let mut marked = files::target(&there, &format!("atlas {}", "x".repeat(94)));
+    marked.is_production = true;
+    let hosts = vec![marked, files::target(&other, "cellar")];
+    let mut window = Window::open_with(hosts, cx).await;
+    window.resize(880., 540.);
+    let marks = |window: &mut Window, role| {
+        let marks = marks_in(window, role).into_iter();
+        let marks = marks.map(|(mark, around)| {
+            assert!(mark.bounds().size.width > px(25.), "cut off in {role:?}");
+            assert!(mark.bounds().right() <= around.bounds().right(), "{role:?}");
+        });
+        marks.count()
+    };
+    window.click_area("Files");
+    window.open_places(RIGHT);
+    assert_eq!(marks(&mut window, Role::ListItem), 1);
+    window.press("escape");
+    window.show_atlas(PASSWORD);
+    window.show_place(LEFT, "cellar");
+    window.log_in_for_files(PASSWORD);
+    window.wait_for_files(LEFT, &["both"]);
+    let panes = marks_in(&mut window, Role::Group).into_iter();
+    let panes: Vec<_> = panes
+        .filter_map(|(_, pane)| pane.label().map(str::to_owned))
+        .collect();
+    assert_eq!(panes, ["Right half"]);
+    assert_eq!(marks(&mut window, Role::Group), 1);
+
+    for (half, expected) in [(LEFT, 0), (RIGHT, 1)] {
+        window.choose_for_file(half, "both", "Delete…");
+        assert_eq!(marks(&mut window, Role::AlertDialog), expected);
+        window.press("escape");
+        window.choose_for_file(half, "both", "Permissions…");
+        assert_eq!(marks(&mut window, Role::Dialog), expected);
+        window.press("escape");
+    }
+    // Only where the copy goes matters.
+    for (half, expected) in [(RIGHT, 0), (LEFT, 1)] {
+        window.choose_for_file(half, "both", "Copy to other side");
+        window.wait_until("it asks", |window| !window.dialogs().is_empty());
+        assert_eq!(marks(&mut window, Role::AlertDialog), expected);
+        assert_eq!(marks(&mut window, Role::ListItem), expected);
+        window.press("escape");
+        window.wait_until("it is over", |window| window.dialogs().is_empty());
+        window.click_in_transfer(0, "Clear");
+    }
+
+    window.open_file(RIGHT, "both");
+    window.wait_until("the file is open", |window| window.opened_file().is_some());
+    fs::write(window.opened_file().unwrap(), "mine").unwrap();
+    fs::write(folders[0].path().join("both"), "of somebody else").unwrap();
+    window.wait_until("it has changed", |window| {
+        !window.changed_files().is_empty()
+    });
+    assert_eq!(marks(&mut window, Role::Alert), 1);
+    window.click_in_changed_file(0, "Upload");
+    window.wait_until("it asks", |window| !window.dialogs().is_empty());
+    assert_eq!(marks(&mut window, Role::AlertDialog), 1);
+    window.press("escape");
+
+    // As a sync would.
+    assert_eq!(marks(&mut window, Role::Group), 1);
+    mark_elsewhere(&mut window, false);
+    assert_eq!(marks(&mut window, Role::Group), 0);
 }

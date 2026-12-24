@@ -684,5 +684,5 @@ async fn marks_those_of_production_hosts(cx: &mut TestAppContext) {
     window.input("production");
     let mut everywhere = marked(&mut window);
     everywhere.retain(|place| !in_window.contains(&place.as_str()));
-    assert_eq!(everywhere, ["atlas", "postgres"]);
+    assert_eq!(everywhere, ["Browse files on atlas", "atlas", "postgres"]);
 }

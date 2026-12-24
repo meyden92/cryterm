@@ -356,6 +356,7 @@ impl KeysArea {
         let question = Question {
             title: "Discard your changes?".into(),
             description: UNSAVED_IDENTITY.into(),
+            is_production: false,
             details: None,
             yes: || answer("Discard"),
         };
@@ -505,6 +506,7 @@ impl KeysArea {
         let question = Question {
             title: format!("Delete “{name}”?").into(),
             description: description.into(),
+            is_production: false,
             details,
             yes: || {
                 Button::new("confirm-delete-identity")

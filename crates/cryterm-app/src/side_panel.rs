@@ -517,6 +517,13 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::OpenAnotherSession)), cx);
                 }))
         });
+        let id = host.id;
+        let browse = Button::new("browse-files")
+            .label("Browse files")
+            .disabled(is_blocked)
+            .on_click(first_click(move |window, cx| {
+                window.dispatch_action(Box::new(Run(Command::BrowseFiles(id))), cx);
+            }));
         let login = match &self.subject {
             Subject::Session(pane) => pane.read(cx).login(cx),
             _ => hosts.login(&host, cx),
@@ -605,9 +612,10 @@ impl RenderOnce for SidePanel {
             .children(self.actions(host, live, window, cx))
             .children(save)
             .children(open_another)
+            .child(browse)
             .children(obstacle)
             .children(show_identity)
-            .children(edit.into_iter().flatten())
+            .children(edit)
             .children(forget);
         let about = div()
             .id("about-host")
@@ -780,7 +788,7 @@ pub(crate) fn section(heading: &'static str, title: &'static str) -> Div {
         .child(SectionHeading::new(heading, title).nested())
 }
 
-fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
+fn edit_buttons(area: &Entity<HostsArea>) -> impl IntoElement + use<> {
     let edit = {
         let area = area.clone();
         move |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.edit(window, cx))
@@ -789,14 +797,21 @@ fn edit_buttons(area: &Entity<HostsArea>) -> [Button; 2] {
         let area = area.clone();
         move |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.delete(window, cx))
     };
-    [
-        Button::new("edit-host")
-            .label("Edit")
-            .on_click(first_click(edit)),
-        Button::new("delete-host")
-            .label("Delete")
-            .on_click(first_click(delete)),
-    ]
+    div()
+        .flex()
+        .gap(tokens::SPACE_S)
+        .child(
+            Button::new("edit-host")
+                .flex_1()
+                .label("Edit")
+                .on_click(first_click(edit)),
+        )
+        .child(
+            Button::new("delete-host")
+                .flex_1()
+                .label("Delete")
+                .on_click(first_click(delete)),
+        )
 }
 
 fn running_since(pane: &Entity<SessionPane>, cx: &App) -> Option<impl IntoElement + use<>> {

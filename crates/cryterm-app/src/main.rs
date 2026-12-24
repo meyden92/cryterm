@@ -24,6 +24,7 @@ fn main() {
     #[cfg(debug_assertions)]
     let example_hosts = example_hosts();
     let data_dir = data_dir();
+    let working_copies = working_copies();
 
     // macOS keeps an app running without windows by default.
     application()
@@ -40,7 +41,7 @@ fn main() {
             }
             cx.set_global(StoredKeys::new(Box::new(CredentialStore)));
             cx.set_global(QuickUnlocker::new(Arc::new(SystemQuickUnlock)));
-            let window = cryterm_app::open_main_window(data_dir, cx);
+            let window = cryterm_app::open_main_window(data_dir, working_copies, cx);
             cx.spawn(async move |cx| match window.await {
                 Ok(_) => tracing::info!("main window opened"),
                 Err(error) => {
@@ -63,6 +64,19 @@ fn data_dir() -> PathBuf {
         exit(2);
     };
     dir.join("CryTerm")
+}
+
+/// The folder for files of Hosts that other programs edit. No backup needs them.
+fn working_copies() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = env::var_os("CRYTERM_DATA_DIR") {
+        return PathBuf::from(dir).join("working-copies");
+    }
+    let Some(dir) = dirs::cache_dir() else {
+        eprintln!("error: the system names no folder for the cache of the user");
+        exit(2);
+    };
+    dir.join("CryTerm").join("working-copies")
 }
 
 /// The example Hosts, if the environment names a key file for them.

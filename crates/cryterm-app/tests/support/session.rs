@@ -12,8 +12,8 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, PortForwards, QuickUnlocker, SecretClipboard, SessionPane, SessionState,
-    Sessions, StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
+    AppWindow, AutoLocker, HostFiles, PortForwards, QuickUnlocker, SecretClipboard, SessionPane,
+    SessionState, Sessions, StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::{TerminalSize, UserInput};
@@ -128,7 +128,16 @@ impl<'a> Window<'a> {
             cx.set_global(SecretClipboard::new(Box::new(clipboard.clone()), cx));
         });
         let handle = cx
-            .update(|cx| cryterm_app::open_main_window(data_dir.to_owned(), cx))
+            .update(|cx| {
+                // The setup has to find out itself that the folder is missing.
+                let folder = if data_dir.exists() {
+                    data_dir
+                } else {
+                    ssh_dir.path()
+                };
+                let working_copies = folder.join("working-copies");
+                cryterm_app::open_main_window(data_dir.to_owned(), working_copies, cx)
+            })
             .await
             .expect("open the main window");
         let mut window = Self {
@@ -486,6 +495,17 @@ impl<'a> Window<'a> {
         host
     }
 
+    /// Does something with the connections for files.
+    pub fn files<R>(
+        &mut self,
+        action: impl FnOnce(&mut HostFiles, &mut gpui_kit::Window, &mut Context<HostFiles>) -> R,
+    ) -> R {
+        self.app_window(|app_window, window, cx| {
+            let files = app_window.read(cx).files().clone();
+            files.update(cx, |files, cx| action(files, window, cx))
+        })
+    }
+
     /// Does something with the sessions of the window, and waits until a new one
     /// has its private key.
     pub fn sessions<R>(
@@ -729,6 +749,16 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    #[track_caller]
+    pub fn click_button(&mut self, label: &str) {
+        let buttons = self.elements(Role::Button);
+        let button = buttons.iter().find(|button| button.label() == Some(label));
+        let button = button.unwrap_or_else(|| panic!("no {label} in {buttons:?}"));
+        let id = button.path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
     /// The labels of all signs that show who takes part in a Broadcast.
     pub fn sign_labels(&mut self) -> Vec<String> {
         self.draw();
@@ -742,8 +772,12 @@ impl<'a> Window<'a> {
         let items = self.elements(Role::MenuItem);
         let item = items.iter().find(|item| item.label() == Some(title));
         let item = item.unwrap_or_else(|| panic!("no {title} in {items:?}"));
-        let id = item.path().last().unwrap().clone();
-        self.update(|window, cx| window.within("popup-menu").click(id, cx));
+        // Other things have the same numbers.
+        let [.., menu, id] = item.path() else {
+            panic!("{item:?}");
+        };
+        let (menu, id) = (menu.clone(), id.clone());
+        self.update(|window, cx| window.within(menu).click(id, cx));
         self.cx.run_until_parked();
     }
 
@@ -1383,6 +1417,11 @@ impl<'a> Window<'a> {
         self.cx.opened_url()
     }
 
+    /// The file that another program was asked to open last.
+    pub fn opened_file(&self) -> Option<PathBuf> {
+        self.cx.opened_path()
+    }
+
     /// Quits the app. The tabs and the Port Forwards are kept until then, so that no
     /// connection ends because its owner is gone.
     pub fn quit(mut self) {
@@ -1415,7 +1454,10 @@ impl<'a> Window<'a> {
         let copy = tempfile::tempdir().unwrap();
         for entry in fs::read_dir(self.data_dir()).unwrap() {
             let entry = entry.unwrap();
-            fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+            // The Working Copies are no part of the data.
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+            }
         }
         let (cx, _) = self.end();
         Self::start_again(cx, Some(copy)).await

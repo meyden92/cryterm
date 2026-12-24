@@ -238,6 +238,7 @@ impl ForwardingArea {
         let question = Question {
             title: "Discard your changes?".into(),
             description: UNSAVED_PORT_FORWARD.into(),
+            is_production: false,
             details: None,
             yes: || answer("Discard"),
         };

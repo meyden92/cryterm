@@ -3,8 +3,8 @@
 
 use cryterm_ui::{
     Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, InstalledFonts, ListColumn,
-    ListHeader, ListRow, LiveDot, MonitorTile, ProductionMark, SectionHeading, TagChip, TagRow,
-    TerminalList, TerminalRow, TruncatedText,
+    ListHeader, ListRow, LiveDot, MonitorTile, PathBar, ProductionMark, SectionHeading, TagChip,
+    TagRow, TerminalList, TerminalRow, TransferRow, TruncatedText,
     terminal_themes::{self, TerminalColors},
     tokens::{self, Color},
 };
@@ -119,6 +119,8 @@ struct Gallery {
     fixed_width_fonts: Vec<SharedString>,
     /// Empty, with a text and with chips.
     filters: [Entity<FilterField>; 3],
+    /// Short, too long for its place and with a problem.
+    paths: [Entity<PathBar>; 3],
     card_focus: [FocusHandle; NAMES.len()],
     row_focus: [FocusHandle; NAMES.len()],
     terminal_focus: [FocusHandle; NAMES.len()],
@@ -279,6 +281,16 @@ fn filter(
             filter.add_chip(*chip, cx);
         }
         filter
+    })
+}
+
+fn path(path: &str, window: &mut Window, cx: &mut App) -> Entity<PathBar> {
+    cx.new(|cx| {
+        let mut bar = PathBar::new(window, cx);
+        let parts = path.split('/').skip(1).map(|part| part.to_owned().into());
+        let parts = [SharedString::from("/")].into_iter().chain(parts);
+        bar.set_path(path.to_owned(), parts.collect(), cx);
+        bar
     })
 }
 
@@ -466,6 +478,13 @@ impl Render for Gallery {
                     ),
                 )
                 .child(
+                    section("PathBar")
+                        .child("Click beside the parts to type a path.")
+                        .child(row().children(
+                            self.paths.clone().map(|path| div().w(px(320.)).child(path)),
+                        )),
+                )
+                .child(
                     section("TagChip")
                         .child("Point at the second one, or press Tab to give it the keyboard.")
                         .child(
@@ -553,6 +572,32 @@ impl Render for Gallery {
                     ),
                 )
                 .child(
+                    section("TransferRow").child(
+                        frame().id("transfers").role(Role::List).children([
+                            TransferRow::new(
+                                "running",
+                                IconName::ArrowRight,
+                                "images",
+                                "This computer → atlas",
+                                "412 MB of 1.2 GB, 96 MB/s, 8 s left",
+                            )
+                            .progress(0.34)
+                            .production(true)
+                            .child(Button::new("cancel").label("Cancel").small()),
+                            TransferRow::new(
+                                "stopped",
+                                IconName::ArrowRight,
+                                "a-file-with-a-name-that-does-not-fit-beside-its-places.tar.zst",
+                                "atlas → build-runner-eu-central",
+                                "Stopped. The connection was lost.",
+                            )
+                            .problem(true)
+                            .progress(0.7)
+                            .child(Button::new("resume").label("Resume").small()),
+                        ]),
+                    ),
+                )
+                .child(
                     section("MonitorTile")
                         .child("Point at one, or press Tab to give it the keyboard.")
                         .child(row().id("tiles").role(Role::ListBox).children(tiles)),
@@ -579,6 +624,19 @@ fn main() {
                         cx,
                     ),
                 ];
+                let paths = [
+                    path("/etc/nginx", window, cx),
+                    path(
+                        "/srv/www/atlas.example/releases/2026-12-24/public/images",
+                        window,
+                        cx,
+                    ),
+                    path("/etc/nginz", window, cx),
+                ];
+                paths[2].update(cx, |path, cx| {
+                    path.edit(window, cx);
+                    path.set_problem("It does not exist.", cx);
+                });
                 let fonts = cx.global::<InstalledFonts>().fixed_width(cx);
                 cx.new(|cx| {
                     cx.spawn(async move |gallery, cx| {
@@ -595,6 +653,7 @@ fn main() {
                     Gallery {
                         fixed_width_fonts: Vec::new(),
                         filters,
+                        paths,
                         card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                         row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                         terminal_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),

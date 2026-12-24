@@ -219,6 +219,7 @@ impl DevicesSection {
                  its last contact stays there."
             )
             .into(),
+            is_production: false,
             details: None,
             yes: || {
                 let button = Button::new("confirm-removal");
@@ -243,6 +244,7 @@ impl DevicesSection {
                           afterwards on every device. Whoever has the device may already know what \
                           is in the vault now, so CryTerm lists what to replace on your hosts."
                 .into(),
+            is_production: false,
             details: None,
             yes: || {
                 let button = Button::new("confirm-loss");

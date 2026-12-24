@@ -232,6 +232,7 @@ impl SnippetsArea {
             title: "Discard your changes?".into(),
             description: UNSAVED_SNIPPET.into(),
             details: None,
+            is_production: false,
             yes: || answer("Discard"),
         };
         ask(question, discard, self.context.sessions.clone(), window, cx);

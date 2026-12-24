@@ -409,6 +409,7 @@ pub(crate) fn forget_question(place: &str) -> Question {
              another key, for example because it was reinstalled."
         )
         .into(),
+        is_production: false,
         details: None,
         yes: || answer("Forget host key"),
     }

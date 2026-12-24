@@ -355,6 +355,7 @@ impl HostsArea {
         let question = Question {
             title: title.into(),
             description: description.into(),
+            is_production: false,
             details: None,
             yes: || answer("Discard"),
         };
@@ -520,6 +521,7 @@ impl HostsArea {
         let question = Question {
             title: title.into(),
             description: needed_by.into(),
+            is_production: false,
             details: None,
             yes: || Button::new("confirm-delete-host").danger().label("Delete"),
         };

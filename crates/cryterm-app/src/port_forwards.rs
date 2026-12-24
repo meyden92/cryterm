@@ -159,9 +159,9 @@ impl PortForwards {
         started.filter(|started| started.state.is_active()).count()
     }
 
-    /// Whether one that was running has ended by itself, and the user has neither started
-    /// nor dismissed it since.
-    pub fn needs_user(&self) -> bool {
+    /// How many that were running have ended by themselves, without the user having started
+    /// or dismissed them since.
+    pub fn stopped(&self) -> usize {
         let is_noted = |state: &ForwardState| {
             matches!(
                 state,
@@ -171,9 +171,12 @@ impl PortForwards {
                 }
             )
         };
-        self.started
-            .values()
-            .any(|started| is_noted(&started.state))
+        let started = self.started.values();
+        started.filter(|started| is_noted(&started.state)).count()
+    }
+
+    pub fn needs_user(&self) -> bool {
+        self.stopped() > 0
     }
 
     /// Whether one of them waits for an answer of the user.
@@ -251,14 +254,18 @@ impl PortForwards {
                 use_others: "Use this and start",
             };
             let forwards = cx.weak_entity();
-            let on_decided = move |accepted: Rc<[_]>, window: &mut Window, cx: &mut App| {
+            let on_decided = move |accepted: Option<Rc<[_]>>, window: &mut Window, cx: &mut App| {
+                let Some(accepted) = &accepted else {
+                    return;
+                };
                 // Fails when the window is gone.
                 let _ = forwards.update(cx, |forwards, cx| {
-                    forwards.begin(id, Some(&accepted), window, cx);
+                    forwards.begin(id, Some(accepted), window, cx);
                 });
             };
             let (hosts, sessions) = (self.hosts.clone(), self.sessions.clone());
-            return ask_about(way, words, hosts, on_decided, sessions, window, cx);
+            ask_about(way, words, hosts, on_decided, sessions, window, cx);
+            return;
         }
         let former = self.started.remove(&id).and_then(|started| started.former);
         let mut started = self.connection(forward, Start::ByHand, former, window, cx);
