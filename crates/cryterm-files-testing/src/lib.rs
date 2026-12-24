@@ -27,7 +27,7 @@ use tokio::{
 use disk::Disk;
 use sftp::Sftp;
 use ssh::Connection;
-use stream::Fragile;
+use stream::{Fragile, ReadsOn};
 
 /// Who logs in, and the numbers of this user and their group.
 pub const USER: &str = "alice";
@@ -130,7 +130,7 @@ impl FileHost {
             let listener = TcpListener::from_std(listener).expect("the runtime takes it");
             while let Ok((stream, _)) = listener.accept().await {
                 let _ = stream.set_nodelay(true);
-                let stream = Fragile::new(stream, &serving);
+                let stream = Fragile::new(ReadsOn::new(stream), &serving);
                 let connection = Connection::new(Arc::clone(&serving));
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
