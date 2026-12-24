@@ -5,7 +5,7 @@ A desktop SSH client whose hosts and keys belong to one user and follow them acr
 ## Language
 
 **Vault**:
-The user's encrypted collection of **Hosts**, **Identities**, SSH keys, **Port Forwards** and **Snippets**. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
+The user's encrypted collection of **Hosts**, **Identities**, SSH keys, **Port Forwards**, **Snippets** and saved **Workspaces**. There is exactly one per user. The **Master Password** opens it or, once it is synced, signing in at the **Sign-in Service**. The **Recovery Code** and **Quick Unlock** open it as well.
 _Avoid_: Account, keychain, store
 
 **Host**:
@@ -41,8 +41,32 @@ A saved rule that carries connections to a port through a **Host**, over a conne
 _Avoid_: Tunnel, forwarding, proxy
 
 **Session**:
-One live SSH connection to a **Host**, shown in one terminal tab. It ends when either side closes it.
+One live SSH connection to a **Host**, shown in a terminal of its own. It ends when either side closes it.
 _Avoid_: Connection, terminal
+
+**Local Shell**:
+A shell on the user's own computer, shown in a terminal like a **Session**. It belongs to no **Host** and needs no login.
+_Avoid_: Local session, local terminal, console
+
+**Workspace**:
+A tab that shows several **Sessions** and **Local Shells** together. The user can save it under a name in the **Vault** and open it again from there.
+_Avoid_: Split view, layout, project, window
+
+**Focus Mode**:
+The view of a **Workspace** that shows one of its terminals large and the others as a list beside it, instead of all next to each other.
+_Avoid_: Zoom, maximized, full screen
+
+**Broadcast**:
+Sending what the user types or pastes to all terminals of a **Workspace** at once, except those the user has taken out.
+_Avoid_: Multi-exec, synchronized input, mirroring
+
+**Production Host**:
+A **Host** the user has marked because a mistake on it does real damage. CryTerm holds back every **Risky Input** to it.
+_Avoid_: Protected host, live host, critical host
+
+**Risky Input**:
+Something the user is about to send to a **Production Host** that CryTerm sends only after they confirm it: several pasted lines, a **Snippet**, or a command that matches a pattern of CryTerm or of the user. It catches mistakes and is no protection against an attacker.
+_Avoid_: Dangerous command, blocked command
 
 **Terminal Settings**:
 How a terminal looks and behaves: its **Theme**, font, font size and cursor, and what Backspace sends. They apply on all devices of the user, to every **Local Shell** and to every **Host** that has no value of its own.
@@ -81,7 +105,7 @@ The encrypted copy of the **Vault** kept on a device, so that it can be opened w
 _Avoid_: Cache, offline mode
 
 **Trash**:
-The part of the **Vault** that keeps deleted **Hosts**, **Identities**, SSH keys, **Port Forwards** and **Snippets** for 30 days, so that the user can restore them.
+The part of the **Vault** that keeps deleted **Hosts**, **Identities**, SSH keys, **Port Forwards**, **Snippets** and saved **Workspaces** for 30 days, so that the user can restore them.
 _Avoid_: Bin, archive, deleted items
 
 **Backup**:
@@ -117,5 +141,5 @@ A small live picture of the terminal of a **Session**, shown outside its tab. It
 _Avoid_: Preview, thumbnail, miniature
 
 **Command Palette**:
-The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards**, **Snippets** and commands and runs what is chosen.
+The search field, reachable by keyboard from everywhere in the app, that finds **Hosts**, open **Sessions**, **Port Forwards**, saved **Workspaces**, **Snippets** and commands and runs what is chosen.
 _Avoid_: Search, launcher, quick open
