@@ -121,8 +121,8 @@ impl Hosts {
 
     /// The Hosts that have this one as their Jump Host.
     pub fn dependents(&self, id: HostId, cx: &App) -> Vec<Host> {
-        let dependents = self.list(cx).filter(|host| host.jump_host == Some(id));
-        dependents.cloned().collect()
+        let contents = self.contents(cx);
+        contents.map_or(Vec::new(), |contents| route::dependents(contents, id))
     }
 
     /// The Host as it is in the Vault now, also in the Trash, for whoever has kept it
@@ -377,6 +377,18 @@ impl Hosts {
             let follows = |host: &Host| host.name == host.address;
             if follows(&shown) && follows(&edited) && current.is_some_and(|host| !follows(host)) {
                 edited.name.clone_from(&shown.name);
+            }
+            // A Tag stays the same one if only its spelling has changed.
+            for tag in &mut shown.tags {
+                let mut tags = current.iter().flat_map(|host| &host.tags);
+                let Some(spelling) = tags.find(|other| is_same_tag(tag, other)) else {
+                    continue;
+                };
+                let kept = edited.tags.iter_mut().find(|kept| *kept == tag);
+                if let Some(kept) = kept {
+                    kept.clone_from(spelling);
+                }
+                tag.clone_from(spelling);
             }
             vault.change(|contents| {
                 contents.apply_edit(&shown, edited);

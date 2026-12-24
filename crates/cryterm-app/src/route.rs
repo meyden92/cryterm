@@ -125,6 +125,19 @@ pub(crate) fn through(contents: &Contents, host: &Host) -> Option<String> {
     (!names.is_empty()).then(|| names.join(ARROW))
 }
 
+/// The Hosts that have this one as their Jump Host, without those in the Trash.
+pub(crate) fn dependents(contents: &Contents, id: HostId) -> Vec<Host> {
+    let hosts = contents.hosts.iter();
+    let hosts = hosts.filter(|host| host.deleted_at.is_none());
+    let dependents = hosts.filter(|host| host.jump_host == Some(id));
+    dependents.cloned().collect()
+}
+
+/// What helps those whose Jump Host is in the Trash, for [`cut_off`].
+pub(crate) fn remedy_after_deletion(jump_host: &str) -> String {
+    format!("{jump_host} is restored or you choose another way")
+}
+
 /// Tells before a Host is deleted who cannot connect without it. `remedy` is what
 /// helps then. `None` if nobody depends on it.
 pub(crate) fn cut_off(dependents: &[Host], jump_host: &str, remedy: &str) -> Option<String> {

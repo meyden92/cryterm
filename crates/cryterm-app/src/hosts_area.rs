@@ -32,7 +32,7 @@ use crate::{
     monitor_tile::monitor_tile,
     question::{Question, answer, ask},
     renaming::Renaming,
-    route::cut_off,
+    route::{cut_off, remedy_after_deletion},
     tag_chip::tag_chip,
 };
 
@@ -479,8 +479,7 @@ impl HostsArea {
         let (id, name) = (host.id, host.name.clone());
         let hosts = self.context.hosts.clone();
         let dependents = hosts.read(cx).dependents(id, cx);
-        let remedy = format!("{name} is restored or you choose another way");
-        let cut_off = cut_off(&dependents, &name, &remedy);
+        let cut_off = cut_off(&dependents, &name, &remedy_after_deletion(&name));
         let title = format!("Delete “{name}”?");
         let notice = self.deleted_notice.clone();
         let delete = move |_: &mut Window, cx: &mut App| {

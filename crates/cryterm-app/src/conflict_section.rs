@@ -20,6 +20,7 @@ use crate::{
         describe, device_name, is_other_password, login_of, time_and_device, why_not, with_obstacle,
     },
     last_used::last_used,
+    route::{cut_off, dependents, remedy_after_deletion},
 };
 
 /// What two devices have made of one detail, in words for the user.
@@ -65,6 +66,16 @@ fn is_deletion(conflict: &Conflict) -> bool {
             | EntryValue::Identity(_, IdentityValue::DeletedAt(Some(_)))
             | EntryValue::Key(_, KeyValue::DeletedAt(Some(_)))
     )
+}
+
+/// Tells who cannot connect any more if the deletion applies.
+fn cut_off_by(conflict: &Conflict, contents: &Contents) -> Option<String> {
+    let EntryId::Host(id) = conflict.other.entry() else {
+        return None;
+    };
+    let host = contents.hosts.iter().find(|host| host.id == id)?;
+    let remedy = remedy_after_deletion(&host.name);
+    cut_off(&dependents(contents, id), &host.name, &remedy)
 }
 
 /// The Conflicts of the entry as a part of a view. It starts anew when the view
@@ -134,6 +145,9 @@ impl ConflictSection {
         let obstacle = contents.check_references(&conflict.other).err();
         let obstacle = obstacle.map(why_not);
         let is_deletion = is_deletion(conflict);
+        let cut_off = is_deletion
+            .then(|| cut_off_by(conflict, contents))
+            .flatten();
         let (title, lines, use_other) = match is_deletion {
             true => (format!("Deleted on {device}"), None, "Move to trash"),
             false => {
@@ -146,6 +160,7 @@ impl ConflictSection {
             .chain(lines.iter().flatten().cloned())
             .chain((!is_deletion).then(|| device.clone()))
             .chain([last_used(Some(conflict.at))])
+            .chain(cut_off.clone())
             .chain(obstacle.map(str::to_owned));
         let label = label.collect::<Vec<_>>().join(", ");
         let section = cx.weak_entity();
@@ -188,6 +203,7 @@ impl ConflictSection {
             )
             .children(lines.into_iter().flatten())
             .child(time_and_device(conflict.at, device))
+            .children(cut_off)
             .child(
                 div()
                     .flex()

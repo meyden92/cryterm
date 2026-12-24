@@ -4,8 +4,8 @@ use cryterm_ui::{
 };
 use cryterm_vault::{EntryId, Host, HostId, HostLogin};
 use gpui_kit::{
-    App, Div, ElementId, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
-    SharedString, TestSupportExt, Window,
+    App, Div, ElementId, Entity, Hsla, IntoElement, KeyDownEvent, Pixels, RenderOnce, Role,
+    ScrollHandle, SharedString, TestSupportExt, Window,
     base::SelectableText,
     component::{
         Disableable, ThemeStyled,
@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    AreaContext, Command, Run, SessionState, SessionTab,
+    AreaContext, Command, Run, SMALLEST_WINDOW, SessionState, SessionTab,
     conflict_section::conflicts,
     first_click::first_click,
     history_section::history,
@@ -470,7 +470,7 @@ impl RenderOnce for SidePanel {
                             .truncated(),
                     )
                     .child(forwarding)
-                    .children(known.map(known_host_keys))
+                    .children(known.map(|known| known_host_keys(known, window)))
                     .child(buttons)
                     .children(tags)
                     .children(note)
@@ -521,7 +521,10 @@ fn scroll_id(entry: EntryId) -> SharedString {
 }
 
 /// What the user has confirmed for the address of the Host.
-fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoElement {
+fn known_host_keys(
+    known: Result<Vec<HostKey>, UnusableHostKey>,
+    window: &Window,
+) -> impl IntoElement {
     let content = match known {
         Ok(keys) => {
             let list = DetailList::new("known-host-keys").truncated();
@@ -529,7 +532,16 @@ fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoEle
                 list.row("Key type", key.key_type().to_owned())
                     .row("Fingerprint", key.fingerprint())
             });
-            list.into_any_element()
+            // Shows one key in the smallest window, where the buttons below have to be
+            // in reach as well. Whatever a window has beyond that is for the others.
+            let room = window.viewport_size().height - SMALLEST_WINDOW.height;
+            div()
+                .id("known-host-keys-scroll")
+                .min_h_0()
+                .max_h(px(48.) + room.max(Pixels::ZERO))
+                .overflow_y_scroll()
+                .child(list)
+                .into_any_element()
         }
         Err(UnusableHostKey) => {
             let text = "The trusted host key cannot be read.";
