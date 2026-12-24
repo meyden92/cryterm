@@ -102,6 +102,8 @@ fn purging_a_host_removes_only_this_host() {
     let mut contents = all_deleted(&vault, SystemTime::now());
     let mut expected = contents.clone();
     expected.hosts.remove(0);
+    // The only host key belongs to a Host behind this one.
+    expected.known_hosts.clear();
     contents.purge_host(contents.hosts[0].id);
     assert!(contents == expected);
 }
