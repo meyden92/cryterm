@@ -6,12 +6,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use cryterm_sync_protocol::{Blob, DeviceId, DeviceToken, KeyGeneration, StateId, UnlockSecret};
+use cryterm_sync_protocol::{
+    Blob, DeviceId, DeviceToken, KeyGeneration, ServerAddress, StateId, UnlockSecret,
+};
 use cryterm_vault::{
-    AutoLock, Base, Conflict, ConflictId, Contents, Device, DevicePrivateKey, EntryValue, Host,
-    HostId, HostLogin, HostValue, Identity, IdentityId, IdentityValue, KdfCost, KeyId, KnownHost,
-    Login, Password, PendingKey, RecoveryCode, RecoveryRecord, Removal, RemovalKind, SecretText,
-    Settings, SshKey, SyncRecord, Vault, VaultKey,
+    AutoLock, Base, Conflict, ConflictId, Contents, Device, DeviceKeys, DevicePrivateKey,
+    EntryValue, Host, HostId, HostLogin, HostValue, Identity, IdentityId, IdentityValue, JoinSync,
+    KdfCost, KeyId, KnownHost, Login, Password, PendingKey, RecoveryCode, RecoveryRecord, Removal,
+    RemovalKind, SecretText, Settings, SshKey, SyncRecord, Vault, VaultKey,
 };
 
 pub const PASSWORD: &str = "correct horse battery";
@@ -22,6 +24,7 @@ pub const IDENTITY_PASSWORD: &str = "invented identity password";
 pub const PAST_PASSWORD: &str = "invented past password";
 pub const OTHER_PASSWORD: &str = "invented other password";
 pub const SYNCED_PASSWORD: &str = "invented synced password";
+pub const SERVER: &str = "https://sync.example.org";
 pub const EXAMPLE_CODE: &str = "YWWT-CZJY-NV1D-A1N1-46ZB-9XA2-GR1F-T83A";
 
 pub fn password(text: &str) -> Password {
@@ -221,5 +224,15 @@ fn login_in(value: &EntryValue) -> Option<&Login> {
         EntryValue::Host(_, HostValue::Login(HostLogin::Own(login)))
         | EntryValue::Identity(_, IdentityValue::Login(login)) => Some(login),
         _ => None,
+    }
+}
+
+/// What a device needs that has signed in.
+pub fn join_sync(device_name: &str) -> JoinSync {
+    JoinSync {
+        server: ServerAddress::parse(SERVER).unwrap(),
+        device_name: device_name.to_owned(),
+        keys: DeviceKeys::random(),
+        token: DeviceToken::new([10; 32]),
     }
 }

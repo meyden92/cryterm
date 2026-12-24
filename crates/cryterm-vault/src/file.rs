@@ -49,7 +49,10 @@ use std::{
     path::Path,
 };
 
-use cryterm_sync_protocol::{DeviceId, KeyGeneration, ServerAddress, VaultId};
+use cryterm_sync_protocol::{
+    Blob, DeviceId, KeyGeneration, MAX_SEALED_VAULT, ServerAddress, StoredVault, UnlockSecret,
+    VaultId,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -58,11 +61,16 @@ use zeroize::Zeroizing;
 use crate::{
     crypto::{
         self, ENCRYPTION_OVERHEAD, KdfCost, Key, SALT_LENGTH, contents_key, key_from_password,
-        key_from_recovery_code, random,
+        key_from_recovery_code, key_from_unlock_secret, random, sealed_vault_key,
     },
     secret::{Password, RecoveryCode, VaultKey},
+    sync::{JoinedKey, RecoveryRecord, Shared},
     vault::{VaultError, not_written, unreadable},
 };
+
+/// The version since which there are synced Vaults. What is sealed for them
+/// stays bound to it in newer versions.
+const FIRST_SYNCED_VERSION: u16 = 2;
 
 /// The two kinds of protection.
 const PASSWORD: u8 = 1;
@@ -108,6 +116,8 @@ impl Kind {
 }
 
 type Envelope = [u8; 32 + ENCRYPTION_OVERHEAD];
+/// After its salt.
+type RecoveryEnvelope = [u8; SALT_LENGTH + size_of::<Envelope>()];
 
 /// What the header says besides the length of the content.
 #[derive(Clone)]
@@ -130,9 +140,9 @@ enum Envelopes {
         device: DeviceId,
         generation: KeyGeneration,
         unlock_secret: Envelope,
-        /// After its salt. `None` until the device that joined the sync has got it
-        /// from the Sync Server.
-        recovery: Option<[u8; SALT_LENGTH + size_of::<Envelope>()]>,
+        /// `None` until the device that joined the sync has got it from the Sync
+        /// Server.
+        recovery: Option<RecoveryEnvelope>,
     },
 }
 
@@ -185,6 +195,37 @@ impl Header {
         })
     }
 
+    /// Puts the key of a synced Vault into an envelope for the unlock secret of
+    /// this device.
+    pub fn for_synced_vault(
+        joined: &JoinedKey,
+        server: ServerAddress,
+        device: DeviceId,
+        secret: &UnlockSecret,
+    ) -> Self {
+        let context = sign_in_context(joined.vault_id, &server, device, joined.generation);
+        Self {
+            vault_id: joined.vault_id,
+            envelopes: Envelopes::SignIn {
+                unlock_secret: seal(&key_from_unlock_secret(secret), &context, &joined.key),
+                server,
+                device,
+                generation: joined.generation,
+                recovery: None,
+            },
+        }
+    }
+
+    /// A synced Vault takes over the envelope of the Recovery Code from its
+    /// contents, so that both are always the same.
+    pub fn take_recovery(&mut self, record: Option<&RecoveryRecord>) -> Result<(), VaultError> {
+        if let Envelopes::SignIn { recovery, .. } = &mut self.envelopes {
+            let envelope = record.map(|record| record.envelope.0.as_slice().try_into());
+            *recovery = envelope.transpose().map_err(|_| VaultError::Damaged)?;
+        }
+        Ok(())
+    }
+
     fn kind(&self) -> Kind {
         match self.envelopes {
             Envelopes::Password { recovery: None, .. } => Kind::Backup,
@@ -199,6 +240,14 @@ impl Header {
                 server: server.clone(),
                 device: *device,
             },
+        }
+    }
+
+    /// Which key a synced Vault has.
+    pub fn generation(&self) -> Option<KeyGeneration> {
+        match self.envelopes {
+            Envelopes::Password { .. } => None,
+            Envelopes::SignIn { generation, .. } => Some(generation),
         }
     }
 
@@ -250,6 +299,43 @@ impl Header {
         ))
     }
 
+    /// `None` if it is another secret, `WrongKind` if the Vault is not synced.
+    pub fn open_with_unlock_secret(
+        &self,
+        secret: &UnlockSecret,
+    ) -> Result<Option<VaultKey>, VaultError> {
+        let Envelopes::SignIn {
+            server,
+            device,
+            generation,
+            unlock_secret: envelope,
+            ..
+        } = &self.envelopes
+        else {
+            return Err(VaultError::WrongKind);
+        };
+        let context = sign_in_context(self.vault_id, server, *device, *generation);
+        Ok(unseal(&key_from_unlock_secret(secret), &context, envelope))
+    }
+
+    /// `None` if it is another code or this device has no envelope for it yet,
+    /// `WrongKind` if the Vault is not synced.
+    pub fn open_synced_with_recovery_code(
+        &self,
+        code: &RecoveryCode,
+    ) -> Result<Option<VaultKey>, VaultError> {
+        let Envelopes::SignIn {
+            generation,
+            recovery,
+            ..
+        } = &self.envelopes
+        else {
+            return Err(VaultError::WrongKind);
+        };
+        let envelope = recovery.as_ref();
+        Ok(envelope.and_then(|envelope| code.unseal(envelope, self.vault_id, *generation)))
+    }
+
     fn to_bytes(&self, content_length: usize) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
         bytes.extend(VERSION.to_le_bytes());
@@ -277,11 +363,7 @@ impl Header {
             } => {
                 bytes.push(SIGN_IN);
                 bytes.extend(self.vault_id.0);
-                bytes.extend((server.as_str().len() as u32).to_le_bytes());
-                bytes.extend(server.as_str().as_bytes());
-                bytes.extend(device.0);
-                bytes.extend(generation.number.to_le_bytes());
-                bytes.extend(generation.id);
+                push_sync(&mut bytes, server, *device, *generation);
                 bytes.extend(unlock_secret);
                 bytes.push(recovery.is_some().into());
                 bytes.extend(recovery.iter().flatten());
@@ -351,6 +433,83 @@ fn password_context(
     bytes.extend(cost.to_bytes());
     bytes.extend(salt);
     bytes
+}
+
+/// What the envelope for the unlock secret authenticates: the header up to it.
+fn sign_in_context(
+    vault_id: VaultId,
+    server: &ServerAddress,
+    device: DeviceId,
+    generation: KeyGeneration,
+) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend(FIRST_SYNCED_VERSION.to_le_bytes());
+    bytes.extend([Kind::Vault as u8, SIGN_IN]);
+    bytes.extend(vault_id.0);
+    push_sync(&mut bytes, server, device, generation);
+    bytes
+}
+
+fn push_sync(
+    bytes: &mut Vec<u8>,
+    server: &ServerAddress,
+    device: DeviceId,
+    generation: KeyGeneration,
+) {
+    bytes.extend((server.as_str().len() as u32).to_le_bytes());
+    bytes.extend(server.as_str().as_bytes());
+    bytes.extend(device.0);
+    push_generation(bytes, generation);
+}
+
+fn push_generation(bytes: &mut Vec<u8>, generation: KeyGeneration) {
+    bytes.extend(generation.number.to_le_bytes());
+    bytes.extend(generation.id);
+}
+
+/// What everything authenticates that is the same on all devices.
+fn key_context(vault_id: VaultId, generation: KeyGeneration) -> Vec<u8> {
+    let mut bytes = vault_id.0.to_vec();
+    push_generation(&mut bytes, generation);
+    bytes
+}
+
+impl RecoveryCode {
+    pub(crate) fn seal(&self, joined: &JoinedKey) -> Blob {
+        let salt = *random();
+        let context = key_context(joined.vault_id, joined.generation);
+        let envelope = seal(&key_from_recovery_code(self, &salt), &context, &joined.key);
+        Blob([salt.as_slice(), &envelope].concat())
+    }
+
+    fn unseal(
+        &self,
+        envelope: &RecoveryEnvelope,
+        vault_id: VaultId,
+        generation: KeyGeneration,
+    ) -> Option<VaultKey> {
+        let (salt, envelope) = envelope.split_first_chunk().expect("the salt comes first");
+        let envelope = envelope.try_into().expect("the rest is the envelope");
+        let context = key_context(vault_id, generation);
+        unseal(&key_from_recovery_code(self, salt), &context, envelope)
+    }
+
+    /// Opens the envelope from the Sync Server. `None` if it is another code, or
+    /// if the envelope belongs to another Vault or key.
+    pub fn open(
+        &self,
+        envelope: &Blob,
+        vault_id: VaultId,
+        generation: KeyGeneration,
+    ) -> Option<JoinedKey> {
+        let envelope = envelope.0.as_slice().try_into().ok()?;
+        let key = self.unseal(envelope, vault_id, generation)?;
+        Some(JoinedKey {
+            vault_id,
+            generation,
+            key,
+        })
+    }
 }
 
 fn seal(envelope_key: &Key, context: &[u8], key: &VaultKey) -> Envelope {
@@ -436,21 +595,81 @@ pub fn encode(
     key: &VaultKey,
     contents: &impl Serialize,
 ) -> Result<Vec<u8>, VaultError> {
-    // Counted first, because a Vec that grows leaves parts of the content
-    // behind in memory.
-    let mut length = Length(0);
-    serde_json::to_writer(&mut length, contents).map_err(|error| not_written(error.into()))?;
-    let padded = length.0.next_multiple_of(PADDING);
-    let mut bytes = header.to_bytes(padded + ENCRYPTION_OVERHEAD);
-    if bytes.len() + padded + ENCRYPTION_OVERHEAD > MAX_FILE_LENGTH {
+    let json = to_padded_json(contents)?;
+    let mut bytes = header.to_bytes(json.len() + ENCRYPTION_OVERHEAD);
+    if bytes.len() + json.len() + ENCRYPTION_OVERHEAD > MAX_FILE_LENGTH {
         return Err(not_written(io::ErrorKind::FileTooLarge.into()));
     }
-    let mut json = Zeroizing::new(Vec::with_capacity(padded));
-    serde_json::to_writer(&mut *json, contents).map_err(|error| not_written(error.into()))?;
-    json.resize(padded, b' ');
     let content = crypto::encrypt(&contents_key(key), &bytes, &json);
     bytes.extend(content);
     Ok(bytes)
+}
+
+fn to_padded_json(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    // Counted first, because a Vec that grows leaves parts of the content
+    // behind in memory.
+    let mut length = Length(0);
+    serde_json::to_writer(&mut length, value).map_err(|error| not_written(error.into()))?;
+    let padded = length.0.next_multiple_of(PADDING);
+    let mut json = Zeroizing::new(Vec::with_capacity(padded));
+    serde_json::to_writer(&mut *json, value).map_err(|error| not_written(error.into()))?;
+    json.resize(padded, b' ');
+    Ok(json)
+}
+
+/// Why what the Sync Server has does not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SealedError {
+    /// It belongs to another Vault, or the Vault has got another key.
+    #[error("the vault on the server has another key")]
+    OtherKey,
+    #[error("the vault on the server was written by a newer version of CryTerm")]
+    NewerVersion,
+    /// Somebody has changed it, or it was not made by one of the devices.
+    #[error("the vault on the server is damaged")]
+    Damaged,
+}
+
+/// The form that goes to the Sync Server: the version of the format, then the
+/// JSON, padded and encrypted like the content of a file.
+pub fn seal_shared(
+    shared: &Shared,
+    key: &VaultKey,
+    vault_id: VaultId,
+    generation: KeyGeneration,
+) -> Result<Blob, VaultError> {
+    let version = VERSION.to_le_bytes();
+    let json = to_padded_json(shared)?;
+    if version.len() + json.len() + ENCRYPTION_OVERHEAD > MAX_SEALED_VAULT {
+        return Err(VaultError::TooLargeToSync);
+    }
+    let context = [version.as_slice(), &key_context(vault_id, generation)].concat();
+    let encrypted = crypto::encrypt(&sealed_vault_key(key), &context, &json);
+    Ok(Blob([version.as_slice(), &encrypted].concat()))
+}
+
+pub fn open_shared(
+    stored: &StoredVault,
+    key: &VaultKey,
+    vault_id: VaultId,
+    generation: KeyGeneration,
+) -> Result<Shared, SealedError> {
+    let (version, encrypted) = stored
+        .sealed
+        .0
+        .split_first_chunk()
+        .ok_or(SealedError::Damaged)?;
+    // Before the key, because what a newer version has written must not be
+    // replaced, whatever its key is.
+    if u16::from_le_bytes(*version) > VERSION {
+        return Err(SealedError::NewerVersion);
+    }
+    if (stored.vault_id, stored.generation) != (vault_id, generation) {
+        return Err(SealedError::OtherKey);
+    }
+    let context = [version.as_slice(), &key_context(vault_id, generation)].concat();
+    let json = crypto::decrypt(&sealed_vault_key(key), &context, encrypted);
+    serde_json::from_slice(&json.ok_or(SealedError::Damaged)?).map_err(|_| SealedError::Damaged)
 }
 
 /// Writes a file that is deleted when the result is dropped, unless it was

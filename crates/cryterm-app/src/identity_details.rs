@@ -1,8 +1,11 @@
 use cryterm_ui::{DetailList, SectionHeading, tokens};
 use cryterm_vault::Identity;
-use gpui_kit::{AnyElement, App, Entity, IntoElement, component::button::Button, div, prelude::*};
+use gpui_kit::{App, Div, Entity, component::button::Button, div, prelude::*};
 
-use crate::{AreaContext, first_click::first_click, hosts::key_name, keys_area::KeysArea};
+use crate::{
+    AreaContext, first_click::first_click, hosts::key_name, keys_area::KeysArea,
+    side_panel::sections,
+};
 
 /// What the side panel shows about the selected Identity.
 pub(crate) fn identity_details(
@@ -10,7 +13,7 @@ pub(crate) fn identity_details(
     area: &Entity<KeysArea>,
     context: &AreaContext,
     cx: &App,
-) -> AnyElement {
+) -> Div {
     let contents = context.vault.read(cx).contents();
     let key = contents.map(|contents| key_name(contents, identity.login.key));
     let hosts = host_names(identity, context, cx);
@@ -20,10 +23,7 @@ pub(crate) fn identity_details(
     };
     let edit = area.clone();
     let delete = area.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(tokens::SPACE_L)
+    sections()
         .child(SectionHeading::new(
             "side-panel-identity",
             identity.name.clone(),
@@ -54,7 +54,6 @@ pub(crate) fn identity_details(
                         })),
                 ),
         )
-        .into_any_element()
 }
 
 /// The names of all Hosts that use the Identity.
