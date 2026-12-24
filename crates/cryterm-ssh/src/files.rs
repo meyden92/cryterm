@@ -1,7 +1,7 @@
 //! A connection for the files of a Host. It logs in as a session does and then speaks SFTP
 //! instead of starting a shell.
 
-use std::{pin::pin, sync::Arc};
+use std::{pin::pin, sync::Arc, time::Duration};
 
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use russh::client::Handle;
@@ -32,6 +32,20 @@ const RECEIVE_WINDOW: u32 = 2 * 1024 * 1024;
 /// Has room for the windows of five channels, which is as many as the app uses for a Host.
 /// OpenSSH allows ten.
 const READ_AHEAD: usize = 12 * 1024 * 1024;
+
+/// When to renew the keys, if the Host does not do so before. With several busy channels
+/// that has to be left to the Host: russh hangs up when more than twice the receive window
+/// arrives after it has asked for new keys. OpenSSH renews them after 1 GiB or 64 GiB,
+/// depending on the cipher, and never because of the time.
+///
+/// Every packet needs a number that was not used with the same key, and there are 2^32.
+/// Reading and writing files takes far more than eight bytes for each. For those of the Host
+/// it takes care itself.
+const KEY_LIMITS: russh::Limits = russh::Limits {
+    rekey_write_limit: 1 << 35,
+    rekey_read_limit: usize::MAX,
+    rekey_time_limit: Duration::MAX,
+};
 
 pub struct FilesOptions {
     /// The way to the target, in this order.
@@ -155,6 +169,7 @@ async fn run(
     let limits = Limits {
         receive_window: RECEIVE_WINDOW,
         read_ahead: READ_AHEAD,
+        key_limits: KEY_LIMITS,
         timings: options.timings,
     };
     let mut path = Vec::new();

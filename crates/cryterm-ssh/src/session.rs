@@ -359,6 +359,7 @@ async fn connect(
     let limits = Limits {
         receive_window: RECEIVE_WINDOW,
         read_ahead: READ_AHEAD,
+        key_limits: russh::Limits::default(),
         timings: options.timings,
     };
     let agent = Agent::new(options.forwarded_keys, events.clone(), wishes.clone());

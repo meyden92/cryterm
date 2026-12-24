@@ -41,6 +41,7 @@ const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
 pub(crate) fn config(
     timings: SessionTimings,
     receive_window: u32,
+    key_limits: russh::Limits,
     known_host_keys: &[HostKey],
 ) -> Config {
     let is_known = |algorithm: &&Algorithm| {
@@ -51,6 +52,7 @@ pub(crate) fn config(
         HOST_KEY_ALGORITHMS.iter().partition(is_known);
     host_key_algorithms.extend(others);
     Config {
+        limits: key_limits,
         window_size: receive_window,
         channel_buffer_size: CHANNEL_BUFFER,
         keepalive_interval: Some(timings.keepalive_interval),
