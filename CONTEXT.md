@@ -133,7 +133,7 @@ The past changes of one entry in the **Vault**: what changed, when and on which 
 _Avoid_: Versions, log, audit trail
 
 **Area**:
-One of the parts of the app that the navigation leads to, such as Hosts or Keys. An Area whose feature does not exist yet is shown as upcoming.
+One of the parts of the app that the navigation leads to, such as Hosts or Keys.
 _Avoid_: Page, section, module
 
 **Monitor**:
