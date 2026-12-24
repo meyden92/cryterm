@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Instant};
 
 use cryterm_ui::{ProductionMark, tokens};
 use gpui_kit::{
-    App, Context, FocusHandle, Hsla, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
+    App, Context, FocusHandle, Hsla, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers,
     OperatingSystem, Render, Role, SharedString, TestSupportExt, Window, actions,
     component::{ActiveTheme, Sizable, button::Button, kbd::Kbd},
     div,
@@ -175,7 +175,7 @@ impl Render for RiskBar {
                 // What the action has left. macOS does not tell that Enter is let go while
                 // Cmd is down, but which keys are repeated.
                 if key.key == "enter"
-                    && key.modifiers.platform
+                    && key.modifiers == Modifiers::command()
                     && !event.is_held
                     && cx.platform_info().os == OperatingSystem::Mac
                 {

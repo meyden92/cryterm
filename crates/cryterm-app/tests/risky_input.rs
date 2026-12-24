@@ -288,6 +288,7 @@ async fn tells_a_held_enter_from_the_next_one_on_macos(cx: &mut TestAppContext) 
     // Shift may have been down with it, and Cmd follows while it is repeated.
     window.dispatch(ModifiersChangedEvent::default());
     hold(&mut window, CONFIRM);
+    window.key_down("cmd-shift-enter");
     assert!(question(&mut window).is_some());
     window.key_down(CONFIRM);
     assert_eq!(question(&mut window), None);
