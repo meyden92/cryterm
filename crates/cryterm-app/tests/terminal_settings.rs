@@ -33,12 +33,6 @@ fn own_theme(theme: Theme) -> OwnTerminalSettings {
     }
 }
 
-/// Shows the settings, with room for all of them.
-fn open_settings(window: &mut Window) {
-    window.resize(1200., 4000.);
-    window.click_area("Settings");
-}
-
 /// Opens a menu and takes the first entry with this text.
 fn choose(window: &mut Window, menu: &'static str, text: &str) {
     window.click(menu);
@@ -131,7 +125,7 @@ async fn applies_every_choice_to_all_open_sessions(cx: &mut TestAppContext) {
         assert_eq!(settings(&mut window, tab), default);
     }
 
-    open_settings(&mut window);
+    window.click_area("Settings");
     choose(&mut window, "choose-theme", "solarized light");
     type_size(&mut window, "24");
     window.click("Underline");
@@ -181,7 +175,7 @@ async fn follows_another_device_and_leaves_the_keyboard_alone(cx: &mut TestAppCo
 
     // The open settings follow as well.
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     assert_eq!(
         chosen(&mut window, "choose-theme").as_deref(),
         Some("Dracula")
@@ -206,7 +200,7 @@ async fn keeps_the_name_of_a_font_that_is_not_installed(cx: &mut TestAppContext)
     assert_eq!(settings(&mut window, 1).font, cryterm_ui::TERMINAL_FONT);
 
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     let label = chosen(&mut window, "choose-font").unwrap();
     assert!(label.contains("Font of Another Device (not installed on this device)"));
     type_size(&mut window, "19");
@@ -254,7 +248,7 @@ async fn shows_the_old_value_again_if_it_cannot_be_saved(cx: &mut TestAppContext
     let dir = data_dir_with_vault();
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
-    open_settings(&mut window);
+    window.click_area("Settings");
     let set_mode = |mode| {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
     };

@@ -754,6 +754,10 @@ impl<'a> Window<'a> {
 
     /// See [`Window::click_and_go_on`].
     pub fn click_area_and_go_on(&mut self, name: &str) {
+        if name == "Settings" {
+            // All sections are in view, so that the tests need not scroll.
+            self.resize(1280., 5000.);
+        }
         self.draw();
         self.update(|window, cx| {
             let item = window.within("navigation").find_by_label(name);
@@ -861,6 +865,14 @@ impl<'a> Window<'a> {
         })
     }
 
+    /// The same for the active terminal, whatever runs in it.
+    pub fn active_screen(&mut self) -> String {
+        self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.terminal(cx).read(cx).screen_text()
+        })
+    }
+
     pub fn size(&mut self) -> TerminalSize {
         self.session()
             .read_with(self.cx, |session, cx| session.terminal().read(cx).size())
@@ -921,7 +933,7 @@ impl<'a> Window<'a> {
     }
 
     /// Holds a key down until it has repeated twice.
-    pub fn hold(&mut self, keys: &str) {
+    pub fn hold(&mut self, keys: &'static str) {
         let keystroke = Keystroke::parse(keys).unwrap();
         for is_held in [false, true, true] {
             self.dispatch(KeyDownEvent {

@@ -34,9 +34,10 @@ use crate::{
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
+    question,
     recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     secret_clipboard::ClipboardProblem,
-    settings_area::SettingsArea,
+    settings_area::{self, SettingsArea},
     setup::Setup,
     shortcuts,
     side_panel::{SidePanel, Subject},
@@ -496,11 +497,15 @@ impl AppWindow {
                 self.open_palette(offer, window, cx);
             }
             Command::NewSession => self.offer_targets(None, window, cx),
+            Command::NewLocalShell => self
+                .sessions
+                .update(cx, |sessions, cx| sessions.open_shell(window, cx)),
             Command::SplitRight => self.offer_split(Side::Right, window, cx),
             Command::SplitBelow => self.offer_split(Side::Below, window, cx),
             Command::Split(side, target) => {
-                let PaneTarget::Host(host) = &target;
-                if self.hosts.read(cx).obstacle(host, cx).is_some() {
+                if let PaneTarget::Host(host) = &target
+                    && self.hosts.read(cx).obstacle(host, cx).is_some()
+                {
                     return self.show_obstacle(host.id, window, cx);
                 }
                 self.sessions.update(cx, |sessions, cx| {
@@ -624,7 +629,11 @@ impl AppWindow {
     /// comes there beside the active one, or else into a new tab.
     fn offer_targets(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
         let has_hosts = self.hosts.read(cx).list(cx).next().is_some();
-        let then = |PaneTarget::Host(host)| open_host(&host, side);
+        let then = |target| match (side, target) {
+            (Some(side), target) => Command::Split(side, target),
+            (None, PaneTarget::Host(host)) => Command::Connect(host.id),
+            (None, PaneTarget::LocalShell) => Command::NewLocalShell,
+        };
         let offer = command_palette::Offer {
             groups: command_palette::targets(self, then, cx),
             placeholder: "Find a host",
@@ -713,10 +722,11 @@ impl AppWindow {
         }));
     }
 
-    /// Whether a Session is connected, or a Recovery Code, a half filled form, an
+    /// Whether a Session is connected or a Local Shell runs, or a Recovery Code, a half filled form, an
     /// unfinished import or an unfinished Backup would be lost.
     fn has_reason_to_ask(&self, cx: &App) -> bool {
-        self.sessions.read(cx).live(cx).next().is_some()
+        let mut terminals = self.sessions.read(cx).terminals(cx);
+        terminals.any(|terminal| terminal.is_live(cx))
             || self.vault.read(cx).has_unconfirmed_code()
             || self.vault.read(cx).is_saving_backup()
             || !self.context().unsaved_input(cx).is_empty()
@@ -740,13 +750,12 @@ impl AppWindow {
         let keys_changes = cx.observe_in(&keys_area, window, |app_window, _, window, cx| {
             app_window.review_close_question(window, cx);
         });
-        let sessions = self.sessions.read(cx);
-        let sessions: Vec<_> = sessions.sessions(cx).cloned().collect();
-        let changes = sessions.iter().map(|pane| {
-            cx.observe_in(pane, window, |app_window, _, window, cx| {
-                app_window.review_close_question(window, cx);
-            })
-        });
+        let terminals: Vec<_> = self.sessions.read(cx).terminals(cx).cloned().collect();
+        let changes = terminals
+            .iter()
+            .map(|terminal| terminal.observe(window, cx, Self::review_close_question));
+        let changes: Vec<_> = changes.collect();
+        let changes = changes.into_iter();
         self.close_question = Some(CloseQuestion {
             _changes: changes.chain([hosts_changes, keys_changes]).collect(),
             dialog: ask_to_close(self, window, cx),
@@ -851,11 +860,11 @@ impl AppWindow {
         area
     }
 
-    /// Shows the settings of the sync.
-    fn show_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the settings at the section with this title.
+    fn show_settings(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (index, settings) = self.find_area::<SettingsArea>();
         self.show_area(index, window, cx);
-        settings.read(cx).show_sync(cx);
+        settings.read(cx).show(section, cx);
         cx.notify();
     }
 
@@ -1074,6 +1083,7 @@ impl AppWindow {
     pub(crate) fn side_panel(&self, cx: &App) -> Option<SidePanel> {
         let subject = match self.sessions.read(cx).active_terminal(cx) {
             Some(TerminalPane::Session(pane)) => Subject::Session(pane.clone()),
+            Some(TerminalPane::LocalShell(pane)) => Subject::Shell(pane.clone()),
             None => {
                 let area = self.area_views[self.area].clone()?;
                 match area.downcast::<HostsArea>() {
@@ -1125,7 +1135,7 @@ impl AppWindow {
                     item.text_color(Hsla::from(tokens::DANGER))
                 })
                 .on_click(cx.listener(|app_window, _, window, cx| {
-                    app_window.show_sync(window, cx);
+                    app_window.show_settings(settings_area::SYNC, window, cx);
                 }))
         });
         let top = SidebarMenu::new().children(areas(false));
@@ -1357,8 +1367,7 @@ impl AppWindow {
         }
         let show_settings =
             Button::new("show-quick-unlock").on_click(cx.listener(|app_window, _, window, cx| {
-                let (index, _) = app_window.find_area::<SettingsArea>();
-                app_window.show_area(index, window, cx);
+                app_window.show_settings(settings_area::QUICK_UNLOCK, window, cx);
             }));
         let dismiss = Button::new("dismiss-quick-unlock-notice").on_click(cx.listener(
             |app_window, _, _, cx| {
@@ -1479,11 +1488,12 @@ fn ask_to_close(
             }
         };
         let (confirm, escape, cancel) = (cancel(), cancel(), cancel());
-        let (title, answer) = match sessions.read(cx).live(cx).count() {
-            0 => ("Quit CryTerm?".to_owned(), "Quit"),
-            1 => ("Close 1 session?".to_owned(), "Close sessions"),
-            count => (format!("Close {count} sessions?"), "Close sessions"),
-        };
+        let live = sessions.read(cx).terminals(cx);
+        let live = live.filter(|terminal| terminal.is_live(cx));
+        let (sessions, shells): (Vec<_>, Vec<_>) = live.partition(|it| it.shell().is_none());
+        let running = [(sessions.len(), "session"), (shells.len(), "local shell")];
+        let (title, answer) = question::to_close(&running)
+            .unwrap_or_else(|| ("Quit CryTerm?".to_owned(), "Quit".to_owned()));
         let code = vault.read(cx).has_unconfirmed_code().then_some(
             "You have not confirmed your new recovery code yet. After quitting, CryTerm cannot \
              show it again.",

@@ -1,11 +1,11 @@
-use std::rc::Rc;
+use std::{ffi::OsString, rc::Rc};
 
 use cryterm_ssh::SessionTimings;
 use cryterm_vault::{EntryValue, Host, HostId, Layout, Side};
 use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
 
 use crate::{
-    Hosts, PaneTarget, SessionPane, SessionState, TerminalPane, WorkspaceTab,
+    Hosts, PaneTarget, SessionPane, SessionState, ShellPane, TerminalPane, WorkspaceTab,
     disputed_way::{WayWords, ask_about},
     question::{self, Question},
     route::Obstacle,
@@ -34,6 +34,9 @@ pub struct Sessions {
     hosts: Entity<Hosts>,
     /// Of all new Sessions.
     timings: SessionTimings,
+    /// The program of all new Local Shells with its arguments. Without one, the shell
+    /// that the user has chosen in the system.
+    local_shell: Option<Vec<OsString>>,
     tabs: Vec<Entity<WorkspaceTab>>,
     /// The tab that is shown, or `None` for the Vault.
     active: Option<EntityId>,
@@ -47,6 +50,7 @@ impl Sessions {
         Self {
             hosts,
             timings: SessionTimings::default(),
+            local_shell: None,
             tabs: Vec::new(),
             active: None,
             history: Vec::new(),
@@ -56,6 +60,11 @@ impl Sessions {
     /// For tests, which need shorter ones.
     pub fn set_timings(&mut self, timings: SessionTimings) {
         self.timings = timings;
+    }
+
+    /// For tests, which need one that is the same everywhere.
+    pub fn set_local_shell(&mut self, program: Vec<OsString>) {
+        self.local_shell = Some(program);
     }
 
     /// Why a Session with the Host cannot be started, unless there is one already.
@@ -83,6 +92,11 @@ impl Sessions {
     /// Starts a Session in a new tab, even if the Host has one already.
     pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         self.open(PaneTarget::Host(Box::new(host.clone())), window, cx);
+    }
+
+    /// Starts a Local Shell in a new tab.
+    pub fn open_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(PaneTarget::LocalShell, window, cx);
     }
 
     /// Starts this in a new tab.
@@ -116,6 +130,14 @@ impl Sessions {
     ) {
         match target {
             PaneTarget::Host(host) => self.begin(Beginning::New(host, place), None, window, cx),
+            PaneTarget::LocalShell => {
+                let shells = self.shells(cx).into_iter();
+                let taken = shells.map(|shell| shell.read(cx).title()).collect();
+                let title = free_title("Local shell", taken);
+                let (program, hosts) = (self.local_shell.clone(), self.hosts.clone());
+                let pane = cx.new(|cx| ShellPane::new(title, program, hosts, window, cx));
+                self.add(TerminalPane::LocalShell(pane), place, window, cx);
+            }
         }
     }
 
@@ -174,7 +196,9 @@ impl Sessions {
     ) {
         let hosts = self.hosts.clone();
         let host = hosts.read(cx).current(host, cx).clone();
-        let title = self.free_title(&host, cx);
+        let panes = self.sessions(cx).map(|pane| pane.read(cx));
+        let taken = panes.filter(|pane| pane.host().id == host.id);
+        let title = free_title(&host.name, taken.map(SessionPane::title).collect());
         let timings = self.timings;
         let pane = cx.new(|cx| SessionPane::new(host, title, hosts, timings, window, cx));
         let pane_id = pane.entity_id();
@@ -277,20 +301,6 @@ impl Sessions {
         Some(terminal)
     }
 
-    /// The name of the Host, with the smallest number that none of its terminals has.
-    fn free_title(&self, host: &Host, cx: &App) -> SharedString {
-        let panes = self.sessions(cx).map(|pane| pane.read(cx));
-        let taken = panes.filter(|pane| pane.host().id == host.id);
-        let taken: Vec<_> = taken.map(SessionPane::title).collect();
-        let mut title = SharedString::from(&host.name);
-        let mut number = 1;
-        while taken.contains(&title) {
-            number += 1;
-            title = format!("{} {number}", host.name).into();
-        }
-        title
-    }
-
     /// Shows a tab, or the Vault for `None`. A tab that is gone changes nothing.
     pub fn show(&mut self, tab: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
         if tab.is_some_and(|id| self.tab(id).is_none()) {
@@ -320,21 +330,24 @@ impl Sessions {
         self.show(Some(tab.entity_id()), window, cx);
     }
 
-    /// Closes the tab as [`Self::close`] does, but asks before that if several of its
-    /// Sessions are connected.
+    /// Closes the tab as [`Self::close`] does, but asks before that if something goes on
+    /// in several of its terminals.
     pub fn ask_to_close(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let live: Vec<_> = self.tab(tab).into_iter().collect();
         let live = live.iter().flat_map(|tab| tab.read(cx).terminals());
-        let live = live.filter(|terminal| terminal.is_live(cx));
-        let names: Vec<_> = live.map(|terminal| terminal.title(cx)).collect();
-        if names.len() < 2 {
+        let live: Vec<_> = live.filter(|terminal| terminal.is_live(cx)).collect();
+        let shells = live.iter().filter(|it| it.shell().is_some()).count();
+        let running = [(live.len() - shells, "session"), (shells, "local shell")];
+        let names: Vec<_> = live.iter().map(|terminal| terminal.title(cx)).collect();
+        let question = question::to_close(&running).filter(|_| names.len() > 1);
+        let Some((title, answer)) = question else {
             return self.close(tab, window, cx);
-        }
+        };
         let question = Question {
-            title: format!("Close {} sessions?", names.len()).into(),
+            title: title.into(),
             description: format!("This ends {}.", names.join(", ")).into(),
             details: None,
-            yes: || question::answer("Close sessions"),
+            yes: move || question::answer(answer.clone()),
         };
         let sessions = cx.entity();
         let on_yes = {
@@ -382,7 +395,7 @@ impl Sessions {
         }
     }
 
-    /// Leaves only connected Sessions, and no terminal that takes input. The tabs
+    /// Leaves only connected Sessions and Local Shells, and no terminal that takes input. The tabs
     /// stay, and so does which one is shown.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for tab in &self.tabs {
@@ -445,6 +458,12 @@ impl Sessions {
         self.terminals(cx).filter_map(TerminalPane::session)
     }
 
+    /// The Local Shells in the order of their tabs, also those that have ended.
+    pub fn shells(&self, cx: &App) -> Vec<Entity<ShellPane>> {
+        let shells = self.terminals(cx).filter_map(TerminalPane::shell);
+        shells.cloned().collect()
+    }
+
     /// The Sessions that are connected.
     pub fn live<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Entity<SessionPane>> {
         self.sessions(cx)
@@ -484,4 +503,15 @@ impl Sessions {
     fn tab(&self, id: EntityId) -> Option<&Entity<WorkspaceTab>> {
         self.tabs.iter().find(|tab| tab.entity_id() == id)
     }
+}
+
+/// This name, with the smallest number that is not taken.
+fn free_title(name: &str, taken: Vec<SharedString>) -> SharedString {
+    let mut title = SharedString::from(name.to_owned());
+    let mut number = 1;
+    while taken.contains(&title) {
+        number += 1;
+        title = format!("{name} {number}").into();
+    }
+    title
 }

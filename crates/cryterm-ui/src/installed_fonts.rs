@@ -69,28 +69,9 @@ impl InstalledFonts {
     }
 }
 
-/// Some of the families that GPUI falls back to. Without any fallback it panics
-/// about a family that does not load.
-const FALLBACKS: [&str; 8] = [
-    "Helvetica",
-    "Segoe UI",
-    "Ubuntu",
-    "Adwaita Sans",
-    "Cantarell",
-    "Noto Sans",
-    "DejaVu Sans",
-    "Arial",
-];
-
 fn measure(text_system: &TextSystem) -> Vec<SharedString> {
-    let families = text_system.all_font_names();
-    let has_fallback = families
-        .iter()
-        .any(|family| FALLBACKS.contains(&family.as_str()));
-    if !has_fallback {
-        return Vec::new();
-    }
-    families
+    text_system
+        .all_font_names()
         .into_iter()
         .map(SharedString::from)
         .filter(|family| has_fixed_width(family, text_system))

@@ -14,25 +14,28 @@ use gpui_kit::{
 };
 
 /// The family at each index has the ID of that index.
-const FAMILIES: [&str; 6] = ["Text", "Broken", "Code", "Symbols", "Almost", "Arial"];
+const FAMILIES: [&str; 5] = ["Text", "Broken", "Code", "Symbols", "Almost"];
 
-/// A device with the first ones of [`FAMILIES`], which the platform of tests lacks.
-struct Fonts {
-    count: usize,
+/// A device with the fonts of [`FAMILIES`], which the platform of tests lacks.
+#[derive(Default)]
+struct FiveFonts {
     measured: AtomicUsize,
 }
 
-impl PlatformTextSystem for Fonts {
+impl PlatformTextSystem for FiveFonts {
     fn all_font_names(&self) -> Vec<String> {
-        let families = FAMILIES[..self.count].iter();
-        families.map(|family| (*family).to_owned()).collect()
+        FAMILIES.map(str::to_owned).into()
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
-        let mut families = FAMILIES[..self.count].iter();
-        let id = families.position(|family| font.family == *family && *family != "Broken");
-        let id = id.ok_or_else(|| std::io::Error::other("this font does not load"))?;
-        Ok(FontId(id))
+        let id = FAMILIES.iter().position(|family| font.family == *family);
+        match id {
+            Some(id) if FAMILIES[id] == "Broken" => {
+                Err(std::io::Error::other("this font does not load").into())
+            }
+            // GPUI falls back to one with a fixed width.
+            _ => Ok(FontId(id.unwrap_or(FAMILIES.len()))),
+        }
     }
 
     fn glyph_for_char(&self, font_id: FontId, character: char) -> Option<GlyphId> {
@@ -43,7 +46,7 @@ impl PlatformTextSystem for Fonts {
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
         self.measured.fetch_add(1, Ordering::Relaxed);
         let width = match (FAMILIES.get(font_id.0), char::from_u32(glyph_id.0)) {
-            (Some(&("Text" | "Arial")), Some('i')) => 250.,
+            (Some(&"Text"), Some('i')) => 250.,
             (Some(&"Text"), Some('W')) => 900.,
             (Some(&"Almost"), Some('0')) => 601.,
             _ => 600.,
@@ -84,25 +87,11 @@ impl PlatformTextSystem for Fonts {
     }
 }
 
-fn device_with(count: usize) -> (Arc<Fonts>, TestAppContext) {
-    let measured = AtomicUsize::new(0);
-    let fonts = Arc::new(Fonts { count, measured });
-    let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts.clone());
-    cx.update(cryterm_ui::init);
-    (fonts, cx)
-}
-
-/// GPUI would end the app over the broken one.
-#[test]
-fn measures_nothing_if_no_font_can_take_the_place_of_a_broken_one() {
-    let (_, cx) = device_with(FAMILIES.len() - 1);
-    let task = cx.update(|cx| cx.global::<InstalledFonts>().fixed_width(cx));
-    assert!(cx.foreground_executor().block_test(task).is_empty());
-}
-
 #[test]
 fn finds_the_fonts_with_a_fixed_width_once() {
-    let (fonts, cx) = device_with(FAMILIES.len());
+    let fonts = Arc::new(FiveFonts::default());
+    let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts.clone());
+    cx.update(cryterm_ui::init);
     let fixed_width = || {
         let task = cx.update(|cx| cx.global::<InstalledFonts>().fixed_width(cx));
         cx.foreground_executor().block_test(task)

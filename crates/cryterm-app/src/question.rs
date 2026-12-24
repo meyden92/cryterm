@@ -24,8 +24,29 @@ pub(crate) struct Question<Yes = fn() -> Button> {
 }
 
 /// The usual main button.
-pub(crate) fn answer(label: &'static str) -> Button {
+pub(crate) fn answer(label: impl Into<SharedString>) -> Button {
     Button::new("answer-yes").primary().label(label)
+}
+
+/// The title of the question before this ends, and what the main button says. Takes how
+/// many of everything go on, with the name of a single one.
+pub(crate) fn to_close(running: &[(usize, &str)]) -> Option<(String, String)> {
+    let running: Vec<_> = running.iter().filter(|(count, _)| *count > 0).collect();
+    let answer = match running.as_slice() {
+        [(_, name)] => format!("Close {name}s"),
+        _ => "Close all".to_owned(),
+    };
+    let names = running.into_iter().map(|(count, name)| match count {
+        1 => format!("1 {name}"),
+        _ => format!("{count} {name}s"),
+    });
+    let names: Vec<_> = names.collect();
+    let (last, others) = names.split_last()?;
+    let names = match others {
+        [] => last.clone(),
+        _ => format!("{} and {last}", others.join(", ")),
+    };
+    Some((format!("Close {names}?"), answer))
 }
 
 type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;

@@ -16,15 +16,9 @@ use support::{
 /// Commands have buttons with the same ID elsewhere.
 const SECTION: &str = "Keyboard shortcuts";
 
-/// Shows the settings, with room for all of them.
-fn open_settings(window: &mut Window) {
-    window.resize(1200., 4000.);
-    window.click_area("Settings");
-}
-
 async fn open(cx: &mut TestAppContext) -> Window<'_> {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    open_settings(&mut window);
+    window.click_area("Settings");
     window
 }
 
@@ -172,7 +166,7 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     assert!(window.is_there("host-form-title"));
 
     // The settings have the keyboard at the question.
-    open_settings(&mut window);
+    window.click_area("Settings");
     record(&mut window, "new-session", "ctrl-shift-l");
     window.press("tab");
     window.press("enter");
@@ -182,7 +176,7 @@ async fn takes_a_shortcut_from_another_command_only_after_a_question(cx: &mut Te
     click(&mut window, "new-host", "use-here");
 
     // Its own keys are not taken.
-    open_settings(&mut window);
+    window.click_area("Settings");
     record(&mut window, "new-host", "ctrl-shift-l");
     assert!(!window.is_there("use-here") && !window.is_there("recorder"));
 }
@@ -232,7 +226,7 @@ async fn stops_recording_when_the_user_goes_elsewhere(cx: &mut TestAppContext) {
     assert!(window.palette().is_some());
     window.press("escape");
 
-    open_settings(&mut window);
+    window.click_area("Settings");
     click(&mut window, "new-host", "change");
     // The keys belong to the other command now.
     click(&mut window, "new-session", "change");
@@ -280,7 +274,7 @@ async fn follows_the_other_devices_and_settles_their_conflicts(cx: &mut TestAppC
     });
     // The first one in the list wins.
     assert_eq!(keys(&mut window, "new-host"), "Ctrl+Shift+W");
-    for row in ["toggle-side-panel", "close-tab"] {
+    for row in ["toggle-side-panel", "close-terminal"] {
         assert_eq!(keys(&mut window, row), "None", "{row}");
         let note = "Ctrl+Shift+W belongs to “New host”.";
         assert_eq!(label(&mut window, row, "note").as_deref(), Some(note));
@@ -332,7 +326,7 @@ async fn applies_as_soon_as_the_vault_is_open(cx: &mut TestAppContext) {
     let dir = data_dir_with_vault();
     let mut window = Window::start(dir.path(), cx).await;
     window.unlock();
-    open_settings(&mut window);
+    window.click_area("Settings");
     record(&mut window, "new-host", "f6");
     window.close();
     cx.update(|cx| cx.clear_key_bindings());
@@ -351,7 +345,7 @@ async fn everything_can_be_reached_without_a_shortcut(cx: &mut TestAppContext) {
     let (_listener, port) = silent_host();
     let mut window = Window::open(target("no-shortcuts", port), cx).await;
     window.click_tab(0);
-    open_settings(&mut window);
+    window.click_area("Settings");
     for row in ["open-command-palette", "quit"] {
         click(&mut window, row, "remove");
     }

@@ -31,7 +31,8 @@ struct Section {
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
 }
 
-const SYNC: &str = "Sync";
+pub const QUICK_UNLOCK: &str = "Quick Unlock";
+pub const SYNC: &str = "Sync";
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
@@ -66,7 +67,7 @@ const SECTIONS: &[Section] = &[
         },
     },
     Section {
-        title: "Quick Unlock",
+        title: QUICK_UNLOCK,
         hint: "Opens the vault with your fingerprint, also after a restart. If the vault has a \
                master password, CryTerm asks for it again after 14 days. Other programs of your \
                user account can ask for your fingerprint as well, so cancel every request that you \
@@ -157,13 +158,13 @@ impl SettingsArea {
         }
     }
 
-    /// Scrolls to the section about the sync.
-    pub fn show_sync(&self, cx: &App) {
+    /// Scrolls to the section with this title, which this Vault must have.
+    pub fn show(&self, title: &str, cx: &App) {
         let vault = self.vault.read(cx);
         let mut sections = SECTIONS.iter().filter(|section| (section.is_there)(vault));
-        let position = sections.position(|section| section.title == SYNC);
+        let position = sections.position(|section| section.title == title);
         self.scroll
-            .scroll_to_top_of_item(position.expect("every Vault has this section"));
+            .scroll_to_top_of_item(position.expect("this Vault has the section"));
     }
 }
 

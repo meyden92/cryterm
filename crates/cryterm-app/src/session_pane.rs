@@ -22,38 +22,17 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use tokio::{sync::Mutex, time::sleep};
 
 use crate::{
     Command, Hosts, Run, Start,
     app_window::notice,
     key_requests::KeyRequests,
     login_way::{HostQuestion, LoginWay, NoStart},
+    output::FeedTime,
     route::ARROW,
     runtime::RUNTIME,
     vault_state::explain,
 };
-
-/// Output is shown in pieces this small, between which the time is checked. A
-/// few bytes can ask the terminal to do a lot of work.
-const FEED_SIZE: usize = 256;
-
-/// How many pieces one step shows at most, so that the sessions take turns often.
-/// Tests also see the screen only between two steps, and would miss what scrolls
-/// away within one.
-const FEED_STEP: usize = 4;
-
-/// How long all sessions together show output at a stretch before the rest of the
-/// user interface gets its turn, and for how long.
-const FEED_BUDGET: Duration = Duration::from_millis(4);
-const FEED_PAUSE: Duration = Duration::from_millis(4);
-
-/// How long the sessions have shown output since the last pause. Whoever feeds a
-/// terminal holds the lock, also during the pause, and they take turns.
-#[derive(Clone, Default)]
-struct FeedTime(Rc<Mutex<Duration>>);
-
-impl Global for FeedTime {}
 
 /// Every session that is not over yet. The app quits after its window and with it
 /// the tabs are gone, but still has to say goodbye to the Hosts.
@@ -475,7 +454,7 @@ impl SessionPane {
         open_sessions.retain(|session| !session.is_ended());
         open_sessions.push(Rc::clone(&session));
         self.session = Some(session);
-        Some((events, cx.default_global::<FeedTime>().clone()))
+        Some((events, FeedTime::shared(cx)))
     }
 
     fn handle_session_event(
@@ -730,6 +709,7 @@ async fn follow(
     pane: WeakEntity<SessionPane>,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
+    let terminal = pane.read_with(cx, |pane, _| pane.terminal.downgrade())?;
     while let Some(event) = events.next().await {
         let SessionEvent::Output(output) = event else {
             pane.update_in(cx, |pane, window, cx| {
@@ -737,30 +717,7 @@ async fn follow(
             })?;
             continue;
         };
-        let mut pieces = output.chunks(FEED_SIZE).peekable();
-        while pieces.peek().is_some() {
-            let mut busy = feed_time.0.lock().await;
-            if *busy >= FEED_BUDGET {
-                // In real time like the output. In the time of GPUI, a test that skips
-                // minutes would stop every 4 ms for as long as the Host writes.
-                let pause = RUNTIME.spawn(async { sleep(FEED_PAUSE).await });
-                pause.await.expect("a pause cannot fail");
-                *busy = Duration::ZERO;
-            }
-            let started = Instant::now();
-            // Several pieces, because every update has a cost of its own.
-            pane.update(cx, |pane, cx| {
-                pane.terminal.update(cx, |terminal, cx| {
-                    for piece in pieces.by_ref().take(FEED_STEP) {
-                        terminal.feed(piece, cx);
-                        if *busy + started.elapsed() >= FEED_BUDGET {
-                            break;
-                        }
-                    }
-                });
-            })?;
-            *busy += started.elapsed();
-        }
+        feed_time.show(&output, &terminal, cx).await?;
     }
     Ok(())
 }
