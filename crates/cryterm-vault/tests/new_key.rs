@@ -2,10 +2,10 @@
 
 mod support;
 
-use std::path::Path;
+use std::{mem, path::Path};
 
 use cryterm_sync_protocol::{
-    KeyChange, KeyGeneration, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret,
+    Blob, KeyChange, KeyGeneration, KeyWrap, NewVault, StateId, StoredVault, UnlockSecret,
 };
 use cryterm_vault::{
     Backup, Contents, DeviceId, EntryValue, HostValue, JoinedKey, KdfCost, OlderState, Protection,
@@ -369,6 +369,100 @@ fn a_state_with_a_device_listed_twice_is_damaged() {
         ..stored
     };
     assert_eq!(own.take_over(&forged), Err(SealedError::Damaged));
+}
+
+/// After the last number, there would be no next key, or no newer state.
+#[test]
+fn a_lost_device_cannot_use_up_the_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut thief, other], _, stored) = devices(dir.path());
+    let result = |is_accepted| match is_accepted {
+        true => Ok(None),
+        false => Err(SealedError::Damaged),
+    };
+    // Every device has sent only a few times.
+    for (id, pushes, is_accepted) in [
+        (own.id(), u64::MAX, false),
+        (other.id(), 1 << 40, false),
+        (other.id(), 1_000_000, true),
+    ] {
+        let sealed = with_pushes(&mut thief, id, pushes);
+        let state = StateId([8; 16]);
+        let forged = StoredVault {
+            state,
+            sealed,
+            ..stored.clone()
+        };
+        assert_eq!(own.take_over(&forged), result(is_accepted));
+    }
+
+    let number = own.vault.generation().unwrap().number;
+    for (new_keys, is_accepted) in [(u32::MAX - number, false), (100_000, false), (10_000, true)] {
+        thief.vault.request_new_key().unwrap();
+        thief.change(|contents| {
+            let pending = contents.sync.as_mut().unwrap().pending_key.as_mut();
+            pending.unwrap().generation.number = number + new_keys - 1;
+        });
+        let forged = accepted(&thief.new_key().unwrap(), 9, &own.vault);
+        assert_eq!(forged.generation.number, number + new_keys);
+        assert_eq!(own.take_over(&forged), result(is_accepted));
+    }
+}
+
+/// The server then has the lower count, but the devices still know the higher one.
+#[test]
+fn a_lost_device_cannot_part_the_others_with_a_lower_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, mut thief, mut other], _, stored) = devices(dir.path());
+    let id = own.id();
+    let devices = &own.vault.contents().devices;
+    let known = devices.iter().find(|it| it.id == id).unwrap().pushes;
+    let arrives = |sealed, state| StoredVault {
+        state: StateId([state; 16]),
+        sealed,
+        ..stored.clone()
+    };
+    for (state, pushes) in [(7, known + (1 << 32)), (8, 0)] {
+        let forged = arrives(with_pushes(&mut thief, id, pushes), state);
+        assert_eq!(own.take_over(&forged), Ok(None));
+        assert_eq!(other.take_over(&forged), Ok(None));
+    }
+    let push = other.vault.prepare_push(None).unwrap().unwrap();
+    assert_eq!(own.take_over(&arrives(push.sealed, 9)), Ok(None));
+}
+
+/// It has nothing to compare with, and nobody else might be left to let it in.
+#[test]
+fn a_new_device_takes_high_numbers_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let ([mut own, other], _, mut stored) = devices(dir.path());
+    stored.sealed = with_pushes(&mut own, other.id(), 1 << 40);
+    let joined = JoinedKey {
+        vault_id: own.vault.id(),
+        generation: own.vault.generation().unwrap(),
+        key: VaultKey::from_bytes(own.vault.key().as_bytes()),
+    };
+    let join = join_sync("new device");
+    let mut vault = Vault::create_joined(&dir.path().join("new"), join, joined).unwrap();
+    assert_eq!(vault.take_over(&stored).unwrap(), Ok(None));
+}
+
+/// What the device sends while a changed app has another count there.
+fn with_pushes(device: &mut Device, id: DeviceId, pushes: u64) -> Blob {
+    let previous = replace_pushes(device, id, pushes);
+    let push = device.vault.prepare_push(None).unwrap().unwrap();
+    replace_pushes(device, id, previous);
+    push.sealed
+}
+
+fn replace_pushes(device: &mut Device, id: DeviceId, pushes: u64) -> u64 {
+    let mut previous = 0;
+    device.change(|contents| {
+        let mut devices = contents.devices.iter_mut();
+        let known = devices.find(|it| it.id == id).unwrap();
+        previous = mem::replace(&mut known.pushes, pushes);
+    });
+    previous
 }
 
 /// It has never seen the genuine keys.

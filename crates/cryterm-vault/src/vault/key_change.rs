@@ -17,6 +17,13 @@ use crate::{
 
 const NEW_KEY: &str = "cryterm new vault key";
 
+/// Neither the number of the key nor how often a device has sent can be further ahead of what
+/// this device knows. Otherwise a lost one with a changed app could use up all numbers at
+/// once. Every attempt to change the key takes a number, also one that fails, of which there
+/// can be two in a minute for days.
+const MOST_NEW_KEYS: u32 = 1 << 16;
+const MOST_NEW_PUSHES: u64 = 1 << 32;
+
 /// What the Sync Server has, if this device has already had something later in common
 /// with it. That is so after an old backup of the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +327,19 @@ impl Vault {
         // get the next key as another one.
         let mut ids = HashSet::new();
         let is_listed_twice = shared.devices.iter().any(|it| !ids.insert(it.id));
-        if shared.recovery.is_none() || is_listed_twice {
+        let new_keys = generation.number.saturating_sub(own.generation.number);
+        let known_pushes = |id| {
+            let mut devices = self.contents.devices.iter();
+            devices.find(|it| it.id == id).map_or(0, |it| it.pushes)
+        };
+        let new_pushes = |it: &Device| it.pushes.saturating_sub(known_pushes(it.id));
+        // A device that has just joined knows nothing to compare with.
+        let has_base = sync.is_some_and(|sync| sync.base.is_some());
+        let mut devices = shared.devices.iter();
+        let has_too_many_pushes =
+            has_base && devices.any(|device| new_pushes(device) > MOST_NEW_PUSHES);
+        let is_too_far_ahead = new_keys > MOST_NEW_KEYS || has_too_many_pushes;
+        if shared.recovery.is_none() || is_listed_twice || is_too_far_ahead {
             return Err(SealedError::Damaged);
         }
         Ok(Some(Opened {
