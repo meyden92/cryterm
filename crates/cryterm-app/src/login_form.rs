@@ -63,8 +63,7 @@ enum SavedPassword {
     Removed,
 }
 
-/// What the user has changed. The login may have changed elsewhere meanwhile, so
-/// everything else stays as it is by then.
+/// What the user has changed.
 pub(crate) struct LoginChange<Password = SecretText> {
     user: Option<String>,
     key: Option<Option<KeyId>>,
@@ -90,6 +89,30 @@ impl LoginChange {
 }
 
 impl LoginChange<SealedSecret> {
+    /// Gives the login that the user was `shown` the password that is saved now, unless
+    /// they have changed it or it belongs to another user by now. So it stays what it
+    /// is, even if it arrived later. The old one may be sealed with an earlier key,
+    /// and then nobody can use it.
+    pub fn take_over_password(&self, owner: LoginOwner, shown: &mut Login, vault: &Vault) {
+        let mut shown_password = shown.password.iter();
+        let is_lost = shown_password.any(|password| vault.unseal(password).is_err());
+        match owner.login(vault.contents()) {
+            Some(current) if current.user == shown.user && (is_lost || self.password.is_none()) => {
+                shown.password.clone_from(&current.password);
+            }
+            _ if is_lost => shown.password = None,
+            _ => {}
+        }
+    }
+
+    /// Does nothing if the Host has an Identity.
+    pub fn take_over_own_password(&self, shown: &mut Host, vault: &Vault) {
+        let owner = LoginOwner::Host(shown.id);
+        if let HostLogin::Own(login) = &mut shown.login {
+            self.take_over_password(owner, login, vault);
+        }
+    }
+
     pub fn apply(self, login: &mut Login) {
         if let Some(user) = self.user {
             login.user = user;

@@ -295,6 +295,7 @@ impl Vault {
         {
             return Err(VaultError::WrongSecret);
         }
+        contents.end_settled_conflicts(&self.key);
         contents.record_changes(&self.contents, &self.key, self.device());
         self.write(self.header.clone(), self.key.clone(), contents)?;
         Ok(result)

@@ -1,8 +1,25 @@
-use cryterm_ssh::SessionTimings;
-use cryterm_vault::{Host, HostId};
-use gpui_kit::{App, AppContext, Context, Entity, EntityId, SharedString, Window};
+use std::rc::Rc;
 
-use crate::{Hosts, SessionState, SessionTab, hosts::NoAccess};
+use cryterm_ssh::SessionTimings;
+use cryterm_vault::{ConflictId, Host, HostId};
+use gpui_kit::{
+    App, AppContext, Context, Entity, EntityId, SharedString, Window, component::button::Button,
+};
+
+use crate::{
+    Hosts, SessionState, SessionTab,
+    disputed_way::DisputedWay,
+    hosts::NoAccess,
+    question::{Alternative, ask_with_alternative},
+    session_tab::ReconnectRequested,
+};
+
+/// The Session that the user wants to begin.
+#[derive(Clone)]
+enum Beginning {
+    InNewTab(Box<Host>),
+    InTab(EntityId),
+}
 
 /// Owns the tabs of all Sessions, their order and which of them is shown.
 pub struct Sessions {
@@ -54,22 +71,128 @@ impl Sessions {
         let Some(tab) = open else {
             return self.open_another(host, window, cx);
         };
-        self.show(Some(tab.entity_id()), window, cx);
-        tab.update(cx, |tab, cx| {
-            if tab.has_ended() {
-                tab.reconnect(window, cx);
-            }
-        });
+        let id = tab.entity_id();
+        self.show(Some(id), window, cx);
+        self.begin(Beginning::InTab(id), None, window, cx);
     }
 
     /// Starts a Session in a new tab, even if the Host has one already.
     pub fn open_another(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin(
+            Beginning::InNewTab(Box::new(host.clone())),
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// Begins the Session unless it goes on already. If two devices disagree on how
+    /// to connect, the user has to decide first. `accepted` is what they have read
+    /// about it and answered with the current values.
+    fn begin(
+        &mut self,
+        beginning: Beginning,
+        accepted: Option<&DisputedWay>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = match &beginning {
+            Beginning::InNewTab(host) => host.id,
+            Beginning::InTab(id) => match self.tab(*id).map(|tab| tab.read(cx)) {
+                Some(tab) if tab.has_ended() => tab.host().id,
+                _ => return,
+            },
+        };
+        if let Some(way) = self.hosts.read(cx).disputed_way(host, cx)
+            && accepted.is_none_or(|accepted| accepted.details != way.details)
+        {
+            return self.ask_about(way, beginning, window, cx);
+        }
+        match beginning {
+            Beginning::InNewTab(host) => self.open_tab(&host, window, cx),
+            Beginning::InTab(id) => {
+                if let Some(tab) = self.tab(id) {
+                    tab.update(cx, |tab, cx| tab.reconnect(window, cx));
+                }
+            }
+        }
+    }
+
+    fn ask_about(
+        &self,
+        way: DisputedWay,
+        beginning: Beginning,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sessions = cx.entity();
+        let alternative = way.others.clone().ok().map(|others| {
+            let (sessions, beginning) = (sessions.clone(), beginning.clone());
+            Alternative {
+                button: || Button::new("use-others").label("Use this and connect"),
+                on_click: Rc::new(move |window, cx| {
+                    let (others, beginning) = (others.clone(), beginning.clone());
+                    sessions.update(cx, |sessions, cx| {
+                        sessions.use_others(others, beginning, window, cx);
+                    });
+                }),
+            }
+        });
+        let question = way.question();
+        let way = Rc::new(way);
+        let on_yes = {
+            let sessions = sessions.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let beginning = beginning.clone();
+                sessions.update(cx, |sessions, cx| {
+                    sessions.begin(beginning, Some(&way), window, cx);
+                });
+            }
+        };
+        ask_with_alternative(question, alternative, on_yes, sessions, window, cx);
+    }
+
+    /// Begins once the values are in the Vault. If they cannot be written, the window
+    /// tells.
+    fn use_others(
+        &self,
+        others: Vec<ConflictId>,
+        beginning: Beginning,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hosts = self.hosts.clone();
+        let written = hosts.update(cx, |hosts, cx| hosts.use_others(others, cx));
+        cx.spawn_in(window, async move |sessions, cx| {
+            if written.await.is_err() {
+                return;
+            }
+            // Fails when the window is gone.
+            let _ = sessions.update_in(cx, |sessions, window, cx| {
+                // The Vault may have locked since.
+                if hosts.read(cx).is_open(cx) {
+                    sessions.begin(beginning, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_tab(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.hosts.clone();
         let host = hosts.read(cx).current(host, cx).clone();
         let title = self.free_title(&host, cx);
         let timings = self.timings;
         let tab = cx.new(|cx| SessionTab::new(host, title, hosts, timings, window, cx));
         let id = tab.entity_id();
+        cx.subscribe_in(
+            &tab,
+            window,
+            move |sessions, _, _: &ReconnectRequested, window, cx| {
+                sessions.begin(Beginning::InTab(id), None, window, cx);
+            },
+        )
+        .detach();
         self.tabs.push(tab);
         self.show(Some(id), window, cx);
     }
