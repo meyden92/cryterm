@@ -5,6 +5,7 @@
 //! text to it. Of sync, it knows what is stored, but not how it is sent. Every
 //! call that touches the file or a password blocks, some for about a second.
 
+mod approval;
 mod backup;
 mod contents;
 mod crypto;
@@ -19,6 +20,10 @@ mod sync;
 mod trash;
 mod vault;
 
+pub use approval::{
+    ApprovalError, Approver, ApproverCompared, ComparisonNumber, Newcomer, NewcomerCommitted,
+    NewcomerCompared, NewcomerConfirmed,
+};
 pub use backup::{Backup, PreparedBackup};
 pub use contents::{
     AutoLock, Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
