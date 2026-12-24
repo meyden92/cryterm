@@ -1,11 +1,12 @@
 use std::{mem, path::PathBuf, time::SystemTime};
 
+use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, TruncatedText, tokens};
 use cryterm_vault::{Host, RecoveryCode, VaultError};
 use gpui_kit::{
-    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, Entity, EntityId, Focusable,
-    Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString, Subscription,
-    Task, TestSupportExt, Window,
+    AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, Entity,
+    EntityId, Focusable, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle,
+    SharedString, Subscription, Task, TestSupportExt, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, TitleBar, WindowExt,
@@ -21,7 +22,8 @@ use gpui_kit::{
 
 use crate::{
     AREAS, AreaContext, AutoLocker, Command, Hosts, Identities, Run, SecretClipboard, SessionState,
-    Sessions, SyncState, VaultEvent, VaultPhase, VaultState,
+    Sessions, SyncEvent, SyncState, VaultEvent, VaultPhase, VaultState,
+    approval_dialog::{self, ApprovalDialog},
     background::{QUIT_LIMIT, SYNC_QUIT_LIMIT},
     backup_texts::why_not_saved,
     closed_dialogs::look_for_dialogs,
@@ -29,7 +31,7 @@ use crate::{
     hosts_area::{HostsArea, NO_HOSTS, NO_HOSTS_HINT},
     keys_area::KeysArea,
     lock_screen::LockScreen,
-    recovery_code_view::{Confirmed, RecoveryCodeView},
+    recovery_code_view::{Confirmed, RecoveryCodeView, SYNCED_CODE_HINT},
     secret_clipboard::ClipboardProblem,
     settings_area::SettingsArea,
     setup::Setup,
@@ -80,6 +82,12 @@ pub struct AppWindow {
     sync: Entity<SyncState>,
     /// Why the last attempt to make a Backup has failed.
     failed_backup: Option<String>,
+    /// Another device has removed this one, and the Vault here is being deleted.
+    was_removed: bool,
+    /// Lets a new device have the Vault, or has ended that.
+    approval: Option<Entity<ApprovalDialog>>,
+    /// The Vault has locked while a new device was being approved.
+    has_ended_approval: bool,
     /// The index of the shown Area in [`AREAS`].
     area: usize,
     /// The view of every Area in [`AREAS`], if it has one.
@@ -100,7 +108,7 @@ pub struct AppWindow {
     /// Whether the side panel is shown wherever there is one.
     side_panel_open: bool,
     sync_indicator: Entity<SyncIndicator>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl AppWindow {
@@ -158,6 +166,13 @@ impl AppWindow {
                 cx.observe(&sync_indicator, |_, _, cx| cx.notify()),
                 cx.observe_in(&sync, window, |app_window, _, window, cx| {
                     app_window.finish_closing(window, cx);
+                    cx.notify();
+                }),
+                cx.subscribe(&sync, |app_window, _, event, cx| {
+                    if *event == SyncEvent::Stopped(Stopped::Removed { verified: true }) {
+                        app_window.was_removed = true;
+                        app_window.vault.update(cx, VaultState::start_over).detach();
+                    }
                 }),
             ],
             sync_indicator,
@@ -170,6 +185,9 @@ impl AppWindow {
             screen: Screen::Starting,
             unsaved: None,
             failed_backup: None,
+            was_removed: false,
+            approval: None,
+            has_ended_approval: false,
         }
     }
 
@@ -209,20 +227,25 @@ impl AppWindow {
         }
         match (self.vault.read(cx).phase(), &self.screen) {
             (VaultPhase::Busy, _) => {}
-            (VaultPhase::Missing, Screen::Starting) => self.show_setup(window, cx),
-            // The user has started over.
-            (VaultPhase::Missing, Screen::Locked(_)) => self.show_setup(window, cx),
-            (VaultPhase::Missing, _) => {}
+            (VaultPhase::Missing, Screen::Setup(_)) => {}
+            // At the start, or the Vault was deleted.
+            (VaultPhase::Missing, _) => self.show_setup(window, cx),
             (VaultPhase::Locked(_), Screen::Locked(_)) => {}
             (VaultPhase::Locked(_), _) => self.show_lock_screen(window, cx),
-            // It goes on until the user has written the Recovery Code down.
-            (VaultPhase::Open(_), Screen::Open | Screen::NewRecoveryCode { .. }) => {}
+            (VaultPhase::Open(_), Screen::Open) => {}
+            // It goes on until the user has written the Recovery Code down, unless another
+            // device has replaced that by now.
+            (VaultPhase::Open(_), Screen::NewRecoveryCode { .. })
+                if !self.vault.read(cx).is_usable() => {}
             (VaultPhase::Open(_), _) => self.show_app(window, cx),
         }
     }
 
     fn show_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|cx| Setup::new(self.vault.clone(), self.sessions.clone(), window, cx));
+        self.close_dialogs_and_drags(window, cx);
+        let (vault, sessions) = (self.vault.clone(), self.sessions.clone());
+        let was_removed = mem::take(&mut self.was_removed);
+        let setup = cx.new(|cx| Setup::new(vault, sessions, was_removed, window, cx));
         self.screen = Screen::Setup(setup);
         cx.notify();
     }
@@ -236,15 +259,20 @@ impl AppWindow {
         self.close_dialogs_and_drags(window, cx);
         self.sessions
             .update(cx, |sessions, cx| sessions.hide(window, cx));
-        let hint = "It opens the vault if you forget the master password. CryTerm shows it only \
-                    now. If you lose both, nobody can open the vault.";
+        let hint = match self.vault.read(cx).sync_server() {
+            Some(_) => SYNCED_CODE_HINT,
+            None => {
+                "It opens the vault if you forget the master password. CryTerm shows it only now. \
+                 If you lose both, nobody can open the vault."
+            }
+        };
         let view = cx.new(|cx| RecoveryCodeView::new(code, hint, window, cx));
         view.update(cx, |view, cx| view.focus(window, cx));
         let confirmed =
             cx.subscribe_in(&view, window, |app_window, _, _: &Confirmed, window, cx| {
                 app_window
                     .vault
-                    .update(cx, |vault, _| vault.confirm_recovery_code());
+                    .update(cx, VaultState::confirm_recovery_code);
                 app_window.screen = Screen::Starting;
                 app_window.follow_vault(window, cx);
             });
@@ -260,6 +288,8 @@ impl AppWindow {
     fn close_dialogs_and_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.close_question = None;
+        let approval = self.approval.take();
+        self.has_ended_approval |= approval.is_some_and(|it| it.read(cx).is_under_way());
         window.close_all_dialogs(cx);
         // Hangs on the pointer above everything else, such as a tab with its name.
         cx.stop_active_drag(window);
@@ -671,6 +701,8 @@ impl AppWindow {
             hosts_area.update(cx, HostsArea::forget_deleted);
             let (_, keys_area) = self.find_area::<KeysArea>();
             keys_area.update(cx, KeysArea::forget_deleted);
+            // One of the areas shows them.
+            self.sync.update(cx, SyncState::refresh_devices);
         }
         self.area = index;
         cx.notify();
@@ -966,6 +998,7 @@ impl AppWindow {
             .children(self.failed_backup_notice(cx))
             .children(clipboard_notice(cx))
             .children(self.key_notice(cx))
+            .children(self.ended_approval_notice(cx))
             .child(div().flex_1().min_h_0().children(screen))
             .into_any_element()
     }
@@ -1005,6 +1038,8 @@ impl AppWindow {
             .children(clipboard_notice(cx))
             .children(self.key_notice(cx))
             .children(self.quick_unlock_notice(cx))
+            .children(self.ended_approval_notice(cx))
+            .children(self.new_device_notice(cx))
             .child(
                 div()
                     .flex_1()
@@ -1078,6 +1113,59 @@ impl AppWindow {
                     .update(cx, |vault, cx| vault.dismiss_key_problems(cx));
             }));
         Some(notice("key-notice", message, dismiss))
+    }
+
+    /// Tells that a new device still has no access.
+    fn ended_approval_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let dismiss = Button::new("dismiss-ended-approval-notice").on_click(cx.listener(
+            |app_window, _, _, cx| {
+                app_window.has_ended_approval = false;
+                cx.notify();
+            },
+        ));
+        let message = "The new device was not approved, because the vault was locked. Begin again \
+                       on the new device.";
+        self.has_ended_approval
+            .then(|| notice("ended-approval-notice", message, dismiss))
+    }
+
+    /// Tells that a new device waits. Only a click opens the dialog, because the user may
+    /// be typing in a terminal.
+    fn new_device_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let request = self.sync.read(cx).request()?;
+        let compare = Button::new("compare-with-new-device").on_click(
+            cx.listener(move |app_window, _, window, cx| app_window.approve(request, window, cx)),
+        );
+        let dismiss = Button::new("dismiss-new-device-notice").on_click(cx.listener(
+            move |app_window, _, _, cx| {
+                app_window
+                    .sync
+                    .update(cx, |sync, cx| sync.forget_request(request, cx));
+            },
+        ));
+        let notice = notice(
+            "new-device-notice",
+            "A new device wants your vault. Only go on if you have it in front of you.",
+            dismiss,
+        );
+        Some(notice.child(compare.small().label("Compare…")))
+    }
+
+    fn approve(&mut self, request: ApprovalRequest, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync
+            .update(cx, |sync, cx| sync.forget_request(request, cx));
+        let access = self.vault.update(cx, |vault, cx| vault.access(cx));
+        let (dialog, approval) = approval_dialog::open(access, request, window, cx);
+        cx.subscribe_in(
+            &approval,
+            window,
+            move |app_window, _, _: &DismissEvent, window, cx| {
+                app_window.approval = None;
+                app_window.close_dialog(dialog, window, cx);
+            },
+        )
+        .detach();
+        self.approval = Some(approval);
     }
 
     /// Offers to switch Quick Unlock on again, for example after a new Master Password.

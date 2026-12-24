@@ -137,23 +137,38 @@ pub async fn remove_other(
 /// `GET /device`
 pub async fn own(
     State(server): State<SyncServer>,
-    AnyDevice { device, state, .. }: AnyDevice,
+    AnyDevice {
+        user,
+        device,
+        state,
+        ..
+    }: AnyDevice,
 ) -> Result<Json<OwnDevice>, Refusal> {
-    let notice: Option<([u8; 16], Vec<u8>)> = in_time(async {
-        Ok(sqlx::query_as(
+    let (notice, vault) = in_time(async {
+        let notice: Option<([u8; 16], Vec<u8>)> = sqlx::query_as(
             "SELECT removal_sender, removal_sealed FROM devices
              WHERE id = $1 AND removal_sender IS NOT NULL",
         )
         .bind(device.0)
         .fetch_optional(server.pool())
-        .await?)
+        .await?;
+        let vault: Option<[u8; 16]> =
+            sqlx::query_scalar("SELECT vault_id FROM vaults WHERE user_id = $1")
+                .bind(user.0)
+                .fetch_optional(server.pool())
+                .await?;
+        Ok((notice, vault))
     })
     .await?;
     let notice = notice.map(|(sender, sealed)| RemovalNotice {
         sender: DeviceId(sender),
         sealed: Blob(sealed),
     });
-    Ok(Json(OwnDevice { state, notice }))
+    Ok(Json(OwnDevice {
+        state,
+        vault: vault.map(VaultId),
+        notice,
+    }))
 }
 
 /// `DELETE /device`

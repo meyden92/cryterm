@@ -44,7 +44,7 @@ pub use sync::{
     RemovalKind, Shared, SyncRecord,
 };
 pub use trash::{DAYS_IN_TRASH, days_left_in_trash};
-pub use vault::{Existing, Relation, Vault, VaultError, VaultStatus, delete, status};
+pub use vault::{OlderState, Relation, Vault, VaultError, VaultStatus, delete, status};
 
 /// Lets `Debug` show the name of a type and nothing of what is in it, because
 /// secrets and addresses must not reach a log or a crash report.

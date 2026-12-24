@@ -16,7 +16,7 @@ use gpui_kit::{TestAppContext, px, test::TestWindowExt};
 use support::{
     network::{accept, silent_host},
     session::{PASSWORD, Window, confirm_recovery_code, data_dir_with_hosts, data_dir_with_vault},
-    sync::TestSync,
+    sync::{TestSync, wait_until_up_to_date},
     target, vault_host,
 };
 
@@ -55,12 +55,6 @@ fn enter_address(window: &mut Window, address: &str) {
 fn wait_for_code(window: &mut Window) {
     window.wait_until("the recovery code is there", |window| {
         window.label("vault-form-title").as_deref() == Some(WRITE_DOWN)
-    });
-}
-
-fn wait_until_up_to_date(window: &mut Window) {
-    window.wait_until("the vault is up to date", |window| {
-        window.label("sync-status").as_deref() == Some("Up to date")
     });
 }
 

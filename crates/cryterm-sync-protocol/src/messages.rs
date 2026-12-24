@@ -236,6 +236,8 @@ pub struct DeviceInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnDevice {
     pub state: DeviceState,
+    /// The Vault that the user has on the Sync Server.
+    pub vault: Option<VaultId>,
     pub notice: Option<RemovalNotice>,
 }
 
