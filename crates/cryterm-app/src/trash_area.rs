@@ -106,7 +106,7 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
     let host = |id: HostId| {
         let host = contents.hosts.iter().find(|host| host.id == id);
         host.map_or_else(Vec::new, |host| {
-            let mut used = match &host.login {
+            let mut used: Vec<_> = match &host.login {
                 HostLogin::Own(login) => key(login).into_iter().collect(),
                 HostLogin::Identity(id) => identity(*id),
             };
@@ -116,9 +116,7 @@ fn used_from_trash(id: EntryId, contents: &Contents) -> Vec<Entry> {
     };
     let used: Vec<_> = match id {
         // Without its Hosts, a Workspace or a Port Forward still tells which one is missing.
-        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::PortForward(_) | EntryId::Snippet(_) => {
-            Vec::new()
-        }
+        EntryId::Key(_) | EntryId::Workspace(_) | EntryId::Snippet(_) => Vec::new(),
         EntryId::Identity(id) => identity(id),
         EntryId::Host(id) => host(id),
         EntryId::PortForward(id) => {

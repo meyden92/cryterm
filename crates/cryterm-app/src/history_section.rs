@@ -195,18 +195,29 @@ fn terminals_text(layout: &Layout<SavedTerminal>, contents: &Contents) -> String
 
 /// Such as `Local: 127.0.0.1:5432 → db.internal:5432`.
 pub(crate) fn rule_text(rule: &ForwardRule) -> String {
-    let endpoint = |Endpoint { address, port }: &Endpoint| match address.contains(':') {
-        true => format!("[{address}]:{port}"),
-        false => format!("{address}:{port}"),
-    };
     match rule {
         ForwardRule::Local { bind, destination } => {
-            format!("Local: {} → {}", endpoint(bind), endpoint(destination))
+            format!(
+                "Local: {} → {}",
+                endpoint_text(bind),
+                endpoint_text(destination)
+            )
         }
         ForwardRule::Remote { bind, destination } => {
-            format!("Remote: {} → {}", endpoint(bind), endpoint(destination))
+            format!(
+                "Remote: {} → {}",
+                endpoint_text(bind),
+                endpoint_text(destination)
+            )
         }
-        ForwardRule::Dynamic { bind } => format!("Dynamic: {}", endpoint(bind)),
+        ForwardRule::Dynamic { bind } => format!("Dynamic: {}", endpoint_text(bind)),
+    }
+}
+
+pub(crate) fn endpoint_text(Endpoint { address, port }: &Endpoint) -> String {
+    match address.contains(':') {
+        true => format!("[{address}]:{port}"),
+        false => format!("{address}:{port}"),
     }
 }
 

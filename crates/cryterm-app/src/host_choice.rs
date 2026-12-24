@@ -20,7 +20,7 @@ pub(crate) struct HostChoice<Id> {
     pub title: SharedString,
 }
 
-impl<Id: Clone> SearchableListItem for HostChoice<Id> {
+impl<Id: Clone + PartialEq> SearchableListItem for HostChoice<Id> {
     type Value = Id;
 
     fn title(&self) -> SharedString {

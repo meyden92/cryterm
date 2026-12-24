@@ -1,8 +1,6 @@
 use std::time::SystemTime;
 
-use cryterm_vault::{
-    Contents, Endpoint, ForwardRule, PortForward, PortForwardId, Vault, VaultError,
-};
+use cryterm_vault::{Contents, ForwardRule, PortForward, PortForwardId, Vault, VaultError};
 use gpui_kit::{App, Context, Entity, Subscription, Task, WeakEntity};
 
 use crate::{

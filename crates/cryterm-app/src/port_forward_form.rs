@@ -179,9 +179,7 @@ impl PortForwardForm {
         });
         let chosen =
             |form: &mut Self, _: Entity<_>, event: &SelectEvent<_>, cx: &mut Context<_>| {
-                let SelectEvent::Confirm(host) = event else {
-                    return;
-                };
+                let SelectEvent::Confirm(host) = event;
                 form.host = *host;
                 form.problems.host = None;
                 cx.notify();

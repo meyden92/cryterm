@@ -388,6 +388,7 @@ async fn tells_who_else_can_use_the_port(cx: &mut TestAppContext) {
         }
     }
     // What is typed survives the change of the kind.
+    window.focus("kind-dynamic");
     window.press("left");
     window.press("left");
     window.focus("destination-port");
@@ -541,8 +542,12 @@ async fn tells_that_the_host_is_not_there(cx: &mut TestAppContext) {
         let details = window.label("port-forward-details").unwrap();
         assert!(details.contains(&format!("\nHost: {host}\n")), "{details}");
         window.click("edit-port-forward");
-        let chosen = window.label("choose-host").unwrap();
-        assert_eq!(chosen, format!("Host: {host}"));
+        press(&mut window, "choose-host");
+        let choices = window.elements(Role::ListBoxOption).into_iter();
+        let mut choices = choices.filter(|choice| choice.path().contains(&"side-panel".into()));
+        let first = choices.next().unwrap();
+        assert_eq!((first.label(), first.selected()), (Some(host), Some(true)));
+        window.press("escape");
         choose_host(&mut window, "harbor");
         press(&mut window, "save-port-forward");
     }
@@ -629,7 +634,7 @@ async fn offers_to_restore_the_host_as_well(cx: &mut TestAppContext) {
         let used = window.label("used-from-trash").unwrap();
         let mut used: Vec<_> = used.lines().collect();
         used.sort_unstable();
-        let key = "SSH key: port-forwards-restore-host-atlas";
+        let key = "SSH key: test";
         assert_eq!(used, ["Host: atlas", key]);
         window.click(answer);
         window.advance_clock(Duration::ZERO);
