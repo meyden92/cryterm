@@ -96,8 +96,8 @@ pub enum SessionState {
     AwaitingLogin,
     Connected,
     Ended(EndReason),
-    /// Over before it began, because there is no user, because the key or the Identity
-    /// is in the Trash, or because the key cannot be read.
+    /// Over before it began, because there is no way or no user, because the key or the
+    /// Identity is in the Trash, or because the key cannot be read.
     WithoutKey,
     /// Over before it began, because the saved password cannot be read.
     UnreadablePassword,
@@ -919,7 +919,11 @@ impl SessionTab {
                 exit_status: Some(status),
             } => format!("{at_start} closed the session with exit status {status}."),
             EndReason::Unreachable => {
-                format!("Cannot reach an SSH server at {address}, port {port}.")
+                let server = match self.is_at_jump_host() {
+                    true => name,
+                    false => "an SSH server",
+                };
+                format!("Cannot reach {server} at {address}, port {port}.")
             }
             EndReason::JumpRefused => {
                 format!("{name} does not allow connections to other hosts.")

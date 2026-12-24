@@ -162,8 +162,8 @@ impl SidePanel {
         let (address, port, jump_host) = (host.address.clone(), host.port, host.jump_host);
         let ask_to_forget = move |window: &mut Window, cx: &mut App| {
             let hosts = context.hosts.read(cx);
-            let through = jump_host.and_then(|id| Some(hosts.get(id, cx)?.name.as_str()));
-            let question = forget_question(&place(&address, port, through));
+            let through = jump_host.and_then(|id| hosts.jump_host_name(id, cx));
+            let question = forget_question(&place(&address, port, through.as_deref()));
             let known_hosts = context.hosts.read(cx).known_hosts();
             let address = address.clone();
             // If it fails, the window tells.

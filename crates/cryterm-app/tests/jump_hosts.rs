@@ -391,15 +391,13 @@ async fn tells_hosts_at_the_same_address_apart(cx: &mut TestAppContext) {
     let inners = ["same-1", "same-2"].map(|name| LoginHost::new(name, "secret"));
     let jumps = [("same-3", &inners[0]), ("same-4", &inners[1])]
         .map(|(name, next)| LoginHost::leading_to(name, "secret", vec![(INNER, next.port())]));
-    let [mut left, mut right] =
+    let [left, right] =
         [("left", &jumps[0]), ("right", &jumps[1])].map(|(name, host)| host.target(name));
     let hosts = [
         inner(&inners[0], "db left", &left),
         inner(&inners[1], "db right", &right),
     ];
-    // Not each other's, which would be the case if the port did not count.
-    left.notes = "left".to_owned();
-    right.notes = "right".to_owned();
+    let left_id = left.id;
     let all = vec![left, right, hosts[0].clone(), hosts[1].clone()];
     let mut window = Window::open_with(all, cx).await;
     for _ in 0..2 {
@@ -443,6 +441,21 @@ async fn tells_hosts_at_the_same_address_apart(cx: &mut TestAppContext) {
     let mut known = known_hosts(&mut window);
     known.retain(|known| known.address == INNER);
     assert!(known == [kept]);
+
+    // Another way counts for connecting again, and there is no known key on it.
+    change(&mut window, hosts[1].id, move |host| {
+        host.jump_host = Some(left_id);
+    });
+    inners[1].hang_up();
+    window.click_tab(4);
+    window.wait_until("the session is over", |window| {
+        matches!(window.state(), SessionState::Ended(_))
+    });
+    window.click("reconnect");
+    let logins = inners[0].received().len();
+    trust(&mut window);
+    window.wait_for_state(SessionState::Connected);
+    assert_eq!(inners[0].received().len(), logins + 1);
 }
 
 #[gpui_kit::test]

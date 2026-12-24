@@ -164,7 +164,8 @@ impl Hosts {
         let host = self.current(host, cx);
         match self.contents(cx) {
             Some(contents) => route::route(contents, host),
-            None => Ok(vec![host]),
+            None if host.jump_host.is_none() => Ok(vec![host]),
+            None => Err(RouteError::Missing),
         }
     }
 
@@ -179,7 +180,12 @@ impl Hosts {
 
     /// See [`route::through`].
     pub(crate) fn through(&self, host: &Host, cx: &App) -> Option<String> {
-        route::through(self.contents(cx)?, host)
+        route::through(self.contents(cx)?, self.current(host, cx))
+    }
+
+    /// See [`route::jump_host_name`].
+    pub(crate) fn jump_host_name(&self, id: HostId, cx: &App) -> Option<String> {
+        Some(route::jump_host_name(self.contents(cx)?, id))
     }
 
     /// The way to the Host with all that is needed to log in, also if the Host is in
@@ -288,8 +294,8 @@ impl Hosts {
     }
 
     /// Where the password of this user can be saved. `None` if the Host, which the
-    /// caller has kept for a while, has another address, user or place for its login by
-    /// now, or if one of them is in the Trash.
+    /// caller has kept for a while, has another address, way, user or place for its
+    /// login by now, or if one of them is in the Trash.
     pub(crate) fn save_place(&self, host: &Host, user: &str, cx: &App) -> Option<SavePlace> {
         let contents = self.contents(cx)?;
         if !uses_login(contents, host, user) {
@@ -446,14 +452,14 @@ impl Hosts {
     }
 }
 
-/// Whether the Host is still at the same address and takes its login from the same
-/// place, for this user. Not if one of them is in the Trash.
+/// Whether the Host is still at the same address behind the same Jump Host and takes
+/// its login from the same place, for this user. Not if one of them is in the Trash.
 fn uses_login(contents: &Contents, kept: &Host, user: &str) -> bool {
     let mut hosts = contents.hosts.iter();
     let host = hosts.find(|host| host.id == kept.id && host.deleted_at.is_none());
     host.is_some_and(|host| {
         let login = contents.login(host);
-        (&host.address, host.port) == (&kept.address, kept.port)
+        (&host.address, host.port, host.jump_host) == (&kept.address, kept.port, kept.jump_host)
             && LoginOwner::of(host) == LoginOwner::of(kept)
             && login.is_some_and(|login| login.user == user)
     })
