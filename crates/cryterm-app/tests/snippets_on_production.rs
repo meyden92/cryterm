@@ -11,7 +11,6 @@ use support::{
     login_host::LoginHost,
     session::{Keys, Window},
     splits::{PASSWORD, SPLIT_RIGHT, log_in, log_in_once, split_known, start},
-    vault_host::VaultHost,
 };
 
 const BROADCAST: Keys = ("cmd-shift-i", "ctrl-shift-i");
@@ -41,7 +40,7 @@ async fn open<'a>(
     atlas.is_production = true;
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     window.change_elsewhere(|contents| contents.snippets = snippets);
-    window.sessions(|sessions, window, cx| sessions.open_another(atlas.id, window, cx));
+    window.sessions(|sessions, window, cx| sessions.open_another(&atlas, window, cx));
     log_in(&mut window);
     window.click("show-snippets");
     window

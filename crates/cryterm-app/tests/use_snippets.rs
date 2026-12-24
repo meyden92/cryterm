@@ -4,8 +4,7 @@ mod support;
 
 use std::{collections::BTreeMap, time::Duration};
 
-use cryterm_app::SessionState;
-use cryterm_ssh::EndReason;
+use cryterm_app::{Need, SessionState};
 use cryterm_vault::{Snippet, SnippetId};
 use gpui_kit::{Role, TestAppContext, px, test::TestWindowExt};
 use support::{login_host::LoginHost, session::Window, vault_host::VaultHost};
@@ -175,7 +174,7 @@ async fn runs_lines_that_cannot_be_inserted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn sends_nothing_once_the_session_has_ended(cx: &mut TestAppContext) {
+async fn sends_nothing_once_the_connection_is_lost(cx: &mut TestAppContext) {
     let host = LoginHost::new("use-snippets-ended", PASSWORD);
     let mut window = open(&host, vec![snippet("logs", "tail [[file]]")], cx).await;
     assert!(!window.is_there("snippets-obstacle"));
@@ -183,10 +182,10 @@ async fn sends_nothing_once_the_session_has_ended(cx: &mut TestAppContext) {
     window.click("run-snippet");
     window.input("a.log");
     host.hang_up();
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::NeedsUser(Need::Password));
     assert_eq!(
         window.label("snippet-obstacle").unwrap(),
-        "The session has ended."
+        "The session is not connected."
     );
     window.press("enter");
     assert_eq!(window.form_dialog().unwrap(), "Run “logs”");
@@ -269,7 +268,7 @@ async fn inserts_from_the_palette(cx: &mut TestAppContext) {
 
     // Nothing takes it now, so it leads to where the snippet is.
     host.hang_up();
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::NeedsUser(Need::Password));
     window.toggle_palette();
     window.choose("uptime");
     assert_eq!(window.shown_area(), "Snippets");

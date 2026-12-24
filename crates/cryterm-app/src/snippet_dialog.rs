@@ -171,7 +171,7 @@ impl SnippetUse {
         let terminal = terminal.read(cx);
         if !terminal.is_input_enabled() {
             return Some(match pane {
-                TerminalPane::Session(_) => "The session has ended.",
+                TerminalPane::Session(_) => "The session is not connected.",
                 TerminalPane::LocalShell(_) => "The shell has ended.",
             });
         }
