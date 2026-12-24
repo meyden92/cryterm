@@ -1,0 +1,17 @@
+//! The files of this device and of a Host behind one interface: showing, changing and
+//! copying them. Knows no user interface and no Vault.
+//!
+//! A Host is not trusted. It may name a file `../x`, or send a link and then files "in" it.
+
+mod details;
+mod device;
+mod error;
+mod files;
+mod name;
+mod path;
+mod tree;
+
+pub use cryterm_ssh::EntryKind;
+pub use error::{FileError, Problem};
+pub use files::{Entry, Files, FolderContents, ModeChange};
+pub use path::FilePath;
