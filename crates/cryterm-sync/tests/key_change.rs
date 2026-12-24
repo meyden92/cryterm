@@ -264,8 +264,12 @@ async fn two_devices_report_different_ones_at_once() {
     second.go_online();
     assert_eq!(one.stopped().await, PROVED);
     assert_eq!(two.stopped().await, PROVED);
-    let code = second.new_recovery_code().await;
     first.wait_until_equal(&second).await;
+    // Whoever has changed the key last shows the code.
+    let codes = [&first, &second].map(|device| device.contents().unconfirmed_recovery_code);
+    let ([Some(code), None] | [None, Some(code)]) = codes else {
+        panic!("one of them has a code to show");
+    };
     for device in [&first, &second] {
         assert!(is_lost(device, one.id()) && is_lost(device, two.id()));
     }
