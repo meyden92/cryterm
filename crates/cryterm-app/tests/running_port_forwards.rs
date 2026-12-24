@@ -460,10 +460,12 @@ async fn waits_longer_and_longer(cx: &mut TestAppContext) {
         let mut steps = 0;
         while host.connections() == connections {
             window.advance_clock(Duration::from_millis(wait * 50));
-            window.watch(Duration::from_millis(20));
+            window.watch(Duration::from_millis(50));
             steps += 1;
         }
-        assert!(steps <= 16, "{wait}: {steps}");
+        // The wait is over after 12. The attempt itself takes half a second on Windows, to
+        // see whether another program has the port.
+        assert!(steps <= 40, "{wait}: {steps}");
     }
 
     host.set_online(true);
@@ -676,9 +678,10 @@ async fn takes_changes_with_the_next_connection(cx: &mut TestAppContext) {
     );
     assert!(answers(before) && !answers(after));
     host.hang_up();
-    window.wait_until("the port has changed", |_| answers(after));
-    assert!(!answers(before));
+    wait_for(&mut window, "db", RECONNECTING);
+    window.advance_clock(Duration::from_secs(1));
     wait_for(&mut window, "db", RUNNING);
+    assert!(answers(after) && !answers(before));
     assert!(!window.is_there("port-forward-outdated"));
 }
 

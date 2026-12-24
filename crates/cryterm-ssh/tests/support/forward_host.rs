@@ -347,6 +347,11 @@ pub fn options(machines: &[&Machine], rule: ForwardRule) -> ForwardOptions {
     }
 }
 
+/// How long a program that does not read may hold up the others. After ten seconds it has
+/// to make way, but macOS takes a little more of its data after the first five, from when
+/// on they count anew.
+pub const LONGEST_HOLD_UP: Duration = Duration::from_secs(20);
+
 /// A port forward that somebody has started.
 pub struct Forward {
     pub handle: ForwardHandle,
@@ -397,6 +402,25 @@ impl Forward {
         };
         let shown = timeout(Duration::from_secs(20), expected).await;
         shown.unwrap_or_else(|_| panic!("{what}, not {:?}", self.handle.activity()))
+    }
+
+    /// Waits until a program that does not read holds up everything. How much finds room
+    /// on the way until then, and how fast, depends on the system.
+    pub async fn stands_still(&self) {
+        let is_still = async {
+            let mut before = 0;
+            loop {
+                let received = self.handle.activity().received;
+                // The port forward itself keeps that much.
+                if received >= 4 * 1024 * 1024 && received == before {
+                    break;
+                }
+                before = received;
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let stands_still = timeout(Duration::from_secs(20), is_still).await;
+        stands_still.unwrap_or_else(|_| panic!("it goes on: {:?}", self.handle.activity()));
     }
 }
 
