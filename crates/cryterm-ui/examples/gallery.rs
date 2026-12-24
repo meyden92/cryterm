@@ -4,13 +4,13 @@
 use cryterm_ui::{
     Assets, Card, ConflictMark, DetailList, EmptyState, FilterField, InstalledFonts, ListColumn,
     ListHeader, ListRow, LiveDot, MonitorTile, ProductionMark, SectionHeading, TagChip, TagRow,
-    TruncatedText,
+    TerminalList, TerminalRow, TruncatedText,
     terminal_themes::{self, TerminalColors},
     tokens::{self, Color},
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, FontWeight, Hsla, IntoElement, Pixels, QuitMode,
-    Render, Role, SharedString, Window, WindowOptions,
+    Render, Role, ScrollHandle, SharedString, Window, WindowOptions,
     assets::IconName,
     component::{
         ActiveTheme, Icon, Sizable, WindowExt,
@@ -135,6 +135,8 @@ struct Gallery {
     filters: [Entity<FilterField>; 3],
     card_focus: [FocusHandle; NAMES.len()],
     row_focus: [FocusHandle; NAMES.len()],
+    terminal_focus: [FocusHandle; NAMES.len()],
+    terminal_scroll: ScrollHandle,
 }
 
 fn section(title: &'static str) -> Div {
@@ -269,6 +271,15 @@ fn monitor_tile(id: &'static str, index: usize) -> MonitorTile {
     MonitorTile::new((id, index), NAMES[index], "Live for 2 h 14 min", picture)
 }
 
+fn terminal_row(index: usize, focus: &FocusHandle) -> TerminalRow {
+    let state = ["Connected", "Waiting for your answer", "Reconnecting…"][index];
+    TerminalRow::new(("terminal", index), NAMES[index], state, focus)
+        .selected(index == 1)
+        .live(index == 0)
+        .needs_answer(index == 1)
+        .production(index == 2)
+}
+
 fn filter(
     text: &str,
     chips: &[&'static str],
@@ -361,6 +372,8 @@ impl Render for Gallery {
         let rows = self.row_focus.iter().enumerate();
         let rows = rows.map(|(index, focus)| list_row(index, focus));
 
+        let terminals = self.terminal_focus.iter().enumerate();
+        let terminals = terminals.map(|(index, focus)| terminal_row(index, focus));
         let tiles = (0..NAMES.len()).map(|index| monitor_tile("tile", index));
         let compact = (0..NAMES.len()).map(|index| monitor_tile("compact-tile", index).compact());
         let tiles = tiles
@@ -547,6 +560,13 @@ impl Render for Gallery {
                         ),
                 )
                 .child(
+                    section("TerminalList").child(
+                        frame()
+                            .w(px(200.))
+                            .child(TerminalList::new(&self.terminal_scroll, terminals)),
+                    ),
+                )
+                .child(
                     section("MonitorTile")
                         .child("Point at one, or press Tab to give it the keyboard.")
                         .child(row().id("tiles").role(Role::ListBox).children(tiles)),
@@ -591,6 +611,8 @@ fn main() {
                         filters,
                         card_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
                         row_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                        terminal_focus: NAMES.map(|_| cx.focus_handle().tab_stop(true)),
+                        terminal_scroll: ScrollHandle::new(),
                     }
                 })
             })

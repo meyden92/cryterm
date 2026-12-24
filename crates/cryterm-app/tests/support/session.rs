@@ -661,11 +661,28 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Turns the wheel up by a few lines above this terminal.
+    pub fn scroll_pane(&mut self, name: &str) {
+        let id = self.pane_id(name);
+        let lines = ScrollDelta::Lines(point(0., 3.));
+        self.update(|window, cx| window.within(id).scroll("terminal", lines, cx));
+        self.cx.run_until_parked();
+    }
+
     /// Clicks an element of this terminal.
     pub fn click_in_pane(&mut self, name: &str, element: &'static str) {
         let id = self.pane_id(name);
         self.update(|window, cx| window.within(id).click(element, cx));
         self.cx.run_until_parked();
+    }
+
+    /// The labels of all signs that show who takes part in a Broadcast.
+    pub fn sign_labels(&mut self) -> Vec<String> {
+        self.draw();
+        self.update(|window, _| {
+            let signs = window.find_all("broadcast-sign").into_iter();
+            signs.map(|sign| sign.label().unwrap().to_owned()).collect()
+        })
     }
 
     pub fn choose_in_menu(&mut self, title: &str) {
@@ -1037,6 +1054,17 @@ impl<'a> Window<'a> {
                 window.render_frame(cx);
             }
         });
+    }
+
+    /// Gives the keyboard to the row of the list where Tab stops.
+    pub fn focus_list(&mut self, list: &'static str) {
+        while !self
+            .tiles(list)
+            .iter()
+            .any(|row| row.focused() == Some(true))
+        {
+            self.update(|window, cx| window.focus_next(cx));
+        }
     }
 
     pub fn is_there(&mut self, id: &'static str) -> bool {

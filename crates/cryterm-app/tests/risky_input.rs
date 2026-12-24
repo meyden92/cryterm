@@ -357,7 +357,7 @@ async fn follows_the_mark_and_the_own_patterns(cx: &mut TestAppContext) {
 async fn changes_the_own_patterns_in_the_settings(cx: &mut TestAppContext) {
     let mut window = Window::open_with(Vec::new(), cx).await;
     window.click_area("Settings");
-    window.resize(1200., 3000.);
+    window.resize(1200., 6000.);
     let built_in = window.label("Containers").unwrap();
     assert!(built_in.contains("docker compose * down"), "{built_in}");
     let own = |window: &mut Window| {
@@ -397,6 +397,7 @@ async fn changes_the_own_patterns_in_the_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[ignore = "needs the test host"]
 async fn sees_what_a_real_shell_has_in_its_line(cx: &mut TestAppContext) {
     let test_host = TestHost::shared();
     let mut window = connected(production(test_host.named("atlas")), cx).await;

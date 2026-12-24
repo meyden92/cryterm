@@ -82,7 +82,10 @@ impl ShellPane {
             terminal
         });
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
-        let vault_changes = cx.observe(&hosts, |pane, _, cx| pane.follow_terminal_settings(cx));
+        let vault_changes = cx.observe(&hosts, |pane, _, cx| {
+            pane.follow_terminal_settings(cx);
+            cx.notify();
+        });
         cx.on_release(|pane, _| pane.close()).detach();
         let mut pane = Self {
             title,

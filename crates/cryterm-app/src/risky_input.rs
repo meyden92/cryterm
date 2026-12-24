@@ -18,6 +18,22 @@ pub(crate) struct Risk {
     pub more_lines: usize,
 }
 
+impl Risk {
+    /// For an input that is risky for several Hosts, whose lines can differ.
+    pub fn and(mut self, other: Self) -> Self {
+        if self.rule != other.rule {
+            self.rule = format!("{} {}", self.rule, other.rule).into();
+        }
+        for line in other.shown {
+            if !self.shown.contains(&line) {
+                self.shown.push(line);
+            }
+        }
+        self.more_lines = self.more_lines.max(other.more_lines);
+        self
+    }
+}
+
 /// The rules that always apply, as the settings show them.
 pub(crate) const BUILT_IN: &[(&str, &[Rule])] = &[
     (

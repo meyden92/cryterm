@@ -377,7 +377,7 @@ async fn saves_the_host_while_its_session_goes_on(cx: &mut TestAppContext) {
 
     // The host key is known, although there is no Host for it.
     host.hang_up();
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::WaitingToReconnect);
     window.click("reconnect");
     window.wait_for_state(SessionState::AwaitingLogin);
     window.input(PASSWORD);

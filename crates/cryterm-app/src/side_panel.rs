@@ -193,7 +193,7 @@ impl SidePanel {
             // In its own terminal, a Session that is being connected needs nothing.
             let can_connect = match &self.subject {
                 Subject::Host(_) => true,
-                Subject::Session(pane) => pane.read(cx).has_ended(),
+                Subject::Session(pane) => pane.read(cx).can_connect(),
                 Subject::Shell(_) | Subject::Key(_) => false,
             };
             if can_connect {

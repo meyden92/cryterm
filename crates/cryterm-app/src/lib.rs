@@ -130,7 +130,7 @@ pub use quick_unlock::{
 };
 pub use route::RouteError;
 pub use secret_clipboard::{ClipboardUnreachable, SecretClipboard, SystemClipboard};
-pub use session_pane::{SessionPane, SessionState};
+pub use session_pane::{Need, SessionPane, SessionState};
 pub use sessions::Sessions;
 pub use shell_pane::ShellPane;
 pub use snippets::Snippets;

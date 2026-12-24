@@ -5,9 +5,10 @@ use std::{
 };
 
 use cryterm_ssh::{
-    EndReason, Hop, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,
-    Stop, WindowSize,
+    EndReason, Hop, LoginQuestion, SessionEvent, SessionEvents, SessionHandle, SessionOptions,
+    SessionTimings, Stop, WindowSize,
 };
+use cryterm_sync::Backoff;
 use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, UserInput};
 use cryterm_ui::tokens;
 use cryterm_vault::{self as vault, Host, VaultError};
@@ -75,6 +76,23 @@ pub enum SessionState {
     UnreadableHostKey,
     /// Over before the login, because the user's answer was not saved.
     UnsavedHostKey(VaultError),
+    /// The connection was lost, and the session tries to connect again by itself.
+    WaitingToReconnect,
+    /// Over, because it could not connect again by itself. It asks nothing on its own,
+    /// so that no dialog comes up while the user does something else.
+    NeedsUser(Need),
+}
+
+/// What only the user can give when a session connects again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// Whether to trust the Host.
+    HostKey,
+    Password,
+    /// What the Host asks for itself, such as a one-time code.
+    Answer,
+    /// Which of the values applies on which two devices disagree.
+    Decision,
 }
 
 impl SessionState {
@@ -94,8 +112,18 @@ impl SessionState {
             | Self::UnreadablePassword
             | Self::UnreadableHostKey
             | Self::UnsavedHostKey(_) => "Ended",
+            Self::WaitingToReconnect => "Reconnecting…",
+            Self::NeedsUser(_) => "Waiting for you",
         }
     }
+}
+
+/// How a session comes back that has lost its connection.
+struct Return {
+    /// Why it is not connected, as a sentence.
+    reason: SharedString,
+    /// When the next attempt begins. `None` during one, and while the Vault is locked.
+    due: Option<Instant>,
 }
 
 /// The user wants to connect again. Whoever owns the terminal does that with
@@ -136,7 +164,11 @@ pub struct SessionPane {
     forwarding_refused: bool,
     /// Set as long as the session is connected.
     running: Option<Running>,
-    /// Gets the private key and the password first.
+    /// Set from a lost connection on until the session is connected again or gives up.
+    /// An attempt that the user begins takes it away.
+    coming_back: Option<Return>,
+    backoff: Backoff,
+    /// Waits for the next attempt, or gets the private key and the password first.
     session_events: Task<()>,
     _subscriptions: [Subscription; 5],
 }
@@ -164,7 +196,7 @@ impl SessionPane {
             cx.notify();
         });
         let ends = cx.subscribe(&login_way, |pane, _, reason: &NoStart, cx| {
-            pane.state = (*reason).into();
+            pane.give_up((*reason).into());
             cx.notify();
         });
         let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
@@ -197,6 +229,8 @@ impl SessionPane {
             key_requests,
             forwarding_refused: false,
             running: None,
+            coming_back: None,
+            backoff: Backoff::new(),
             session_events: Task::ready(()),
             _subscriptions: [
                 terminal_events,
@@ -207,7 +241,7 @@ impl SessionPane {
             ],
         };
         pane.follow_terminal_settings(cx);
-        pane.connect(window, cx);
+        pane.connect(Start::ByHand, window, cx);
         pane
     }
 
@@ -281,7 +315,8 @@ impl SessionPane {
     /// Whether the user has to decide something for the session to go on, or for
     /// what the Host wants to do with a key.
     pub(crate) fn needs_answer(&self, cx: &App) -> bool {
-        self.state.needs_answer() || self.wants_key(cx)
+        let needs_user = matches!(self.state, SessionState::NeedsUser(_));
+        self.state.needs_answer() || needs_user || self.wants_key(cx)
     }
 
     /// Whether the bar with the question about a key is open.
@@ -295,6 +330,11 @@ impl SessionPane {
             .update(cx, |requests, cx| requests.focus(window, cx));
     }
 
+    /// Whether the user can connect again, be it before the session does so itself.
+    pub(crate) fn can_connect(&self) -> bool {
+        self.has_ended() || self.state == SessionState::WaitingToReconnect
+    }
+
     pub(crate) fn has_ended(&self) -> bool {
         matches!(
             self.state,
@@ -303,6 +343,7 @@ impl SessionPane {
                 | SessionState::UnreadablePassword
                 | SessionState::UnreadableHostKey
                 | SessionState::UnsavedHostKey(_)
+                | SessionState::NeedsUser(_)
         )
     }
 
@@ -324,14 +365,34 @@ impl SessionPane {
         }
     }
 
-    /// Ends the session, also if it still waits for the private key or the password.
+    /// Ends the session, also if it still waits for the private key, the password or the
+    /// next attempt.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_none() && self.state == SessionState::Connecting {
+        let has_no_session = match self.state {
+            SessionState::Connecting => self.session.is_none(),
+            SessionState::WaitingToReconnect => true,
+            _ => false,
+        };
+        self.coming_back = None;
+        if has_no_session {
             self.session_events = Task::ready(());
             self.state = SessionState::Ended(EndReason::ClosedByUser);
-            cx.notify();
         }
         self.disconnect();
+        cx.notify();
+    }
+
+    /// Ends the connection without waiting for the Host.
+    fn drop_connection(&mut self) {
+        self.disconnect();
+        self.session = None;
+        self.session_events = Task::ready(());
+    }
+
+    /// The session is over and does not come back by itself.
+    fn give_up(&mut self, state: SessionState) {
+        self.coming_back = None;
+        self.state = state;
     }
 
     pub fn terminal(&self) -> &Entity<TerminalView> {
@@ -360,7 +421,15 @@ impl SessionPane {
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
         match self.state {
+            SessionState::Connecting | SessionState::WaitingToReconnect
+                if let Some(coming_back) = &mut self.coming_back =>
+            {
+                coming_back.due = None;
+                self.drop_connection();
+                self.state = SessionState::WaitingToReconnect;
+            }
             SessionState::Connecting
+            | SessionState::WaitingToReconnect
             | SessionState::AwaitingHostKey
             | SessionState::AwaitingLogin => self.cancel(cx),
             SessionState::Connected
@@ -368,7 +437,8 @@ impl SessionPane {
             | SessionState::WithoutKey
             | SessionState::UnreadablePassword
             | SessionState::UnreadableHostKey
-            | SessionState::UnsavedHostKey(_) => {}
+            | SessionState::UnsavedHostKey(_)
+            | SessionState::NeedsUser(_) => {}
         }
         // Means no, also if the answer of the user is still being written. Only
         // after the session is told to end, so that this is its reason.
@@ -384,35 +454,83 @@ impl SessionPane {
         }
     }
 
-    pub(crate) fn unlock(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.locked = false;
         self.pause_forwarding(false);
         let enabled = self.state == SessionState::Connected;
         self.terminal
             .update(cx, |terminal, cx| terminal.set_input_enabled(enabled, cx));
+        if self.state == SessionState::WaitingToReconnect {
+            self.connect_by_itself(window, cx);
+        }
     }
 
     /// The output of the new session goes on below the old one.
     pub(crate) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.host = self.hosts.read(cx).current(&self.host, cx).clone();
-        self.connect(window, cx);
+        self.coming_back = None;
+        self.connect(Start::ByHand, window, cx);
         // The button that was pressed is gone now. Later the keyboard may be in
         // use elsewhere.
         self.terminal.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
+    /// The next attempt after a lost connection. The keyboard stays where it is, and
+    /// nothing asks the user.
+    fn connect_by_itself(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let hosts = self.hosts.read(cx);
+        let is_disputed = hosts.disputed_way(self.host.id, None, cx).is_some();
+        if is_disputed {
+            self.give_up(SessionState::NeedsUser(Need::Decision));
+        } else {
+            self.host = hosts.current(&self.host, cx).clone();
+            if let Some(coming_back) = &mut self.coming_back {
+                coming_back.due = None;
+            }
+            self.connect(Start::Automatic, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Plans the next attempt. While the Vault is locked, that is when it opens.
+    fn come_back(&mut self, reason: SharedString, window: &Window, cx: &mut Context<Self>) {
+        self.state = SessionState::WaitingToReconnect;
+        let now = cx.background_executor().now();
+        let due = (!self.locked).then(|| now + self.backoff.next_wait());
+        self.coming_back = Some(Return { reason, due });
+        let Some(due) = due else {
+            return;
+        };
+        self.session_events = cx.spawn_in(window, async move |pane, cx| {
+            loop {
+                let executor = cx.background_executor();
+                let left = due.saturating_duration_since(executor.now());
+                if left.is_zero() {
+                    break;
+                }
+                // The notice counts down in whole seconds.
+                let next = Duration::from_secs(whole_seconds(left) - 1);
+                executor.timer(left - next).await;
+                // Fails when the terminal is gone.
+                if pane.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+            let _ = pane.update_in(cx, |pane, window, cx| pane.connect_by_itself(window, cx));
+        });
+    }
+
     /// Gets the private keys and the passwords, and then opens a session with the Host.
-    fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn connect(&mut self, start: Start, window: &Window, cx: &mut Context<Self>) {
         self.session = None;
         self.typed.clear();
         self.forwarding_refused = false;
-        let hops = self.login_way.update(cx, |way, cx| {
-            way.begin(self.host.clone(), Start::ByHand, cx)
-        });
+        let hops = self
+            .login_way
+            .update(cx, |way, cx| way.begin(self.host.clone(), start, cx));
         if self.login_way.read(cx).way().is_empty() {
-            self.state = SessionState::WithoutKey;
-            return;
+            return self.give_up(SessionState::WithoutKey);
         }
         self.state = SessionState::Connecting;
         self.session_events = cx.spawn_in(window, async move |pane, cx| {
@@ -421,7 +539,7 @@ impl SessionPane {
                 Err(reason) => {
                     // Fails when the terminal is gone.
                     let _ = pane.update(cx, |pane, cx| {
-                        pane.state = reason.into();
+                        pane.give_up(reason.into());
                         cx.notify();
                     });
                     return;
@@ -470,6 +588,16 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) {
         match event {
+            SessionEvent::HostKey { stop, .. } if self.coming_back.is_some() => {
+                self.leave_to_user(stop, Need::HostKey, window, cx);
+            }
+            SessionEvent::LoginQuestion { stop, prompt } if self.coming_back.is_some() => {
+                let need = match prompt.question() {
+                    LoginQuestion::Password(_) => Need::Password,
+                    LoginQuestion::FromHost { .. } => Need::Answer,
+                };
+                self.leave_to_user(stop, need, window, cx);
+            }
             SessionEvent::HostKey { stop, prompt } => {
                 self.state = SessionState::AwaitingHostKey;
                 self.ask(stop, HostQuestion::HostKey(prompt), window, cx);
@@ -486,6 +614,7 @@ impl SessionPane {
             }
             SessionEvent::Connected => {
                 self.state = SessionState::Connected;
+                self.coming_back = None;
                 self.login_way.update(cx, LoginWay::connected);
                 self.program_title = None;
                 self.terminal.update(cx, |terminal, cx| {
@@ -509,13 +638,44 @@ impl SessionPane {
                 self.forwarding_refused = false;
                 self.key_requests
                     .update(cx, |requests, cx| requests.refuse_all(window, cx));
-                self.state = SessionState::Ended(reason);
-                self.running = None;
                 self.terminal
                     .update(cx, |terminal, cx| terminal.set_input_enabled(false, cx));
+                let running = self.running.take();
+                if let Some(Running { since, .. }) = &running {
+                    let now = cx.background_executor().now();
+                    self.backoff.connected_for(now.duration_since(*since));
+                }
+                let comes_back = match reason {
+                    EndReason::ConnectionLost => running.is_some() || self.coming_back.is_some(),
+                    EndReason::Unreachable
+                    | EndReason::TimedOut
+                    | EndReason::UnreachableFromJumpHost => self.coming_back.is_some(),
+                    _ => false,
+                };
+                if comes_back {
+                    let reason = self.login_way.read(cx).explain(reason, true);
+                    self.come_back(reason.into(), window, cx);
+                } else {
+                    self.give_up(SessionState::Ended(reason));
+                }
             }
         }
         cx.notify();
+    }
+
+    /// Gives up, because a Host asks for something during an attempt that the user has not
+    /// begun. An unfinished login would not stay open for long.
+    fn leave_to_user(
+        &mut self,
+        stop: Stop,
+        need: Need,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.login_way
+            .update(cx, |way, cx| way.leave_unanswered(stop, window, cx));
+        self.drop_connection();
+        self.give_up(SessionState::NeedsUser(need));
     }
 
     fn ask(
@@ -634,6 +794,17 @@ impl Render for SessionPane {
                 jump_host.map_or("the host", |host| &host.name),
                 explain(error)
             )),
+            SessionState::NeedsUser(need) => {
+                let name = &jump_host.unwrap_or(&self.host).name;
+                Some(match need {
+                    Need::HostKey => format!("The host key of {name} is not confirmed."),
+                    Need::Password => format!("{name} asks for a password."),
+                    Need::Answer => format!("{name} asks for a code."),
+                    Need::Decision => {
+                        format!("Your devices disagree on how to connect to {name}.")
+                    }
+                })
+            }
             _ => None,
         };
         let is_about_known_keys = matches!(
@@ -664,6 +835,10 @@ impl Render for SessionPane {
             _ => None,
         }
         .map(|message| {
+            let connect = match self.state {
+                SessionState::NeedsUser(_) => "Connect",
+                _ => "Reconnect",
+            };
             row()
                 .id("session-notice")
                 .test_support()
@@ -675,9 +850,40 @@ impl Render for SessionPane {
                     Button::new("reconnect")
                         .small()
                         .primary()
-                        .label("Reconnect")
+                        .label(connect)
                         .disabled(is_blocked)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ReconnectRequested))),
+                )
+        });
+        let coming_back = self.coming_back.as_ref().map(|Return { reason, due }| {
+            let now = cx.background_executor().now();
+            let next = match due {
+                Some(due) => {
+                    let seconds = whole_seconds(due.saturating_duration_since(now));
+                    format!("Trying again in {seconds} s.")
+                }
+                None => "Trying again…".to_owned(),
+            };
+            row()
+                .id("session-notice")
+                .test_support()
+                .role(Role::Alert)
+                // Without the time, or screen readers would read it out every second.
+                .aria_label(format!("{reason} CryTerm tries again by itself."))
+                .child(div().flex_1().min_w_0().child(format!("{reason} {next}")))
+                .when(due.is_some(), |row| {
+                    row.child(
+                        Button::new("reconnect")
+                            .small()
+                            .label("Connect now")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReconnectRequested))),
+                    )
+                })
+                .child(
+                    Button::new("stop-reconnecting")
+                        .small()
+                        .label("Stop")
+                        .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
                 )
         });
         let forwarding_refused = self.forwarding_refused.then(|| {
@@ -695,6 +901,7 @@ impl Render for SessionPane {
             .flex()
             .flex_col()
             .children(ended)
+            .children(coming_back)
             .children(forwarding_refused)
             .child(
                 div()
@@ -705,6 +912,11 @@ impl Render for SessionPane {
                     .child(self.key_requests.clone()),
             )
     }
+}
+
+/// As a clock that counts down shows it: the last second counts to its end.
+fn whole_seconds(time: Duration) -> u64 {
+    time.as_millis().div_ceil(1000) as u64
 }
 
 /// Notifies the observers of the terminal at every full minute after `since`, until

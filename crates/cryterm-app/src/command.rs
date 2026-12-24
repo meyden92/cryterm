@@ -34,6 +34,11 @@ pub enum Command {
     MoveToNewTab,
     /// Activates the terminal on this side of the active one.
     GoToTerminal(Side),
+    /// Shows the active terminal large and the others as a list, or all of them again.
+    ToggleFocusMode,
+    /// Sends what the user enters in one terminal of the tab to all of them, or only there
+    /// again.
+    ToggleBroadcast,
     /// Closes the active terminal, and with the last one its tab.
     CloseTerminal,
     /// Closes the shown tab, unless it is the Vault.
@@ -248,6 +253,34 @@ pub const COMMANDS: &[CommandEntry] = &[
             other: "ctrl-shift-down",
         }),
         is_offered: |window, cx| has_neighbour(window, Side::Below, cx),
+    },
+    CommandEntry {
+        id: "toggle-focus-mode",
+        command: Command::ToggleFocusMode,
+        title: "Toggle focus mode",
+        icon: IconName::LayoutPanelLeft,
+        shortcut: Some(Shortcut {
+            mac: "cmd-shift-m",
+            other: "ctrl-shift-m",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).has_several())
+        },
+    },
+    CommandEntry {
+        id: "toggle-broadcast",
+        command: Command::ToggleBroadcast,
+        title: "Toggle broadcast",
+        icon: IconName::Radio,
+        shortcut: Some(Shortcut {
+            mac: "cmd-shift-i",
+            other: "ctrl-shift-i",
+        }),
+        is_offered: |window, cx| {
+            let tab = window.sessions().read(cx).active();
+            tab.is_some_and(|tab| tab.read(cx).can_broadcast(cx))
+        },
     },
     CommandEntry {
         id: "close-terminal",

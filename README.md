@@ -105,6 +105,14 @@ A host that this computer cannot reach itself, for example in a private network,
 - If a jump host is missing, in the [trash](#trash) or cannot be logged in to, or if the way is a circle, you cannot connect. The side panel says why. The app never tries a direct connection instead.
 - A changed way counts from the next connection on.
 
+### Lost connections
+
+When a connected session loses its connection, such as after another network or the sleep of the computer, it connects again by itself, below what was in the terminal. It waits about a second before the first attempt and longer before each further one, up to a minute. The terminal shows when the next one comes, with "Connect now" and "Stop". After `exit`, "Disconnect" or an answer that no further attempt can change, such as a wrong password or another host key, the session stays ended.
+
+- **Nothing is asked by itself.** If the host wants a password that is not saved or a one-time code, the attempts end, and the terminal and its tab show that it waits for you. "Connect" brings the dialog.
+- **While the vault is locked,** there are no attempts. The next one comes right after unlocking.
+- **It is a new session** for the host: programs that ran there have ended, unless something like `tmux` keeps them. [Approvals for forwarded keys](#agent-forwarding) begin anew.
+
 ### Import from an SSH config
 
 "Import" reads `~/.ssh/config`, or another file you choose, and shows the hosts it names with their address, user, port and key file. Includes and defaults from patterns such as `Host *` count, the patterns themselves do not become hosts. Nothing is taken over before you choose "Import … hosts":
@@ -269,6 +277,17 @@ A tab can hold several terminals side by side. "Split right" and "Split below" a
 - A click or a shortcut goes to another terminal. What you type goes into that one only, and the side panel is about it.
 - The menu "…" in the head of a terminal splits it, moves it to a new tab or closes it. With its last terminal, the tab closes.
 - Closing a tab with several running terminals asks first.
+- "Toggle focus mode" shows the active terminal large and the others as a list beside it, with their states. Click one, use the arrow keys in the list, or go up and down with the shortcuts. All terminals already have the size of the large one, so no text breaks anew when you change. The same command brings the splits back as they were.
+
+### Broadcast
+
+"Toggle broadcast" sends what you type and paste to all connected terminals of the tab at once, also to local shells. Each gets it the way its program wants it. A line above the terminals tells how many take part, with "Stop". Those have a frame, and the sign in their head, or in the list of the focus mode, takes one out or back in.
+
+- What you type in a terminal that does not take part goes only there.
+- New terminals, those you drag into the tab, and those that lose their connection are out until you take them in. After connecting again, the shell is in another folder.
+- With [production hosts](#production-hosts) among them, it asks before it begins. A risky command asks once and names all production hosts it would reach. Until you answer, none of the terminals gets it.
+- The mouse wheel stays with its terminal.
+- It ends when fewer than two terminals take part, and when the vault locks.
 
 ## Local shells
 
@@ -288,6 +307,8 @@ Settings > Keyboard shortcuts changes or removes every one, also for the command
 | Open a local shell | `⌘T` | `Ctrl+Shift+T` |
 | Split right, split below | `⌘D`, `⌘⇧D` | `Ctrl+Shift+D`, `Ctrl+Shift+E` |
 | Go to the terminal on that side | `⌘⌥` with an arrow key | `Ctrl+Shift` with an arrow key |
+| Show one terminal large, or all of them again | `⌘⇧M` | `Ctrl+Shift+M` |
+| Type into all terminals of the tab, or only into one again | `⌘⇧I` | `Ctrl+Shift+I` |
 | Close the terminal, and with the last one its tab | `⌘W` | `Ctrl+Shift+W` |
 | Show or hide the side panel | `⌘B` | `Ctrl+Shift+B` |
 | Lock the vault | `⌘L` | `Ctrl+Shift+L` |

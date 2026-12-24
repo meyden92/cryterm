@@ -18,7 +18,7 @@ const SECTION: &str = "Keyboard shortcuts";
 
 /// Shows the settings, with room for all of them.
 fn open_settings(window: &mut Window) {
-    window.resize(1200., 4000.);
+    window.resize(1200., 6000.);
     window.click_area("Settings");
 }
 
@@ -236,7 +236,7 @@ async fn follows_the_other_devices_and_settles_their_conflicts(cx: &mut TestAppC
     });
     // The first one in the list wins.
     assert_eq!(keys(&mut window, "new-host"), "Ctrl+Shift+W");
-    for row in ["toggle-side-panel", "close-tab"] {
+    for row in ["toggle-side-panel", "close-terminal"] {
         assert_eq!(keys(&mut window, row), "None", "{row}");
         let note = "Ctrl+Shift+W belongs to “New host”.";
         assert_eq!(label(&mut window, row, "note").as_deref(), Some(note));

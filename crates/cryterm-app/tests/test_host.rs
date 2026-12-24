@@ -493,8 +493,8 @@ async fn notices_that_the_host_is_gone(cx: &mut TestAppContext) {
     assert_eq!(window.state(), SessionState::Connected);
 
     let _paused = host.pause();
-    window.wait_for_end(EndReason::ConnectionLost);
-    let notice = "The connection to the host was lost.".to_owned();
+    window.wait_for_state(SessionState::WaitingToReconnect);
+    let notice = "The connection to the host was lost. CryTerm tries again by itself.".to_owned();
     assert_eq!(window.label("session-notice"), Some(notice));
 }
 
@@ -512,7 +512,7 @@ async fn notices_that_the_network_is_gone_in_the_middle_of_a_paste(cx: &mut Test
 
     network.cut();
     window.paste("x".repeat(2_000_000));
-    window.wait_for_end(EndReason::ConnectionLost);
+    window.wait_for_state(SessionState::WaitingToReconnect);
 }
 
 #[gpui_kit::test]

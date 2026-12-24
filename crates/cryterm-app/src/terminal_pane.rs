@@ -166,9 +166,9 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn unlock(&self, cx: &mut App) {
+    pub(crate) fn unlock(&self, window: &mut Window, cx: &mut App) {
         match self {
-            Self::Session(session) => session.update(cx, |session, cx| session.unlock(cx)),
+            Self::Session(session) => session.update(cx, |session, cx| session.unlock(window, cx)),
             Self::LocalShell(shell) => shell.update(cx, |shell, cx| shell.unlock(cx)),
         }
     }

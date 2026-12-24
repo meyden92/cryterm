@@ -154,7 +154,7 @@ impl Sessions {
         let host = match &beginning {
             Beginning::New(host, _) => host.id,
             Beginning::Again(id) => match self.session(*id, cx).map(|pane| pane.read(cx)) {
-                Some(pane) if pane.has_ended() => pane.host().id,
+                Some(pane) if pane.can_connect() => pane.host().id,
                 _ => return,
             },
         };
@@ -406,7 +406,7 @@ impl Sessions {
     /// Undoes [`Self::lock`] or [`Self::hide`] and gives the shown terminal the keyboard.
     pub(crate) fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for tab in &self.tabs {
-            tab.update(cx, |tab, cx| tab.unlock(cx));
+            tab.update(cx, |tab, cx| tab.unlock(window, cx));
         }
         if let Some(shown) = self.active() {
             shown.update(cx, |shown, cx| shown.set_shown(true, window, cx));

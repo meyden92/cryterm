@@ -1,27 +1,30 @@
+use std::collections::HashSet;
+
 use cryterm_terminal::{TerminalViewEvent, UserInput};
-use cryterm_ui::{ProductionMark, TruncatedText, tokens};
+use cryterm_ui::{ProductionMark, TerminalList, TerminalRow, TruncatedText, tokens};
 use cryterm_vault::{Layout, Side, SplitAxis, WorkspaceId, WorkspaceView};
 use gpui_kit::{
     Along, Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Empty, Entity, EntityId,
-    EventEmitter, Focusable, IntoElement, Pixels, Render, Role, SharedString, Subscription,
-    TestSupportExt, Window,
+    EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, Pixels, Render, Role, ScrollHandle,
+    SharedString, Size, Subscription, TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::DropdownMenu,
         resizable::resize_handle,
     },
     div,
     prelude::*,
-    relative,
+    px, relative,
 };
 
 use crate::{
     Command, Run, TerminalPane,
-    risk_bar::RiskBar,
+    risk_bar::{RiskBar, RiskQuestion},
     risky_input::Risk,
+    row_selection::RowSelection,
     tab_drag::TabDrag,
     tiling::{self, fractions},
 };
@@ -29,7 +32,11 @@ use crate::{
 /// How many terminals a tab can have.
 const MAX_TERMINALS: usize = 32;
 
-/// Which terminals there are in the tab has changed, or where they are.
+/// Of the list in the Focus Mode.
+const LIST_WIDTH: Pixels = px(200.);
+
+/// Which terminals there are in the tab has changed, or where they are, or how it shows
+/// them.
 pub(crate) struct LayoutChanged;
 
 /// The user has dropped another tab beside a terminal of this one.
@@ -48,11 +55,20 @@ struct DividerDrag {
     after: usize,
 }
 
-/// An input that goes to the Host only if the user confirms it.
-struct HeldInput {
-    terminal: TerminalPane,
-    input: UserInput,
-    bar: Entity<RiskBar>,
+/// What happens only if the user confirms it.
+enum Held {
+    /// This goes to these terminals.
+    Input(Vec<TerminalPane>, UserInput),
+    /// A Broadcast to these begins.
+    Broadcast(Vec<TerminalPane>),
+}
+
+impl Held {
+    fn terminals(&self) -> &[TerminalPane] {
+        match self {
+            Self::Input(terminals, _) | Self::Broadcast(terminals) => terminals,
+        }
+    }
 }
 
 /// A terminal in the tab with what the tab wants to hear from it.
@@ -72,12 +88,20 @@ pub struct WorkspaceTab {
     followed: Vec<Followed>,
     /// Where the terminals were last drawn.
     area: Bounds<Pixels>,
-    /// What waits for an answer.
-    held: Option<HeldInput>,
+    /// What waits for the answer to this question.
+    held: Option<(Held, Entity<RiskBar>)>,
     /// Whether nothing was entered since the last answer.
     has_answered: bool,
+    /// The terminals that get what the user enters in one of them. None while Broadcast
+    /// is off, and otherwise at least two.
+    participants: HashSet<EntityId>,
     /// Where another tab would go if the user let go of it now.
     drop_place: Option<(EntityId, Side)>,
+    /// The list in the Focus Mode.
+    rows: RowSelection<EntityId>,
+    list_scroll: ScrollHandle,
+    /// The terminal to which the list has scrolled last.
+    revealed: Option<EntityId>,
 }
 
 impl EventEmitter<LayoutChanged> for WorkspaceTab {}
@@ -94,7 +118,11 @@ impl WorkspaceTab {
             area: Bounds::default(),
             held: None,
             has_answered: false,
+            participants: HashSet::new(),
             drop_place: None,
+            rows: RowSelection::default(),
+            list_scroll: ScrollHandle::new(),
+            revealed: None,
         }
     }
 
@@ -109,9 +137,15 @@ impl WorkspaceTab {
                 }
             },
         );
-        let changes = terminal.observe(window, cx, |tab, window, cx| {
-            if tab.held.as_ref().is_some_and(|it| !it.terminal.is_live(cx)) {
+        let changes = terminal.observe(window, cx, move |tab, window, cx| {
+            if let Some((held, _)) = &tab.held
+                && !held.terminals().iter().all(|it| it.is_live(cx))
+            {
                 tab.discard_held(window, cx);
+            }
+            // The shell of the next connection is in another folder.
+            if tab.terminal(id).is_some_and(|it| !it.is_live(cx)) {
+                tab.set_takes_part(id, false, cx);
             }
             // The answer to its question makes room for the one of another.
             tab.review(window, cx);
@@ -141,54 +175,142 @@ impl WorkspaceTab {
             return;
         }
         self.has_answered = false;
-        let Some(terminal) = self.terminal(from).cloned() else {
-            return;
-        };
-        match terminal.risk_of(input, cx) {
-            Some(risk) => self.hold_back(terminal, input.clone(), risk, window, cx),
-            None => terminal.send(input, cx),
+        let to = self
+            .terminals()
+            .filter(|terminal| match self.takes_part(from) {
+                true => self.takes_part(terminal.id()),
+                false => terminal.id() == from,
+            });
+        let to: Vec<_> = to.cloned().collect();
+        let risks = to.iter().filter_map(|terminal| {
+            let risk = terminal.risk_of(input, cx)?;
+            Some((risk, terminal.title(cx)))
+        });
+        let (risks, hosts): (Vec<_>, Vec<_>) = risks.unzip();
+        match risks.into_iter().reduce(Risk::and) {
+            Some(risk) => {
+                let question = RiskQuestion::Input(risk, hosts);
+                self.hold_back(Held::Input(to, input.clone()), question, window, cx);
+            }
+            None => {
+                for terminal in to {
+                    terminal.send(input, cx);
+                }
+            }
         }
     }
 
     fn hold_back(
         &mut self,
-        terminal: TerminalPane,
-        input: UserInput,
-        risk: Risk,
+        held: Held,
+        question: RiskQuestion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hosts = vec![terminal.title(cx)];
         let tab = cx.weak_entity();
         let on_answer = move |confirmed, window: &mut Window, cx: &mut App| {
             // Fails when the tab is gone.
             let _ = tab.update(cx, |tab, cx| tab.answer(confirmed, window, cx));
         };
-        let bar = cx.new(|cx| RiskBar::new(risk, hosts, on_answer, window, cx));
-        self.held = Some(HeldInput {
-            terminal,
-            input,
-            bar,
-        });
+        let bar = cx.new(|cx| RiskBar::new(question, on_answer, window, cx));
+        self.held = Some((held, bar));
         cx.notify();
     }
 
     fn answer(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.discard_held(window, cx);
         self.has_answered = true;
-        if let Some(held) = held.filter(|_| confirmed) {
-            held.terminal.send(&held.input, cx);
+        match held.filter(|_| confirmed) {
+            Some(Held::Input(terminals, input)) => {
+                for terminal in terminals {
+                    terminal.send(&input, cx);
+                }
+            }
+            Some(Held::Broadcast(terminals)) => self.broadcast_to(&terminals, cx),
+            None => {}
         }
     }
 
-    /// Takes the question away without sending anything.
-    fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<HeldInput> {
-        let held = self.held.take()?;
-        if held.bar.read(cx).has_focus(window, cx) {
+    /// Takes the question away without doing what it is about.
+    fn discard_held(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Held> {
+        let (held, bar) = self.held.take()?;
+        if bar.read(cx).has_focus(window, cx) {
             self.focus(window, cx);
         }
         cx.notify();
         Some(held)
+    }
+
+    pub fn is_broadcasting(&self) -> bool {
+        !self.participants.is_empty()
+    }
+
+    /// Whether the terminal gets what the user enters in another one, and the others what
+    /// they enter in it.
+    pub fn takes_part(&self, id: EntityId) -> bool {
+        self.participants.contains(&id)
+    }
+
+    /// Only while a Broadcast is on and the terminal is connected. The Broadcast ends when
+    /// fewer than two are left.
+    pub fn set_takes_part(&mut self, id: EntityId, takes_part: bool, cx: &mut Context<Self>) {
+        let has_changed = match takes_part {
+            true => {
+                let is_live = self.terminal(id).is_some_and(|it| it.is_live(cx));
+                self.is_broadcasting() && is_live && self.participants.insert(id)
+            }
+            false => self.participants.remove(&id),
+        };
+        if self.participants.len() < 2 {
+            self.participants.clear();
+        }
+        if has_changed {
+            cx.notify();
+        }
+    }
+
+    /// Whether [`Self::toggle_broadcast`] would do something.
+    pub(crate) fn can_broadcast(&self, cx: &App) -> bool {
+        self.is_broadcasting() || self.live(cx).len() > 1
+    }
+
+    /// Begins a Broadcast to all connected terminals, or ends it. With production Hosts
+    /// among them, the user has to confirm it first.
+    pub(crate) fn toggle_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals = self.live(cx);
+        if self.is_broadcasting() || terminals.len() < 2 {
+            return self.stop_broadcast(window, cx);
+        }
+        if self.held.is_some() {
+            return self.focus(window, cx);
+        }
+        let production = terminals.iter().filter(|it| it.is_production(cx));
+        let production: Vec<_> = production.map(|it| it.title(cx)).collect();
+        match production.is_empty() {
+            true => self.broadcast_to(&terminals, cx),
+            false => {
+                let question = RiskQuestion::Broadcast(production);
+                self.hold_back(Held::Broadcast(terminals), question, window, cx);
+            }
+        }
+    }
+
+    fn broadcast_to(&mut self, terminals: &[TerminalPane], cx: &mut Context<Self>) {
+        self.participants = terminals.iter().map(TerminalPane::id).collect();
+        cx.notify();
+    }
+
+    fn stop_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_broadcasting() {
+            self.discard_held(window, cx);
+            self.participants.clear();
+            cx.notify();
+        }
+    }
+
+    fn live(&self, cx: &App) -> Vec<TerminalPane> {
+        let live = self.terminals().filter(|terminal| terminal.is_live(cx));
+        live.cloned().collect()
     }
 
     /// From left to right and from top to bottom.
@@ -211,6 +333,21 @@ impl WorkspaceTab {
 
     pub fn view(&self) -> WorkspaceView {
         self.view
+    }
+
+    /// The shares of the splits stay while the Focus Mode does not show them. A single
+    /// terminal has none.
+    pub(crate) fn set_view(&mut self, view: WorkspaceView, cx: &mut Context<Self>) {
+        if self.view != view && self.has_several() {
+            self.view = view;
+            self.revealed = None;
+            cx.emit(LayoutChanged);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn has_several(&self) -> bool {
+        matches!(self.layout, Layout::Split { .. })
     }
 
     pub fn saved_as(&self) -> Option<WorkspaceId> {
@@ -264,7 +401,7 @@ impl WorkspaceTab {
 
     /// Gives the keyboard to the active terminal, or to the question above it.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(HeldInput { bar, .. }) = &self.held {
+        if let Some((_, bar)) = &self.held {
             return bar.update(cx, |bar, cx| bar.focus(window, cx));
         }
         let terminal = self.active().terminal(cx).focus_handle(cx);
@@ -302,8 +439,18 @@ impl WorkspaceTab {
     }
 
     /// The terminal that the user sees on this side of the active one, at the height of
-    /// its cursor.
+    /// its cursor. In the Focus Mode, that is the one above or below it in the list.
     pub(crate) fn neighbour(&self, side: Side, cx: &App) -> Option<EntityId> {
+        if self.view == WorkspaceView::Focus {
+            let ids: Vec<_> = self.terminals().map(TerminalPane::id).collect();
+            let active = ids.iter().position(|id| *id == self.active)?;
+            let next = match side {
+                Side::Above => active.checked_sub(1)?,
+                Side::Below => active + 1,
+                Side::Left | Side::Right => return None,
+            };
+            return ids.get(next).copied();
+        }
         let from = self.place_of(self.active)?;
         let cursor = self.active().terminal(cx).read(cx).cursor_bounds();
         let cursor = cursor.unwrap_or(from).center();
@@ -343,6 +490,7 @@ impl WorkspaceTab {
         self.layout = layout.without(|terminal| terminal.id() == id)?;
         self.discard_held(window, cx);
         self.followed.retain(|followed| followed.id != id);
+        self.set_takes_part(id, false, cx);
         if self.active == id {
             let places = self.places();
             let mut places = places.iter();
@@ -351,6 +499,9 @@ impl WorkspaceTab {
             let heir = heir.map(|(terminal, _)| terminal.id());
             let first = self.terminals().next().map(TerminalPane::id);
             self.active = heir.or(first)?;
+        }
+        if !self.has_several() {
+            self.view = WorkspaceView::Split;
         }
         cx.emit(LayoutChanged);
         cx.notify();
@@ -379,14 +530,15 @@ impl WorkspaceTab {
 
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.discard_held(window, cx);
+        self.stop_broadcast(window, cx);
         for terminal in self.terminals() {
             terminal.lock(window, cx);
         }
     }
 
-    pub(crate) fn unlock(&self, cx: &mut App) {
+    pub(crate) fn unlock(&self, window: &mut Window, cx: &mut App) {
         for terminal in self.terminals() {
-            terminal.unlock(cx);
+            terminal.unlock(window, cx);
         }
     }
 
@@ -498,16 +650,86 @@ impl WorkspaceTab {
             .into_any_element()
     }
 
+    /// The active terminal beside the list of all of them.
+    fn draw_focused(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let terminals: Vec<_> = self.terminals().cloned().collect();
+        if self.revealed != Some(self.active) {
+            self.revealed = Some(self.active);
+            let position = terminals.iter().position(|it| it.id() == self.active);
+            self.list_scroll.scroll_to_item(position.unwrap_or(0));
+        }
+        let rows: Vec<_> = terminals
+            .iter()
+            .map(|terminal| {
+                let id = terminal.id();
+                let is_active = id == self.active;
+                // Tab stops once, and the arrow keys lead to the others.
+                let focus = self.rows.focus_handle(id, is_active, cx);
+                let state = terminal.state_label(cx);
+                TerminalRow::new(("terminal-row", id), terminal.title(cx), state, &focus)
+                    .selected(is_active)
+                    .live(terminal.is_live(cx))
+                    .needs_answer(terminal.needs_answer(cx))
+                    .production(terminal.is_production(cx))
+                    .when(self.is_broadcasting(), |row| {
+                        row.mark(self.broadcast_sign(terminal, cx))
+                    })
+                    .on_click(cx.listener(move |tab, _, window, cx| {
+                        tab.activate(id, window, cx);
+                        tab.focus(window, cx);
+                    }))
+            })
+            .collect();
+        let active = self.active().clone();
+        div()
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .flex_none()
+                    .w(LIST_WIDTH)
+                    .h_full()
+                    .border_r_1()
+                    .border_color(tokens::BORDER)
+                    .on_key_down(cx.listener(Self::follow_key))
+                    .child(TerminalList::new(&self.list_scroll, rows)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.draw_terminal(&active, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Goes to another terminal in the list, which keeps the keyboard.
+    fn follow_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.terminals().map(TerminalPane::id).collect();
+        if self.rows.follow_key(event, &ids, window, cx) {
+            cx.stop_propagation();
+            if let Some(id) = self.rows.selected {
+                self.activate(id, window, cx);
+            }
+        }
+    }
+
     fn draw_terminal(&self, terminal: &TerminalPane, cx: &mut Context<Self>) -> AnyElement {
         let id = terminal.id();
-        let is_alone = matches!(self.layout, Layout::Terminal(_));
+        let is_alone = !self.has_several();
+        let tab = cx.entity();
         let drop_place = self.drop_place.filter(|_| cx.has_active_drag());
         let drop_side = drop_place.and_then(|(over, side)| (over == id).then_some(side));
-        let held = self.held.as_ref().filter(|held| held.terminal.id() == id);
-        let question = held.map(|held| held.bar.clone());
-        let border = match id == self.active {
-            true => tokens::BORDER_STRONG.into(),
-            false => gpui_kit::transparent_black(),
+        let question = self.held.as_ref().and_then(|(held, bar)| {
+            let [only] = held.terminals() else {
+                return None;
+            };
+            (only.id() == id).then(|| bar.clone())
+        });
+        let border = match (self.takes_part(id), id == self.active) {
+            (true, _) => tokens::LIVE.into(),
+            (false, true) => tokens::BORDER_STRONG.into(),
+            (false, false) => gpui_kit::transparent_black(),
         };
         // The elements in it have the same names in every terminal.
         div()
@@ -536,20 +758,79 @@ impl WorkspaceTab {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .when(self.view == WorkspaceView::Focus, |content| {
+                        content.on_prepaint(move |area, window, cx| {
+                            size_hidden(&tab, area.size, window, cx);
+                        })
+                    })
                     .child(terminal.content())
                     // Above the terminal, so that its size stays.
-                    .children(question.map(|bar| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .max_h_full()
-                            .child(bar)
-                    })),
+                    .children(question.map(above)),
             )
             .children(drop_side.map(|side| drop_mark(side, cx)))
             .into_any_element()
+    }
+
+    /// Shows whether the terminal takes part in the Broadcast, and changes it.
+    fn broadcast_sign(
+        &self,
+        terminal: &TerminalPane,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = terminal.id();
+        let takes_part = self.takes_part(id);
+        let title = terminal.title(cx);
+        let (icon, label) = match takes_part {
+            true => (
+                IconName::Radio,
+                format!("Take {title} out of the broadcast"),
+            ),
+            false => (IconName::RadioOff, format!("Broadcast to {title} as well")),
+        };
+        Button::new("broadcast-sign")
+            .ghost()
+            .small()
+            .icon(icon)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .disabled(!terminal.is_live(cx))
+            .on_click(cx.listener(move |tab, _, window, cx| {
+                tab.discard_held(window, cx);
+                tab.set_takes_part(id, !takes_part, cx);
+                tab.focus(window, cx);
+            }))
+    }
+
+    fn broadcast_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.participants.len();
+        let text = format!(
+            "Broadcasting to {count} of {} terminals",
+            self.terminals().count()
+        );
+        div()
+            .id("broadcast")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_S)
+            .px(tokens::SPACE_S)
+            .py(tokens::SPACE_XS)
+            .bg(Hsla::from(tokens::RAISED))
+            .border_b_1()
+            .border_color(tokens::LIVE)
+            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                Button::new("stop-broadcast")
+                    .small()
+                    .label("Stop")
+                    .on_click(cx.listener(|tab, _, window, cx| {
+                        tab.stop_broadcast(window, cx);
+                        tab.focus(window, cx);
+                    })),
+            )
     }
 
     fn head(
@@ -586,9 +867,17 @@ impl WorkspaceTab {
                         .menu("Close", run(Command::CloseTerminal))
                 })
             });
+        let sign = self
+            .is_broadcasting()
+            .then(|| self.broadcast_sign(terminal, cx));
+        let is_active = terminal.id() == self.active;
         let terminal = terminal.clone();
         div()
             .flex_none()
+            // The frame belongs to the Broadcast then.
+            .when(self.is_broadcasting() && is_active, |head| {
+                head.bg(Hsla::from(tokens::RAISED))
+            })
             .flex()
             .items_center()
             .gap(tokens::SPACE_S)
@@ -596,6 +885,7 @@ impl WorkspaceTab {
             .py(tokens::SPACE_XS)
             .border_b_1()
             .border_color(tokens::BORDER)
+            .children(sign)
             .child(
                 div()
                     .flex_1()
@@ -629,6 +919,32 @@ impl WorkspaceTab {
     }
 }
 
+/// Lies above what it is in, which keeps its size.
+fn above(question: Entity<RiskBar>) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .max_h_full()
+        .child(question)
+}
+
+/// Gives the terminals that the Focus Mode does not show the size they would have there, so
+/// that going to one of them breaks no lines anew.
+fn size_hidden(tab: &Entity<WorkspaceTab>, area: Size<Pixels>, window: &Window, cx: &mut App) {
+    let tab = tab.read(cx);
+    let hidden = tab.terminals().filter(|it| it.id() != tab.active);
+    let hidden: Vec<_> = hidden.map(|terminal| terminal.terminal(cx)).collect();
+    for terminal in hidden {
+        let size = terminal.read(cx).size_in(area, window);
+        // Telling it without need would draw it once more.
+        if terminal.read(cx).size() != size {
+            terminal.update(cx, |terminal, cx| terminal.set_size(size, cx));
+        }
+    }
+}
+
 /// Shows where a dragged tab would go.
 fn drop_mark(side: Side, cx: &App) -> impl IntoElement {
     let half = relative(0.5);
@@ -648,14 +964,32 @@ fn drop_mark(side: Side, cx: &App) -> impl IntoElement {
 impl Render for WorkspaceTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = cx.entity();
+        let content = match self.view {
+            WorkspaceView::Split => self.draw(&self.layout, &mut Vec::new(), cx),
+            WorkspaceView::Focus => self.draw_focused(cx),
+        };
+        let question = self.held.as_ref();
+        let question = question.filter(|(held, _)| held.terminals().len() > 1);
+        let question = question.map(|(_, bar)| above(bar.clone()));
+        let broadcast = self.is_broadcasting().then(|| self.broadcast_bar(cx));
         div()
             .size_full()
-            .on_prepaint(move |area, _, cx| {
-                // Telling the tab without need would draw it once more.
-                if tab.read(cx).area != area {
-                    tab.update(cx, |tab, _| tab.area = area);
-                }
-            })
-            .child(self.draw(&self.layout, &mut Vec::new(), cx))
+            .flex()
+            .flex_col()
+            .children(broadcast)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_prepaint(move |area, _, cx| {
+                        // Telling the tab without need would draw it once more.
+                        if tab.read(cx).area != area {
+                            tab.update(cx, |tab, _| tab.area = area);
+                        }
+                    })
+                    .child(content)
+                    .children(question),
+            )
     }
 }

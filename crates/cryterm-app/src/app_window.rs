@@ -2,7 +2,9 @@ use std::{mem, path::PathBuf, time::SystemTime};
 
 use cryterm_sync::{ApprovalRequest, Stopped};
 use cryterm_ui::{EmptyState, LiveDot, ProductionMark, TruncatedText, tokens};
-use cryterm_vault::{Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError};
+use cryterm_vault::{
+    Host, HostId, HostLogin, KeyId, Login, RecoveryCode, Side, VaultError, WorkspaceView,
+};
 use gpui_kit::{
     AnyElement, AnyView, App, BorrowAppContext, ClickEvent, Context, DismissEvent, DragMoveEvent,
     Entity, EntityId, Hsla, IntoElement, MouseDownEvent, Render, Role, ScrollHandle, SharedString,
@@ -523,6 +525,22 @@ impl AppWindow {
                     sessions.show_terminal(id, window, cx);
                 }
             }),
+            Command::ToggleFocusMode => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| {
+                        let view = match tab.view() {
+                            WorkspaceView::Split => WorkspaceView::Focus,
+                            WorkspaceView::Focus => WorkspaceView::Split,
+                        };
+                        tab.set_view(view, cx);
+                    });
+                }
+            }
+            Command::ToggleBroadcast => {
+                if let Some(tab) = self.sessions.read(cx).active().cloned() {
+                    tab.update(cx, |tab, cx| tab.toggle_broadcast(window, cx));
+                }
+            }
             Command::CloseTerminal => self.sessions.update(cx, |sessions, cx| {
                 if let Some(id) = sessions.active_terminal(cx).map(TerminalPane::id) {
                     sessions.close_terminal(id, window, cx);

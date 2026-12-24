@@ -1,4 +1,5 @@
-//! The bar that holds back a risky input until the user has confirmed it.
+//! The bar that holds back what is risky for a production Host until the user has
+//! confirmed it.
 
 use std::{rc::Rc, time::Instant};
 
@@ -16,7 +17,7 @@ use crate::{app_window::leave_keyboard, key_requests::is_new, risky_input::Risk}
 actions!(
     cryterm,
     [
-        /// Sends what a bar has asked about.
+        /// Does what a bar has asked about.
         ConfirmRisky
     ]
 );
@@ -33,23 +34,27 @@ pub(crate) fn init(cx: &mut App) {
 
 type OnAnswer = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// Asks above a terminal. It has the keyboard, because the user is typing, and lets no
-/// key through to the terminal.
+/// What a bar asks about, with the names of the production Hosts that it is about.
+pub(crate) enum RiskQuestion {
+    Input(Risk, Vec<SharedString>),
+    /// Whether they take part in a Broadcast.
+    Broadcast(Vec<SharedString>),
+}
+
+/// Asks above a terminal or all of them. It has the keyboard, because the user is typing,
+/// and lets no key through to the terminal.
 pub(crate) struct RiskBar {
-    risk: Risk,
-    /// The Hosts that would get the input.
-    hosts: Vec<SharedString>,
+    question: RiskQuestion,
     on_answer: OnAnswer,
     focus: FocusHandle,
     since: Instant,
 }
 
 impl RiskBar {
-    /// Takes the keyboard. `on_answer` gets whether to send the input, and has to take the
-    /// bar away.
+    /// Takes the keyboard. `on_answer` gets whether the user has confirmed it, and has to
+    /// take the bar away.
     pub fn new(
-        risk: Risk,
-        hosts: Vec<SharedString>,
+        question: RiskQuestion,
         on_answer: impl Fn(bool, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -57,8 +62,7 @@ impl RiskBar {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            risk,
-            hosts,
+            question,
             on_answer: Rc::new(on_answer),
             focus,
             since: cx.background_executor().now(),
@@ -76,17 +80,43 @@ impl RiskBar {
 
 impl Render for RiskBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hosts = self.hosts.join(", ");
-        let title = format!("Send this to {hosts}?");
-        let more = match self.risk.more_lines {
+        let (title, shown, more_lines, rule, discard_label, confirm_label) = match &self.question {
+            RiskQuestion::Input(risk, hosts) => {
+                let hosts = hosts.join(", ");
+                (
+                    format!("Send this to {hosts}?"),
+                    risk.shown.as_slice(),
+                    risk.more_lines,
+                    risk.rule.clone(),
+                    "Discard",
+                    format!("Run on {hosts}"),
+                )
+            }
+            RiskQuestion::Broadcast(hosts) => {
+                let title = match hosts.len() {
+                    1 => "Broadcast to 1 production host?".to_owned(),
+                    count => format!("Broadcast to {count} production hosts?"),
+                };
+                let rule = "All that you type goes to them as well.".into();
+                (
+                    title,
+                    hosts.as_slice(),
+                    0,
+                    rule,
+                    "Cancel",
+                    "Broadcast".to_owned(),
+                )
+            }
+        };
+        let more = match more_lines {
             0 => None,
             1 => Some("and 1 more line".to_owned()),
             count => Some(format!("and {count} more lines")),
         };
         let mut label = vec!["Production".to_owned(), title.clone()];
-        label.extend(self.risk.shown.iter().map(|line| line.to_string()));
+        label.extend(shown.iter().map(|line| line.to_string()));
         label.extend(more.clone());
-        label.push(self.risk.rule.to_string());
+        label.push(rule.to_string());
         let answer = |confirmed| {
             let on_answer = self.on_answer.clone();
             move |window: &mut Window, cx: &mut App| on_answer(confirmed, window, cx)
@@ -94,7 +124,7 @@ impl Render for RiskBar {
         let (confirm, discard, escape) = (answer(true), answer(false), answer(false));
         let confirm_by_key = confirm.clone();
         let since = self.since;
-        let lines = self.risk.shown.iter().map(|line| {
+        let lines = shown.iter().map(|line| {
             let line = line.clone();
             div().line_clamp(3).child(line)
         });
@@ -148,7 +178,7 @@ impl Render for RiskBar {
                 div()
                     .text_size(tokens::FONT_SIZE_S)
                     .text_color(tokens::TEXT_MUTED)
-                    .child(self.risk.rule.clone()),
+                    .child(rule),
             )
             .child(
                 div()
@@ -158,13 +188,13 @@ impl Render for RiskBar {
                     .child(
                         Button::new("discard-risky")
                             .small()
-                            .label("Discard")
+                            .label(discard_label)
                             .on_click(move |_, window, cx| discard(window, cx)),
                     )
                     .child(
                         Button::new("run-risky")
                             .small()
-                            .label(format!("Run on {hosts}"))
+                            .label(confirm_label)
                             .on_click(move |_, window, cx| confirm(window, cx)),
                     )
                     .children(Kbd::binding_for_action(
