@@ -116,7 +116,7 @@ async fn asks_about_sessions_and_a_form_at_once(cx: &mut TestAppContext) {
     assert_eq!(window.dialogs(), ["Close 1 session?"]);
     assert!(window.accessibility_tree().contains(UNSAVED_HOST));
     // The form is left to ask about when the session has ended.
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Quit CryTerm?"]);
     window.click("close-sessions");
@@ -211,7 +211,7 @@ async fn says_goodbye_in_every_session_after_the_confirmation(cx: &mut TestAppCo
     window.wait_for_state(SessionState::Connected);
     window.press_close_button();
     assert_eq!(window.dialogs(), ["Close 2 sessions?"]);
-    window.tab = None;
+    window.session = None;
     window.click("close-sessions");
     assert!(!window.is_open());
     host.wait_for_log(before, "Received disconnect from", 2);
@@ -340,7 +340,7 @@ async fn counts_the_sessions_that_are_connected_now(cx: &mut TestAppContext) {
     window.look_at(2);
     window.wait_for_state(SessionState::Connected);
     assert_eq!(window.dialogs(), ["Close 2 sessions?"]);
-    window.sessions(|sessions, _, cx| sessions.tabs()[1].read(cx).disconnect());
+    window.disconnect(2);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Close 1 session?"]);
 }
@@ -352,7 +352,7 @@ async fn takes_the_question_back_when_no_session_is_left(cx: &mut TestAppContext
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
     window.press_quit();
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert!(window.dialogs().is_empty());
     assert!(window.is_open());
@@ -377,9 +377,9 @@ async fn trusts_no_host_when_the_last_session_ends(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
 
     window.look_at(1);
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
-    window.tab = None;
+    window.session = None;
     window.press("tab");
     window.press("enter");
     assert!(!window.is_open());
@@ -398,7 +398,7 @@ async fn asks_about_quitting_before_the_host_key(cx: &mut TestAppContext) {
     window.wait_for_state(SessionState::AwaitingHostKey);
     window.press_quit();
     window.look_at(1);
-    window.sessions(|sessions, _, cx| sessions.tabs()[0].read(cx).disconnect());
+    window.disconnect(1);
     window.wait_for_end(EndReason::ClosedByUser);
     assert_eq!(window.dialogs(), ["Trust this host?", "Quit CryTerm?"]);
 

@@ -8,8 +8,8 @@ use cryterm_ssh::{
     EndReason, Hop, SessionEvent, SessionEvents, SessionHandle, SessionOptions, SessionTimings,
     Stop, WindowSize,
 };
-use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent};
-use cryterm_ui::{TruncatedText, tokens};
+use cryterm_terminal::{Monitor, TerminalSize, TerminalView, TerminalViewEvent, UserInput};
+use cryterm_ui::tokens;
 use cryterm_vault::{self as vault, Host, VaultError};
 use gpui_kit::{
     App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, Focusable, Global,
@@ -117,11 +117,11 @@ impl SessionState {
     }
 }
 
-/// The user wants to connect again. Whoever owns the tab does that with
-/// [`SessionTab::reconnect`].
+/// The user wants to connect again. Whoever owns the terminal does that with
+/// [`SessionPane::reconnect`].
 pub(crate) struct ReconnectRequested;
 
-/// What a tab has only while its session is connected.
+/// What a terminal has only while its session is connected.
 struct Running {
     since: Instant,
     monitor: Entity<Monitor>,
@@ -130,14 +130,14 @@ struct Running {
 }
 
 /// A terminal that is connected to a Host.
-pub struct SessionTab {
+pub struct SessionPane {
     /// As it was when the session began. The Vault may have changed it since.
     host: Host,
     login_way: Entity<LoginWay>,
     /// Stays the same, whatever the program on the Host calls itself.
     title: SharedString,
     hosts: Entity<Hosts>,
-    /// Whether the Host was not in the Vault when the tab was opened.
+    /// Whether the Host was not in the Vault when the terminal was opened.
     is_unsaved: bool,
     timings: SessionTimings,
     state: SessionState,
@@ -146,9 +146,6 @@ pub struct SessionTab {
     /// The title that the program on the Host has set.
     program_title: Option<String>,
     terminal: Entity<TerminalView>,
-    /// Whether the terminal processes output. The input it sends meanwhile are
-    /// replies to the program, because the user acts at other times.
-    feeding: bool,
     /// `None` until the private key and the password are there.
     session: Option<Rc<SessionHandle>>,
     /// What the Host may do with the keys that are forwarded to it.
@@ -162,7 +159,7 @@ pub struct SessionTab {
     _subscriptions: [Subscription; 5],
 }
 
-impl SessionTab {
+impl SessionPane {
     /// Connects to the Host at once.
     pub fn new(
         host: Host,
@@ -178,18 +175,18 @@ impl SessionTab {
             terminal
         });
         let login_way = cx.new(|cx| LoginWay::new(hosts.clone(), None, cx));
-        let answers = cx.observe(&login_way, |tab, login_way, cx| {
-            if tab.state.needs_answer() && !login_way.read(cx).is_waiting() {
-                tab.state = SessionState::Connecting;
+        let answers = cx.observe(&login_way, |pane, login_way, cx| {
+            if pane.state.needs_answer() && !login_way.read(cx).is_waiting() {
+                pane.state = SessionState::Connecting;
             }
             cx.notify();
         });
-        let ends = cx.subscribe(&login_way, |tab, _, reason: &NoStart, cx| {
-            tab.state = (*reason).into();
+        let ends = cx.subscribe(&login_way, |pane, _, reason: &NoStart, cx| {
+            pane.state = (*reason).into();
             cx.notify();
         });
-        let vault_changes = cx.observe_in(&hosts, window, |tab, _, window, cx| {
-            tab.key_requests
+        let vault_changes = cx.observe_in(&hosts, window, |pane, _, window, cx| {
+            pane.key_requests
                 .update(cx, |requests, cx| requests.review(window, cx));
         });
         let key_requests = cx.new(|cx| {
@@ -198,8 +195,8 @@ impl SessionTab {
         });
         let request_changes = cx.observe(&key_requests, |_, _, cx| cx.notify());
         let terminal_events = cx.subscribe(&terminal, Self::handle_terminal_event);
-        cx.on_release(|tab, _| tab.disconnect()).detach();
-        let mut tab = Self {
+        cx.on_release(|pane, _| pane.disconnect()).detach();
+        let mut pane = Self {
             is_unsaved: !hosts.read(cx).is_known(host.id, cx),
             host,
             login_way,
@@ -210,7 +207,6 @@ impl SessionTab {
             locked: false,
             program_title: None,
             terminal,
-            feeding: false,
             session: None,
             key_requests,
             forwarding_refused: false,
@@ -224,8 +220,8 @@ impl SessionTab {
                 request_changes,
             ],
         };
-        tab.connect(window, cx);
-        tab
+        pane.connect(window, cx);
+        pane
     }
 
     pub fn host(&self) -> &Host {
@@ -257,13 +253,23 @@ impl SessionTab {
         (!names.is_empty()).then(|| names.join(ARROW))
     }
 
-    /// The name of the tab, by which the Sessions of a Host can be told apart.
+    /// The name of the terminal, by which the Sessions of a Host can be told apart.
     pub fn title(&self) -> SharedString {
         self.title.clone()
     }
 
     pub fn state(&self) -> SessionState {
         self.state
+    }
+
+    /// What the program on the Host calls itself, or else who has logged in where.
+    pub(crate) fn heading(&self, cx: &App) -> String {
+        let title = self.program_title.clone();
+        title.unwrap_or_else(|| format!("{}@{}", self.user(cx), self.host.address))
+    }
+
+    pub(crate) fn is_connecting(&self) -> bool {
+        self.state == SessionState::Connecting || self.state.needs_answer()
     }
 
     /// Whether a dialog above the window asks what this session has to know.
@@ -299,7 +305,7 @@ impl SessionTab {
         )
     }
 
-    /// When the session was connected, unless it is over. The tab notifies its
+    /// When the session was connected, unless it is over. The terminal notifies its
     /// observers whenever another minute has passed since then.
     pub fn connected_since(&self) -> Option<Instant> {
         self.running.as_ref().map(|running| running.since)
@@ -310,7 +316,7 @@ impl SessionTab {
         self.running.as_ref().map(|running| &running.monitor)
     }
 
-    /// Ends the session. The tab stays.
+    /// Ends the session. The terminal stays.
     pub fn disconnect(&self) {
         if let Some(session) = &self.session {
             session.close();
@@ -331,12 +337,9 @@ impl SessionTab {
         &self.terminal
     }
 
-    /// Tells the tab whether the window shows it. When it does, the terminal gets
-    /// the keyboard, unless there is a question to ask.
+    /// Tells whether the window shows the terminal. Only then may a question open a
+    /// dialog.
     pub(crate) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if shown {
-            self.terminal.focus_handle(cx).focus(window, cx);
-        }
         self.login_way
             .update(cx, |way, cx| way.set_may_ask(shown, window, cx));
     }
@@ -346,7 +349,7 @@ impl SessionTab {
         self.login_way.update(cx, |way, cx| way.review(window, cx));
     }
 
-    /// Hides the tab while the Vault is locked. A connected session goes on, but
+    /// Hides the terminal while the Vault is locked. A connected session goes on, but
     /// one that still needs the user ends without a login.
     pub(crate) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_shown(false, window, cx);
@@ -409,21 +412,21 @@ impl SessionTab {
             return;
         }
         self.state = SessionState::Connecting;
-        self.session_events = cx.spawn_in(window, async move |tab, cx| {
+        self.session_events = cx.spawn_in(window, async move |pane, cx| {
             let hops = match hops.await {
                 Ok(hops) => hops,
                 Err(reason) => {
-                    // Fails when the tab is gone.
-                    let _ = tab.update(cx, |tab, cx| {
-                        tab.state = reason.into();
+                    // Fails when the terminal is gone.
+                    let _ = pane.update(cx, |pane, cx| {
+                        pane.state = reason.into();
                         cx.notify();
                     });
                     return;
                 }
             };
-            if let Ok(Some((events, feed_time))) = tab.update(cx, |tab, cx| tab.open(hops, cx)) {
-                // Fails when the tab is gone.
-                let _ = follow(events, feed_time, tab, cx).await;
+            if let Ok(Some((events, feed_time))) = pane.update(cx, |pane, cx| pane.open(hops, cx)) {
+                // Fails when the terminal is gone.
+                let _ = follow(events, feed_time, pane, cx).await;
             }
         });
     }
@@ -492,7 +495,7 @@ impl SessionTab {
                 });
             }
             SessionEvent::Output(_) => unreachable!("goes to the terminal"),
-            // The tab has given the reason for the end itself.
+            // The terminal has given the reason for the end itself.
             SessionEvent::Ended { .. } if self.has_ended() => {}
             SessionEvent::Ended { stop, reason } => {
                 self.login_way
@@ -520,6 +523,15 @@ impl SessionTab {
             .update(cx, |way, cx| way.ask(stop, question, window, cx));
     }
 
+    /// Sends an input to the Host, in the way that the program there expects it.
+    pub(crate) fn send(&self, input: &UserInput, cx: &App) {
+        if let Some(session) = &self.session
+            && let Some(bytes) = self.terminal.read(cx).bytes_for(input, cx)
+        {
+            session.send(bytes);
+        }
+    }
+
     fn handle_terminal_event(
         &mut self,
         _: Entity<TerminalView>,
@@ -535,10 +547,11 @@ impl SessionTab {
             return;
         };
         match event {
-            TerminalViewEvent::Input(bytes) if self.feeding => session.reply(bytes.clone()),
-            TerminalViewEvent::Input(bytes) => session.send(bytes.clone()),
+            TerminalViewEvent::Scrolled(bytes) => session.send(bytes.clone()),
+            TerminalViewEvent::Reply(bytes) => session.reply(bytes.clone()),
             TerminalViewEvent::Resized(size) => session.resize(window_size(*size)),
-            TerminalViewEvent::TitleChanged(_) => {}
+            // Whoever owns the terminal decides where an input goes.
+            TerminalViewEvent::Input(_) | TerminalViewEvent::TitleChanged(_) => {}
         }
     }
 
@@ -560,15 +573,10 @@ impl From<NoStart> for SessionState {
     }
 }
 
-impl EventEmitter<ReconnectRequested> for SessionTab {}
+impl EventEmitter<ReconnectRequested> for SessionPane {}
 
-impl Render for SessionTab {
+impl Render for SessionPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self
-            .program_title
-            .clone()
-            .unwrap_or_else(|| format!("{}@{}", self.user(cx), self.host.address));
-        let connecting = self.state == SessionState::Connecting || self.state.needs_answer();
         let row = || {
             div()
                 .flex()
@@ -580,26 +588,6 @@ impl Render for SessionTab {
                 .border_color(tokens::BORDER)
         };
 
-        let bar = row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(TruncatedText::new("session-title", title)),
-            )
-            .child(
-                div()
-                    .text_color(tokens::TEXT_MUTED)
-                    .child(self.state.label()),
-            )
-            .when(connecting, |bar| {
-                bar.child(
-                    Button::new("cancel-connecting")
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|tab, _, _, cx| tab.cancel(cx))),
-                )
-            });
         let obstacle = self.hosts.read(cx).obstacle(&self.host, cx);
         let is_blocked = obstacle.is_some();
         let login_way = self.login_way.read(cx);
@@ -671,11 +659,12 @@ impl Render for SessionTab {
                 )
         });
         let forwarding_refused = self.forwarding_refused.then(|| {
-            let dismiss =
-                Button::new("dismiss-forwarding-refused").on_click(cx.listener(|tab, _, _, cx| {
-                    tab.forwarding_refused = false;
+            let dismiss = Button::new("dismiss-forwarding-refused").on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.forwarding_refused = false;
                     cx.notify();
-                }));
+                },
+            ));
             let message = "The host does not allow agent forwarding.";
             notice("forwarding-refused", message, dismiss)
         });
@@ -683,7 +672,6 @@ impl Render for SessionTab {
             .size_full()
             .flex()
             .flex_col()
-            .child(bar)
             .children(ended)
             .children(forwarding_refused)
             .child(
@@ -697,34 +685,34 @@ impl Render for SessionTab {
     }
 }
 
-/// Notifies the observers of the tab at every full minute after `since`, until
-/// the tab is gone.
+/// Notifies the observers of the terminal at every full minute after `since`, until
+/// it is gone.
 fn announce_minutes(
     since: Instant,
-) -> impl AsyncFnOnce(WeakEntity<SessionTab>, &mut AsyncApp) + 'static {
-    async move |tab, cx| {
+) -> impl AsyncFnOnce(WeakEntity<SessionPane>, &mut AsyncApp) + 'static {
+    async move |pane, cx| {
         loop {
             let executor = cx.background_executor();
             let elapsed = executor.now().duration_since(since).as_secs();
             executor.timer(Duration::from_secs(60 - elapsed % 60)).await;
-            if tab.update(cx, |_, cx| cx.notify()).is_err() {
+            if pane.update(cx, |_, cx| cx.notify()).is_err() {
                 break;
             }
         }
     }
 }
 
-/// Passes the events of a session on to its tab until one of them is gone.
+/// Passes the events of a session on to its terminal until one of them is gone.
 async fn follow(
     mut events: SessionEvents,
     feed_time: FeedTime,
-    tab: WeakEntity<SessionTab>,
+    pane: WeakEntity<SessionPane>,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
     while let Some(event) = events.next().await {
         let SessionEvent::Output(output) = event else {
-            tab.update_in(cx, |tab, window, cx| {
-                tab.handle_session_event(event, window, cx);
+            pane.update_in(cx, |pane, window, cx| {
+                pane.handle_session_event(event, window, cx);
             })?;
             continue;
         };
@@ -740,9 +728,8 @@ async fn follow(
             }
             let started = Instant::now();
             // Several pieces, because every update has a cost of its own.
-            tab.update(cx, |tab, cx| {
-                tab.feeding = true;
-                tab.terminal.update(cx, |terminal, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.terminal.update(cx, |terminal, cx| {
                     for piece in pieces.by_ref().take(FEED_STEP) {
                         terminal.feed(piece, cx);
                         if *busy + started.elapsed() >= FEED_BUDGET {
@@ -751,8 +738,6 @@ async fn follow(
                     }
                 });
             })?;
-            // By now the tab has got the events of the terminal.
-            tab.update(cx, |tab, _| tab.feeding = false)?;
             *busy += started.elapsed();
         }
     }

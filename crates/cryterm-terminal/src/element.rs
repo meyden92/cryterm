@@ -48,7 +48,7 @@ impl TerminalElement {
     }
 }
 
-fn terminal_font(cx: &App) -> Font {
+pub(crate) fn terminal_font(cx: &App) -> Font {
     Font {
         features: FontFeatures::disable_ligatures(),
         ..font(cx.theme().mono_font_family.clone())
@@ -56,7 +56,7 @@ fn terminal_font(cx: &App) -> Font {
 }
 
 /// The size of a cell, in whole pixels of the screen so that neighbors touch.
-fn cell_size(font: &Font, window: &Window) -> Size<Pixels> {
+pub(crate) fn cell_size(font: &Font, window: &Window) -> Size<Pixels> {
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(font);
     let width = text_system.em_layout_width(font_id, FONT_SIZE);

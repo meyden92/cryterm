@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use cryterm_terminal::{Copy, Monitor, MonitorElement, Paste, TerminalView, TerminalViewEvent};
+use cryterm_terminal::{
+    Copy, Monitor, MonitorElement, Paste, TerminalSize, TerminalView, TerminalViewEvent, UserInput,
+};
 use cryterm_ui::tokens;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
@@ -21,6 +23,8 @@ struct Fixture {
     window: AnyWindowHandle,
     view: Entity<TerminalView>,
     events: Rc<RefCell<Vec<TerminalViewEvent>>>,
+    /// What a program gets for the events, as its terminal is when they arrive.
+    bytes: Rc<RefCell<Vec<u8>>>,
 }
 
 impl Fixture {
@@ -50,10 +54,21 @@ impl Fixture {
         cx: &mut TestAppContext,
     ) -> Self {
         let events = Rc::new(RefCell::new(Vec::new()));
+        let bytes = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
-            let events = events.clone();
-            cx.subscribe(&view, move |_, event: &TerminalViewEvent, _| {
-                events.borrow_mut().push(event.clone())
+            let (events, sent) = (events.clone(), bytes.clone());
+            cx.subscribe(&view, move |view, event: &TerminalViewEvent, cx| {
+                events.borrow_mut().push(event.clone());
+                sent.borrow_mut().extend(match event {
+                    TerminalViewEvent::Input(input) => view
+                        .read(cx)
+                        .bytes_for(input, cx)
+                        .expect("input is only reported when there are bytes for it"),
+                    TerminalViewEvent::Scrolled(bytes) | TerminalViewEvent::Reply(bytes) => {
+                        bytes.clone()
+                    }
+                    _ => Vec::new(),
+                });
             })
             .detach();
         });
@@ -61,6 +76,7 @@ impl Fixture {
             window,
             view,
             events,
+            bytes,
         };
         // One logical pixel per screen pixel keeps the numbers below whole.
         cx.simulate_window_scale_factor_change(window, 1.);
@@ -107,16 +123,12 @@ impl Fixture {
 
     /// Everything the view has sent since the last call, joined.
     fn sent(&self) -> String {
-        let bytes = self
-            .events
-            .take()
-            .into_iter()
-            .flat_map(|event| match event {
-                TerminalViewEvent::Input(bytes) => bytes,
-                other => panic!("expected input, got {other:?}"),
-            })
-            .collect();
-        String::from_utf8(bytes).expect("the input is UTF-8")
+        for event in self.events.take() {
+            if let TerminalViewEvent::Resized(_) | TerminalViewEvent::TitleChanged(_) = event {
+                panic!("expected input, got {event:?}");
+            }
+        }
+        String::from_utf8(self.bytes.take()).expect("the input is UTF-8")
     }
 
     fn assert_keys(&self, keys: &[(&'static str, &str)], cx: &mut TestAppContext) {
@@ -520,13 +532,112 @@ async fn passes_on_replies_and_titles(cx: &mut TestAppContext) {
     assert_eq!(
         terminal.events.take(),
         [
-            TerminalViewEvent::Input(b"\x1b[1;6R".to_vec()),
+            TerminalViewEvent::Reply(b"\x1b[1;6R".to_vec()),
             TerminalViewEvent::TitleChanged(Some("vim".into())),
             TerminalViewEvent::TitleChanged(None),
         ]
     );
     let text = terminal.view.read_with(cx, |view, _| view.screen_text());
     assert!(text.starts_with("hello\n"));
+}
+
+/// Another terminal than the one that has reported the input.
+#[gpui_kit::test]
+async fn translates_the_same_input_for_the_program_in_each_terminal(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let other = terminal.update(cx, |_, window, cx| {
+        cx.new(|cx| TerminalView::new(window, cx))
+    });
+    other.update(cx, |view, cx| view.feed(b"\x1b[?1h\x1b[?2004h", cx));
+    cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".into()));
+    terminal.press("up", cx);
+    compose(&terminal, cx, |input, cx| input.commit_text("ê", cx));
+    terminal.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(Paste), cx)
+    });
+    cx.run_until_parked();
+
+    let inputs: Vec<UserInput> = terminal
+        .events
+        .take()
+        .into_iter()
+        .map(|event| match event {
+            TerminalViewEvent::Input(input) => input,
+            other => panic!("expected input, got {other:?}"),
+        })
+        .collect();
+    let bytes_in = |view: &Entity<TerminalView>| -> Vec<String> {
+        view.read_with(cx, |view, cx| {
+            let bytes = inputs.iter().filter_map(|input| view.bytes_for(input, cx));
+            bytes
+                .map(|bytes| String::from_utf8(bytes).expect("the bytes are UTF-8"))
+                .collect()
+        })
+    };
+    assert_eq!(bytes_in(&terminal.view), ["\x1b[A", "ê", "one\rtwo"]);
+    assert_eq!(
+        bytes_in(&other),
+        ["\x1bOA", "ê", "\x1b[200~one\rtwo\x1b[201~"]
+    );
+}
+
+/// `{:?}` of an event may end up in a log.
+#[gpui_kit::test]
+async fn keeps_what_was_entered_out_of_debug_output(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    compose(&terminal, cx, |input, cx| input.commit_text("hunter2", cx));
+    let events = terminal.events.take();
+    assert_eq!(format!("{events:?}"), "[Input(Text)]");
+}
+
+#[gpui_kit::test]
+async fn shows_an_earlier_history_without_any_event(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let history = "one\x1b]2;title\x07\x1b]52;c;aGk=\x07\x1b]52;c;?\x07\x1b[c\x1b[6n\
+                   \x1b]11;?\x07\x1b[?1h\x1b[?2004h\r\ntwo";
+    terminal
+        .view
+        .update(cx, |view, cx| view.show_history(history.as_bytes(), cx));
+    terminal.feed("$", cx);
+    terminal.settle(cx);
+    assert_eq!(*terminal.events.borrow(), []);
+    assert_eq!(clipboard(cx), "");
+    let text = terminal.view.read_with(cx, |view, _| view.screen_text());
+    assert!(text.starts_with("one\ntwo\n$\n"));
+    // Its modes ended with it.
+    terminal.assert_keys(&[("up", "\x1b[A")], cx);
+}
+
+#[gpui_kit::test]
+async fn sizes_a_terminal_that_is_not_drawn_like_one_that_is(cx: &mut TestAppContext) {
+    let terminal = Fixture::open(cx).await;
+    let drawn = terminal.view.read_with(cx, |view, _| view.size());
+    let hidden = terminal.update(cx, |_, window, cx| {
+        cx.new(|cx| TerminalView::new(window, cx))
+    });
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let seen = sizes.clone();
+    terminal.update(cx, |_, window, cx| {
+        cx.subscribe(&hidden, move |_, event: &TerminalViewEvent, _| {
+            seen.borrow_mut().push(event.clone())
+        })
+        .detach();
+        hidden.update(cx, |view, cx| {
+            let area = size(px(800.), px(600.));
+            assert_eq!(view.size_in(area, window, cx), drawn);
+            let smaller = TerminalSize {
+                columns: 30,
+                ..drawn
+            };
+            view.set_size(smaller, cx);
+            view.set_size(drawn, cx);
+            assert_eq!(view.size(), drawn);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(*sizes.borrow(), [], "still changing");
+    terminal.settle(cx);
+    assert_eq!(*sizes.borrow(), [TerminalViewEvent::Resized(drawn)]);
 }
 
 #[gpui_kit::test]
@@ -1389,6 +1500,7 @@ async fn monitor_collects_quick_changes_into_one_picture(cx: &mut TestAppContext
         window,
         view: terminal.view.clone(),
         events: Rc::default(),
+        bytes: Rc::default(),
     };
     let shown = |color, cx: &mut TestAppContext| !filled(&monitor, color, cx).is_empty();
     terminal.settle(cx);

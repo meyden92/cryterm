@@ -15,7 +15,7 @@ use alacritty_terminal::{
 };
 
 use crate::{
-    colors,
+    colors, history,
     limits::{LimitedTerm, OscLimit, disable_alternate_scroll},
 };
 
@@ -191,6 +191,40 @@ impl Terminal {
     /// The selected text. A line that wraps stays one line.
     pub fn selected_text(&self) -> Option<String> {
         let SelectionRange { start, end, .. } = self.selection_range()?;
+        let text = self.text_between(start, end);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The line with the cursor from its start to its last character, also if it
+    /// wraps. Full screen programs have no such line, so there is none on the
+    /// alternate screen.
+    pub fn command_line(&self) -> Option<String> {
+        if self.on_alternate_screen() {
+            return None;
+        }
+        let cursor = self.term.grid().cursor.point.line;
+        let first = (self.term.topmost_line().0..cursor.0)
+            .rev()
+            .map(Line)
+            .take_while(|&line| self.wraps(line))
+            .last()
+            .unwrap_or(cursor);
+        let last = (cursor.0..self.term.bottommost_line().0)
+            .map(Line)
+            .find(|&line| !self.wraps(line))
+            .unwrap_or(self.term.bottommost_line());
+        let start = Point::new(first, Column(0));
+        Some(self.text_between(start, Point::new(last, self.term.last_column())))
+    }
+
+    /// Whether the text of a line goes on in the next one.
+    fn wraps(&self, line: Line) -> bool {
+        self.term.grid()[line][self.term.last_column()]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    fn text_between(&self, start: Point, end: Point) -> String {
         let last_column = self.term.last_column();
         let mut text = String::new();
         for line in (start.line.0..=end.line.0).map(Line) {
@@ -205,14 +239,39 @@ impl Terminal {
                 last_column
             };
             text += &self.line_text(line, first, last);
-            let wraps = self.term.grid()[line][last_column]
-                .flags
-                .contains(Flags::WRAPLINE);
-            if line != end.line && !wraps {
+            if line != end.line && !self.wraps(line) {
                 text.push('\n');
             }
         }
-        (!text.is_empty()).then_some(text)
+        text
+    }
+
+    /// The lines on the main screen and above it, for [`Terminal::show_history`].
+    /// It is UTF-8 with sequences for colors and text attributes, at most 4 MiB.
+    ///
+    /// The terminal is the same afterwards. It only has to be mutable because
+    /// `Term` cannot read the main screen while the alternate one is shown.
+    pub fn history(&mut self) -> Vec<u8> {
+        if !self.on_alternate_screen() {
+            return history::history(self.term.grid());
+        }
+        // `swap_alt` empties the alternate screen on the way back.
+        let mut alternate_grid = self.term.grid().clone();
+        let selection = self.term.selection.take();
+        self.term.swap_alt();
+        let history = history::history(self.term.grid());
+        self.term.swap_alt();
+        mem::swap(self.term.grid_mut(), &mut alternate_grid);
+        self.term.selection = selection;
+        history
+    }
+
+    /// Shows what [`Terminal::history`] returned, however many columns the
+    /// terminal had then. The output of a program goes on below it.
+    pub fn show_history(&mut self, history: &[u8]) {
+        // Nobody waits for the replies any more, and the title was another one.
+        self.feed(history);
+        self.restart();
     }
 
     /// The text between two columns, without the empty cells at the end.
@@ -584,6 +643,32 @@ mod tests {
         assert_eq!(struck, expected(|style| style.strikethrough = true));
         assert_eq!(hidden, expected(|style| style.hidden = true));
         assert_eq!(plain.underline, None);
+    }
+
+    /// The palette may be another one by then, so its colors must stay numbers.
+    #[test]
+    fn an_earlier_history_keeps_its_colors_and_attributes() {
+        let output = "a\x1b[1;31mb\x1b[0;2;3;94mc\x1b[0;4;38;5;208md\x1b[0;4:3;58;2;1;2;3me\
+                      \x1b[0;7;9;48;2;4;5;6mf\x1b[0;8;42mg\x1b[0;4:2;58;5;3mh\x1b[0;4:4mi\
+                      \x1b[0;4:5mj\x1b[0;103m  \x1b[mk\x1b[31;1mlonger than the line";
+        let size = TerminalSize {
+            columns: 20,
+            rows: 4,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let mut old = Terminal::new(size);
+        old.feed(output.as_bytes());
+        let mut new = Terminal::new(size);
+        new.show_history(&old.history());
+        let look = |terminal: &Terminal| -> Vec<_> {
+            let row = |line| &terminal.term.grid()[Line(line)];
+            (0..4)
+                .flat_map(|line| (0..20).map(move |column| &row(line)[Column(column)]))
+                .map(|cell| (cell.c, cell.fg, cell.bg, cell.flags, cell.underline_color()))
+                .collect()
+        };
+        assert_eq!(look(&new), look(&old));
     }
 
     #[test]

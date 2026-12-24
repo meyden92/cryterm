@@ -313,8 +313,9 @@ async fn leaves_the_keyboard_to_the_terminal_until_another_tab_is_shown(cx: &mut
     for (bar, tab) in [("window-tabs", 0_usize), ("vault-tab", 0)] {
         window.update(|window, cx| {
             let from = window.within(bar).find(tab).bounds().center();
-            let terminal = window.find("terminal").bounds().center();
-            window.drag(from, terminal, cx);
+            // On a terminal, it would divide the tab.
+            let nowhere = window.find("side-panel").bounds().center();
+            window.drag(from, nowhere, cx);
         });
         assert_eq!(window.terminal_focused(), Some(true), "dragged in {bar}");
         window.update(|window, cx| window.within(bar).right_click(tab, cx));

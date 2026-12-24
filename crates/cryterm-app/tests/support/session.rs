@@ -10,17 +10,17 @@ use std::{
 };
 
 use cryterm_app::{
-    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionState, SessionTab, Sessions,
+    AppWindow, AutoLocker, QuickUnlocker, SecretClipboard, SessionPane, SessionState, Sessions,
     StoredKeys, SuggestedSshConfig, VaultPhase, VaultState,
 };
 use cryterm_ssh::EndReason;
 use cryterm_terminal::TerminalSize;
 use cryterm_vault::{Contents, Host, HostLogin, KdfCost, Password, Vault};
 use gpui_kit::{
-    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations,
+    App, AppContext, BorrowAppContext, Bounds, ClipboardItem, Context, Decorations, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, InputEvent, KeyDownEvent, KeyUpEvent,
     Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInfo, PlatformTarget, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
+    PlatformInfo, PlatformTarget, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
     VisualTestContext, WindowHandle,
     base::Root,
     component::WindowExt,
@@ -45,12 +45,15 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+/// A shortcut on macOS, and the one on the other systems.
+pub type Keys<'a> = (&'a str, &'a str);
+
 /// The main window with a session, unless it was opened without one.
 pub struct Window<'a> {
     cx: &'a mut TestAppContext,
     pub handle: WindowHandle<Root>,
-    /// The tab that the driver looks at, whether it is shown or not.
-    pub tab: Option<Entity<SessionTab>>,
+    /// The Session that the driver looks at, whether its tab is shown or not.
+    pub session: Option<Entity<SessionPane>>,
     /// Takes the place of the real one for secrets.
     pub clipboard: TestClipboard,
     /// Takes the place of `~/.ssh`. Empty at first.
@@ -129,7 +132,7 @@ impl<'a> Window<'a> {
         let mut window = Self {
             cx,
             handle,
-            tab: None,
+            session: None,
             clipboard,
             ssh_dir,
             _data_dir: None,
@@ -310,8 +313,8 @@ impl<'a> Window<'a> {
     /// The window only gets to know that the key is let go.
     pub fn compose(&mut self, key: &'static str, text: &str) {
         let terminal = self
-            .tab()
-            .read_with(self.cx, |tab, _| tab.terminal().clone());
+            .session()
+            .read_with(self.cx, |session, _| session.terminal().clone());
         self.draw();
         self.update(|window, cx| {
             let handler = ElementInputHandler::new(Bounds::default(), terminal);
@@ -333,8 +336,8 @@ impl<'a> Window<'a> {
     /// the system, which still knows the terminal.
     pub fn press_lock_and_type_on(&mut self, text: &'static str) {
         let terminal = self
-            .tab()
-            .read_with(self.cx, |tab, _| tab.terminal().clone());
+            .session()
+            .read_with(self.cx, |session, _| session.terminal().clone());
         self.draw();
         let os = self.update(|_, cx| cx.platform_info().os);
         let key_down = |keys: &str| KeyDownEvent {
@@ -358,17 +361,17 @@ impl<'a> Window<'a> {
     /// whether a dialog is open and whether its terminal takes input.
     pub fn lock_and_watch_the_tab(&mut self) -> Rc<RefCell<Vec<(SessionState, bool, bool)>>> {
         let news = Rc::new(RefCell::new(Vec::new()));
-        let tab = self.tab();
+        let session = self.session();
         self.vault(|vault, cx| vault.lock(cx));
         self.update(|window, cx| {
             let news = news.clone();
             window
-                .observe(&tab, cx, move |tab, window, cx| {
+                .observe(&session, cx, move |session, window, cx| {
                     let has_dialog = window.has_active_dialog(cx);
-                    let terminal = tab.read(cx).terminal().clone();
+                    let terminal = session.read(cx).terminal().clone();
                     let takes_input =
                         terminal.update(cx, |terminal, cx| terminal.accepts_text_input(window, cx));
-                    let state = tab.read(cx).state();
+                    let state = session.read(cx).state();
                     news.borrow_mut().push((state, has_dialog, takes_input));
                 })
                 .detach();
@@ -600,6 +603,88 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Moves the pointer with the dragged tab to this place.
+    pub fn move_dragged(&mut self, position: Point<Pixels>) {
+        self.dispatch(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        });
+    }
+
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.draw();
+        self.update(|window, cx| window.drag(from, to, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn bounds(&mut self, id: &'static str) -> Bounds<Pixels> {
+        self.draw();
+        self.update(|window, _| window.find(id).bounds())
+    }
+
+    /// The terminals of the shown tab with their names and places.
+    pub fn panes(&mut self) -> Vec<(String, Bounds<Pixels>)> {
+        let panes = self.pane_elements().into_iter();
+        panes
+            .map(|pane| (pane.label().unwrap().to_owned(), pane.bounds()))
+            .collect()
+    }
+
+    fn pane_elements(&mut self) -> Vec<ElementSnapshot> {
+        let mut groups = self.elements(Role::Group);
+        groups.retain(|group| {
+            let id = group.path().last().unwrap().to_string();
+            id.starts_with("terminal-pane")
+        });
+        groups
+    }
+
+    fn pane_id(&mut self, name: &str) -> ElementId {
+        let panes = self.pane_elements();
+        let mut panes = panes.iter();
+        let pane = panes.find(|pane| pane.label() == Some(name));
+        let pane = pane.unwrap_or_else(|| panic!("no terminal of {name}"));
+        pane.path().last().unwrap().clone()
+    }
+
+    pub fn active_pane(&mut self) -> String {
+        self.sessions(|sessions, _, cx| {
+            let terminal = sessions.active_terminal(cx).expect("a tab is shown");
+            terminal.title(cx).to_string()
+        })
+    }
+
+    pub fn click_pane(&mut self, name: &str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| window.within(id).click("terminal", cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks an element of this terminal.
+    pub fn click_in_pane(&mut self, name: &str, element: &'static str) {
+        let id = self.pane_id(name);
+        self.update(|window, cx| window.within(id).click(element, cx));
+        self.cx.run_until_parked();
+    }
+
+    pub fn choose_in_menu(&mut self, title: &str) {
+        let items = self.elements(Role::MenuItem);
+        let item = items.iter().find(|item| item.label() == Some(title));
+        let item = item.unwrap_or_else(|| panic!("no {title} in {items:?}"));
+        let id = item.path().last().unwrap().clone();
+        self.update(|window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Makes the driver look at this terminal of the shown tab.
+    pub fn look_at_pane(&mut self, index: usize) {
+        self.session = self.sessions(|sessions, _, cx| {
+            let tab = sessions.active()?.read(cx);
+            tab.terminals().nth(index)?.session().cloned()
+        });
+    }
+
     /// Scrolls sideways over the tab at this position.
     pub fn scroll_tabs(&mut self, position: usize, distance: f32) {
         let (bar, tab) = tab_ids(position);
@@ -639,14 +724,27 @@ impl<'a> Window<'a> {
         self.update(|window, _| window.within(bar).find(tab).bounds())
     }
 
-    /// Makes the driver look at the tab at this position, without showing it.
+    /// Makes the driver look at the active terminal of the tab at this position,
+    /// without showing it.
     pub fn look_at(&mut self, position: usize) {
-        self.tab = self.sessions(|sessions, _, _| sessions.tabs().get(position - 1).cloned());
+        self.session = self.sessions(|sessions, _, cx| {
+            let tab = sessions.tabs().get(position - 1)?.read(cx);
+            tab.active().session().cloned()
+        });
     }
 
-    /// Makes the driver look at the tab that is shown.
+    /// Makes the driver look at the active terminal.
     pub fn look_at_shown(&mut self) {
-        self.tab = self.sessions(|sessions, _, _| sessions.active().cloned());
+        self.session =
+            self.sessions(|sessions, _, cx| sessions.active_terminal(cx)?.session().cloned());
+    }
+
+    /// Ends the Session in the active terminal of the tab at this position.
+    pub fn disconnect(&mut self, position: usize) {
+        self.sessions(|sessions, _, cx| {
+            let tab = sessions.tabs()[position - 1].read(cx);
+            tab.active().session().unwrap().read(cx).disconnect();
+        });
     }
 
     pub fn click_area(&mut self, name: &str) {
@@ -722,7 +820,10 @@ impl<'a> Window<'a> {
         let started = Instant::now();
         while !condition(self) {
             if started.elapsed() >= limit {
-                let session = self.tab.is_some().then(|| (self.state(), self.screen()));
+                let session = self
+                    .session
+                    .is_some()
+                    .then(|| (self.state(), self.screen()));
                 panic!("waited in vain until {what}; session: {session:?}");
             }
             thread::sleep(POLL_INTERVAL);
@@ -745,22 +846,24 @@ impl<'a> Window<'a> {
     }
 
     #[track_caller]
-    fn tab(&self) -> Entity<SessionTab> {
-        self.tab.clone().expect("a session tab")
+    fn session(&self) -> Entity<SessionPane> {
+        self.session.clone().expect("a session")
     }
 
     pub fn state(&mut self) -> SessionState {
-        self.tab().read_with(self.cx, |tab, _| tab.state())
+        self.session()
+            .read_with(self.cx, |session, _| session.state())
     }
 
     pub fn screen(&mut self) -> String {
-        self.tab()
-            .read_with(self.cx, |tab, cx| tab.terminal().read(cx).screen_text())
+        self.session().read_with(self.cx, |session, cx| {
+            session.terminal().read(cx).screen_text()
+        })
     }
 
     pub fn size(&mut self) -> TerminalSize {
-        self.tab()
-            .read_with(self.cx, |tab, cx| tab.terminal().read(cx).size())
+        self.session()
+            .read_with(self.cx, |session, cx| session.terminal().read(cx).size())
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {
@@ -808,7 +911,16 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
-    fn press_shortcut(&mut self, letter: &str) {
+    /// Presses a shortcut that has nothing in common on the systems.
+    pub fn press_keys(&mut self, (mac, other): Keys) {
+        let keys = match self.update(|_, cx| cx.platform_info().os) {
+            OperatingSystem::Mac => mac,
+            _ => other,
+        };
+        self.press(keys);
+    }
+
+    pub fn press_shortcut(&mut self, letter: &str) {
         let keys = self.shortcut(letter);
         self.press(&keys);
     }
@@ -836,8 +948,8 @@ impl<'a> Window<'a> {
             prefer_character_input: true,
         };
         let terminal = self
-            .tab()
-            .read_with(self.cx, |tab, _| tab.terminal().clone());
+            .session()
+            .read_with(self.cx, |session, _| session.terminal().clone());
         self.draw();
         self.update(|window, cx| {
             let result = window.dispatch_event(event.to_platform_input(), cx);
@@ -933,10 +1045,14 @@ impl<'a> Window<'a> {
         })
     }
 
-    /// Whether the terminal has the keyboard, or `None` when none is shown.
+    /// Whether a terminal has the keyboard, or `None` when none is shown.
     pub fn terminal_focused(&mut self) -> Option<bool> {
         self.draw();
-        self.update(|window, _| window.try_find("terminal")?.focused())
+        self.update(|window, _| {
+            let terminals = window.find_all("terminal");
+            let focused = terminals.iter().any(|it| it.focused() == Some(true));
+            (!terminals.is_empty()).then_some(focused)
+        })
     }
 
     pub fn navigation_focused(&mut self) -> bool {
@@ -1123,7 +1239,7 @@ impl<'a> Window<'a> {
     /// The window is gone before anything in the background gets its turn, and
     /// the app ends with it.
     pub fn close_and_quit(mut self) {
-        self.tab = None;
+        self.session = None;
         self.update(|window, _| window.remove_window());
         self.cx.quit();
     }
@@ -1133,12 +1249,12 @@ impl<'a> Window<'a> {
         let Self {
             cx,
             handle,
-            tab,
+            session,
             clipboard: _,
             ssh_dir: _ssh_dir,
             _data_dir,
         } = self;
-        drop(tab);
+        drop(session);
         cx.update_window(handle.into(), |_, window, _| window.remove_window())
             .expect("the main window is open");
         cx.run_until_parked();

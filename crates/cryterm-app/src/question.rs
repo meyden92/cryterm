@@ -60,7 +60,7 @@ pub(crate) fn ask_with_alternative(
     // Whatever closes it lies in this dialog, so it is the topmost one.
     let close = move |window: &mut Window, cx: &mut App| {
         window.close_dialog(cx);
-        sessions.update(cx, |sessions, cx| sessions.review_question(window, cx));
+        sessions.update(cx, |sessions, cx| sessions.review_questions(window, cx));
     };
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (enter, escape, cancel) = (close.clone(), close.clone(), close.clone());

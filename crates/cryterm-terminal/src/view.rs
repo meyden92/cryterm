@@ -1,4 +1,4 @@
-use std::{ops::Range, time::Duration};
+use std::{fmt, ops::Range, time::Duration};
 
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use gpui_kit::{
@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::{
     Terminal, TerminalEvent, TerminalSize,
-    element::TerminalElement,
+    element::{TerminalElement, cell_size, terminal_font},
     keys::{
         Copy, INPUT_KEY_CONTEXT, KEY_CONTEXT, Paste, bind_keys, key_bytes, pages_to_scroll,
         wheel_bytes,
@@ -24,11 +24,37 @@ const RESIZE_INTERVAL: Duration = Duration::from_millis(50);
 /// How often the view scrolls while the pointer selects beyond its edge.
 const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// What the user has entered. Which bytes stand for it depends on the program that
+/// gets it, see [`TerminalView::bytes_for`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum UserInput {
+    Key(KeyDownEvent),
+    /// Text of the keyboard layout or an input method.
+    Text(String),
+    /// Text of the clipboard, with everything it contains.
+    Paste(String),
+}
+
+/// Leaves out what was entered, because it can be a password.
+impl fmt::Debug for UserInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Key(_) => "Key",
+            Self::Text(_) => "Text",
+            Self::Paste(_) => "Paste",
+        })
+    }
+}
+
 /// What the view asks of its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalViewEvent {
-    /// Bytes to send to the program, typed by the user or as a reply.
-    Input(Vec<u8>),
+    /// The user has entered something that the program gets bytes for.
+    Input(UserInput),
+    /// The cursor keys that stand for turning the wheel over this terminal.
+    Scrolled(Vec<u8>),
+    /// What the terminal answers to the program.
+    Reply(Vec<u8>),
     /// The size the program has to be told.
     Resized(TerminalSize),
     /// The new title, or `None` when the program has reset it.
@@ -105,7 +131,7 @@ impl TerminalView {
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         for event in self.terminal.feed(bytes) {
             match event {
-                TerminalEvent::Reply(bytes) => cx.emit(TerminalViewEvent::Input(bytes)),
+                TerminalEvent::Reply(bytes) => cx.emit(TerminalViewEvent::Reply(bytes)),
                 TerminalEvent::TitleChanged(title) => {
                     cx.emit(TerminalViewEvent::TitleChanged(title))
                 }
@@ -128,6 +154,19 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// What the program in this terminal expects for `input`, if anything.
+    pub fn bytes_for(&self, input: &UserInput, cx: &App) -> Option<Vec<u8>> {
+        let bytes = match input {
+            UserInput::Key(event) => {
+                let os = cx.platform_info().os;
+                key_bytes(event, self.terminal.application_cursor_keys(), os)?
+            }
+            UserInput::Text(text) => text.as_bytes().to_vec(),
+            UserInput::Paste(text) => self.terminal.paste_bytes(text),
+        };
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
     /// The size of the terminal, which may be ahead of the last
     /// [`TerminalViewEvent::Resized`].
     pub fn size(&self) -> TerminalSize {
@@ -143,6 +182,38 @@ impl TerminalView {
     /// The visible lines, separated by `\n`, without spaces at their ends.
     pub fn screen_text(&self) -> String {
         self.terminal.screen_text()
+    }
+
+    /// The line with the cursor, see [`Terminal::command_line`].
+    pub fn command_line(&self) -> Option<String> {
+        self.terminal.command_line()
+    }
+
+    /// The lines on the main screen and above it, see [`Terminal::history`].
+    pub fn history(&mut self) -> Vec<u8> {
+        self.terminal.history()
+    }
+
+    /// Shows the history of an earlier terminal, see [`Terminal::show_history`].
+    /// Nothing in it causes an event.
+    pub fn show_history(&mut self, history: &[u8], cx: &mut Context<Self>) {
+        self.terminal.show_history(history);
+        cx.notify();
+    }
+
+    /// The cell with the cursor in the window, unless the user has scrolled it away.
+    pub fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
+        let cursor = self.terminal.cursor_position()?;
+        let origin = self.origin + self.offset_of(cursor.line, cursor.column);
+        Some(Bounds::new(origin, self.cell_size))
+    }
+
+    /// Where the cell lies in the terminal.
+    fn offset_of(&self, line: usize, column: usize) -> Point<Pixels> {
+        point(
+            self.cell_size.width * column as f32,
+            self.cell_size.height * line as f32,
+        )
     }
 
     pub(crate) fn terminal(&self) -> &Terminal {
@@ -162,17 +233,18 @@ impl TerminalView {
     ) {
         self.origin = area.origin;
         self.cell_size = cell_size;
-        // The tolerance keeps a cell that fits exactly despite rounding.
-        let cells = |length: Pixels, cell: Pixels| (length / cell + 0.01) as u16;
-        let mut size = TerminalSize {
-            columns: cells(area.size.width, cell_size.width),
-            rows: cells(area.size.height, cell_size.height),
-            pixel_width: 0,
-            pixel_height: 0,
-        }
-        .at_least_minimum();
-        size.pixel_width = f32::from(cell_size.width * f32::from(size.columns)) as u16;
-        size.pixel_height = f32::from(cell_size.height * f32::from(size.rows)) as u16;
+        self.set_size(size_of(area.size, cell_size), cx);
+    }
+
+    /// The rows and columns this terminal would have in an area of that size.
+    pub fn size_in(&self, area: Size<Pixels>, window: &Window, cx: &App) -> TerminalSize {
+        size_of(area, cell_size(&terminal_font(cx), window))
+    }
+
+    /// Changes the size of a terminal that is not drawn. One that is drawn takes
+    /// its size from its place in the window.
+    pub fn set_size(&mut self, size: TerminalSize, cx: &mut Context<Self>) {
+        let size = size.at_least_minimum();
         if size == self.terminal.size() {
             return;
         }
@@ -208,10 +280,11 @@ impl TerminalView {
         if !self.input_enabled {
             return;
         }
-        let os = cx.platform_info().os;
-        if let Some(bytes) = key_bytes(event, self.terminal.application_cursor_keys(), os) {
+        let input = UserInput::Key(event.clone());
+        // Any other key is left to the platform.
+        if self.bytes_for(&input, cx).is_some() {
             cx.stop_propagation();
-            self.send_input(bytes, cx);
+            self.send_input(input, cx);
         }
     }
 
@@ -235,8 +308,11 @@ impl TerminalView {
             return;
         }
         if self.terminal.wheel_sends_cursor_keys() {
-            let bytes = wheel_bytes(lines, self.terminal.application_cursor_keys());
-            self.send_input(bytes, cx);
+            if self.input_enabled {
+                self.prepare_for_input(cx);
+                let bytes = wheel_bytes(lines, self.terminal.application_cursor_keys());
+                cx.emit(TerminalViewEvent::Scrolled(bytes));
+            }
         } else {
             self.scroll(lines, cx);
         }
@@ -345,7 +421,7 @@ impl TerminalView {
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.send_input(self.terminal.paste_bytes(&text), cx);
+            self.send_input(UserInput::Paste(text), cx);
         }
     }
 
@@ -355,11 +431,11 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Sends what the user has entered.
-    fn send_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if self.input_enabled && !bytes.is_empty() {
+    /// Passes on what the user has entered.
+    fn send_input(&mut self, input: UserInput, cx: &mut Context<Self>) {
+        if self.input_enabled && self.bytes_for(&input, cx).is_some() {
             self.prepare_for_input(cx);
-            cx.emit(TerminalViewEvent::Input(bytes));
+            cx.emit(TerminalViewEvent::Input(input));
         }
     }
 
@@ -369,6 +445,22 @@ impl TerminalView {
         self.terminal.scroll_to_end();
         cx.notify();
     }
+}
+
+/// How many cells fit into an area, and how many pixels they cover.
+fn size_of(area: Size<Pixels>, cell_size: Size<Pixels>) -> TerminalSize {
+    // The tolerance keeps a cell that fits exactly despite rounding.
+    let cells = |length: Pixels, cell: Pixels| (length / cell + 0.01) as u16;
+    let mut size = TerminalSize {
+        columns: cells(area.width, cell_size.width),
+        rows: cells(area.height, cell_size.height),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+    .at_least_minimum();
+    size.pixel_width = f32::from(cell_size.width * f32::from(size.columns)) as u16;
+    size.pixel_height = f32::from(cell_size.height * f32::from(size.rows)) as u16;
+    size
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -445,7 +537,7 @@ impl EntityInputHandler for TerminalView {
     /// Ends the composition and accepts its text.
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.marked_text.take() {
-            self.send_input(text.into_bytes(), cx);
+            self.send_input(UserInput::Text(text), cx);
             cx.notify();
         }
     }
@@ -458,7 +550,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.marked_text = None;
-        self.send_input(text.as_bytes().to_vec(), cx);
+        self.send_input(UserInput::Text(text.to_owned()), cx);
         cx.notify();
     }
 
@@ -486,11 +578,7 @@ impl EntityInputHandler for TerminalView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let cursor = self.terminal.cursor_position()?;
-        let column = cursor.column + range.start;
-        let offset = point(
-            self.cell_size.width * column as f32,
-            self.cell_size.height * cursor.line as f32,
-        );
+        let offset = self.offset_of(cursor.line, cursor.column + range.start);
         Some(Bounds::new(element_bounds.origin + offset, self.cell_size))
     }
 

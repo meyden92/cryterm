@@ -1,10 +1,10 @@
-use cryterm_vault::{HostId, IdentityId, KeyId};
+use cryterm_vault::{HostId, IdentityId, KeyId, Side};
 use gpui_kit::{
     Action, App, AppContext, EntityId, KeyBinding, Keystroke, Menu, MenuItem, OperatingSystem,
     assets::IconName, base::Root,
 };
 
-use crate::{AppWindow, QuickTarget};
+use crate::{AppWindow, PaneTarget, QuickTarget, TerminalPane};
 
 /// What the user can do from everywhere in the app.
 #[derive(Clone, PartialEq)]
@@ -20,6 +20,17 @@ pub enum Command {
     ImportHosts,
     /// Gives the keyboard to the question whether the Host may use a key.
     AnswerKeyRequest,
+    /// Lets the user choose what comes on the right of the active terminal.
+    SplitRight,
+    SplitBelow,
+    /// Opens this on that side of the active terminal.
+    Split(Side, PaneTarget),
+    /// Gives the active terminal a tab of its own.
+    MoveToNewTab,
+    /// Activates the terminal on this side of the active one.
+    GoToTerminal(Side),
+    /// Closes the active terminal, and with the last one its tab.
+    CloseTerminal,
     /// Closes the shown tab, unless it is the Vault.
     CloseTab,
     ToggleSidePanel,
@@ -41,10 +52,12 @@ pub enum Command {
     Connect(HostId),
     /// Connects to the Host that the user has saved for it, or else as in
     /// [`Self::ConnectWith`], but asks for the key if there are several.
-    QuickConnect(QuickTarget),
-    /// Connects with this key, or without one, and saves no Host.
-    ConnectWith(QuickTarget, Option<KeyId>),
-    ShowSession(EntityId),
+    QuickConnect(QuickTarget, Option<Side>),
+    /// Connects with this key, or without one, and saves no Host. With a side, the
+    /// terminal comes there beside the active one, or else into a new tab.
+    ConnectWith(QuickTarget, Option<KeyId>, Option<Side>),
+    /// Shows this terminal and its tab.
+    ShowTerminal(EntityId),
     /// Closes the Vault and leaves nothing but the lock screen.
     Lock,
     /// Ends the app, but asks before that if a Session is connected or if something
@@ -140,20 +153,86 @@ pub const COMMANDS: &[CommandEntry] = &[
         icon: IconName::KeyRound,
         shortcut: None,
         is_offered: |window, cx| {
-            let sessions = window.sessions().read(cx);
-            sessions
-                .active()
-                .is_some_and(|tab| tab.read(cx).wants_key(cx))
+            let terminal = window.sessions().read(cx).active_terminal(cx);
+            let session = terminal.and_then(TerminalPane::session);
+            session.is_some_and(|pane| pane.read(cx).wants_key(cx))
         },
     },
     CommandEntry {
-        command: Command::CloseTab,
-        title: "Close tab",
+        command: Command::SplitRight,
+        title: "Split right",
+        icon: IconName::Columns2,
+        shortcut: Some(Shortcut {
+            mac: "cmd-d",
+            other: "ctrl-shift-d",
+        }),
+        is_offered: |window, cx| can_split(window, Side::Right, cx),
+    },
+    CommandEntry {
+        command: Command::SplitBelow,
+        title: "Split below",
+        icon: IconName::Rows2,
+        shortcut: Some(Shortcut {
+            mac: "cmd-shift-d",
+            other: "ctrl-shift-e",
+        }),
+        is_offered: |window, cx| can_split(window, Side::Below, cx),
+    },
+    CommandEntry {
+        command: Command::GoToTerminal(Side::Left),
+        title: "Go to terminal left",
+        icon: IconName::ArrowLeft,
+        shortcut: Some(Shortcut {
+            mac: "cmd-alt-left",
+            other: "ctrl-shift-left",
+        }),
+        is_offered: |window, cx| has_neighbour(window, Side::Left, cx),
+    },
+    CommandEntry {
+        command: Command::GoToTerminal(Side::Right),
+        title: "Go to terminal right",
+        icon: IconName::ArrowRight,
+        shortcut: Some(Shortcut {
+            mac: "cmd-alt-right",
+            other: "ctrl-shift-right",
+        }),
+        is_offered: |window, cx| has_neighbour(window, Side::Right, cx),
+    },
+    CommandEntry {
+        command: Command::GoToTerminal(Side::Above),
+        title: "Go to terminal above",
+        icon: IconName::ArrowUp,
+        shortcut: Some(Shortcut {
+            mac: "cmd-alt-up",
+            other: "ctrl-shift-up",
+        }),
+        is_offered: |window, cx| has_neighbour(window, Side::Above, cx),
+    },
+    CommandEntry {
+        command: Command::GoToTerminal(Side::Below),
+        title: "Go to terminal below",
+        icon: IconName::ArrowDown,
+        shortcut: Some(Shortcut {
+            mac: "cmd-alt-down",
+            other: "ctrl-shift-down",
+        }),
+        is_offered: |window, cx| has_neighbour(window, Side::Below, cx),
+    },
+    CommandEntry {
+        command: Command::CloseTerminal,
+        title: "Close terminal",
         icon: IconName::Close,
         shortcut: Some(Shortcut {
             mac: "cmd-w",
             other: "ctrl-shift-w",
         }),
+        is_offered: |window, cx| window.sessions().read(cx).active().is_some(),
+    },
+    CommandEntry {
+        command: Command::CloseTab,
+        title: "Close tab",
+        icon: IconName::Close,
+        shortcut: None,
         is_offered: |window, cx| window.sessions().read(cx).active().is_some(),
     },
     CommandEntry {
@@ -187,6 +266,16 @@ pub const COMMANDS: &[CommandEntry] = &[
         is_offered: |_, _| true,
     },
 ];
+
+fn can_split(window: &AppWindow, side: Side, cx: &App) -> bool {
+    let tab = window.sessions().read(cx).active();
+    tab.is_some_and(|tab| tab.read(cx).can_split(side))
+}
+
+fn has_neighbour(window: &AppWindow, side: Side, cx: &App) -> bool {
+    let tab = window.sessions().read(cx).active();
+    tab.is_some_and(|tab| tab.read(cx).neighbour(side, cx).is_some())
+}
 
 /// Binds the shortcuts, fills the menu and handles [`Run`]. Dialogs lie beside
 /// the content of the window, so a handler there would miss the commands given in
