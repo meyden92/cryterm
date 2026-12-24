@@ -4,7 +4,7 @@ use cryterm_ui::{
 };
 use cryterm_vault::{EntryId, Host, HostId, HostLogin};
 use gpui_kit::{
-    App, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
+    App, Div, Entity, Hsla, IntoElement, RenderOnce, Role, SharedString, TestSupportExt, Window,
     component::{
         Disableable,
         button::{Button, ButtonVariants},
@@ -12,6 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
+    px,
 };
 
 use crate::{
@@ -110,16 +111,6 @@ impl SidePanel {
             .flex_col()
             .gap(tokens::SPACE_S)
             .children(tiles);
-        let scroll_area = div()
-            .flex_1()
-            .min_h_0()
-            // As wide as the panel, so that the scrollbar covers no tile and the
-            // focus ring is not cut off.
-            .mx(-tokens::SPACE_L)
-            .px(tokens::SPACE_L)
-            .py(tokens::SPACE_XS)
-            .child(list)
-            .overflow_y_scrollbar();
         let section = div()
             .flex_1()
             .min_h_0()
@@ -127,7 +118,7 @@ impl SidePanel {
             .flex_col()
             .gap(tokens::SPACE_XS)
             .child(SectionHeading::new("also-live-heading", "Also live").nested())
-            .child(scroll_area);
+            .child(scrolling(list));
         Some(section)
     }
 
@@ -252,19 +243,20 @@ impl RenderOnce for SidePanel {
             if let Some(form) = keys.form() {
                 return panel.child(form.clone());
             }
-            let (details, entry) = match keys.selected_identity(cx) {
-                Some(identity) => {
-                    let details = identity_details(identity, area, &self.context, cx);
-                    (details, Some(EntryId::Identity(identity.id)))
-                }
-                None => {
-                    let key = keys.selected_key(cx).map(|key| EntryId::Key(key.id));
-                    (key_details(area, cx), key)
-                }
+            let (details, entry) = if let Some(identity) = keys.selected_identity(cx) {
+                let details = identity_details(identity, area, &self.context, cx);
+                (details, EntryId::Identity(identity.id))
+            } else if let Some(key) = keys.selected_key(cx) {
+                (key_details(key, area, cx), EntryId::Key(key.id))
+            } else {
+                return panel.child(EmptyState::new(
+                    "no-key-selected",
+                    "Nothing selected",
+                    "Select an identity or a key to see its details.",
+                ));
             };
-            return panel
-                .child(details)
-                .children(entry.map(|entry| history(entry, &self.context.vault, window, cx)));
+            let history = history(entry, &self.context.vault, window, cx);
+            return panel.child(scrolling(details.child(history)));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -379,38 +371,59 @@ impl RenderOnce for SidePanel {
                     window.dispatch_action(Box::new(Run(Command::ShowIdentity(id))), cx);
                 }))
         });
-        panel
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(tokens::SPACE_XS)
-                    .child(SectionHeading::new("side-panel-host", host.name.clone()))
-                    .children(status),
-            )
-            .child(
-                details
-                    .row("User", user)
-                    .row("Key", key.unwrap_or_default())
-                    .truncated(),
-            )
-            .child(forwarding)
-            .children(known.map(known_host_keys))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(tokens::SPACE_S)
-                    .children(self.actions(host, live, window, cx))
-                    .children(open_another)
-                    .children(obstacle)
-                    .children(show_identity)
-                    .children(edit.into_iter().flatten())
-                    .children(forget),
-            )
-            .children(also_live)
-            .children(history)
+        let panel = panel.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(tokens::SPACE_XS)
+                .child(SectionHeading::new("side-panel-host", host.name.clone()))
+                .children(status),
+        );
+        let details = details
+            .row("User", user)
+            .row("Key", key.unwrap_or_default())
+            .truncated();
+        let buttons = div()
+            .flex()
+            .flex_col()
+            .gap(tokens::SPACE_S)
+            .children(self.actions(host, live, window, cx))
+            .children(open_another)
+            .children(obstacle)
+            .children(show_identity)
+            .children(edit.into_iter().flatten())
+            .children(forget);
+        let parts = [
+            Some(details.into_any_element()),
+            Some(forwarding.into_any_element()),
+            known.map(|known| known_host_keys(known).into_any_element()),
+            Some(buttons.into_any_element()),
+        ];
+        let parts = parts.into_iter().flatten();
+        match history {
+            Some(history) => panel.child(scrolling(sections().children(parts).child(history))),
+            None => panel.children(parts).children(also_live),
+        }
     }
+}
+
+/// The parts of a panel one below the other.
+pub(crate) fn sections() -> Div {
+    div().flex().flex_col().gap(tokens::SPACE_L)
+}
+
+/// Takes what is left of the height of the panel and scrolls what is higher.
+fn scrolling(content: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        // As wide as the panel, so that the scrollbar covers nothing and the focus
+        // ring is not cut off.
+        .mx(-tokens::SPACE_L)
+        .px(tokens::SPACE_L)
+        .py(tokens::SPACE_XS)
+        .child(content)
+        .overflow_y_scrollbar()
 }
 
 /// What the user has confirmed for the address of the Host.
@@ -422,10 +435,12 @@ fn known_host_keys(known: Result<Vec<HostKey>, UnusableHostKey>) -> impl IntoEle
                 list.row("Key type", key.key_type().to_owned())
                     .row("Fingerprint", key.fingerprint())
             });
-            // Gives way to the buttons in a small window.
+            // Shows one key and that there are more. The buttons below have to be in
+            // reach in a small window as well.
             div()
                 .id("known-host-keys-scroll")
                 .min_h_0()
+                .max_h(px(64.))
                 .overflow_y_scroll()
                 .child(list)
                 .into_any_element()

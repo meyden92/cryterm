@@ -391,8 +391,15 @@ pub(crate) fn blank_host() -> Host {
 pub(crate) fn key_name(contents: &Contents, key: Option<KeyId>) -> String {
     match contents.keys.iter().find(|other| Some(other.id) == key) {
         None => "None".to_owned(),
-        Some(key) if key.deleted_at.is_some() => format!("{} (in the trash)", key.name),
-        Some(key) => key.name.clone(),
+        Some(key) => name_in_use(&key.name, key.deleted_at),
+    }
+}
+
+/// How an entry is named where another one uses it.
+pub(crate) fn name_in_use(name: &str, deleted_at: Option<SystemTime>) -> String {
+    match deleted_at {
+        Some(_) => format!("{name} (in the trash)"),
+        None => name.to_owned(),
     }
 }
 

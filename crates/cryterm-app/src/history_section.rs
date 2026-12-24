@@ -1,5 +1,7 @@
 //! What an entry was before, and the way back to it.
 
+use std::time::SystemTime;
+
 use cryterm_ui::{SectionHeading, TruncatedText, tokens};
 use cryterm_vault::{
     Change, ChangeId, Contents, EntryId, EntryValue, HostLogin, HostValue, IdentityValue, KeyId,
@@ -8,19 +10,21 @@ use cryterm_vault::{
 use gpui_kit::{
     App, Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription,
     TestSupportExt, Window,
-    component::{Disableable, Sizable, button::Button, scroll::ScrollableElement},
+    component::{Disableable, Sizable, button::Button},
     div,
     prelude::*,
-    px,
 };
 
 use crate::{
-    VaultState, backup_texts::in_utc, first_click::first_click, hosts::key_name,
+    VaultState, backup_texts::in_utc, first_click::first_click, hosts::name_in_use,
     last_used::last_used,
 };
 
 /// How many changes are shown until the user asks for all.
 const SHOWN_AT_FIRST: usize = 3;
+
+/// Stands where a key was named that was deleted for good.
+const DELETED_KEY: &str = "deleted key";
 
 /// The value of one detail of an entry, in words for the user.
 pub(crate) struct ValueText {
@@ -42,11 +46,14 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
             HostValue::Login(HostLogin::Own(login)) => ("Login", login_text(login, contents)),
             HostValue::Login(HostLogin::Identity(id)) => {
                 let identity = contents.identities.iter().find(|known| known.id == *id);
-                let name = identity.map_or("deleted identity", |identity| &identity.name);
-                ("Login", format!("Identity {name}"))
+                let text = identity.map(|known| {
+                    format!("Identity {}", name_in_use(&known.name, known.deleted_at))
+                });
+                ("Login", text.unwrap_or("Deleted identity".to_owned()))
             }
             HostValue::ForwardedKeys(keys) => {
                 let names = keys.iter().map(|key| name_of_key(*key, contents));
+                let names = names.map(|name| name.unwrap_or(DELETED_KEY.to_owned()));
                 let names = names.collect::<Vec<_>>().join(", ");
                 ("Forwarded keys", or(&names, "None"))
             }
@@ -56,8 +63,8 @@ pub(crate) fn describe(value: &EntryValue, contents: &Contents) -> ValueText {
             HostValue::JumpHost(None) => ("Jump host", "None".to_owned()),
             HostValue::JumpHost(Some(id)) => {
                 let host = contents.hosts.iter().find(|known| known.id == *id);
-                let name = host.map_or("deleted host", |host| &host.name);
-                ("Jump host", name.to_owned())
+                let name = host.map(|host| name_in_use(&host.name, host.deleted_at));
+                ("Jump host", name.unwrap_or("Deleted host".to_owned()))
             }
             HostValue::DeletedAt(at) => ("Trash", trash_text(at.is_some())),
         },
@@ -84,20 +91,36 @@ fn trash_text(is_in_trash: bool) -> String {
 
 fn login_text(login: &Login, contents: &Contents) -> String {
     let key = match login.key {
-        Some(key) => format!("key {}", name_of_key(key, contents)),
+        Some(key) => match name_of_key(key, contents) {
+            Some(name) => format!("key {name}"),
+            None => DELETED_KEY.to_owned(),
+        },
         None => "no key".to_owned(),
     };
     let password = match login.password {
         Some(_) => ", with a password",
         None => "",
     };
-    format!("{}, {key}{password}", login.user)
+    let user = match login.user.as_str() {
+        "" => "No user",
+        user => user,
+    };
+    format!("{user}, {key}{password}")
 }
 
-fn name_of_key(id: KeyId, contents: &Contents) -> String {
-    match contents.keys.iter().any(|key| key.id == id) {
-        true => key_name(contents, Some(id)),
-        false => "deleted key".to_owned(),
+fn name_of_key(id: KeyId, contents: &Contents) -> Option<String> {
+    let key = contents.keys.iter().find(|key| key.id == id)?;
+    Some(name_in_use(&key.name, key.deleted_at))
+}
+
+/// Since when the entry was in the Trash. `None` if the change was about something
+/// else.
+fn deletion_before(change: &Change) -> Option<Option<SystemTime>> {
+    match change.before {
+        EntryValue::Host(_, HostValue::DeletedAt(at))
+        | EntryValue::Identity(_, IdentityValue::DeletedAt(at))
+        | EntryValue::Key(_, KeyValue::DeletedAt(at)) => Some(at),
+        _ => None,
     }
 }
 
@@ -139,8 +162,8 @@ pub(crate) fn history(
     window.use_keyed_state(id, cx, |_, cx| HistorySection::new(entry, vault, cx))
 }
 
-/// The past changes of one entry, the newest first. Takes what is left of the
-/// height, and shows nothing if the entry was never changed.
+/// The past changes of one entry, the newest first. Shows nothing if the entry was
+/// never changed.
 pub(crate) struct HistorySection {
     entry: EntryId,
     vault: Entity<VaultState>,
@@ -181,11 +204,17 @@ impl HistorySection {
 
     fn row(change: &Change, contents: &Contents, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = change.id;
-        let text = describe(&change.before, contents);
-        let text = match is_other_password(change, contents) {
-            true => "Password changed".to_owned(),
-            // One line, also of notes.
-            false => format!("{}: {}", text.detail, text.value.replace('\n', " ")),
+        let deletion = deletion_before(change);
+        let is_password = is_other_password(change, contents);
+        let text = match deletion {
+            Some(None) => "Moved to the trash".to_owned(),
+            Some(Some(_)) => "Restored from the trash".to_owned(),
+            None if is_password => "Password changed".to_owned(),
+            None => {
+                let ValueText { detail, value } = describe(&change.before, contents);
+                // One line, also of notes.
+                format!("{detail}: {}", value.replace('\n', " "))
+            }
         };
         let ago = last_used(Some(change.at));
         let device = change.device.and_then(|id| {
@@ -199,16 +228,28 @@ impl HistorySection {
             .chain(obstacle)
             .collect();
         let section = cx.weak_entity();
-        let bring_back = Button::new("bring-back")
-            .small()
-            .label("Bring back")
-            .accessibility_label(format!("Bring back {text}"))
-            .disabled(obstacle.is_some())
-            .when_some(obstacle, Button::tooltip)
-            .on_click(first_click(move |window, cx| {
-                // The section is gone with its buttons.
-                let _ = section.update(cx, |section, cx| section.bring_back(id, window, cx));
-            }));
+        // Moving to the Trash and restoring have ways of their own, which ask what
+        // has to be asked and can be undone.
+        let bring_back = deletion.is_none().then(|| {
+            let button = Button::new("bring-back")
+                .small()
+                .label("Bring back")
+                .accessibility_label(match is_password {
+                    true => "Bring back the former password".to_owned(),
+                    false => format!("Bring back {text}"),
+                })
+                .disabled(obstacle.is_some())
+                .on_click(first_click(move |window, cx| {
+                    // The section is gone with its buttons.
+                    let _ = section.update(cx, |section, cx| section.bring_back(id, window, cx));
+                }));
+            div()
+                .id("may-bring-back")
+                .when_some(obstacle, |button, obstacle| {
+                    button.tooltip(TruncatedText::tooltip("obstacle", obstacle.into()))
+                })
+                .child(button)
+        });
         div()
             .id(SharedString::from(format!("{id:?}")))
             .test_support()
@@ -242,7 +283,7 @@ impl HistorySection {
                             .min_w_0()
                             .children(device.map(|name| TruncatedText::new("device", name))),
                     )
-                    .child(bring_back),
+                    .children(bring_back),
             )
     }
 }
@@ -281,29 +322,17 @@ impl Render for HistorySection {
             .gap(tokens::SPACE_M)
             .children(rows)
             .children(show_all);
-        let scroll_area = div()
-            .flex_1()
-            .min_h_0()
-            // As wide as the panel, so that the scrollbar covers nothing and the focus
-            // ring is not cut off.
-            .mx(-tokens::SPACE_L)
-            .px(tokens::SPACE_L)
-            .py(tokens::SPACE_XS)
-            .child(list)
-            .overflow_y_scrollbar();
         div()
             .id("history")
             .test_support()
             .role(Role::Group)
             .aria_label("History")
             .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(120.))
             .flex()
             .flex_col()
             .gap(tokens::SPACE_XS)
             .child(SectionHeading::new("history-heading", "History").nested())
-            .child(scroll_area)
+            .child(list)
             .into_any_element()
     }
 }
