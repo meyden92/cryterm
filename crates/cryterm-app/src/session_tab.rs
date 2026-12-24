@@ -1,7 +1,7 @@
 use std::{
     mem,
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -26,10 +26,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use tokio::{
-    runtime::{self, Runtime},
-    sync::Mutex,
-};
+use tokio::sync::Mutex;
 
 use crate::{
     Hosts,
@@ -37,6 +34,7 @@ use crate::{
     form_dialog::open_form_dialog,
     key_requests::KeyRequests,
     login_dialog::{LoginAnswers, LoginDialog},
+    runtime::RUNTIME,
     vault_state::explain,
 };
 
@@ -75,16 +73,6 @@ pub(crate) fn end_all(cx: &mut App) -> impl Future<Output = ()> + use<> {
         }
     }
 }
-
-/// The only Tokio runtime of the app. It is never shut down, because that would
-/// wait for a name lookup that is still running.
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
-    runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("the system can start threads")
-});
 
 /// The Jump Host of every session: there is none yet.
 pub(crate) const JUMP_HOST: Option<HostId> = None;

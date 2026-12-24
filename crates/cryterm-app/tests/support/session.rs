@@ -699,12 +699,10 @@ impl<'a> Window<'a> {
     ) {
         let started = Instant::now();
         while !condition(self) {
-            assert!(
-                started.elapsed() < limit,
-                "waited in vain until {what}; state: {:?}; screen:\n{}",
-                self.state(),
-                self.screen()
-            );
+            if started.elapsed() >= limit {
+                let session = self.tab.is_some().then(|| (self.state(), self.screen()));
+                panic!("waited in vain until {what}; session: {session:?}");
+            }
             thread::sleep(POLL_INTERVAL);
             self.cx.executor().advance_clock(POLL_INTERVAL);
             self.cx.run_until_parked();
@@ -1086,6 +1084,11 @@ impl<'a> Window<'a> {
     /// What the app has copied without treating it as a secret.
     pub fn copied(&self) -> Option<String> {
         self.cx.read_from_clipboard()?.text()
+    }
+
+    /// What the app has opened in the browser last.
+    pub fn opened_url(&self) -> Option<String> {
+        self.cx.opened_url()
     }
 
     /// Quits the app. The tabs are kept until then, so that no session ends

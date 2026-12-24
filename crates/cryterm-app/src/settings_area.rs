@@ -11,6 +11,7 @@ use crate::{
     new_password_form::{NewPasswordForm, Purpose},
     quick_unlock::Availability,
     quick_unlock_settings::QuickUnlockSettings,
+    sync_settings::SyncSettings,
     vault_form::{WIDTH, hint},
 };
 
@@ -19,7 +20,7 @@ struct Section {
     title: &'static str,
     /// What the user should know before changing it.
     hint: &'static str,
-    /// Whether this system has it at all.
+    /// Whether this system and this Vault have it at all.
     is_there: fn(&VaultState) -> bool,
     /// Creates its view, once for every window.
     view: fn(&AreaContext, &mut Window, &mut App) -> AnyView,
@@ -27,6 +28,14 @@ struct Section {
 
 /// All sections in their order.
 const SECTIONS: &[Section] = &[
+    Section {
+        title: "Sync",
+        hint: "Keeps the vault the same on all your devices, with a sync server that you or \
+               somebody you know runs. The server cannot read the vault. Instead of the master \
+               password, you sign in to open it.",
+        is_there: |_| true,
+        view: |context, window, cx| cx.new(|cx| SyncSettings::new(context, window, cx)).into(),
+    },
     Section {
         title: "Lock the vault",
         hint: "While it is locked, CryTerm shows nothing but the lock screen. Connected sessions go \
@@ -56,7 +65,7 @@ const SECTIONS: &[Section] = &[
         title: "Master password",
         hint: "With a new master password you also get a new recovery code, and the old one stops \
                working. Backups keep the password they were made with.",
-        is_there: |_| true,
+        is_there: |vault| vault.sync_server().is_none(),
         view: |context, window, cx| {
             let vault = context.vault.clone();
             cx.new(|cx| NewPasswordForm::new(vault, Purpose::Change, window, cx))

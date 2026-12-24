@@ -1,0 +1,248 @@
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use cryterm_sync::{SignIn, SignInFor, Stopped, SyncStatus, SyncedVault, synchronize};
+use cryterm_sync_protocol::{ServerAddress, SignedIn, UnlockSecret};
+use cryterm_vault::{
+    Contents, DeviceKeys, Existing, JoinSync, JoinedKey, RecoveryCode, Vault, VaultError, VaultKey,
+};
+use sqlx::PgPool;
+use tempfile::TempDir;
+use tokio::{
+    sync::{mpsc, watch},
+    task::{JoinSet, spawn_blocking},
+    time::{sleep, timeout},
+};
+
+use crate::{Relay, TestServer, browse};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A device of the user who signs in at the
+/// [`TestProvider`](crate::TestProvider) of the server, with an open Vault in
+/// a folder of its own.
+pub struct TestDevice {
+    vault: SharedVault,
+    dir: TempDir,
+    unlock_secret: UnlockSecret,
+    changed: watch::Sender<()>,
+    pub status: watch::Receiver<SyncStatus>,
+    /// Empty while it is stopped.
+    synchronizing: JoinSet<Stopped>,
+    network: Network,
+}
+
+/// How a device reaches the Sync Server.
+struct Network {
+    server: SocketAddr,
+    database: PgPool,
+    /// In front of the server, unless the device is offline.
+    relay: Option<Relay>,
+    relay_address: SocketAddr,
+}
+
+/// `None` while the Vault is locked.
+#[derive(Clone)]
+struct SharedVault(Arc<Mutex<Option<Vault>>>);
+
+impl SyncedVault for SharedVault {
+    async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Vault) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        let vault = self.0.clone();
+        let job = move || job(vault.lock().unwrap().as_mut().ok_or(VaultError::Missing)?);
+        spawn_blocking(job).await.expect("the job does not panic")
+    }
+}
+
+impl TestDevice {
+    /// Has turned the sync on, and the Vault is on the server.
+    pub async fn first(server: &TestServer) -> Self {
+        let mut device = Self::before_first_contact(server).await;
+        device.start();
+        device.wait_until_up_to_date().await;
+        device
+    }
+
+    /// Has turned the sync on, but the server knows nothing of its Vault yet.
+    pub async fn before_first_contact(server: &TestServer) -> Self {
+        let network = Network::new(server.address(), server.database()).await;
+        let join = network.sign_in().await;
+        Self::open(network, join, |dir, join| {
+            Vault::create_synced(dir, join, &RecoveryCode::random())
+        })
+    }
+
+    /// Has the Vault of the other one, as if it had been approved.
+    pub async fn another(first: &Self) -> Self {
+        let network = Network::new(first.network.server, first.network.database.clone()).await;
+        let join = network.sign_in().await;
+        let joined = first.with_vault(|vault| JoinedKey {
+            vault_id: vault.id(),
+            generation: vault.generation().expect("the vault is synced"),
+            key: VaultKey::from_bytes(vault.key().as_bytes()),
+        });
+        sqlx::query("UPDATE devices SET state = 'approved', vault_id = $1 WHERE id = $2")
+            .bind(joined.vault_id.0)
+            .bind(join.keys.id.0)
+            .execute(&network.database)
+            .await
+            .expect("the tables exist");
+        let mut device = Self::open(network, join, |dir, join| {
+            Vault::join_sync(Existing::Folder(dir.to_owned()), join, joined)
+        });
+        device.start();
+        device.wait_until_up_to_date().await;
+        device
+    }
+
+    fn open(
+        network: Network,
+        join: JoinSync,
+        create: impl FnOnce(&Path, JoinSync) -> Result<Vault, VaultError>,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let unlock_secret = join.keys.unlock_secret.clone();
+        let vault = create(dir.path(), join).unwrap();
+        Self {
+            vault: SharedVault(Arc::new(Mutex::new(Some(vault)))),
+            dir,
+            unlock_secret,
+            changed: watch::Sender::new(()),
+            status: watch::channel(SyncStatus::Syncing).1,
+            synchronizing: JoinSet::new(),
+            network,
+        }
+    }
+
+    /// Starts to synchronize.
+    pub fn start(&mut self) {
+        let (status, watched) = watch::channel(SyncStatus::Syncing);
+        self.status = watched;
+        let (approvals, _) = mpsc::channel(1);
+        self.synchronizing.spawn(synchronize(
+            self.vault.clone(),
+            self.changed.subscribe(),
+            status,
+            approvals,
+        ));
+    }
+
+    /// Stops wherever it is, as when the app crashes, and opens the Vault anew.
+    pub async fn crash(&mut self) {
+        self.synchronizing.shutdown().await;
+        let mut vault = self.vault.0.lock().unwrap();
+        // Unlocks the folder.
+        *vault = None;
+        *vault = Some(Vault::unlock_with_secret(self.dir.path(), &self.unlock_secret).unwrap());
+    }
+
+    /// Quits like the app does, so that something else can open the Vault in
+    /// [`Self::dir`]. Returns its key.
+    pub async fn quit(&mut self) -> VaultKey {
+        self.synchronizing.shutdown().await;
+        let vault = self.vault.0.lock().unwrap().take();
+        VaultKey::from_bytes(vault.expect("the vault is open").key().as_bytes())
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Waits until the sync cannot go on.
+    pub async fn stopped(&mut self) -> Stopped {
+        let stopped = timeout(PATIENCE, self.synchronizing.join_next()).await;
+        let stopped = stopped.expect("the sync stops");
+        stopped.expect("the sync has started").unwrap()
+    }
+
+    pub fn with_vault<R>(&self, action: impl FnOnce(&mut Vault) -> R) -> R {
+        action(self.vault.0.lock().unwrap().as_mut().unwrap())
+    }
+
+    /// Changes the Vault like the user does.
+    pub fn change(&self, change: impl FnOnce(&mut Contents)) {
+        self.with_vault(|vault| vault.change(change)).unwrap();
+        self.changed.send_replace(());
+    }
+
+    pub fn contents(&self) -> Contents {
+        self.with_vault(|vault| vault.contents().clone())
+    }
+
+    pub async fn wait_until_up_to_date(&mut self) {
+        let is_up_to_date = |status: &SyncStatus| matches!(status, SyncStatus::UpToDate { .. });
+        let waiting = timeout(PATIENCE, self.status.wait_for(is_up_to_date)).await;
+        waiting.expect("the sync finishes").expect("the sync runs");
+    }
+
+    /// Waits until both have the same and have nothing to send any more.
+    pub async fn wait_until_equal(&self, other: &Self) {
+        let equal = async {
+            let is_sent = |contents: &Contents| {
+                let base = contents.sync.as_ref().and_then(|sync| sync.base.as_ref());
+                base.is_some_and(|base| base.shared == contents.shared())
+            };
+            loop {
+                let (own, others) = (self.contents(), other.contents());
+                if own.shared() == others.shared() && is_sent(&own) && is_sent(&others) {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let waiting = timeout(PATIENCE, equal).await;
+        waiting.expect("both devices get the same");
+    }
+
+    pub async fn go_offline(&mut self) {
+        let relay = self.network.relay.take().expect("the device is online");
+        relay.stop().await;
+    }
+
+    pub async fn go_online(&mut self) {
+        let relay = Relay::start(self.network.relay_address, self.network.server).await;
+        self.network.relay = Some(relay);
+    }
+}
+
+impl Network {
+    async fn new(server: SocketAddr, database: PgPool) -> Self {
+        let relay = Relay::start("127.0.0.1:0".parse().unwrap(), server).await;
+        Self {
+            server,
+            database,
+            relay_address: relay.address,
+            relay: Some(relay),
+        }
+    }
+
+    /// Signs a new device in through the browser.
+    async fn sign_in(&self) -> JoinSync {
+        let keys = DeviceKeys::random();
+        let new_device = SignInFor::NewDevice {
+            id: keys.id,
+            public_key: keys.private_key.public_key(),
+            unlock_secret: keys.unlock_secret.clone(),
+        };
+        let server = ServerAddress::parse(&format!("http://{}", self.relay_address)).unwrap();
+        let sign_in = SignIn::start(server.clone(), new_device).await.unwrap();
+        let browser_url = sign_in.browser_url().to_owned();
+        let (signed_in, _) = tokio::join!(sign_in.finish(), browse(&browser_url));
+        let SignedIn::Waiting { token, .. } = signed_in.expect("the provider lets the user in")
+        else {
+            panic!("the device is new");
+        };
+        JoinSync {
+            server,
+            device_name: "test device".to_owned(),
+            keys,
+            token,
+        }
+    }
+}
