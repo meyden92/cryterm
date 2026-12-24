@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, iter};
 
 use cryterm_ui::{
     Card, ConflictMark, EmptyState, FilterField, FilterFieldEvent, ListColumn, ListHeader, ListRow,
-    LiveDot, MonitorTile, SectionHeading, TagRow, TruncatedText, tokens,
+    LiveDot, MonitorTile, ProductionMark, SectionHeading, TagRow, TruncatedText, tokens,
 };
 use cryterm_vault::{Contents, EntryId, Host, HostId};
 use gpui_kit::{
@@ -585,6 +585,11 @@ impl HostsArea {
     ) -> impl IntoElement + use<> {
         let area = cx.weak_entity();
         let hosts = self.context.hosts.clone();
+        let marks = hosts
+            .read(cx)
+            .list(cx)
+            .filter(|host| host.group.as_deref() == Some(group));
+        let marks: Vec<_> = marks.map(|host| host.is_production).collect();
         let group = group.to_owned();
         Button::new(("group-menu", index))
             .ghost()
@@ -612,7 +617,22 @@ impl HostsArea {
                         hosts.update(cx, |hosts, cx| hosts.dissolve_group(group, cx).detach());
                     }
                 };
+                let mark_all = |title, is_production| {
+                    let (hosts, group) = (hosts.clone(), group.clone());
+                    PopupMenuItem::new(title).on_click(move |_, _, cx| {
+                        let group = group.clone();
+                        hosts.update(cx, |hosts, cx| {
+                            hosts.mark_group(group, is_production, cx).detach();
+                        });
+                    })
+                };
                 menu.item(PopupMenuItem::new("Rename").on_click(rename))
+                    .when(marks.contains(&false), |menu| {
+                        menu.item(mark_all("Mark all as production", true))
+                    })
+                    .when(marks.contains(&true), |menu| {
+                        menu.item(mark_all("Unmark all", false))
+                    })
                     .item(PopupMenuItem::new("Dissolve").on_click(dissolve))
             })
     }
@@ -721,12 +741,14 @@ impl HostsArea {
         let id = host.id;
         let focus = self.focus_handle(id, is_tab_stop, cx);
         let hosts = self.context.hosts.read(cx);
-        let has_conflict = self.has_conflict(id, cx);
-        let label = label_with_marks(&host.name, has_conflict);
-        let is_live = self.is_live(id, cx);
-        Card::new(host_element_id(id), label, &focus)
+        let marks = Marks {
+            is_live: self.is_live(id, cx),
+            production: production_mark(id, hosts, cx),
+            has_conflict: self.has_conflict(id, cx),
+        };
+        Card::new(host_element_id(id), marks.label(&host.name), &focus)
             .selected(self.selected == Some(host.id))
-            .child(name_with_marks(host.name.clone(), is_live, has_conflict))
+            .child(marks.beside(host.name.clone()))
             .child(
                 div()
                     .text_size(tokens::FONT_SIZE_S)
@@ -749,10 +771,14 @@ impl HostsArea {
             true => "Live".to_owned(),
             false => last_used(host.last_used),
         };
-        let has_conflict = self.has_conflict(id, cx);
+        let marks = Marks {
+            is_live,
+            production: production_mark(id, hosts, cx).map(ProductionMark::short),
+            has_conflict: self.has_conflict(id, cx),
+        };
         ListRow::new(
             host_element_id(id),
-            label_with_marks(&host.name, has_conflict),
+            marks.label(&host.name),
             &focus,
             &LIST_COLUMNS,
         )
@@ -762,7 +788,7 @@ impl HostsArea {
                 .flex()
                 .items_center()
                 .gap(tokens::SPACE_S)
-                .child(name_with_marks(host.name.clone(), is_live, has_conflict))
+                .child(marks.beside(host.name.clone()))
                 .when(!host.tags.is_empty(), |cell| {
                     cell.child(
                         div()
@@ -1011,32 +1037,45 @@ fn tag_row(host: &Host, cx: &Context<HostsArea>) -> TagRow {
     TagRow::new(&host.tags, chips.map(IntoElement::into_any_element))
 }
 
-/// What assistive technologies read about a card or a row.
-pub(crate) fn label_with_marks(name: &str, has_conflict: bool) -> String {
-    match has_conflict {
-        true => format!("{name}, has a conflict"),
-        false => name.to_owned(),
+/// What stands beside the name of an entry.
+#[derive(Default)]
+pub(crate) struct Marks {
+    /// Whether a Session is connected.
+    pub is_live: bool,
+    pub production: Option<ProductionMark>,
+    /// Whether two devices disagree.
+    pub has_conflict: bool,
+}
+
+impl Marks {
+    /// The name for assistive technologies.
+    pub fn label(&self, name: &str) -> String {
+        let production = self.production.as_ref().map(|_| ", production");
+        let conflict = self.has_conflict.then_some(", has a conflict");
+        let marks = [production, conflict].into_iter().flatten();
+        iter::once(name).chain(marks).collect()
+    }
+
+    pub fn beside(self, name: String) -> impl IntoElement + use<> {
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(tokens::SPACE_S)
+            .font_weight(FontWeight::MEDIUM)
+            .when(self.is_live, |name| name.child(LiveDot::new("live")))
+            .child(TruncatedText::new("name", name))
+            .children(self.production)
+            .when(self.has_conflict, |name| {
+                name.child(ConflictMark::new("conflict"))
+            })
     }
 }
 
-/// The name of an entry, with a mark while a Session is connected and one as long as
-/// two devices disagree.
-pub(crate) fn name_with_marks(
-    name: String,
-    is_live: bool,
-    has_conflict: bool,
-) -> impl IntoElement + use<> {
-    div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(tokens::SPACE_S)
-        .font_weight(FontWeight::MEDIUM)
-        .when(is_live, |name| name.child(LiveDot::new("live")))
-        .child(TruncatedText::new("name", name))
-        .when(has_conflict, |name| {
-            name.child(ConflictMark::new("conflict"))
-        })
+/// The mark of the Host, if the user has marked it.
+pub(crate) fn production_mark(id: HostId, hosts: &Hosts, cx: &App) -> Option<ProductionMark> {
+    let is_production = hosts.is_production(id, cx);
+    is_production.then(|| ProductionMark::new("production"))
 }
 
 impl Columns {

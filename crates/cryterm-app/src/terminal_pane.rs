@@ -29,6 +29,12 @@ impl TerminalPane {
         }
     }
 
+    pub(crate) fn is_production(&self, cx: &App) -> bool {
+        match self {
+            Self::Session(session) => session.read(cx).is_production(cx),
+        }
+    }
+
     pub fn terminal(&self, cx: &App) -> Entity<TerminalView> {
         match self {
             Self::Session(session) => session.read(cx).terminal().clone(),

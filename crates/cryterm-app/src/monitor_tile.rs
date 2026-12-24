@@ -20,6 +20,7 @@ pub fn monitor_tile(
         live_for(session, cx)?,
         picture,
     )
+    .production(session.is_production(cx))
     .on_click(first_click(move |window, cx| {
         sessions.update(cx, |sessions, cx| sessions.show_terminal(id, window, cx));
     }));
