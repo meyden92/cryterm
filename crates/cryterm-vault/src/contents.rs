@@ -3,23 +3,29 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    crypto::SealedSecret, crypto::random, hex, hide_in_debug, secret::VaultKey, vault::VaultError,
+    crypto::SealedSecret,
+    hide_in_debug,
+    history::{Change, Conflict},
+    secret::{RecoveryCode, VaultKey},
+    sync::{Device, RecoveryRecord, Shared, SyncRecord},
+    vault::VaultError,
 };
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
         #[serde(transparent)]
-        pub struct $name(#[serde(with = "hex")] [u8; 16]);
+        pub struct $name(#[serde(with = "crate::hex")] [u8; 16]);
 
         impl $name {
             pub fn random() -> Self {
-                Self(*random())
+                Self(*crate::crypto::random())
             }
         }
     )+};
 }
+pub(crate) use ids;
 
 ids!(
     /// Stays the same for as long as the Host exists.
@@ -35,6 +41,7 @@ ids!(
 /// The names of the types' fields and variants are part of the file format. Any
 /// new one needs a new format version: an older app that dropped a field it does
 /// not know would delete it at its next save, so unknown fields are an error.
+/// The fields with a default came with version 2.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contents {
@@ -43,6 +50,24 @@ pub struct Contents {
     pub keys: Vec<SshKey>,
     pub known_hosts: Vec<KnownHost>,
     pub settings: Settings,
+    /// Every device the Vault has been on since it is synced.
+    #[serde(default)]
+    pub devices: Vec<Device>,
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
+    /// The oldest change comes first. [`Vault::change`](crate::Vault::change)
+    /// writes it.
+    #[serde(default)]
+    pub history: Vec<Change>,
+    /// `None` until the Vault is synced.
+    #[serde(default)]
+    pub recovery: Option<RecoveryRecord>,
+    /// Only for this device: it is neither sent nor in a Backup.
+    #[serde(default)]
+    pub sync: Option<SyncRecord>,
+    /// A Recovery Code the user has not confirmed yet. Only for this device.
+    #[serde(default)]
+    pub unconfirmed_recovery_code: Option<RecoveryCode>,
 }
 
 impl Contents {
@@ -53,6 +78,12 @@ impl Contents {
             keys: Vec::new(),
             known_hosts: Vec::new(),
             settings: Settings::new(),
+            devices: Vec::new(),
+            conflicts: Vec::new(),
+            history: Vec::new(),
+            recovery: None,
+            sync: None,
+            unconfirmed_recovery_code: None,
         }
     }
 
@@ -69,12 +100,18 @@ impl Contents {
         }
     }
 
-    /// Everything that is sealed with the key of the Vault, the Trash included.
+    /// Everything that is sealed with the key of the Vault, the Trash, the past
+    /// and what was synced included.
     pub(crate) fn sealed_secrets_mut(&mut self) -> impl Iterator<Item = &mut SealedSecret> {
-        let passwords = logins_mut(&mut self.hosts, &mut self.identities)
-            .filter_map(|login| login.password.as_mut());
-        let private_keys = self.keys.iter_mut().map(|key| &mut key.private_key);
-        passwords.chain(private_keys)
+        let synced = self.sync.iter_mut().flat_map(SyncRecord::shared_mut);
+        sealed_secrets_mut(
+            &mut self.hosts,
+            &mut self.identities,
+            &mut self.keys,
+            &mut self.conflicts,
+            &mut self.history,
+        )
+        .chain(synced.flat_map(Shared::sealed_secrets_mut))
     }
 
     /// Seals everything with another key. `Damaged` if something was not sealed
@@ -86,6 +123,25 @@ impl Contents {
         }
         Ok(())
     }
+}
+
+pub(crate) fn sealed_secrets_mut<'a>(
+    hosts: &'a mut [Host],
+    identities: &'a mut [Identity],
+    keys: &'a mut [SshKey],
+    conflicts: &'a mut [Conflict],
+    history: &'a mut [Change],
+) -> impl Iterator<Item = &'a mut SealedSecret> {
+    let conflicts = conflicts.iter_mut().map(|conflict| &mut conflict.other);
+    let history = history.iter_mut().map(|change| &mut change.before);
+    let past_logins = conflicts
+        .chain(history)
+        .filter_map(|value| value.login_mut());
+    let passwords = logins_mut(hosts, identities)
+        .chain(past_logins)
+        .filter_map(|login| login.password.as_mut());
+    let private_keys = keys.iter_mut().map(|key| &mut key.private_key);
+    passwords.chain(private_keys)
 }
 
 /// The logins of all Hosts that have their own, and of all Identities.

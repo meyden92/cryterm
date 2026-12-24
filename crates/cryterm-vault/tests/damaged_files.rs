@@ -11,7 +11,7 @@ use support::{
 };
 
 /// Where the header ends and the content begins.
-const HEADER_LENGTH: usize = 238;
+const HEADER_LENGTH: usize = 239;
 /// The last bytes of the header.
 const CHECKSUM_LENGTH: usize = 32;
 
@@ -47,8 +47,8 @@ fn a_change_anywhere_is_noticed() {
         // The key skips the slow password, which would take minutes here.
         let error = Vault::unlock_with_key(dir.path(), &key).unwrap_err();
         let expected = match position {
-            // It looks like version 257.
-            8 => VaultError::NewerVersion,
+            // It looks like version 3 or 258.
+            7 | 8 => VaultError::NewerVersion,
             0..HEADER_LENGTH => VaultError::Damaged,
             // With a key, this cannot be told from a wrong one.
             _ => VaultError::WrongSecret,
@@ -64,7 +64,7 @@ fn a_change_anywhere_is_noticed() {
 fn tells_damage_from_a_wrong_password_where_it_can() {
     let dir = tempfile::tempdir().unwrap();
     let (bytes, _) = vault_file(dir.path());
-    let (salt, password_envelope) = (40, 60);
+    let (salt, password_envelope) = (41, 61);
     for position in [
         0,
         salt,
@@ -109,7 +109,7 @@ fn a_file_cut_off_or_extended_is_damaged() {
 fn a_newer_version_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let (mut bytes, key) = vault_file(dir.path());
-    bytes[7] = 2;
+    bytes[7] = 3;
     // A newer format may look different from here on.
     bytes.truncate(100);
     assert_eq!(
@@ -129,13 +129,13 @@ fn excessive_cost_is_rejected_before_any_work() {
     let dir = tempfile::tempdir().unwrap();
     let (bytes, _) = vault_file(dir.path());
     for (name, position, value) in [
-        ("memory", 26, 1024 * 1024 + 1),
-        ("memory", 26, u32::MAX),
-        ("memory", 26, 0),
-        ("passes", 30, 65),
-        ("passes", 30, 0),
-        ("lanes", 34, 17),
-        ("lanes", 34, 0),
+        ("memory", 27, 1024 * 1024 + 1),
+        ("memory", 27, u32::MAX),
+        ("memory", 27, 0),
+        ("passes", 31, 65),
+        ("passes", 31, 0),
+        ("lanes", 35, 17),
+        ("lanes", 35, 0),
     ] {
         let mut changed = bytes.clone();
         changed[position..position + 4].copy_from_slice(&u32::to_le_bytes(value));
@@ -150,7 +150,7 @@ fn excessive_cost_is_rejected_before_any_work() {
 fn a_changed_header_with_the_right_checksum_opens_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (bytes, key) = vault_file(dir.path());
-    let (vault_id, recovery_envelope) = (10, 126);
+    let (vault_id, recovery_envelope) = (11, 127);
     for position in [vault_id, recovery_envelope] {
         let mut changed = bytes.clone();
         changed[position] ^= 1;
@@ -169,7 +169,7 @@ fn a_file_that_is_too_large_is_rejected() {
     let (mut bytes, _) = vault_file(dir.path());
     for (length, too_large) in [(LIMIT, false), (LIMIT + 1, true)] {
         let content_length = (length - HEADER_LENGTH) as u64;
-        bytes[198..206].copy_from_slice(&content_length.to_le_bytes());
+        bytes[199..207].copy_from_slice(&content_length.to_le_bytes());
         fix_checksum(&mut bytes);
         fs::write(&path, &bytes).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
