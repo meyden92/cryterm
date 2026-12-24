@@ -258,8 +258,10 @@ impl Hosts {
             }
             // A Tag stays the same one if only its spelling has changed.
             for tag in &mut shown.tags {
-                let mut tags = current.iter().flat_map(|host| &host.tags);
-                let Some(spelling) = tags.find(|other| is_same_tag(tag, other)) else {
+                let tags = || current.iter().flat_map(|host| &host.tags);
+                let same = tags().find(|other| *other == tag);
+                let same = same.or_else(|| tags().find(|other| is_same_tag(tag, other)));
+                let Some(spelling) = same else {
                     continue;
                 };
                 let kept = edited.tags.iter_mut().find(|kept| *kept == tag);
