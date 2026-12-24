@@ -375,6 +375,11 @@ fn changed<T: Values>(before: &[T], after: &[T], key: &VaultKey) -> Vec<EntryVal
         .collect()
 }
 
+fn values_of<T: Values>(entries: &[T], entry: EntryId) -> Option<Vec<EntryValue>> {
+    let entry = entries.iter().find(|known| known.id() == entry)?;
+    Some(entry.values())
+}
+
 fn set_in<T: Values>(entries: &mut [T], value: EntryValue) {
     let Some(entry) = entries.iter_mut().find(|e| e.id() == value.entry()) else {
         return;
@@ -430,9 +435,32 @@ impl Contents {
         Ok(())
     }
 
+    /// What a detail was changed to: the value before its next change, or else the
+    /// one that applies now. `None` if the change or its entry does not exist.
+    pub fn value_after(&self, change: &Change) -> Option<EntryValue> {
+        let is_same_detail = |value: &EntryValue| value.is_same_detail(&change.before);
+        let since = self
+            .history
+            .iter()
+            .skip_while(|known| known.id != change.id);
+        since.clone().next()?;
+        let mut later = since.skip(1).map(|change| &change.before);
+        if let Some(next) = later.find(|value| is_same_detail(value)) {
+            return Some(next.clone());
+        }
+        let entry = change.before.entry();
+        let now = values_of(&self.hosts, entry)
+            .or_else(|| values_of(&self.identities, entry))
+            .or_else(|| values_of(&self.keys, entry))?;
+        now.into_iter().find(is_same_detail)
+    }
+
+    /// Whether everything that the value refers to still exists, as
+    /// [`Self::bring_back`] needs it.
+    ///
     /// What is in the Trash still exists. So does a Jump Host that does not: a
     /// Host behind it keeps naming it, or it would be connected to directly.
-    fn check_references(&self, value: &EntryValue) -> Result<(), MissingReference> {
+    pub fn check_references(&self, value: &EntryValue) -> Result<(), MissingReference> {
         let keys: &[KeyId] = match value {
             EntryValue::Host(_, HostValue::Login(HostLogin::Identity(id))) => {
                 return match self.identities.iter().any(|identity| identity.id == *id) {

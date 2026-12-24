@@ -395,3 +395,33 @@ fn a_new_password_opens_the_past_as_well() {
     let (vault, _) = Vault::reset_password(dir.path(), &code, &new_password).unwrap();
     assert_eq!(passwords_beside_the_entries(&vault), passwords);
 }
+
+#[test]
+fn a_change_tells_what_it_led_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = filled(dir.path());
+    let id = vault.contents().hosts[0].id;
+    let steps: [fn(&mut Contents); 3] = [
+        |contents| contents.hosts[0].name = "tower".to_owned(),
+        |contents| contents.hosts[0].port = 2200,
+        |contents| contents.hosts[0].name = "mast".to_owned(),
+    ];
+    for step in steps {
+        vault.change(step).unwrap();
+    }
+    let changes = vault.contents().history.clone();
+    let after = |vault: &Vault| {
+        let after = changes.iter().map(|c| vault.contents().value_after(c));
+        after.collect::<Vec<_>>()
+    };
+    let expected = [
+        HostValue::Name("tower".to_owned()),
+        HostValue::Port(2200),
+        HostValue::Name("mast".to_owned()),
+    ];
+    let expected = expected.map(|value| Some(EntryValue::Host(id, value)));
+    assert!(after(&vault) == expected);
+
+    vault.change(|contents| contents.purge_host(id)).unwrap();
+    assert!(after(&vault) == [None, None, None]);
+}

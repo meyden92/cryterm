@@ -2,9 +2,9 @@ use cryterm_ssh::{HostKey, UnusableHostKey};
 use cryterm_ui::{
     DetailList, EmptyState, LiveDot, MonitorTile, SectionHeading, TagChip, TruncatedText, tokens,
 };
-use cryterm_vault::{Host, HostId, HostLogin};
+use cryterm_vault::{EntryId, Host, HostId, HostLogin};
 use gpui_kit::{
-    App, Div, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
+    App, Div, ElementId, Entity, Hsla, IntoElement, KeyDownEvent, RenderOnce, Role, ScrollHandle,
     SharedString, TestSupportExt, Window,
     base::SelectableText,
     component::{
@@ -20,6 +20,7 @@ use gpui_kit::{
 use crate::{
     AreaContext, Command, Run, SessionState, SessionTab,
     first_click::first_click,
+    history_section::history,
     host_keys_view::{forget_question, host_key_details, place},
     hosts::key_name,
     hosts_area::HostsArea,
@@ -113,16 +114,6 @@ impl SidePanel {
             .flex_col()
             .gap(tokens::SPACE_S)
             .children(tiles);
-        let scroll_area = div()
-            .flex_1()
-            .min_h_0()
-            // As wide as the panel, so that the scrollbar covers no tile and the
-            // focus ring is not cut off.
-            .mx(-tokens::SPACE_L)
-            .px(tokens::SPACE_L)
-            .py(tokens::SPACE_XS)
-            .child(list)
-            .overflow_y_scrollbar();
         let section = div()
             .flex_1()
             .min_h_0()
@@ -130,7 +121,7 @@ impl SidePanel {
             .flex_col()
             .gap(tokens::SPACE_XS)
             .child(SectionHeading::new("also-live-heading", "Also live").nested())
-            .child(scroll_area);
+            .child(scrolling("also-live-scroll", list));
         Some(section)
     }
 
@@ -273,10 +264,20 @@ impl RenderOnce for SidePanel {
             if let Some(form) = keys.form() {
                 return panel.child(form.clone());
             }
-            return panel.child(match keys.selected_identity(cx) {
-                Some(identity) => identity_details(identity, area, &self.context, cx),
-                None => key_details(area, cx),
-            });
+            let (details, entry) = if let Some(identity) = keys.selected_identity(cx) {
+                let details = identity_details(identity, area, &self.context, cx);
+                (details, EntryId::Identity(identity.id))
+            } else if let Some(key) = keys.selected_key(cx) {
+                (key_details(key, area, cx), EntryId::Key(key.id))
+            } else {
+                return panel.child(EmptyState::new(
+                    "no-key-selected",
+                    "Nothing selected",
+                    "Select an identity or a key to see its details.",
+                ));
+            };
+            let history = history(entry, &self.context.vault, window, cx);
+            return panel.child(scrolling(scroll_id(entry), details.child(history)));
         }
         if let Subject::Host(area) = &self.subject
             && let Some(form) = area.read(cx).form()
@@ -307,6 +308,10 @@ impl RenderOnce for SidePanel {
         let scroll = window.use_keyed_state(scroll, cx, |_, _| ScrollHandle::new());
         let scroll = scroll.read(cx).clone();
         let note = note(&current, scroll.clone(), window, cx);
+        // Only where the Host can be changed as well: the panel of a Session shows
+        // it as it was when the Session began.
+        let history = matches!(self.subject, Subject::Host(_))
+            .then(|| history(EntryId::Host(host.id), &self.context.vault, window, cx));
         let also_live = self.also_live(cx);
         let sessions = self.context.sessions.read(cx);
         let has_session = sessions.has_session(host.id, cx);
@@ -436,7 +441,8 @@ impl RenderOnce for SidePanel {
             .child(forwarding)
             .children(known.map(known_host_keys))
             .children(self.tags(&current))
-            .children(note);
+            .children(note)
+            .children(history);
         panel
             .child(
                 div()
@@ -477,6 +483,31 @@ impl RenderOnce for SidePanel {
             )
             .children(also_live)
     }
+}
+
+/// The parts of a panel one below the other.
+pub(crate) fn sections() -> Div {
+    div().flex().flex_col().gap(tokens::SPACE_L)
+}
+
+/// Takes what is left of the height of the panel and scrolls what is higher.
+fn scrolling(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        // As wide as the panel, so that the scrollbar covers nothing and the focus
+        // ring is not cut off.
+        .mx(-tokens::SPACE_L)
+        .px(tokens::SPACE_L)
+        .py(tokens::SPACE_XS)
+        .child(content)
+        .overflow_y_scrollbar()
+        .id(id)
+}
+
+/// Every entry begins at its top.
+fn scroll_id(entry: EntryId) -> SharedString {
+    format!("scroll of {entry:?}").into()
 }
 
 /// What the user has confirmed for the address of the Host.

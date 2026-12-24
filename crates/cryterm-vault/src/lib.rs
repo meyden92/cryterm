@@ -5,6 +5,7 @@
 //! text to it. Of sync, it knows what is stored, but not how it is sent. Every
 //! call that touches the file or a password blocks, some for about a second.
 
+mod approval;
 mod backup;
 mod contents;
 mod crypto;
@@ -19,6 +20,10 @@ mod sync;
 mod trash;
 mod vault;
 
+pub use approval::{
+    ApprovalError, Approver, ApproverCompared, ComparisonNumber, Newcomer, NewcomerCommitted,
+    NewcomerCompared, NewcomerConfirmed,
+};
 pub use backup::{Backup, PreparedBackup};
 pub use contents::{
     AutoLock, Contents, Host, HostId, HostLogin, Identity, IdentityId, KeyId, KnownHost, Login,
@@ -27,7 +32,7 @@ pub use contents::{
 pub use crypto::{KdfCost, SealedSecret};
 pub use cryterm_sync_protocol::VaultId;
 pub use device_key::DevicePrivateKey;
-pub use file::Protection;
+pub use file::{Protection, SealedError};
 pub use history::{
     CHANGES_PER_ENTRY, Change, ChangeId, Conflict, ConflictId, Entry, EntryId, EntryValue,
     HostValue, IdentityValue, KeyValue, MissingReference,
@@ -35,10 +40,11 @@ pub use history::{
 pub use merge::{Merged, Resolution};
 pub use secret::{Password, PasswordError, RecoveryCode, SecretText, VaultKey};
 pub use sync::{
-    Base, Device, JoinedKey, PendingKey, RecoveryRecord, Removal, RemovalKind, Shared, SyncRecord,
+    Base, Device, DeviceKeys, JoinSync, JoinedKey, PendingKey, RecoveryRecord, Removal,
+    RemovalKind, Shared, SyncRecord,
 };
 pub use trash::{DAYS_IN_TRASH, days_left_in_trash};
-pub use vault::{Vault, VaultError, VaultStatus, delete, status};
+pub use vault::{Existing, Vault, VaultError, VaultStatus, delete, status};
 
 /// Lets `Debug` show the name of a type and nothing of what is in it, because
 /// secrets and addresses must not reach a log or a crash report.

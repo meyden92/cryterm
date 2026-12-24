@@ -30,7 +30,7 @@ pub(crate) fn describe(backup: &Backup) -> String {
 }
 
 /// Such as "2026-12-23, 14:05 UTC".
-fn in_utc(time: SystemTime) -> String {
+pub(crate) fn in_utc(time: SystemTime) -> String {
     const DAY: u64 = 24 * 60 * 60;
     let since_1970 = time.duration_since(SystemTime::UNIX_EPOCH);
     let seconds = since_1970.unwrap_or(Duration::ZERO).as_secs();
@@ -71,8 +71,8 @@ pub(crate) fn why_not_opened(error: VaultError) -> String {
                 .to_owned()
         }
         VaultError::Unreadable(reason) => format!("The backup cannot be read: {reason}."),
-        VaultError::InUse | VaultError::NotWritten(_) => {
-            unreachable!("only a vault is locked or written")
+        VaultError::InUse | VaultError::NotWritten(_) | VaultError::TooLargeToSync => {
+            unreachable!("only a vault is locked, written or synced")
         }
     }
 }
@@ -113,6 +113,7 @@ pub(crate) fn why_not_saved(error: VaultError) -> String {
         VaultError::Missing | VaultError::InUse | VaultError::WrongSecret => {
             "The vault is not open.".to_owned()
         }
+        VaultError::TooLargeToSync => unreachable!("a backup is not synced"),
     };
     format!("The backup has failed. {reason} Make it again before you rely on it.")
 }
