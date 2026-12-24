@@ -23,6 +23,8 @@ pub(crate) struct Confirmed;
 /// Shows a new Recovery Code until the user has typed a part of it back.
 pub(crate) struct RecoveryCodeView {
     recovery_code: RecoveryCode,
+    /// What the code is for.
+    hint: &'static str,
     /// The index of the group to type back.
     asked: usize,
     typed: Entity<InputState>,
@@ -31,12 +33,15 @@ pub(crate) struct RecoveryCodeView {
 }
 
 impl RecoveryCodeView {
-    /// Takes the keyboard.
-    pub fn new(recovery_code: RecoveryCode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        recovery_code: RecoveryCode,
+        hint: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let random = getrandom::u32().expect("the operating system has random numbers");
         let asked = random as usize % recovery_code.groups().len();
         let typed = cx.new(|cx| InputState::new(window, cx));
-        typed.update(cx, |typed, cx| typed.focus(window, cx));
         Self {
             _typed_events: cx.subscribe_in(&typed, window, |view, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -44,6 +49,7 @@ impl RecoveryCodeView {
                 }
             }),
             recovery_code,
+            hint,
             asked,
             typed,
             is_wrong: false,
@@ -90,10 +96,7 @@ impl Render for RecoveryCodeView {
         let groups = self.recovery_code.groups();
         let question = format!("Type group {} of the code to go on", self.asked + 1);
         vault_form("Write down your recovery code")
-            .child(hint(
-                "It opens the vault if you forget the master password. CryTerm shows it only \
-                 now. If you lose both, nobody can open the vault.",
-            ))
+            .child(hint(self.hint))
             .child(
                 div()
                     .id("recovery-code")
@@ -134,7 +137,11 @@ impl Render for RecoveryCodeView {
                     .aria_label(question.clone())
                     .child(question.clone()),
             )
-            .child(Input::new(&self.typed).aria_label(question))
+            .child(
+                Input::new(&self.typed)
+                    .aria_label(question)
+                    .id("typed-group"),
+            )
             .child(
                 Button::new("confirm-recovery-code")
                     .primary()

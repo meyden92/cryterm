@@ -435,6 +435,73 @@ async fn asks_again_if_the_values_change_meanwhile(cx: &mut TestAppContext) {
     accept(&other);
 }
 
+/// Whatever the user has answered, they get the values that they have read.
+#[gpui_kit::test]
+async fn asks_again_if_another_device_decides_meanwhile(cx: &mut TestAppContext) {
+    let (current, atlas) = listening("decided");
+    let (other, port) = silent_host();
+    let current_port = atlas.port;
+    let mut window = Window::open_with(vec![atlas], cx).await;
+    for (answer, chosen, decided) in [
+        ("use-others", port, current_port),
+        ("answer-yes", current_port, port),
+    ] {
+        window.change_elsewhere(move |contents| contents.hosts[0].port = current_port);
+        dispute_host(&mut window, HostValue::Port(port));
+        connect(&mut window);
+        window.change_elsewhere(move |contents| {
+            contents.conflicts.clear();
+            contents.hosts[0].port = decided;
+        });
+        window.click(answer);
+        window.settle();
+        assert_eq!(window.dialogs(), [QUESTION], "chose {chosen}");
+        let details = format!("Port: {decided}");
+        assert_eq!(window.label("disputed-way"), Some(details));
+        assert!(!window.is_there("use-others"));
+        assert_eq!(window.titles(), ["Vault"]);
+        window.press("escape");
+    }
+    assert_nobody_connects(&mut window, &current);
+    connect(&mut window);
+    accept(&other);
+}
+
+/// The user gets to read that as well as what is still open.
+#[gpui_kit::test]
+async fn tells_what_was_decided_meanwhile_if_something_else_is_open(cx: &mut TestAppContext) {
+    let (_, unused_port) = silent_host();
+    for (answer, address) in [("answer-yes", "127.0.0.1"), ("use-others", "localhost")] {
+        let (listener, atlas) = listening(&format!("partly-{answer}"));
+        let port = atlas.port;
+        let mut window = Window::open_with(vec![atlas], cx).await;
+        window.change_elsewhere(move |contents| contents.hosts[0].port = unused_port);
+        dispute_host(&mut window, HostValue::Port(port));
+        dispute_host(&mut window, HostValue::Address("localhost".to_owned()));
+        connect(&mut window);
+        window.change_elsewhere(move |contents| {
+            contents.conflicts.remove(0);
+            contents.hosts[0].port = port;
+        });
+        window.click("answer-yes");
+        window.settle();
+        assert_eq!(window.dialogs(), [QUESTION]);
+        let details = window.label("disputed-way").unwrap();
+        let open = "Address: 127.0.0.1, or localhost from studio";
+        assert!(details.contains(open), "{details}");
+        assert!(details.contains(&format!("Port: {port}")), "{details}");
+        assert_nobody_connects(&mut window, &listener);
+
+        // By now they know all of it.
+        window.click(answer);
+        window.settle();
+        assert!(window.dialogs().is_empty());
+        assert_eq!(first_host(&mut window).address, address);
+        accept(&listener);
+        window.close();
+    }
+}
+
 #[gpui_kit::test]
 async fn leaves_running_sessions_alone(cx: &mut TestAppContext) {
     let (listener, atlas) = listening("running");

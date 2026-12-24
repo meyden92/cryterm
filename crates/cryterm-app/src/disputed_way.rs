@@ -4,24 +4,24 @@ use std::collections::HashSet;
 
 use cryterm_ui::DetailList;
 use cryterm_vault::{
-    Conflict, ConflictId, Contents, EntryId, EntryValue, HostId, HostLogin, HostValue,
-    IdentityValue,
+    Conflict, Contents, EntryId, EntryValue, HostId, HostLogin, HostValue, IdentityValue,
 };
 
 use crate::{
     conflict_section::disputed,
-    history_section::why_not,
+    history_section::{describe, why_not},
     question::{Question, answer},
 };
 
-/// What two devices disagree on between here and a Host.
+/// What the user has to agree to before a connection.
 pub(crate) struct DisputedWay {
-    /// The name of the Host.
-    name: String,
-    /// What the user reads about each Conflict.
-    pub details: Vec<(&'static str, String)>,
-    /// The Conflicts to end if the other values are to apply, or why they cannot.
-    pub others: Result<Vec<ConflictId>, &'static str>,
+    description: String,
+    /// What the user reads about each detail.
+    details: Vec<(&'static str, String)>,
+    /// What applies now for these details.
+    pub current: Vec<EntryValue>,
+    /// The Conflicts to end if the other values are to apply. `None` if they cannot.
+    pub others: Option<Vec<Conflict>>,
 }
 
 impl DisputedWay {
@@ -30,16 +30,9 @@ impl DisputedWay {
         let details = details.fold(DetailList::new("disputed-way"), |list, (detail, values)| {
             list.row(*detail, values.clone())
         });
-        let mut description = format!(
-            "Two devices have changed how to connect to “{}” differently.",
-            self.name
-        );
-        if let Err(obstacle) = &self.others {
-            description = format!("{description} The other values cannot be used here. {obstacle}");
-        }
         Question {
             title: "Connect with the current values?".into(),
-            description: description.into(),
+            description: self.description.clone().into(),
             details: Some(details),
             yes: || answer("Connect with current"),
         }
@@ -47,27 +40,50 @@ impl DisputedWay {
 }
 
 /// `None` if nobody disagrees on how to reach the Host and log in there. The name
-/// of a Host and the like do not matter.
-pub(crate) fn disputed_way(host: HostId, contents: &Contents) -> Option<DisputedWay> {
+/// of a Host and the like do not matter. `accepted` are the values that the user has
+/// chosen in the question before, if there was one. What does not apply as they
+/// expect is a new question.
+pub(crate) fn disputed_way(
+    host: HostId,
+    accepted: Option<&[EntryValue]>,
+    contents: &Contents,
+) -> Option<DisputedWay> {
     let conflicts = on_the_way(host, contents);
-    if conflicts.is_empty() {
+    let is_disputed = |value: &EntryValue| {
+        let mut conflicts = conflicts.iter();
+        conflicts.any(|conflict| conflict.other.is_same_detail(value))
+    };
+    // Another device may have decided some of it while the user was reading.
+    let decided = accepted.into_iter().flatten();
+    let decided = decided.filter(|value| !is_disputed(value));
+    let current = conflicts.iter().map(|conflict| &conflict.other);
+    let current = current.chain(decided);
+    let current: Vec<_> = current
+        .filter_map(|value| contents.current_value(value))
+        .collect();
+    let is_expected =
+        |value: &EntryValue| accepted.is_some_and(|accepted| accepted.contains(value));
+    if current.iter().all(is_expected) {
         return None;
     }
-    let details = conflicts.iter().filter_map(|conflict| {
-        let disputed = disputed(conflict, contents)?;
-        let owner = match conflict.other.entry() {
-            EntryId::Host(id) if id != host => name_of(id, contents),
-            EntryId::Identity(id) => {
-                let identity = contents.identities.iter().find(|known| known.id == id)?;
-                Some(format!("identity {}", identity.name))
-            }
-            EntryId::Host(_) | EntryId::Key(_) => None,
-        };
-        let owner = owner.map(|name| format!("{name}: ")).unwrap_or_default();
-        let (current, other) = (disputed.current, disputed.other);
-        let values = format!("{owner}{current}, or {other} from {}", disputed.device);
-        Some((disputed.detail, values))
-    });
+    let mut details: Vec<_> = conflicts
+        .iter()
+        .filter_map(|conflict| {
+            let disputed = disputed(conflict, contents)?;
+            let owner = owner(&conflict.other, host, contents);
+            let (current, other) = (disputed.current, disputed.other);
+            let values = format!("{owner}{current}, or {other} from {}", disputed.device);
+            Some((disputed.detail, values))
+        })
+        .collect();
+    let surprises = current.iter();
+    let surprises = surprises.filter(|value| !is_expected(value) && !is_disputed(value));
+    let has_surprises = surprises.clone().next().is_some();
+    details.extend(surprises.map(|value| {
+        let text = describe(value, contents);
+        let owner = owner(value, host, contents);
+        (text.detail, format!("{owner}{}", text.value))
+    }));
     let has_several = conflicts.iter().enumerate().any(|(index, conflict)| {
         let mut before = conflicts[..index].iter();
         before.any(|before| before.other.is_same_detail(&conflict.other))
@@ -75,16 +91,45 @@ pub(crate) fn disputed_way(host: HostId, contents: &Contents) -> Option<Disputed
     let mut references = conflicts
         .iter()
         .map(|conflict| contents.check_references(&conflict.other));
-    let missing = references.find_map(Result::err);
+    let obstacle = match references.find_map(Result::err) {
+        Some(missing) => Some(why_not(missing)),
+        None => has_several.then_some("There are several. Choose one in the side panel."),
+    };
+    let name = name_of(host, contents)?;
+    let mut description = match conflicts.is_empty() {
+        true => {
+            format!("Another device has just decided how to connect to “{name}”, but not like you.")
+        }
+        false => format!("Two devices have changed how to connect to “{name}” differently."),
+    };
+    if has_surprises && !conflicts.is_empty() {
+        description = format!("{description} Another one has just decided a part of it.");
+    }
+    if let Some(obstacle) = obstacle {
+        description = format!("{description} The other values cannot be used here. {obstacle}");
+    }
     Some(DisputedWay {
-        name: name_of(host, contents)?,
-        details: details.collect(),
-        others: match missing {
-            Some(missing) => Err(why_not(missing)),
-            None if has_several => Err("There are several. Choose one in the side panel."),
-            None => Ok(conflicts.iter().map(|conflict| conflict.id).collect()),
+        description,
+        details,
+        current,
+        others: match obstacle {
+            None if !conflicts.is_empty() => Some(conflicts.into_iter().cloned().collect()),
+            _ => None,
         },
     })
+}
+
+/// Whose value it is, as the beginning of a text. Empty for the Host itself.
+fn owner(value: &EntryValue, host: HostId, contents: &Contents) -> String {
+    let name = match value.entry() {
+        EntryId::Host(id) if id != host => name_of(id, contents),
+        EntryId::Identity(id) => {
+            let identity = contents.identities.iter().find(|known| known.id == id);
+            identity.map(|identity| format!("identity {}", identity.name))
+        }
+        EntryId::Host(_) | EntryId::Key(_) => None,
+    };
+    name.map(|name| format!("{name}: ")).unwrap_or_default()
 }
 
 fn name_of(host: HostId, contents: &Contents) -> Option<String> {

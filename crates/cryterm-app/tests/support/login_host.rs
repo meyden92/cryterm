@@ -32,6 +32,7 @@ pub struct LoginHost {
     /// The key of the Vault that the Host does not take.
     key: VaultKey,
     received: Arc<Mutex<Vec<String>>>,
+    typed: Arc<Mutex<Vec<u8>>>,
     /// Every new value ends the connections of the moment.
     hang_up: watch::Sender<()>,
     /// The Host lives in it.
@@ -44,6 +45,7 @@ struct Handler {
     /// What the Host asks for after that, and the right answer to it.
     second: Option<(&'static str, &'static str)>,
     received: Arc<Mutex<Vec<String>>>,
+    typed: Arc<Mutex<Vec<u8>>>,
 }
 
 impl LoginHost {
@@ -82,10 +84,12 @@ impl LoginHost {
             ..Config::default()
         });
         let received = Arc::default();
+        let typed = Arc::default();
         let handler = Handler {
             password,
             second,
             received: Arc::clone(&received),
+            typed: Arc::clone(&typed),
         };
         let hang_up = watch::Sender::new(());
         let sender = hang_up.clone();
@@ -108,6 +112,7 @@ impl LoginHost {
             port,
             key: VaultKey::generate(&format!("{name}-key")),
             received,
+            typed,
             hang_up,
             _runtime: runtime,
         }
@@ -128,6 +133,11 @@ impl LoginHost {
     /// Every password with its user, and every answer.
     pub fn received(&self) -> Vec<String> {
         self.received.lock().unwrap().clone()
+    }
+
+    /// What has come from the terminals.
+    pub fn typed(&self) -> String {
+        String::from_utf8(self.typed.lock().unwrap().clone()).unwrap()
     }
 
     /// Ends every connection.
@@ -212,6 +222,16 @@ impl server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)
+    }
+
+    async fn data(
+        &mut self,
+        _channel: ChannelId,
+        data: &[u8],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.typed.lock().unwrap().extend(data);
+        Ok(())
     }
 
     async fn shell_request(
