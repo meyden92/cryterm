@@ -29,6 +29,7 @@ use gpui_kit::{
 use tokio::{
     runtime::{self, Runtime},
     sync::Mutex,
+    time::sleep,
 };
 
 use crate::{
@@ -1037,7 +1038,10 @@ async fn follow(
         for piece in output.chunks(FEED_SIZE) {
             let mut busy = feed_time.0.lock().await;
             if *busy >= FEED_BUDGET {
-                cx.background_executor().timer(FEED_PAUSE).await;
+                // In real time like the output. In the time of GPUI, a test that skips
+                // minutes would stop every 4 ms for as long as the Host writes.
+                let pause = RUNTIME.spawn(async { sleep(FEED_PAUSE).await });
+                pause.await.expect("a pause cannot fail");
                 *busy = Duration::ZERO;
             }
             let started = Instant::now();
