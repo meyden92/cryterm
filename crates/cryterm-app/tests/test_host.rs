@@ -27,7 +27,7 @@ use support::{
 };
 use tracing_subscriber::util::SubscriberInitExt;
 
-/// How long Ctrl+C may take during a flood. A debug build needs up to 3 s to show
+/// How long Ctrl+C may take during a flood. A debug build needs up to 2 s to show
 /// what is still on its way; a slow machine gets several times that. More output
 /// on its way than intended takes longer.
 const INTERRUPT_LIMIT: Duration = Duration::from_secs(20);
@@ -890,10 +890,8 @@ async fn shares_the_time_for_output_among_all_sessions(cx: &mut TestAppContext) 
 async fn resizes_a_full_screen_program_when_its_tab_is_shown_again(cx: &mut TestAppContext) {
     let host = TestHost::shared();
     let mut window = Window::connected(&host, cx).await;
-    // The host has to know the size of the window by then, because vim loses its start
-    // screen when that changes.
-    window.draw();
-    window.watch(Duration::from_millis(200));
+    // vim loses its start screen when the size changes.
+    window.wait_for_size_on_host();
     window.run_command("vim -u NONE");
     window.wait_until("vim is there", |window| {
         window.screen().contains("VIM - Vi IMproved")
