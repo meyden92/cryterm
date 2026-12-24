@@ -376,6 +376,45 @@ async fn interrupts_a_flood_of_output(cx: &mut TestAppContext) {
     });
 }
 
+/// Every step has a cost of its own, however little it shows. In a test that is
+/// a whole frame, so many steps keep Ctrl+C waiting.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn shows_much_output_in_few_steps(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    let tab = window.tab.clone().expect("a session tab");
+    let steps = Rc::new(Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let terminal = tab.read(cx).terminal().clone();
+        let steps = steps.clone();
+        cx.observe(&terminal, move |_, _| steps.set(steps.get() + 1))
+    });
+    // More than 100 KiB in tiny packets.
+    window.run_command("for i in $(seq 20000); do echo $i; done");
+    window.wait_until("the last line is on the screen", |window| {
+        window.screen().contains("\n20000\n")
+    });
+    assert!(steps.get() < 300, "{} steps", steps.get());
+}
+
+/// The tests that skip minutes rely on it. A pause in the time of GPUI would stop
+/// the clock 2500 times here, each time for a whole frame.
+#[gpui_kit::test]
+#[ignore = "needs the test host"]
+async fn does_not_hold_up_the_clock_while_the_host_writes(cx: &mut TestAppContext) {
+    let host = TestHost::shared();
+    let mut window = Window::connected(&host, cx).await;
+    window.run_command("yes");
+    window.wait_until("the flood is on the screen", |window| {
+        window.screen().contains("\ny\ny\n")
+    });
+    let started = Instant::now();
+    window.advance_clock(Duration::from_secs(10));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
 #[gpui_kit::test]
 #[ignore = "needs the test host"]
 async fn answers_the_requests_of_a_program_in_order(cx: &mut TestAppContext) {

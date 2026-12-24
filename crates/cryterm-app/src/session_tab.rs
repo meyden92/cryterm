@@ -26,7 +26,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::sleep};
 
 use crate::{
     Hosts,
@@ -41,6 +41,11 @@ use crate::{
 /// Output is shown in pieces this small, between which the time is checked. A
 /// few bytes can ask the terminal to do a lot of work.
 const FEED_SIZE: usize = 256;
+
+/// How many pieces one step shows at most, so that the sessions take turns often.
+/// Tests also see the screen only between two steps, and would miss what scrolls
+/// away within one.
+const FEED_STEP: usize = 4;
 
 /// How long all sessions together show output at a stretch before the rest of the
 /// user interface gets its turn, and for how long.
@@ -1022,17 +1027,28 @@ async fn follow(
             })?;
             continue;
         };
-        for piece in output.chunks(FEED_SIZE) {
+        let mut pieces = output.chunks(FEED_SIZE).peekable();
+        while pieces.peek().is_some() {
             let mut busy = feed_time.0.lock().await;
             if *busy >= FEED_BUDGET {
-                cx.background_executor().timer(FEED_PAUSE).await;
+                // In real time like the output. In the time of GPUI, a test that skips
+                // minutes would stop every 4 ms for as long as the Host writes.
+                let pause = RUNTIME.spawn(async { sleep(FEED_PAUSE).await });
+                pause.await.expect("a pause cannot fail");
                 *busy = Duration::ZERO;
             }
             let started = Instant::now();
+            // Several pieces, because every update has a cost of its own.
             tab.update(cx, |tab, cx| {
                 tab.feeding = true;
-                tab.terminal
-                    .update(cx, |terminal, cx| terminal.feed(piece, cx));
+                tab.terminal.update(cx, |terminal, cx| {
+                    for piece in pieces.by_ref().take(FEED_STEP) {
+                        terminal.feed(piece, cx);
+                        if *busy + started.elapsed() >= FEED_BUDGET {
+                            break;
+                        }
+                    }
+                });
             })?;
             // By now the tab has got the events of the terminal.
             tab.update(cx, |tab, _| tab.feeding = false)?;
