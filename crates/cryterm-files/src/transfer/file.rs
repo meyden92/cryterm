@@ -406,11 +406,13 @@ impl Copy<'_> {
     }
 
     /// Fails if the copy may have one half of the old content and one of the new. A file that
-    /// only grows, such as a log, is as good as any other.
+    /// only grows, such as a log, is as good as any other. But one that was emptied before it
+    /// grew may have ended too early for the copy.
     async fn check_unchanged(&self) -> Result<(), FileError> {
         let now = self.from.stat_behind(self.source).await?;
         let before = self.track.details();
-        match now.size > before.size || (now.size, now.modified) == (before.size, before.modified) {
+        let has_grown = now.size > before.size && self.track.get().copied >= before.size;
+        match has_grown || (now.size, now.modified) == (before.size, before.modified) {
             true => Ok(()),
             false => Err(FileError::Changed),
         }

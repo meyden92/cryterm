@@ -498,9 +498,39 @@ async fn needs_paths_that_belong_to_the_side() {
     assert_eq!(problems[0].error, FileError::Unsupported);
 }
 
+/// Many programs empty a file before they write it anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_that_a_file_was_empty_for_a_while() {
+    let (from, to) = (Side::host().await, Side::device());
+    from.write("file", content(5_000_000));
+    from.the_host().delay(Duration::from_millis(100));
+    let (handle, mut events) = copy(&from, &["file"], &to, "");
+    let rewritten = content(5_100_000);
+    timeout(Duration::from_secs(20), async {
+        while handle.progress().bytes == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("it begins");
+    from.write("file", "");
+    // The next answer is that the file ends here. The Host still has to answer what else
+    // was asked, for more than a second, before the copy looks at the file again.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    from.write("file", rewritten);
+    let TransferEvent::Finished { problems, .. } = next(&mut events).await else {
+        panic!("it ends");
+    };
+    assert_eq!(
+        failed(&problems),
+        [("/file".to_owned(), FileError::Changed)]
+    );
+    assert_eq!(to.all(), [""; 0]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn does_not_mix_what_a_file_was_and_what_it_became() {
-    // Written anew, and longer as a log.
+    // Written anew, and going on as a log.
     for grows in [false, true] {
         let (from, to) = (Side::host().await, Side::device());
         from.write("file", content(5_000_000));
@@ -514,7 +544,7 @@ async fn does_not_mix_what_a_file_was_and_what_it_became() {
         .await
         .expect("it begins");
         match grows {
-            true => from.write("file", content(5_100_000)),
+            true => from.append("file", &content(5_100_000)[5_000_000..]),
             false => from.write("file", content(4_900_000)),
         }
         let TransferEvent::Finished { problems, .. } = next(&mut events).await else {
