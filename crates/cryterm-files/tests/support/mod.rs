@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -82,6 +83,11 @@ impl Side {
         let path = self.disk.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
+    }
+
+    pub fn append(&self, path: &str, content: &[u8]) {
+        let file = fs::File::options().append(true).open(self.disk.join(path));
+        file.unwrap().write_all(content).unwrap();
     }
 
     pub fn folder(&self, path: &str) {
