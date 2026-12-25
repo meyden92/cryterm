@@ -8,20 +8,12 @@ use cryterm_app::SessionState;
 use gpui_kit::TestAppContext;
 use support::{
     login_host::LoginHost,
-    session::{Keys, Window},
+    session::{Keys, Window, shell_program},
     splits::SPLIT_RIGHT,
 };
 
 const NEW_SHELL: Keys = ("cmd-t", "ctrl-shift-t");
 const PASSWORD: &str = "secret";
-
-/// A shell that reads no startup files.
-fn program() -> Vec<std::ffi::OsString> {
-    match cfg!(windows) {
-        true => vec!["cmd.exe".into(), "/D".into()],
-        false => vec!["/bin/sh".into()],
-    }
-}
 
 /// The variable with this name, as the shell writes it.
 fn variable(windows: &str, other: &str) -> String {
@@ -33,7 +25,7 @@ fn variable(windows: &str, other: &str) -> String {
 
 async fn open(cx: &mut TestAppContext) -> Window<'_> {
     let mut window = Window::open_with(Vec::new(), cx).await;
-    window.sessions(|sessions, _, _| sessions.set_local_shell(program()));
+    window.sessions(|sessions, _, _| sessions.set_local_shell(shell_program()));
     window
 }
 
@@ -260,7 +252,7 @@ async fn stands_beside_a_session(cx: &mut TestAppContext) {
     let atlas = host.target("atlas");
     let mut window = Window::open_with(vec![atlas.clone()], cx).await;
     window.sessions(|sessions, window, cx| {
-        sessions.set_local_shell(program());
+        sessions.set_local_shell(shell_program());
         sessions.open_another(&atlas, window, cx);
     });
     window.look_at_shown();

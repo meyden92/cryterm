@@ -11,11 +11,11 @@ use std::{
 use cryterm_ssh::{EndReason, FailureReason, ForwardEnd, ForwardRule, Stop};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 use support::forward_host::{
-    Forward, Machine, echo, endpoint, free_port, numbers, options, serve, silent,
+    Forward, LONGEST_HOLD_UP, Machine, echo, endpoint, free_port, numbers, options, serve, silent,
 };
 
 /// The port on the Host.
@@ -151,12 +151,9 @@ async fn a_destination_that_stops_reading_holds_up_the_others_only_for_a_while()
     let connect = || host.channel_open_forwarded_tcpip("127.0.0.1", PORT.into(), "a", 1);
     let mut stuck = connect().await.unwrap().into_stream();
     let sending = tokio::spawn(async move { stuck.write_all(&vec![7; 64 * 1024 * 1024]).await });
-    let is_full = |count: u64| count >= 4 * 1024 * 1024;
-    let shows = forward.shows("a full buffer", |activity| is_full(activity.received));
-    shows.await;
-    sleep(Duration::from_secs(1)).await;
+    forward.stands_still().await;
 
-    let other = timeout(Duration::from_secs(12), connect()).await;
+    let other = timeout(LONGEST_HOLD_UP, connect()).await;
     let mut other = other.expect("an answer in time").unwrap().into_stream();
     other.write_all(b"hello").await.unwrap();
     let mut answer = [0; 5];

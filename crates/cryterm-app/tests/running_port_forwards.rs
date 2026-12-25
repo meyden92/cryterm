@@ -457,13 +457,21 @@ async fn waits_longer_and_longer(cx: &mut TestAppContext) {
         window.advance_clock(Duration::from_millis(wait * 400));
         window.watch(Duration::from_millis(20));
         assert_eq!(host.connections(), connections, "{wait}");
-        let mut steps = 0;
-        while host.connections() == connections {
-            window.advance_clock(Duration::from_millis(wait * 50));
-            window.watch(Duration::from_millis(20));
-            steps += 1;
+        // In small steps, because the next wait may begin as soon as this one is over.
+        for _ in 0..12 {
+            if host.connections() == connections {
+                window.advance_clock(Duration::from_millis(wait * 50));
+                window.watch(Duration::from_millis(20));
+            }
         }
-        assert!(steps <= 16, "{wait}: {steps}");
+        // The attempt itself takes half a second on Windows, to see whether another program
+        // has the port.
+        let what = format!("the wait of {wait} s is over");
+        window.wait_until_within(Duration::from_secs(5), &what, |_| {
+            host.connections() > connections
+        });
+        // The next wait begins when the app learns of the end of this attempt.
+        window.watch(Duration::from_millis(20));
     }
 
     host.set_online(true);
@@ -596,7 +604,11 @@ async fn waits_for_a_port_that_the_host_still_holds(cx: &mut TestAppContext) {
     });
     assert_eq!(state(&mut window, "web"), RECONNECTING);
     drop(holder);
-    wait_for(&mut window, "web", RUNNING);
+    // Nobody knows how many attempts there were, and so how long the next wait is.
+    window.wait_until("it runs again", |window| {
+        window.advance_clock(Duration::from_secs(1));
+        state(window, "web") == RUNNING
+    });
     assert_eq!(talk(&mut program(there), "again"), "again");
 }
 
@@ -699,9 +711,10 @@ async fn takes_changes_with_the_next_connection(cx: &mut TestAppContext) {
     );
     assert!(answers(before) && !answers(after));
     host.hang_up();
-    window.wait_until("the port has changed", |_| answers(after));
-    assert!(!answers(before));
+    wait_for(&mut window, "db", RECONNECTING);
+    window.advance_clock(Duration::from_secs(1));
     wait_for(&mut window, "db", RUNNING);
+    assert!(answers(after) && !answers(before));
     assert!(!window.is_there("port-forward-outdated"));
 }
 

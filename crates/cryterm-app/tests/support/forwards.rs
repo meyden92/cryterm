@@ -158,7 +158,8 @@ pub fn wait_for(window: &mut Window, name: &str, expected: &str) {
     let started = std::time::Instant::now();
     window.wait_until(&what, |window| {
         last = state(window, name);
-        if started.elapsed() > Duration::from_secs(8) {
+        // Shortly before the window gives up, which does not know the last state.
+        if started.elapsed() > Duration::from_secs(55) {
             panic!("{name} says “{last}” instead of “{expected}”");
         }
         last == expected

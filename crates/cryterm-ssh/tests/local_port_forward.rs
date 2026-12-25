@@ -22,8 +22,8 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use support::forward_host::{
-    FORBIDDEN, Forward, Log, Machine, NEXT, UNREACHABLE, connect, echo, echoes, endless, endpoint,
-    free_port, numbers, options, rest, serve, silent,
+    FORBIDDEN, Forward, LONGEST_HOLD_UP, Log, Machine, NEXT, UNREACHABLE, connect, echo, echoes,
+    endless, endpoint, free_port, numbers, options, rest, serve, silent,
 };
 
 /// The destination that only the last machine knows.
@@ -243,16 +243,12 @@ async fn a_program_that_stops_reading_holds_up_the_others_only_for_a_while() {
     let (forward, port) = forward_to(&machine, endless().await).await;
     machine.knows("echo.internal", echo().await);
     let stuck = connect(port).await;
-    // Everything that has room somewhere on the way.
-    let is_full = |count: u64| count >= 4 * MIB as u64;
-    let shows = forward.shows("a full buffer", |activity| is_full(activity.received));
-    shows.await;
-    sleep(Duration::from_secs(1)).await;
+    forward.stands_still().await;
 
     let started = Instant::now();
     let mut other = connect(port).await;
     let mut bytes = vec![0; MIB];
-    let reading = timeout(Duration::from_secs(12), other.read_exact(&mut bytes));
+    let reading = timeout(LONGEST_HOLD_UP, other.read_exact(&mut bytes));
     reading.await.expect("data in time").unwrap();
     assert!(started.elapsed() > Duration::from_secs(5), "too early");
     let activity = forward.handle.activity();
