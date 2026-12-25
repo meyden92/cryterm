@@ -4,7 +4,7 @@ mod support;
 
 use cryterm_app::{PaneTarget, SessionState};
 use cryterm_vault::Side;
-use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, TestAppContext, point, px};
+use gpui_kit::{InputEvent, MouseButton, MouseMoveEvent, Pixels, TestAppContext, point, px};
 use support::{
     session::Window,
     splits::{
@@ -177,6 +177,120 @@ async fn drops_a_tab_beside_a_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn puts_a_tab_and_the_one_it_is_dropped_on_together(cx: &mut TestAppContext) {
+    let hosts = start("splits-onto", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    for (_, target) in &hosts[1..] {
+        window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
+        log_in(&mut window);
+    }
+
+    // The shown one, and one that is not shown. A mark shows where it will go.
+    let atlas = window.tab_bounds(1);
+    window.start_dragging_tab(3);
+    window.move_dragged(atlas.center());
+    let is_near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+    let mark = window.bounds("tab-drop-place");
+    assert!(is_near(mark.left(), atlas.left()) && is_near(mark.right(), atlas.right()));
+    window.move_dragged(point(atlas.left() + px(4.), atlas.center().y));
+    let mark = window.bounds("tab-drop-place");
+    assert!(is_near(mark.left(), atlas.left()) && mark.size.width == px(2.));
+    window.move_dragged(atlas.center() + point(px(0.), px(200.)));
+    assert!(!window.is_there("tab-drop-place"));
+    window.release_mouse();
+    window.drag_tab_to(3, 1, 0.3);
+    assert_eq!(window.titles(), ["Vault", "atlas · delta", "harbor"]);
+    let (atlas, delta) = (place(&mut window, "atlas"), place(&mut window, "delta"));
+    assert_eq!(atlas.right(), delta.left());
+    assert_eq!(atlas.size, delta.size);
+    window.click_tab(0);
+    window.drag_tab_to(1, 2, 0.7);
+    assert_eq!(window.titles(), ["Vault", "harbor · atlas · delta"]);
+    let live = window.sessions(|sessions, _, cx| sessions.live(cx).count());
+    assert_eq!(live, 3);
+
+    // The one that was active in the dragged tab is active now.
+    window.input("to delta");
+    window.wait_until("the host has it", |_| hosts[2].0.typed() == "to delta");
+}
+
+/// The hand often moves a little during a click, which is a drag that ends at once.
+#[gpui_kit::test]
+async fn keeps_a_tab_that_the_user_only_nudges(cx: &mut TestAppContext) {
+    let hosts = start("splits-nudge", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
+    log_in(&mut window);
+    let center = window.tab_bounds(1).center();
+    // Another tab was above it, but went nowhere.
+    window.start_dragging_tab(2);
+    window.move_dragged(center);
+    window.press_lock();
+    window.release_mouse();
+    window.unlock();
+    assert!(!window.is_there("tab-drop-place"));
+    window.press_mouse();
+    window.move_dragged(center + point(px(5.), px(0.)));
+    assert!(window.is_dragging());
+    window.release_mouse();
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+}
+
+/// The settings have no side panel, but the terminals will have one beside them.
+#[gpui_kit::test]
+async fn puts_a_tab_below_where_the_right_has_no_room(cx: &mut TestAppContext) {
+    let hosts = start("splits-onto-below", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    split(&mut window, SPLIT_RIGHT, "harbor");
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[2].1, window, cx));
+    log_in(&mut window);
+    window.click_tab(0);
+    window.click_area("Settings");
+    window.resize(1000., 700.);
+    assert!(!window.is_there("side-panel"));
+    window.drag_tab_to(2, 1, 0.5);
+    assert_eq!(window.titles(), ["Vault", "atlas · harbor · delta"]);
+    let (harbor, delta) = (place(&mut window, "harbor"), place(&mut window, "delta"));
+    assert_eq!(harbor.bottom(), delta.top());
+    assert_eq!(harbor.size, delta.size);
+}
+
+#[gpui_kit::test]
+async fn marks_no_tab_that_moves_below_the_pointer(cx: &mut TestAppContext) {
+    let hosts = start("splits-moved", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    for (_, target) in &hosts[1..] {
+        window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
+        log_in(&mut window);
+    }
+    window.click_tab(1);
+    let atlas = window.tab_bounds(1).center();
+    window.start_dragging_tab(3);
+    window.move_dragged(atlas);
+    assert!(window.is_there("tab-drop-place"));
+    // Its shell may end just now.
+    window.press_shortcut("w");
+    assert_eq!(window.titles(), ["Vault", "harbor", "delta"]);
+    assert!(!window.is_there("tab-drop-place"));
+    window.release_mouse();
+    assert_eq!(window.titles(), ["Vault", "harbor", "delta"]);
+}
+
+#[gpui_kit::test]
+async fn sorts_tabs_that_are_dropped_on_an_edge_or_on_themselves(cx: &mut TestAppContext) {
+    let hosts = start("splits-edge", ["atlas", "harbor"]);
+    let mut window = open(&hosts, cx).await;
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[1].1, window, cx));
+    log_in(&mut window);
+    window.drag_tab_to(2, 1, 0.2);
+    assert_eq!(window.titles(), ["Vault", "harbor", "atlas"]);
+    window.drag_tab_to(1, 2, 0.8);
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+    window.drag_tab_to(1, 1, 0.6);
+    assert_eq!(window.titles(), ["Vault", "atlas", "harbor"]);
+}
+
+#[gpui_kit::test]
 async fn forgets_a_dragged_tab_when_the_vault_locks(cx: &mut TestAppContext) {
     let hosts = start("splits-lock", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
@@ -334,6 +448,14 @@ async fn keeps_nine_terminals_apart_in_the_smallest_window(cx: &mut TestAppConte
     // There is no room for another.
     window.press_keys(SPLIT_RIGHT);
     assert_eq!(window.palette(), None);
+    window.sessions(|sessions, window, cx| sessions.open_another(&hosts[0].1, window, cx));
+    log_in(&mut window);
+    let titles = window.titles();
+    window.drag_tab_to(2, 1, 0.4);
+    assert_eq!(
+        window.titles(),
+        [&titles[0], &titles[2], &titles[1]].map(String::as_str)
+    );
 }
 
 #[gpui_kit::test]

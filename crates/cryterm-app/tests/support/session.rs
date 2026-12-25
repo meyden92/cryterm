@@ -656,13 +656,16 @@ impl<'a> Window<'a> {
         self.cx.run_until_parked();
     }
 
-    /// Drops one tab on the far half of another.
+    /// Drops one tab on the far edge of another.
     pub fn drag_tab(&mut self, from: usize, to: usize) {
+        self.drag_tab_to(from, to, 0.95);
+    }
+
+    /// Drops one tab on another, at this part of its width.
+    pub fn drag_tab_to(&mut self, from: usize, to: usize, part: f32) {
         let from = self.tab_bounds(from).center();
         let to = self.tab_bounds(to);
-        let to = point(to.right() - px(4.), to.center().y);
-        self.update(|window, cx| window.drag(from, to, cx));
-        self.cx.run_until_parked();
+        self.drag(from, point(to.left() + to.size.width * part, to.center().y));
     }
 
     /// Moves the pointer with the dragged tab to this place.
@@ -822,7 +825,7 @@ impl<'a> Window<'a> {
         tab.left() >= start && tab.right() <= width
     }
 
-    fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
+    pub fn tab_bounds(&mut self, position: usize) -> Bounds<Pixels> {
         let (bar, tab) = tab_ids(position);
         self.draw();
         self.update(|window, _| window.within(bar).find(tab).bounds())

@@ -328,7 +328,7 @@ Settings > Terminal chooses how terminals look: the theme, the font, its size an
 
 ## Workspaces
 
-A tab can hold several terminals side by side. "Split right" and "Split below" ask what comes into the new half: a host, a [local shell](#local-shells), or a target like in [Quick connect](#quick-connect). You can also drag a tab onto a terminal of the shown tab: a mark shows the half it will take. Up to 32 terminals fit into a tab, as long as each has some room.
+A tab can hold several terminals side by side. "Split right" and "Split below" ask what comes into the new half: a host, a [local shell](#local-shells), or a target like in [Quick connect](#quick-connect). You can also drag a tab onto a terminal of the shown tab: a mark shows the half it will take. Or drag it onto the middle of another tab in the bar, which puts both together. At the edge of a tab, it only changes the order. Up to 32 terminals fit into a tab, as long as each has some room.
 
 - Drag the line between two terminals to change their sizes.
 - A click or a shortcut goes to another terminal. What you type goes into that one only, and the side panel is about it.

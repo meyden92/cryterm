@@ -471,10 +471,17 @@ impl WorkspaceTab {
         terminal.focus(window, cx);
     }
 
-    /// Whether there is room for the layout beside the terminal.
-    fn has_room(&self, layout: &Layout<TerminalPane>, beside: EntityId, side: Side) -> bool {
+    /// Whether there is room for the layout beside the terminal while the tab has this area.
+    fn has_room(
+        &self,
+        area: Bounds<Pixels>,
+        layout: &Layout<TerminalPane>,
+        beside: EntityId,
+        side: Side,
+    ) -> bool {
         let count = self.terminals().count() + layout.terminals().count();
-        let Some(place) = self.place_of(beside) else {
+        let mut places = tiling::places(&self.layout, area).into_iter();
+        let Some((_, place)) = places.find(|(terminal, _)| terminal.id() == beside) else {
             return false;
         };
         let half = tiling::half(place, side).size;
@@ -487,7 +494,15 @@ impl WorkspaceTab {
 
     /// Whether the active terminal can give half of its place to another one.
     pub(crate) fn can_split(&self, side: Side) -> bool {
-        self.has_room(&Layout::Terminal(self.active().clone()), self.active, side)
+        let terminal = Layout::Terminal(self.active().clone());
+        self.has_room(self.area, &terminal, self.active, side)
+    }
+
+    /// On which side of the active terminal another tab goes that is dropped on this one.
+    /// Whoever asks tells the area, because the tab may not have been shown yet.
+    pub(crate) fn side_for(&self, tab: &WorkspaceTab, area: Bounds<Pixels>) -> Option<Side> {
+        let mut sides = [Side::Right, Side::Below].into_iter();
+        sides.find(|side| self.has_room(area, &tab.layout, self.active, *side))
     }
 
     fn places(&self) -> Vec<(&TerminalPane, Bounds<Pixels>)> {
@@ -648,8 +663,8 @@ impl WorkspaceTab {
         let position = event.event.position;
         let is_here = event.bounds.contains(&position) && *tab != cx.entity();
         let side = tiling::nearest_side(position, event.bounds);
-        let place =
-            (is_here && self.has_room(tab.read(cx).layout(), over, side)).then_some((over, side));
+        let place = (is_here && self.has_room(self.area, tab.read(cx).layout(), over, side))
+            .then_some((over, side));
         let was_here = self.drop_place.is_some_and(|(id, _)| id == over);
         if (place.is_some() || was_here) && self.drop_place != place {
             self.drop_place = place;
