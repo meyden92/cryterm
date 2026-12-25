@@ -256,6 +256,27 @@ async fn puts_a_tab_below_where_the_right_has_no_room(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn marks_no_tab_that_moves_below_the_pointer(cx: &mut TestAppContext) {
+    let hosts = start("splits-moved", ["atlas", "harbor", "delta"]);
+    let mut window = open(&hosts, cx).await;
+    for (_, target) in &hosts[1..] {
+        window.sessions(|sessions, window, cx| sessions.open_another(target, window, cx));
+        log_in(&mut window);
+    }
+    window.click_tab(1);
+    let atlas = window.tab_bounds(1).center();
+    window.start_dragging_tab(3);
+    window.move_dragged(atlas);
+    assert!(window.is_there("tab-drop-place"));
+    // Its shell may end just now.
+    window.press_shortcut("w");
+    assert_eq!(window.titles(), ["Vault", "harbor", "delta"]);
+    assert!(!window.is_there("tab-drop-place"));
+    window.release_mouse();
+    assert_eq!(window.titles(), ["Vault", "harbor", "delta"]);
+}
+
+#[gpui_kit::test]
 async fn sorts_tabs_that_are_dropped_on_an_edge_or_on_themselves(cx: &mut TestAppContext) {
     let hosts = start("splits-edge", ["atlas", "harbor"]);
     let mut window = open(&hosts, cx).await;
